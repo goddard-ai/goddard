@@ -37,12 +37,18 @@ export async function verifyCommitBaseline(
   head: string | null | undefined,
 ) {
   const { reviewed, stagedPatch, historyHead } = baseline
-  if (historyHead !== undefined && historyHead !== head)
+  // A confirmed empty history (null) permits the first commit. A failed
+  // history read (undefined) needs a snapshot HEAD to verify against instead.
+  const expected = reviewed.head ?? historyHead
+  if (expected === undefined || (head === undefined && !reviewed.head))
+    throw new Error('Could not verify checkout history. Refresh the checkout before committing.')
+  if (head !== undefined && expected !== head)
     throw new Error(
       'The checkout changed after review. Review the latest commit before committing.',
     )
-  if (!reviewed.staged.length || reviewed.staged_revision) return
+  if (!reviewed.staged.length || reviewed.staged_revision) return expected
   if (!stagedPatch || stagedPatch.data.source !== 'staged' || stagedPatch.file)
     throw new Error('Could not verify staged changes. Refresh the checkout before committing.')
   await verifyReviewedPatch(client, cwd, stagedPatch, false, false)
+  return expected
 }

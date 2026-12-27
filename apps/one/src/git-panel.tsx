@@ -573,9 +573,9 @@ function ReadyGitPanel({
         setMessage(commitMessage)
         setPendingLabel('Committing…')
       }
-      const headBefore = await readCommitHead(client, cwd)
+      const head = await readCommitHead(client, cwd)
       confirmCheckout()
-      await verifyCommitBaseline(client, cwd, review, headBefore)
+      const headBefore = await verifyCommitBaseline(client, cwd, review, head)
       confirmCheckout()
       if (includeUnstaged && confirmAll) {
         await verifyReviewedPatch(client, cwd, confirmAll.workingPatch, true, true)

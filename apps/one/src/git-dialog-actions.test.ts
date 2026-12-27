@@ -32,6 +32,7 @@ function fixture() {
     active: true,
     lost: false,
     tip: { sha: 'abc', subject: 'Old commit' },
+    unborn: false,
     afterProbe: () => {},
     afterHead: () => {},
   }
@@ -79,7 +80,7 @@ function fixture() {
           return reply({ type: 'commitMessage', message: ' generated subject ' })
         case 'listCommits':
           state.afterHead()
-          return reply({ type: 'commits', entries: [state.tip] })
+          return reply({ type: 'commits', entries: state.unborn ? [] : [state.tip] })
         case 'push':
           return reply({ type: 'ack' })
         case 'commit':
@@ -443,6 +444,49 @@ test('legacy review catches equal-count staged edits before dispatch or journal 
     expect(f.calls.some(op => ['commit', 'push', 'generateCommitMessage'].includes(op.type))).toBe(false)
     expect(f.values.size).toBe(0)
   }
+})
+
+test('missing history cannot authorize a legacy commit even if the staged patch is unchanged', async () => {
+  for (const action of ['commit', 'both'] as const) {
+    for (const missing of ['review', 'dispatch', 'both']) {
+      const f = legacyIndex()
+      const fail = () => { throw new Error('history unavailable') }
+      if (missing !== 'dispatch') f.state.afterHead = fail
+      const review = await loadCommitReview(f.context)
+      f.state.afterHead = missing === 'review' ? () => {} : fail
+      await expect(runCommitAction(f.context, review, action, 'subject', false, f.storage))
+        .rejects.toThrow('Could not verify')
+      expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+      expect(f.values.size).toBe(0)
+    }
+  }
+})
+
+test('an empty history permits a first commit only while the branch remains unborn', async () => {
+  const f = legacyIndex()
+  f.state.unborn = true
+  const review = await loadCommitReview(f.context)
+  expect(review.historyHead).toBeNull()
+  f.state.unborn = false
+  await expect(runCommitAction(f.context, review, 'commit', 'first', false, f.storage))
+    .rejects.toThrow('checkout changed after review')
+  expect(f.values.size).toBe(0)
+  f.state.unborn = true
+  await runCommitAction(f.context, review, 'commit', 'first', false, f.storage)
+  expect(f.calls.filter(op => op.type === 'commit')).toHaveLength(1)
+})
+
+test('modern commit recovery records the reviewed HEAD if history is unavailable', async () => {
+  const f = fixture()
+  f.context.task = { id: 'task', incognito: false } as AgentSession
+  f.state.tip.sha = 'different'
+  await expect(f.run('commit')).rejects.toThrow('checkout changed after review')
+  expect(f.values.size).toBe(0)
+  f.state.afterHead = () => { throw new Error('history unavailable') }
+  f.state.lost = true
+  await expect(f.run('commit')).rejects.toThrow('Disconnected')
+  const receipt = f.values.get('goddard.one.pending-commit:remote')!
+  expect(JSON.parse(receipt).headBefore).toBe('abc')
 })
 
 test('legacy HEAD changes invalidate identical staged patches', async () => {

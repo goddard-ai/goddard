@@ -209,7 +209,7 @@ export async function runCommitAction(
     const head = action === 'generate' && review.historyHead === undefined
       ? undefined : await readCommitHead(client, cwd)
     if (!current()) throw new Error('The selected checkout changed.')
-    await verifyCommitBaseline(client, cwd, review, head)
+    const headBefore = await verifyCommitBaseline(client, cwd, review, head)
     if (!current()) throw new Error('The selected checkout changed.')
     if (include && reviewed.unstaged.length) {
       if (!workingPatch)
@@ -235,7 +235,7 @@ export async function runCommitAction(
       message.trim(),
       include,
       !task || !!task.incognito,
-      head,
+      headBefore,
       push,
       task?.id,
     )
