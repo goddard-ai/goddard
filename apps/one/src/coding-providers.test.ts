@@ -1,3 +1,4 @@
+import { setupSteps, setups } from './coding-setup'
 import { test, expect } from 'bun:test'
 import type { AgentSession, DaemonSettings, ProviderKind, WakuClient } from '@waku/client'
 import {
@@ -211,4 +212,30 @@ test('probe pool checks disabled agents, isolates failures, and keeps locked pic
   )
   current = false
   await stale
+})
+
+test('all setup actions mirror the desktop provider commands without executing them', async () => {
+  const rust = await Bun.file(
+    new URL('../../../crates/waku-protocol/src/model.rs', import.meta.url),
+  ).text()
+  const entries = [...rust.matchAll(/Self::(\w+) => ProviderSetup \{([\s\S]*?)\n\s*\},/g)]
+  expect(entries).toHaveLength(providerKinds.length)
+  for (const [, variant, body] of entries) {
+    const kind = (variant[0].toLowerCase() + variant.slice(1)) as ProviderKind
+    const fields = Object.fromEntries(
+      [...body.matchAll(/(\w+): (?:Some\()?"([^"]+)"/g)].map(([, key, value]) => [key, value]),
+    )
+    expect({ ...setups[kind] } as Record<string, string>).toEqual(fields)
+    expect(setupSteps(kind, false)[0]).toEqual({
+      label: 'providers.install_label',
+      command: fields.install,
+    })
+    expect(setupSteps(kind, true)[0]).toEqual({
+      label: 'providers.update_label',
+      command: fields.update ?? fields.install,
+    })
+    expect(setupSteps(kind, true).slice(1)).toEqual(
+      fields.sign_in ? [{ label: 'providers.sign_in_label', command: fields.sign_in }] : [],
+    )
+  }
 })

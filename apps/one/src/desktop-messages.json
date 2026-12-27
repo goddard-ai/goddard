@@ -939,6 +939,41 @@
     "ja": "Goddard が %{provider} の起動に使用する実行ファイルです。Return キーで適用します。空欄にすると PATH から自動検出します",
     "zh-CN": "Goddard 用于启动 %{provider} 的可执行文件。按 Return 应用；留空则从 PATH 自动检测"
   },
+  "providers.set_up": {
+    "en": "Set up",
+    "ja": "セットアップ",
+    "zh-CN": "设置"
+  },
+  "providers.setup": {
+    "en": "Setup",
+    "ja": "セットアップ",
+    "zh-CN": "设置"
+  },
+  "providers.install_label": {
+    "en": "Install",
+    "ja": "インストール",
+    "zh-CN": "安装"
+  },
+  "providers.sign_in_label": {
+    "en": "Sign in",
+    "ja": "サインイン",
+    "zh-CN": "登录"
+  },
+  "providers.docs": {
+    "en": "Docs",
+    "ja": "ドキュメント",
+    "zh-CN": "文档"
+  },
+  "providers.api_key_hint": {
+    "en": "or set %{var}",
+    "ja": "または %{var} を設定",
+    "zh-CN": "或设置 %{var}"
+  },
+  "providers.update_label": {
+    "en": "Update",
+    "ja": "更新",
+    "zh-CN": "更新"
+  },
   "inference.providers": {
     "en": "Inference providers",
     "ja": "推論プロバイダー",

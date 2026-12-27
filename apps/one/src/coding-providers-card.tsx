@@ -1,4 +1,7 @@
-import { Input } from 'one/ui'
+import { One } from 'one'
+import { setupSteps, setups } from './coding-setup'
+import hint from './goal-chip.style'
+import { Input, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { ProviderKind, WakuClient } from '@waku/client'
@@ -13,6 +16,83 @@ import styles from './coding-providers-card.style'
 
 const Action = createButton(() => styles.button)
 const Expand = createButton(() => styles.expand)
+
+function SetupSection({ kind, installed }: { kind: ProviderKind; installed: boolean }) {
+  const locale = useContext(DesktopLanguage)
+  const [copied, setCopied] = useState<string>()
+  const [failure, setFailure] = useState<string>()
+  const setup = setups[kind]
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(undefined), 1500)
+    return () => clearTimeout(timer)
+  }, [copied])
+  async function copy(command: string) {
+    setFailure(undefined)
+    try {
+      if (!(await One.Clipboard.setString(command))) throw new Error()
+      setCopied(command)
+    } catch {
+      setFailure('Could not copy the command.')
+    }
+  }
+  return (
+    <>
+      <div className={shared.label}>{desktopText(locale, 'providers.setup')}</div>
+      {setupSteps(kind, installed).map(({ label, command }) => {
+        const name = desktopText(locale, label)
+        return (
+          <div key={label} className={styles.line}>
+            <span className={styles.step}>{name}</span>
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                className={styles.command}
+                aria-label={desktopText(locale, 'common.copy_named', { name: command })}
+                onClick={() => void copy(command)}
+              >
+                {command}
+              </Tooltip.Trigger>
+              <Tooltip.Popup side="top" className={hint.tooltip}>
+                {command}
+              </Tooltip.Popup>
+            </Tooltip.Root>
+            <Expand
+              type="button"
+              aria-label={
+                copied === command
+                  ? desktopText(locale, 'common.copied')
+                  : desktopText(locale, 'common.copy_named', { name })
+              }
+              onClick={() => void copy(command)}
+            >
+              <AccessIcon icon={copied === command ? 'check' : 'copy'} size={11} />
+            </Expand>
+          </div>
+        )
+      })}
+      <div className={styles.field}>
+        <Action
+          type="button"
+          onClick={() => {
+            setFailure(undefined)
+            void One.Linking.open(setup.docs_url).catch(() =>
+              setFailure('Could not open the provider website.'),
+            )
+          }}
+        >
+          <AccessIcon icon="external-link" size={11} />
+          {desktopText(locale, 'providers.docs')}
+        </Action>
+        {setup.api_key_env && (
+          <span className={styles.hint}>
+            {desktopText(locale, 'providers.api_key_hint', { var: setup.api_key_env })}
+          </span>
+        )}
+      </div>
+      {failure && <div role="alert">{failure}</div>}
+    </>
+  )
+}
 
 function BinaryPath({
   kind,
@@ -191,6 +271,11 @@ export function CodingProvidersCard({
                   {result?.version && <span className={styles.status}> v{result.version}</span>}
                   <div className={shared.description}>{detail}</div>
                 </div>
+                {installed === false && (
+                  <Action type="button" onClick={() => setExpanded(kind)}>
+                    {desktopText(locale, 'providers.set_up')}
+                  </Action>
+                )}
                 <Expand
                   type="button"
                   aria-expanded={open}
@@ -223,6 +308,7 @@ export function CodingProvidersCard({
               </div>
               {open && (
                 <div className={styles.editor}>
+                  {installed !== undefined && <SetupSection kind={kind} installed={installed} />}
                   <div className={shared.label}>{desktopText(locale, 'providers.binary_path')}</div>
                   <div className={shared.description}>
                     {desktopText(locale, 'providers.binary_path_description', {

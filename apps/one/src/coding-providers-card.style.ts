@@ -3,6 +3,20 @@ import card from './inference-settings-card.style'
 
 export default {
   ...card,
+  step: css({ width: '56px', flexShrink: 0, fontSize: '12.5px', color: 'var(--text-secondary)' }),
+  command: css({
+    textAlign: 'left',
+    background: 'transparent',
+    border: 0,
+    padding: 0,
+    _focusVisible: { outline: '2px solid var(--accent)' },
+    flex: 1,
+    minWidth: 0,
+    truncate: true,
+    fontSize: '12px',
+    fontFamily: 'var(--code-font-family, monospace)',
+    color: 'var(--text-tertiary)',
+  }),
   line: css({ display: 'flex', alignItems: 'center', gap: '10px' }),
   mark: css({
     position: 'relative',

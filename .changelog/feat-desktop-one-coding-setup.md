@@ -1,0 +1,1 @@
+- In One, expand a coding agent in Settings → Providers to copy setup commands or open its documentation.
