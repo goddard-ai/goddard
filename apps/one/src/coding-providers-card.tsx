@@ -1,0 +1,242 @@
+import { Input } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { useContext, useEffect, useRef, useState } from 'react'
+import type { ProviderKind, WakuClient } from '@waku/client'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { AccessIcon } from './workspace-keyboard-picker'
+import { ProviderMark } from './provider-mark'
+import { providers } from './sidebar-model-detail'
+import { probeProviders, providerKinds, type ProbeResult } from './model-discovery'
+import { agents, type CodingEdit, type CodingValues } from './coding-providers'
+import shared from './daemon-settings-page.style'
+import styles from './coding-providers-card.style'
+
+const Action = createButton(() => styles.button)
+const Expand = createButton(() => styles.expand)
+
+function BinaryPath({
+  kind,
+  path,
+  pending,
+  save,
+}: {
+  kind: ProviderKind
+  path: string
+  pending: boolean
+  save: (edit: CodingEdit) => void
+}) {
+  const locale = useContext(DesktopLanguage)
+  const [value, setValue] = useState(path)
+  return (
+    <div className={styles.field}>
+      <Input
+        type="text"
+        className={styles.input}
+        disabled={pending}
+        aria-label={agents[kind][0] + ' ' + desktopText(locale, 'providers.binary_path')}
+        value={value}
+        onValueChange={setValue}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (!pending && !event.repeat) {
+            setValue(value.trim())
+            if (value.trim() !== path) save({ coding: kind, path: value })
+          }
+        }}
+      />
+      {path && (
+        <Action type="button" disabled={pending} onClick={() => save({ coding: kind, path: '' })}>
+          {desktopText(locale, 'common.reset')}
+        </Action>
+      )}
+    </div>
+  )
+}
+
+type Results = Partial<Record<ProviderKind, ProbeResult | null>>
+export function CodingProvidersCard({
+  client,
+  kinds,
+  values,
+  pending,
+  save,
+  external,
+}: {
+  client: WakuClient
+  kinds: ProviderKind[]
+  values: CodingValues
+  pending: boolean
+  save: (edit: CodingEdit) => void
+  external: boolean
+}) {
+  const locale = useContext(DesktopLanguage)
+  const [expanded, setExpanded] = useState<ProviderKind>()
+  const [revision, refresh] = useState(0)
+  const [checking, setChecking] = useState(true)
+  const [results, setResults] = useState<Results>({})
+  const previous = useRef<{
+    client: WakuClient
+    revision: number
+    paths: CodingValues['paths']
+    results: Results
+  } | null>(null)
+  const { paths } = values
+  const pathKey = JSON.stringify(paths)
+  useEffect(() => {
+    let active = true
+    setChecking(true)
+    const last = previous.current
+    const reuse = last?.client === client && last.revision === revision
+    const next: Results = reuse ? { ...last.results } : {}
+    const targets = reuse
+      ? providerKinds.filter((kind) => last.paths[kind] !== paths[kind])
+      : providerKinds
+    if (reuse) {
+      for (const kind of targets) delete next[kind]
+      setResults({ ...next })
+    }
+    void probeProviders(
+      client,
+      targets,
+      paths,
+      true,
+      () => active,
+      (kind, result) => {
+        next[kind] = result
+      },
+    ).then(() => {
+      if (active) {
+        previous.current = { client, revision, paths, results: next }
+        setResults(next)
+        setChecking(false)
+      }
+    })
+    return () => {
+      active = false
+    }
+  }, [client, revision, pathKey])
+  return (
+    <section className={styles.card}>
+      <div className={styles.header}>
+        <AccessIcon icon="bot" size={16} />
+        <div className={shared.info}>
+          <h2 className={shared.label}>{desktopText(locale, 'providers.coding_agents')}</h2>
+          <div className={shared.description}>
+            {desktopText(locale, external ? 'providers.web_description' : 'providers.description')}
+          </div>
+        </div>
+        <Action type="button" disabled={checking || pending} onClick={() => refresh((r) => r + 1)}>
+          <AccessIcon icon="rotate-cw" size={11} />
+          {desktopText(locale, checking ? 'common.checking' : 'common.refresh')}
+        </Action>
+      </div>
+      <div>
+        {kinds.map((kind) => {
+          const [provider, command] = agents[kind]
+          const result = results[kind]
+          const probe = result?.probe
+          const installed = probe?.installed
+          const enabled = !values.disabled.includes(kind)
+          const count = probe?.models.length ?? 0
+          const path = values.paths[kind] ?? ''
+          const open = expanded === kind
+          const detail = !result
+            ? checking
+              ? desktopText(locale, 'common.checking')
+              : desktopText(locale, 'providers.check_failed', {
+                  command,
+                  error: desktopText(locale, 'status_markers.failed'),
+                })
+            : !installed
+              ? desktopText(locale, 'providers.not_detected_as', { command })
+              : [
+                  probe?.path,
+                  !enabled
+                    ? desktopText(locale, 'providers.disabled_for_new_tasks')
+                    : count
+                      ? desktopText(
+                          locale,
+                          count === 1 ? 'providers.model_count_one' : 'providers.model_count_many',
+                          { count },
+                        )
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join('  ·  ')
+          const caption = checking
+            ? desktopText(locale, 'common.checking')
+            : !result
+              ? detail
+              : path
+                ? installed
+                  ? desktopText(locale, 'providers.using_override', { path })
+                  : desktopText(locale, 'providers.invalid_override')
+                : probe?.path
+                  ? desktopText(locale, 'providers.detected_at', { path: probe.path })
+                  : desktopText(locale, 'providers.searches_path', { command })
+          return (
+            <div key={kind} className={styles.row}>
+              <div className={styles.line}>
+                <div className={styles.mark}>
+                  <ProviderMark name={providers[kind].icon} size={24} />
+                  <span
+                    className={styles.dot}
+                    data-state={!installed ? 'missing' : enabled ? 'enabled' : 'disabled'}
+                  />
+                </div>
+                <div className={shared.info}>
+                  <span className={shared.label}>{provider}</span>
+                  {result?.version && <span className={styles.status}> v{result.version}</span>}
+                  <div className={shared.description}>{detail}</div>
+                </div>
+                <Expand
+                  type="button"
+                  aria-expanded={open}
+                  aria-label={desktopText(
+                    locale,
+                    open ? 'providers.hide_settings' : 'providers.show_settings',
+                    { provider },
+                  )}
+                  onClick={() => setExpanded(open ? undefined : kind)}
+                >
+                  <AccessIcon icon={open ? 'chevron-down' : 'chevron-right'} size={13} />
+                </Expand>
+                {installed && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={desktopText(
+                      locale,
+                      enabled ? 'providers.disable' : 'providers.enable',
+                      { provider },
+                    )}
+                    aria-checked={enabled}
+                    disabled={pending}
+                    className={enabled ? shared.on : shared.off}
+                    onClick={() => save({ coding: kind, enabled: !enabled })}
+                  >
+                    <span className={shared.thumb} />
+                  </button>
+                )}
+              </div>
+              {open && (
+                <div className={styles.editor}>
+                  <div className={shared.label}>{desktopText(locale, 'providers.binary_path')}</div>
+                  <div className={shared.description}>
+                    {desktopText(locale, 'providers.binary_path_description', {
+                      provider: providers[kind].name,
+                    })}
+                  </div>
+                  <BinaryPath key={path} kind={kind} path={path} pending={pending} save={save} />
+                  <div className={styles.hint}>{caption}</div>
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </section>
+  )
+}

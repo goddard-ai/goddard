@@ -354,6 +354,11 @@
     "ja": "Jev 設定を開く",
     "zh-CN": "打开 Jev 设置"
   },
+  "status_markers.failed": {
+    "en": "Failed",
+    "ja": "失敗",
+    "zh-CN": "失败"
+  },
   "routing.backend": {
     "en": "Evaluation provider",
     "ja": "評価バックエンド",
@@ -824,10 +829,115 @@
     "ja": "あなたの回答",
     "zh-CN": "你的回答"
   },
+  "common.checking": {
+    "en": "Checking…",
+    "ja": "確認中…",
+    "zh-CN": "正在检查…"
+  },
+  "common.refresh": {
+    "en": "Refresh",
+    "ja": "更新",
+    "zh-CN": "刷新"
+  },
+  "common.reset": {
+    "en": "Reset",
+    "ja": "リセット",
+    "zh-CN": "重置"
+  },
   "common.retry": {
     "en": "Retry",
     "ja": "再試行",
     "zh-CN": "重试"
+  },
+  "providers.coding_agents": {
+    "en": "Coding agents",
+    "ja": "コーディングエージェント",
+    "zh-CN": "编程智能体"
+  },
+  "providers.description": {
+    "en": "Goddard drives agent CLIs installed on this computer. Install or sign in with each agent's own CLI, then refresh",
+    "ja": "Goddard はこのコンピュータにインストールされたエージェントの CLI を使用します。各エージェントの CLI をインストールするかログインしてから、更新してください",
+    "zh-CN": "Goddard 调用安装在这台电脑上的智能体命令行工具。请先安装相应工具或完成登录，然后刷新"
+  },
+  "providers.web_description": {
+    "en": "Goddard drives agent CLIs installed on the daemon host. Install or sign in with each agent's own CLI, then refresh",
+    "ja": "Goddard はデーモンホストにインストールされたエージェント CLI を使用します。各エージェントの CLI をインストールするかログインしてから、更新してください",
+    "zh-CN": "Goddard 调用安装在守护进程主机上的智能体命令行工具。请先安装相应工具或完成登录，然后刷新"
+  },
+  "providers.check_failed": {
+    "en": "Could not check %{command}: %{error}",
+    "ja": "%{command} を確認できませんでした：%{error}",
+    "zh-CN": "无法检查 %{command}：%{error}"
+  },
+  "providers.show_settings": {
+    "en": "Show %{provider} settings",
+    "ja": "%{provider} の設定を表示",
+    "zh-CN": "显示 %{provider} 设置"
+  },
+  "providers.hide_settings": {
+    "en": "Hide %{provider} settings",
+    "ja": "%{provider} の設定を隠す",
+    "zh-CN": "隐藏 %{provider} 设置"
+  },
+  "providers.enable": {
+    "en": "Enable %{provider}",
+    "ja": "%{provider} を有効にする",
+    "zh-CN": "启用 %{provider}"
+  },
+  "providers.disable": {
+    "en": "Disable %{provider}",
+    "ja": "%{provider} を無効にする",
+    "zh-CN": "禁用 %{provider}"
+  },
+  "providers.disabled_for_new_tasks": {
+    "en": "Disabled for new tasks",
+    "ja": "新規タスクでは無効",
+    "zh-CN": "新建任务时不可用"
+  },
+  "providers.model_count_one": {
+    "en": "%{count} model",
+    "ja": "%{count} 個のモデル",
+    "zh-CN": "%{count} 个模型"
+  },
+  "providers.model_count_many": {
+    "en": "%{count} models",
+    "ja": "%{count} 個のモデル",
+    "zh-CN": "%{count} 个模型"
+  },
+  "providers.not_detected_as": {
+    "en": "Not detected on PATH as %{command}",
+    "ja": "PATH 上に %{command} が見つかりません",
+    "zh-CN": "未在 PATH 中找到 %{command}"
+  },
+  "providers.using_override": {
+    "en": "Using %{path} instead of PATH detection",
+    "ja": "PATH の自動検出ではなく %{path} を使用しています",
+    "zh-CN": "正在使用 %{path}，不再从 PATH 自动检测"
+  },
+  "providers.invalid_override": {
+    "en": "Nothing runnable at this path. Clear it to detect from PATH",
+    "ja": "このパスには実行可能なファイルがありません。空欄にすると PATH から自動検出します",
+    "zh-CN": "此路径下没有可执行文件。清空后可恢复从 PATH 自动检测"
+  },
+  "providers.detected_at": {
+    "en": "Detected at %{path}",
+    "ja": "%{path} で検出されました",
+    "zh-CN": "已在 %{path} 检测到"
+  },
+  "providers.searches_path": {
+    "en": "Goddard did not detect %{command} in PATH",
+    "ja": "Goddard は PATH で %{command} を検出できませんでした",
+    "zh-CN": "Goddard 未在 PATH 中找到 %{command}"
+  },
+  "providers.binary_path": {
+    "en": "Binary path",
+    "ja": "実行ファイルのパス",
+    "zh-CN": "可执行文件路径"
+  },
+  "providers.binary_path_description": {
+    "en": "The executable Goddard launches for %{provider}. Press Return to apply; leave empty to detect from PATH",
+    "ja": "Goddard が %{provider} の起動に使用する実行ファイルです。Return キーで適用します。空欄にすると PATH から自動検出します",
+    "zh-CN": "Goddard 用于启动 %{provider} 的可执行文件。按 Return 应用；留空则从 PATH 自动检测"
   },
   "inference.providers": {
     "en": "Inference providers",

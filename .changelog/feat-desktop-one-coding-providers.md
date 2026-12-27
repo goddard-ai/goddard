@@ -1,0 +1,1 @@
+- In One, check coding agent installations, choose which agents are available for new tasks, and set executable paths under Settings → Providers.

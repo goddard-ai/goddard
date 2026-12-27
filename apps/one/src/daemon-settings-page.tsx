@@ -1,4 +1,6 @@
 import { InferenceSettingsCard } from './inference-settings-card'
+import { CodingProvidersCard } from './coding-providers-card'
+import { codingValues, matchingCoding, saveCodingProvider, type CodingEdit, type CodingValues } from './coding-providers'
 import { inferenceDraft, inferenceValues, matchingInference, saveInference, type InferenceEdit, type InferenceValues } from './inference-settings'
 import { JevSettingsPage } from './jev-settings-page'
 import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './jev-settings'
@@ -45,21 +47,22 @@ const appBuild = buildLabel(
 const warningKey = 'goddard.one.experiments-warning.v1'
 
 type SwitchValues = Record<DaemonSwitch, boolean> & {
+  coding: CodingValues
   inference: InferenceValues
   jev: JevValues
   computer: ReturnType<typeof computerValues>
   owner: WakuClient | null
 }
 
-function useDaemonSwitches(client: WakuClient | null) {
+function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: CodingValues['disabled']) => void) {
   const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | 'inference' | null>(null)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | 'coding' | 'inference' | null>(null)
   const [inferenceRevision, setInferenceRevision] = useState(0)
   const generation = useRef(0)
   const broadcasts = useRef(0)
   const busy = useRef(false)
-  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit) {
+  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit | CodingEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
     const revision = broadcasts.current
@@ -70,6 +73,13 @@ function useDaemonSwitches(client: WakuClient | null) {
     try {
       if (typeof field === 'object') {
         if (values?.owner !== client) return
+        if ('coding' in field) {
+          const settings = await saveCodingProvider(client, values.coding, field, current)
+          if (current()) publish(settings)
+          if ('enabled' in field && !field.enabled)
+            onDisabled(settings.disabled_providers)
+          return
+        }
         if ('draft' in field) {
           await saveInference(client, values.inference, field, current)
           if (generation.current !== request) return
@@ -105,7 +115,7 @@ function useDaemonSwitches(client: WakuClient | null) {
       if (generation.current === request && typeof field === 'object' && 'draft' in field)
         setFailed('inference')
       else if (current())
-        setFailed(typeof field === 'object' ? ('backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
+        setFailed(typeof field === 'object' ? ('coding' in field ? 'coding' : 'backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -116,6 +126,7 @@ function useDaemonSwitches(client: WakuClient | null) {
   function publish(settings: DaemonSettings) {
     setValues({
       owner: client,
+      coding: codingValues(settings),
       inference: inferenceValues(settings),
       jev: jevValues(settings),
       computer: computerValues(settings),
@@ -253,6 +264,7 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  onDisabled,
   preferencesOwner,
   notificationPreferences,
   changeNotificationPreference,
@@ -279,6 +291,7 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  onDisabled(disabled: CodingValues['disabled']): void
   preferencesOwner: string
   notificationPreferences: TaskNotificationPreferences
   changeNotificationPreference(edit: NotificationEdit): boolean
@@ -342,7 +355,7 @@ export function DaemonSettingsPage({
     builds.length > 0 ||
     Object.values(sections).some(Boolean) ||
     (!!listener && Object.values(rows).some(Boolean))
-  const switches = useDaemonSwitches(client)
+  const switches = useDaemonSwitches(client, onDisabled)
   const staged = useMemo(() => inferenceDraft(), [client])
   useEffect(() => () => staged.clear(), [staged])
   const sessionCards = sessionExperiments(query, acknowledged)
@@ -392,8 +405,9 @@ export function DaemonSettingsPage({
       setTerminalError(edit)
     }
   }
+  const codingRows = matchingCoding(locale, query, switches.values?.coding)
   const inferenceRows = matchingInference(locale, query)
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: inferenceRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -535,15 +549,20 @@ export function DaemonSettingsPage({
               </AlertDialog.Title>
               {active === 'providers' && (
                 <>
-                  {(switches.failed === 'inference' || switches.failed === 'load') && (
+                  {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
                     <button type="button" className={styles.retry} onClick={() => void switches.update()}>
                       Could not confirm provider settings. Reload
                     </button>
                   )}
                   {client && switches.values ? (
-                    <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
+                    <>
+                    {codingRows.length > 0 && <CodingProvidersCard kinds={codingRows} client={client}
+                      external={external} values={switches.values.coding} pending={switches.pending}
+                      save={edit => void switches.update(edit)}/>}
+                    {inferenceRows.length > 0 && <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
                       draft={staged} save={remove => void switches.update({ draft: staged, remove })}
-                      pending={switches.pending} revision={switches.inferenceRevision}/>
+                      pending={switches.pending} revision={switches.inferenceRevision}/>}
+                    </>
                   ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
                 </>
               )}

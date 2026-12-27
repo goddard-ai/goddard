@@ -1,3 +1,4 @@
+import { moveDisabledDefault, moveDisabledDrafts } from './coding-providers'
 import { routingDefaults, type RoutingMode } from './routing-defaults'
 import { routeDraft } from './auto-route'
 import { readPickerFavorites } from './model-picker'
@@ -8923,6 +8924,12 @@ function DesktopWorkspace() {
             return true
           }}
           workspacePreferences={desktopPreferences.workspace}
+          onDisabled={disabled => {
+            if (connectedClientRef.current !== connectedClient) return
+            moveDisabledDefault(browserComposerPreferenceStorage(), desktopPreferencesOwner, disabled)
+            setDraftTasks(rows => moveDisabledDrafts(rows, disabled,
+              id => preparedDrafts.current.has(id) || uncertainTaskIds.has(id)))
+          }}
           preferencesOwner={desktopPreferencesOwner}
           notificationPreferences={desktopPreferences}
           changeNotificationPreference={changeNotificationPreference}
