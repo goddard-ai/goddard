@@ -33,7 +33,7 @@ export const switchCards = {
 export type DaemonSwitch = keyof typeof switchCards
 const sessionFields = ['subagents_enabled', 'computer_use_experiment_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
 
-function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
+export function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
   const page = 'experiments experimental beta preview unfinished opt in early'
   const text = [page, group, card.label, card.description].join(' ').toLowerCase()
   return query.trim().toLowerCase().split(/\s+/).every((term) => text.includes(term))

@@ -10,7 +10,9 @@ import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
-import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
+import { friendRows, friendsExperiment } from './friend-settings'
+import { FriendSettingsPage } from './friend-settings-page'
+import { matchesExperiment, daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitExperiment, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
@@ -168,6 +170,8 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
 }
 
 export function DaemonSettingsPage({
+  friendsEnabled,
+  changeFriends,
   gitPreferences,
   changeGitExperimentSetting,
   initialExperiments,
@@ -179,6 +183,8 @@ export function DaemonSettingsPage({
   onCustomCommands,
   close,
 }: {
+  friendsEnabled: boolean
+  changeFriends(enabled: boolean): boolean
   gitPreferences: GitPreferences
   changeGitExperimentSetting(field: GitExperiment, enabled: boolean): boolean
   initialExperiments: boolean
@@ -191,7 +197,7 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'experiments' | 'daemon' | 'computer'>(
+  const [page, setPage] = useState<'experiments' | 'daemon' | 'computer' | 'friends'>(
     initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
@@ -235,18 +241,21 @@ export function DaemonSettingsPage({
   const sessionCards = sessionExperiments(query, acknowledged)
   const gitCards = gitExperiments(query, acknowledged)
   const [failedGitExperiment, setFailedGitExperiment] = useState<GitExperiment | null>(null)
-  const experimentsVisible = !query.trim() || sessionCards.length > 0 || gitCards.length > 0
+  const [friendsFailed, setFriendsFailed] = useState(false)
+  const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
+  const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
+  const friendsVisible = friendsEnabled && Object.values(friendRows(query)).some(Boolean)
+  const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerRows = matchingComputerRows(query, !external)
   const computerVisible = !!computer && Object.values(computerRows).some(Boolean)
-  const showComputerPage = computerVisible && (
-    page === 'computer' || (!visible && !(page === 'experiments' && experimentsVisible))
-  )
-  const showExperimentsPage =
-    !showComputerPage && experimentsVisible && (page === 'experiments' || !visible)
+  const pages = { daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
+  const showComputerPage = active === 'computer'
+  const showExperimentsPage = active === 'experiments'
   useEffect(() => {
-    if (page === 'computer' && !computer) setPage('daemon')
-  }, [page, computer])
+    if ((page === 'computer' && !computer) || (page === 'friends' && !friendsEnabled)) setPage('daemon')
+  }, [page, computer, friendsEnabled])
   return (
     <AlertDialog.Root
       open
@@ -281,7 +290,7 @@ export function DaemonSettingsPage({
             {visible && (
               <button
                 type="button"
-                aria-current={!showExperimentsPage && !showComputerPage ? 'page' : undefined}
+                aria-current={active === 'daemon' ? 'page' : undefined}
                 className={styles.nav}
                 onClick={() => { setPage('daemon'); setQuery('') }}
               >
@@ -314,6 +323,16 @@ export function DaemonSettingsPage({
                 Computer Use
               </button>
             )}
+            {friendsVisible && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'friends' ? 'page' : undefined}
+                onClick={() => { setPage('friends'); setQuery('') }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+                  <path d={friendsExperiment.icon} />
+                </svg>
+                Friends
+              </button>
+            )}
             {experimentsVisible && (
               <button
                 type="button"
@@ -331,8 +350,9 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
+              {active === 'friends' && <FriendSettingsPage client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}
@@ -401,9 +421,19 @@ export function DaemonSettingsPage({
                       </div>
                     </section>
                   )}
+                  {friendsCard && (
+                    <section className={styles.group}>
+                      <h2 className={styles.groupTitle}>App surfaces</h2>
+                      <div className={styles.cards}>
+                        <SwitchCard {...friendsExperiment} enabled={friendsEnabled}
+                          toggle={toggleFriends} retry={friendsFailed ? toggleFriends : undefined}
+                          error="Could not save this setting. Retry" />
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
-              <div hidden={showExperimentsPage || showComputerPage || !visible} className={styles.daemonCards}>
+              <div hidden={active !== 'daemon'} className={styles.daemonCards}>
                 {listener && (
                   <ListenerSettings
                     rows={rows}
@@ -450,7 +480,7 @@ export function DaemonSettingsPage({
                 )}
                 {builds.length > 0 && <BuildCard rows={builds} />}
               </div>
-              {!visible && !experimentsVisible && !computerVisible && <div>No settings match your search.</div>}
+              {!active && <div>No settings match your search.</div>}
             </div>
           </div>
         </AlertDialog.Popup>

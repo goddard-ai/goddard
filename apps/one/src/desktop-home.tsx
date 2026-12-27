@@ -60,6 +60,7 @@ import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
+import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -942,6 +943,9 @@ function DesktopWorkspace() {
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
     try {
+      preferences.friendsEnabled = friendsEnabled(
+        localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,
+      )
       Object.assign(preferences, readGitOverrides(desktopPreferencesOwner, localStorage))
     } catch {
       // Retain the imported desktop preferences if local storage is unavailable.
@@ -7762,6 +7766,16 @@ function DesktopWorkspace() {
       )}
       {daemonSettings && workspaceCatalogs.current && (
         <DaemonSettingsPage
+          friendsEnabled={desktopPreferences.friendsEnabled}
+          changeFriends={(enabled) => {
+            try {
+              localStorage.setItem(friendPreferenceKey(desktopPreferencesOwner), enabled ? '1' : '0')
+            } catch {
+              return false
+            }
+            setDesktopPreferences((current) => ({ ...current, friendsEnabled: enabled }))
+            return true
+          }}
           gitPreferences={desktopPreferences}
           changeGitExperimentSetting={changeGitExperiment}
           client={connectedClient}

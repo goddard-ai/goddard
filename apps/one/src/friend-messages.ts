@@ -14,8 +14,6 @@ export function watchFriendMessages(
   prompt: (value: FriendPrompt | null) => void,
   report: (message: string) => void,
 ) {
-  let generation = 0
-  let revision = 0
   let recipients: Recipient[] = []
   let pending: FriendPrompt | null = null
   let disposed = false
@@ -52,7 +50,6 @@ export function watchFriendMessages(
 
   function apply(state: FriendsState) {
     if (disposed || !client.connected) return
-    revision++
     const next = state.friends.map(({ nodeId, nickname, name }) => ({
       nodeId,
       name: nickname || name,
@@ -77,28 +74,51 @@ export function watchFriendMessages(
     menu(next.length ? { recipients, choose } : null)
   }
 
-  const stopFriends = client.subscribeFriends(apply)
-  const stopConnection = client.subscribeConnectionState((state) => {
-    const visit = ++generation
+  const stop = watchFriends(client, (state) => {
+    if (state) return apply(state)
     recipients = []
     cancel()
     menu(null)
-    if (state !== 'connected') return
-    const before = revision
-    void client
-      .request({ type: 'getFriends' })
-      .then((reply) => {
-        if (generation === visit && revision === before && reply.type === 'friends')
-          apply(reply.state)
-      })
-      .catch(() => {
-        // An unavailable sharing service must not prevent reading a transcript.
-      })
   })
   return () => {
     disposed = true
-    generation++
     pending = null
+    stop()
+  }
+}
+
+// A broadcast carries a complete document and supersedes any outstanding read.
+export function watchFriends(
+  client: Pick<
+    WakuClient,
+    'subscribeFriends' | 'subscribeConnectionState' | 'request' | 'connected'
+  >,
+  publish: (state: FriendsState | null) => void,
+  failed?: () => void,
+) {
+  let revision = 0
+  const stopFriends = client.subscribeFriends((state) => {
+    if (!client.connected) return
+    revision++
+    publish(state)
+  })
+  const stopConnection = client.subscribeConnectionState((state) => {
+    const read = ++revision
+    publish(null)
+    if (state !== 'connected') return
+    void client.request({ type: 'getFriends' }).then(
+      (reply) => {
+        if (read !== revision) return
+        if (reply.type === 'friends') publish(reply.state)
+        else failed?.()
+      },
+      () => {
+        if (read === revision) failed?.()
+      },
+    )
+  })
+  return () => {
+    revision++
     stopConnection()
     stopFriends()
   }

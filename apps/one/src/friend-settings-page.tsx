@@ -1,0 +1,396 @@
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import type { Command, FriendsState, FriendInfo, WakuClient } from '@waku/client'
+import { One } from 'one'
+import { AlertDialog, Input, Menu } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { watchFriends } from './friend-messages'
+import { friendCards, friendRequest, friendRows, sameFriend, friendStatus } from './friend-settings'
+import styles from './friend-settings-page.style'
+import menu from './workspace-menu.style'
+import dialog from './archive-dialog.style'
+
+const Button = createButton(() => styles.button)
+const icons = {
+  name: 'M15 5l4 4M3 21l5-1L21 7a3 3 0 0 0-4-4L4 16Z',
+  code: 'M9 9h12v12H9zM5 15H3V3h12v2',
+  add: 'M15 21a7 7 0 0 0-14 0M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M19 8v8m-4-4h8',
+  user: 'M20 21a8 8 0 0 0-16 0M17 8a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
+  copied: 'M20 6 9 17l-5-5',
+}
+function Icon({ name, size = 16 }: { name: keyof typeof icons; size?: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d={icons[name]} />
+    </svg>
+  )
+}
+function Card({ field, children }: { field: keyof typeof friendCards; children: ReactNode }) {
+  const [title, hint] = friendCards[field]
+  return (
+    <section className={styles.card}>
+      <h2 className={styles.title}>
+        <Icon name={field} />
+        {title}
+      </h2>
+      <div className={styles.hint}>{hint}</div>
+      <div className={styles.row}>{children}</div>
+    </section>
+  )
+}
+
+export function FriendSettingsPage({
+  client,
+  query,
+}: {
+  client: WakuClient | null
+  query: string
+}) {
+  const [state, setState] = useState<FriendsState | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [visit, setVisit] = useState(0)
+  const [reload, setReload] = useState(0)
+  useLayoutEffect(() => {
+    setState(null)
+    setFailed(false)
+    if (!client) return
+    return watchFriends(
+      client,
+      (next) => {
+        if (!next) setVisit((n) => n + 1)
+        setState(next)
+        setFailed(false)
+      },
+      () => setFailed(true),
+    )
+  }, [client, reload])
+  if (!client || !client.connected) return <div role="status">Offline</div>
+  if (failed)
+    return (
+      <Button type="button" onClick={() => setReload((n) => n + 1)}>
+        Could not load Friends. Retry
+      </Button>
+    )
+  if (!state) return <div role="status">Loading…</div>
+  return <Contacts key={visit} state={state} client={client} query={query} />
+}
+
+function Contacts({
+  client,
+  state,
+  query,
+}: {
+  client: WakuClient
+  state: FriendsState
+  query: string
+}) {
+  const rows = friendRows(query)
+  const searching = !!query.trim()
+  const [profile, setProfile] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [name, setName] = useState<string>()
+  const [code, setCode] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [editing, setEditing] = useState<{ id: string; value: string }>()
+  const [remove, setRemove] = useState<FriendInfo>()
+  const pending = useRef(false)
+  const active = useRef(false)
+  useLayoutEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
+  useEffect(() => {
+    if (!copied) return
+    const timer = setTimeout(() => setCopied(false), 2000)
+    return () => clearTimeout(timer)
+  }, [copied])
+  useEffect(() => {
+    if (remove && !sameFriend(state.friends, remove)) setRemove(undefined)
+    if (editing && !state.friends.some((f) => f.nodeId === editing.id)) setEditing(undefined)
+  }, [state, remove, editing])
+  async function run(command: Command, done?: () => void) {
+    if (!active.current || pending.current || !client.connected) return
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const result = await client.request(command)
+      if (result.type !== 'ack') throw new Error('Unexpected reply')
+      if (active.current) done?.()
+    } catch {
+      if (active.current)
+        setError('Could not confirm the change. Check Friends before trying again.')
+    } finally {
+      pending.current = false
+      if (active.current) setBusy(false)
+    }
+  }
+  async function copy() {
+    setError('')
+    try {
+      if (!(await One.Clipboard.setString(state.friendCode)))
+        throw new Error('Clipboard unavailable')
+      setCopied(true)
+    } catch {
+      setError('Could not copy friend code.')
+    }
+  }
+  const saveName = () =>
+    void run({ type: 'setFriendDisplayName', name: (name ?? state.displayName).trim() }, () =>
+      setName(undefined),
+    )
+  const send = () => {
+    const request = friendRequest(code, state)
+    if (request) void run(request, () => setCode(''))
+  }
+  const copyButton = (
+    <Button type="button" disabled={!state.friendCode} onClick={() => void copy()}>
+      {copied ? 'Copied' : searching ? 'Copy' : 'Copy my code'}
+      <Icon name={copied ? 'copied' : 'code'} size={12} />
+    </Button>
+  )
+  return (
+    <div className={styles.column}>
+      {error && <div role="alert">{error}</div>}
+      {!searching && (
+        <div className={styles.toolbar}>
+          <Icon name="user" />
+          <div className={styles.name}>{state.displayName}</div>
+          <Button type="button" aria-expanded={profile} onClick={() => setProfile(!profile)}>
+            Edit name
+            <Icon name="name" size={13} />
+          </Button>
+          {copyButton}
+          <Button type="button" aria-expanded={adding} onClick={() => setAdding(!adding)}>
+            Add a friend
+            <Icon name="add" size={13} />
+          </Button>
+        </div>
+      )}
+      {(searching ? rows.name : profile) && (
+        <Card field="name">
+          <Input
+            className={styles.input}
+            aria-label="Your display name"
+            placeholder="Name shown to friends"
+            disabled={busy}
+            value={name ?? state.displayName}
+            onValueChange={setName}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') saveName()
+            }}
+          />
+          <Button type="button" disabled={busy} onClick={saveName}>
+            Save
+          </Button>
+        </Card>
+      )}
+      {searching && rows.code && (
+        <Card field="code">
+          <code className={styles.code}>{state.friendCode}</code>
+          {copyButton}
+        </Card>
+      )}
+      {(searching ? rows.add : adding) && (
+        <Card field="add">
+          <Input
+            className={styles.input}
+            aria-label="Friend code"
+            placeholder="gfr-…"
+            disabled={busy}
+            value={code}
+            onValueChange={setCode}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') send()
+            }}
+          />
+          <Button type="button" disabled={busy} onClick={send}>
+            Send request
+          </Button>
+        </Card>
+      )}
+      {rows.requests &&
+        (searching || state.incomingRequests.length + state.outgoingRequests.length > 0) && (
+          <section className={styles.card}>
+            <h2 className={styles.title}>Requests</h2>
+            {state.incomingRequests.map(({ nodeId, name }) => (
+              <div key={'in' + nodeId} className={styles.row}>
+                <div className={styles.name}>
+                  {name} · {nodeId.slice(0, 8)}…
+                  <div className={styles.hint}>wants to add you as a friend</div>
+                </div>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void run({ type: 'respondFriendRequest', nodeId, accept: true })}
+                >
+                  Accept
+                </Button>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void run({ type: 'respondFriendRequest', nodeId, accept: false })}
+                >
+                  Decline
+                </Button>
+              </div>
+            ))}
+            {state.outgoingRequests.map(({ nodeId, name }) => (
+              <div key={'out' + nodeId} className={styles.row}>
+                <div className={styles.name}>
+                  {name} · {nodeId.slice(0, 8)}… · pending
+                </div>
+                <Button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void run({ type: 'withdrawFriendRequest', nodeId })}
+                >
+                  Withdraw
+                </Button>
+              </div>
+            ))}
+          </section>
+        )}
+      {rows.list && (
+        <section className={styles.card}>
+          <h2 className={styles.title}>Friends · {state.friends.length}</h2>
+          {!state.friends.length && (
+            <div className={styles.hint}>No friends yet — share your code to get started.</div>
+          )}
+          {state.friends.map((friend) => {
+            const nodeId = friend.nodeId
+            if (editing?.id === nodeId) {
+              const save = () =>
+                void run(
+                  { type: 'setFriendNickname', nodeId, nickname: editing.value.trim() || null },
+                  () => setEditing(undefined),
+                )
+              return (
+                <div key={nodeId} className={styles.row}>
+                  <Input
+                    autoFocus
+                    className={styles.input}
+                    aria-label="Nickname"
+                    disabled={busy}
+                    placeholder="Only you see this name"
+                    value={editing.value}
+                    onValueChange={(value) => setEditing({ id: nodeId, value })}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter') save()
+                      if (event.key === 'Escape') {
+                        event.preventDefault()
+                        event.stopPropagation()
+                        setEditing(undefined)
+                      }
+                    }}
+                  />
+                  <Button type="button" disabled={busy} onClick={save}>
+                    Save
+                  </Button>
+                  <Button type="button" disabled={busy} onClick={() => setEditing(undefined)}>
+                    Cancel
+                  </Button>
+                </div>
+              )
+            }
+            return (
+              <div key={nodeId} className={styles.row}>
+                <span className={styles.dot} data-online={friend.online ? 'true' : 'false'} />
+                <div className={styles.name}>
+                  {friend.nickname || friend.name}
+                  <div className={styles.hint}>{friendStatus(friend, Date.now())}</div>
+                </div>
+                <Menu.Root>
+                  <Menu.Trigger
+                    className={styles.button}
+                    disabled={busy}
+                    aria-label="Friend actions"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="16"
+                      height="16"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <circle cx="5" cy="12" r="2" />
+                      <circle cx="12" cy="12" r="2" />
+                      <circle cx="19" cy="12" r="2" />
+                    </svg>
+                  </Menu.Trigger>
+                  <Menu.Popup className={menu.menu}>
+                    <Menu.Item
+                      className={menu.menuItem}
+                      onClick={() => setEditing({ id: nodeId, value: friend.nickname ?? '' })}
+                    >
+                      Nickname
+                    </Menu.Item>
+                    <Menu.Item className={menu.menuItem} onClick={() => setRemove(friend)}>
+                      Remove
+                    </Menu.Item>
+                  </Menu.Popup>
+                </Menu.Root>
+              </div>
+            )
+          })}
+        </section>
+      )}
+      {remove && (
+        <AlertDialog.Root
+          open
+          onOpenChange={(open) => {
+            if (!open) setRemove(undefined)
+          }}
+        >
+          <AlertDialog.Viewport>
+            <AlertDialog.Backdrop />
+            <AlertDialog.Popup className={dialog.dialog}>
+              <div className={dialog.header}>
+                <AlertDialog.Title className={dialog.title}>
+                  Remove {remove.nickname || remove.name}?
+                </AlertDialog.Title>
+                <AlertDialog.Description className={dialog.description}>
+                  They leave your friends list — pairing again is the way back.
+                </AlertDialog.Description>
+              </div>
+              <div className={dialog.buttons}>
+                <button
+                  type="button"
+                  autoFocus
+                  className={dialog.row}
+                  onClick={() => setRemove(undefined)}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className={dialog.row}
+                  onClick={() => {
+                    setRemove(undefined)
+                    if (sameFriend(state.friends, remove))
+                      void run({ type: 'removeFriend', nodeId: remove.nodeId })
+                  }}
+                >
+                  Remove
+                </button>
+              </div>
+            </AlertDialog.Popup>
+          </AlertDialog.Viewport>
+        </AlertDialog.Root>
+      )}
+    </div>
+  )
+}

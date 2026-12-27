@@ -1,0 +1,85 @@
+import { css } from '../styled-system/css/index.mjs'
+
+const focus = { _focusVisible: { outline: '2px solid var(--accent)' } }
+const row = { display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 } as const
+
+export default {
+  column: css({
+    display: 'flex',
+    flexDirection: 'column',
+    width: '100%',
+    maxWidth: '960px',
+    gap: '16px',
+    marginTop: '15px',
+  }),
+  toolbar: css({ ...row, flexWrap: 'wrap', color: 'var(--text-secondary)' }),
+  card: css({
+    display: 'flex',
+    flexDirection: 'column',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--composer)',
+  }),
+  title: css({
+    ...row,
+    gap: '9px',
+    fontSize: 'calc(13.5px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+  }),
+  name: css({
+    minWidth: 0,
+    flex: 1,
+    color: 'var(--text)',
+    fontSize: 'calc(13px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+    overflow: 'hidden',
+  }),
+  hint: css({
+    marginTop: '5px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    lineHeight: 'calc(18px * var(--ui-font-scale, 1))',
+    color: 'var(--text-secondary)',
+  }),
+  row: css({ ...row, marginTop: '10px' }),
+  code: css({
+    minWidth: 0,
+    flex: 1,
+    overflow: 'hidden',
+    fontFamily: 'monospace',
+    fontSize: '12px',
+  }),
+  input: css({
+    ...focus,
+    minWidth: 0,
+    flex: 1,
+    height: '30px',
+    paddingInline: '9px',
+    background: 'var(--selected)',
+    borderRadius: '6px',
+    fontSize: '13px',
+  }),
+  button: css({
+    ...focus,
+    ...row,
+    height: '28px',
+    flexShrink: 0,
+    justifyContent: 'center',
+    gap: '6px',
+    paddingInline: '9px',
+    borderRadius: '6px',
+    border: '1px solid var(--hairline)',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    color: 'var(--text-secondary)',
+    cursor: 'default',
+    _hover: { background: 'var(--selected)' },
+    _disabled: { opacity: 0.5 },
+  }),
+  dot: css({
+    width: '7px',
+    height: '7px',
+    borderRadius: '50%',
+    background: 'var(--text-tertiary)',
+    '&[data-online=true]': { background: 'var(--diff-add)' },
+  }),
+}
