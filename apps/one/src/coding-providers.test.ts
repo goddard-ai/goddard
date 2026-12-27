@@ -1,6 +1,13 @@
+import { titleChoices, titleModel, titleModelLabel } from './title-model'
 import { setupSteps, setups } from './coding-setup'
 import { test, expect } from 'bun:test'
-import type { AgentSession, DaemonSettings, ProviderKind, WakuClient } from '@waku/client'
+import type {
+  AgentSession,
+  DaemonSettings,
+  ProviderKind,
+  ProviderModel,
+  WakuClient,
+} from '@waku/client'
 import {
   codingValues,
   matchingCoding,
@@ -38,7 +45,7 @@ test('coding agents use desktop aliases and search saved paths and disabled stat
   expect(matchingCoding('en', 'cursor-agent')).toEqual(['cursor'])
   expect(matchingCoding('en', 'dsh')).toEqual(['deepSeek'])
   expect(matchingCoding('en', 'disabled /amp', before)).toEqual(['amp'])
-  expect(codingValues({} as DaemonSettings)).toEqual({ disabled: [], paths: {} })
+  expect(codingValues({} as DaemonSettings)).toEqual({ disabled: [], paths: {}, titles: {} })
 })
 
 test('path edits trim, reset, and preserve concurrent unrelated daemon settings', async () => {
@@ -238,4 +245,71 @@ test('all setup actions mirror the desktop provider commands without executing t
       fields.sign_in ? [{ label: 'providers.sign_in_label', command: fields.sign_in }] : [],
     )
   }
+})
+
+test('title cleanup uses the Rust defaults and does not select an arbitrary CLI default', async () => {
+  const rust = await Bun.file(
+    new URL('../../../crates/waku-protocol/src/git.rs', import.meta.url),
+  ).text()
+  for (const provider of ['claude', 'codex'] as const) {
+    expect(rust).toContain(
+      'pub const ' +
+        provider.toUpperCase() +
+        '_COMMIT_MODEL: &str = "' +
+        titleModel(provider) +
+        '";',
+    )
+  }
+  expect(titleModel('amp')).toBeUndefined()
+  expect(titleModel('amp', 'explicit')).toBe('explicit')
+  expect(titleModel('deepSeek', 'ignored')).toBeUndefined()
+  expect(titleModel('fx', 'ignored')).toBeUndefined()
+  expect(matchingCoding('en', 'title cleanup')).toHaveLength(15)
+})
+
+test('title choices stay provider-specific and present each model once without effort or speed variants', () => {
+  const models = [
+    {
+      id: 'z',
+      name: 'Zebra',
+      sub_provider: 'Host',
+      reasoning_efforts: [{ id: 'high' }, { id: 'low' }],
+    },
+    { id: 'a', name: 'Alfa' },
+    { id: 'z', name: 'Zebra' },
+  ] as ProviderModel[]
+  expect(titleChoices('en', 'amp', models, '').map((row) => row.target)).toEqual(
+    [null, 'a', 'z'].map((model) => ({ provider: 'amp', model })),
+  )
+  expect(titleChoices('en', 'amp', models, 'amp HOST zebra').map((row) => row.key)).toEqual(['z'])
+  expect(titleChoices('en', 'amp', models, 'high')).toEqual([])
+  expect(titleChoices('en', 'fx', models, '')).toEqual([])
+  expect(titleChoices('en', 'amp', [], '')[0]?.subtitle).toBe('Off until a model is chosen')
+  expect(titleChoices('en', 'claude', [], '')[0]?.subtitle).toBe('Use inexpensive default')
+  expect(titleModelLabel('en', 'amp', models, 'a')).toBe('Alfa')
+  expect(titleModelLabel('en', 'amp', [], 'stale')).toBe('stale')
+  expect(titleModelLabel('en', 'amp', [])).toBe('Choose a model')
+})
+
+test('save and clear title overrides while preserving other choices and detecting conflicts', async () => {
+  const f = fixture({ ...initial, title_models: { codex: 'sibling' } })
+  const saved = await saveCodingProvider(
+    f.client,
+    before,
+    { coding: 'amp', titleModel: 'a' },
+    () => true,
+  )
+  expect(saved.title_models).toEqual({ codex: 'sibling', amp: 'a' })
+  const next = fixture(saved)
+  const clear = { coding: 'amp', titleModel: null } as const
+  await expect(saveCodingProvider(next.client, before, clear, () => true)).rejects.toThrow()
+  await expect(
+    saveCodingProvider(next.client, before, { coding: 'fx', titleModel: 'x' }, () => true),
+  ).rejects.toThrow()
+  expect(next.writes).toHaveLength(0)
+  expect(await saveCodingProvider(next.client, codingValues(saved), clear, () => true)).toEqual({
+    ...initial,
+    title_models: { codex: 'sibling' },
+  })
+  expect(saved.title_models?.amp).toBe('a')
 })

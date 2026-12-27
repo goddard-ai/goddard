@@ -1,0 +1,1 @@
+- In One, choose or reset a title cleanup model for each supported coding agent under Settings → Providers.

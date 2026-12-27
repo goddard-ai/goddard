@@ -1,6 +1,9 @@
 import { useSnapshot } from 'onyxia/valtio'
 import { maintenanceScript, type CodingTerminals, type Maintenance } from './coding-terminal'
 import { CodingTerminalView } from './coding-terminal-view'
+import { SettingsModelPicker } from './settings-model-picker'
+import { supportsTitleModel, titleChoices, titleModelLabel } from './title-model'
+import jev from './jev-settings-page.style'
 import { One } from 'one'
 import { setupSteps, setups } from './coding-setup'
 import hint from './goal-chip.style'
@@ -426,6 +429,32 @@ export function CodingProvidersCard({
                   </div>
                   <BinaryPath key={path} kind={kind} path={path} pending={pending} save={save} />
                   <div className={styles.hint}>{caption}</div>
+                  {open && supportsTitleModel(kind) && (
+                    <div className={styles.titleModel}>
+                      <div className={shared.info}>
+                        <div className={shared.label}>
+                          {desktopText(locale, 'providers.title_model')}
+                        </div>
+                        <div className={shared.description}>
+                          {desktopText(locale, 'providers.title_model_description')}
+                        </div>
+                      </div>
+                      <SettingsModelPicker
+                        label={desktopText(locale, 'providers.title_model')}
+                        title={titleModelLabel(
+                          locale,
+                          kind,
+                          probe?.models ?? [],
+                          values.titles[kind],
+                        )}
+                        selected={values.titles[kind] ?? ''}
+                        disabled={pending}
+                        triggerClass={jev.titleSelect}
+                        choices={(query) => titleChoices(locale, kind, probe?.models ?? [], query)}
+                        change={(row) => save({ coding: kind, titleModel: row.target.model })}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>

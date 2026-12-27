@@ -42,6 +42,13 @@ export default {
     fontSize: '12px',
   }),
   button: css(control),
+  titleSelect: css({
+    ...control,
+    width: '240px',
+    flexShrink: 0,
+    textAlign: 'left',
+    truncate: true,
+  }),
   select: css({ ...control, width: '200px', flexShrink: 0, textAlign: 'left', truncate: true }),
   ready: css({ fontSize: '12px', color: 'var(--success, var(--text))' }),
   warning: css({ fontSize: '12px', color: 'var(--warning)' }),

@@ -1,8 +1,8 @@
 import type { InferenceDraft } from './inference-settings'
 import menu from './access-picker.style'
-import { useContext, useState, useEffect, useRef, useMemo } from 'react'
-import { Menu, Popover, Input, VirtualList } from 'one/ui'
-import type { VirtualListHandle } from 'one'
+import { useContext, useState, useEffect, useRef } from 'react'
+import { Menu } from 'one/ui'
+import { SettingsModelPicker } from './settings-model-picker'
 import { createButton } from 'onyxia/pandacss'
 import type { EvalUsageStats, ProviderKind, ProviderModel, WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -25,16 +25,11 @@ import {
   type JevEdit,
   type JevValues,
   type Rule,
-  type RouteChoice,
 } from './jev-settings'
 import shared from './daemon-settings-page.style'
-import picker from './model-picker-control.style'
-import search from './composer-workspace.style'
-import keyboard from './workspace-keyboard-picker.style'
 import styles from './jev-settings-page.style'
 
 const Button = createButton(() => styles.button)
-const Pick = createButton(() => picker.pick)
 
 function SettingMenu<T extends string>({
   label,
@@ -97,34 +92,8 @@ function ClassPicker({
 }) {
   const locale = useContext(DesktopLanguage)
   const { slots, recent } = useContext(DesktopFavorites)
-  const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState('')
-  const [active, setActive] = useState<string>()
-  const input = useRef<HTMLInputElement>(null)
-  const list = useRef<VirtualListHandle>(null)
   const current = routeEntry(values, rule)
   const selected = routeId(current)
-  const rows = useMemo(
-    () => (open ? routeChoices(locale, catalog, slots, recent, query, rule.scope) : []),
-    [open, locale, catalog, slots, recent, query, rule.scope],
-  )
-  const index = Math.max(
-    0,
-    rows.findIndex((item) => item.key === (active ?? selected)),
-  )
-  useEffect(() => {
-    if (!open) return
-    const frame = requestAnimationFrame(() => input.current?.focus())
-    return () => cancelAnimationFrame(frame)
-  }, [open])
-  useEffect(() => {
-    if (open && rows.length)
-      list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 })
-  }, [index, open, rows.length])
-  function choose(row: RouteChoice) {
-    setOpen(false)
-    if (row.key !== selected) change({ ...rule, target: row.target })
-  }
   const title = current
     ? [
         providers[current.provider].name,
@@ -137,104 +106,15 @@ function ClassPicker({
         .join(' · ')
     : desktopText(locale, 'routing.no_override')
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        setQuery('')
-        setActive(undefined)
-      }}
-    >
-      <Popover.Trigger
-        className={styles.select}
-        aria-label={label + ' ' + title}
-        disabled={disabled}
-      >
-        {title}
-      </Popover.Trigger>
-      {open && (
-        <Popover.Popup
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          className={picker.panel}
-          aria-label={label}
-        >
-          <div className={picker.body}>
-            <div className={search.header}>
-              <div className={search.field}>
-                <PickerIcon icon="search" />
-                <Input
-                  className={search.input}
-                  ref={input}
-                  aria-label={desktopText(locale, 'input.search_models')}
-                  placeholder={desktopText(locale, 'input.search_models')}
-                  value={query}
-                  onValueChange={(v) => {
-                    setQuery(v)
-                    setActive(undefined)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.nativeEvent.isComposing) return
-                    if (event.key === 'Escape' && query) {
-                      setQuery('')
-                      setActive(undefined)
-                    } else if (event.key === 'Enter' && rows[index]) choose(rows[index]!)
-                    else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && rows.length)
-                      setActive(
-                        rows[
-                          (index + (event.key === 'ArrowUp' ? -1 : 1) + rows.length) % rows.length
-                        ]!.key,
-                      )
-                    else return
-                    event.preventDefault()
-                    event.stopPropagation()
-                  }}
-                />
-              </div>
-            </div>
-            <div className={picker.list}>
-              {rows.length ? (
-                <VirtualList
-                  ref={list}
-                  items={rows}
-                  itemKey={(row) => row.key}
-                  estimatedRowHeight={58}
-                  style={{ flex: 1, minHeight: 0 }}
-                  renderItem={(row) => (
-                    <div
-                      className={picker.row}
-                      data-selected={selected === row.key}
-                      data-active={rows[index]?.key === row.key}
-                    >
-                      <Pick
-                        type="button"
-                        aria-pressed={selected === row.key}
-                        onClick={() => choose(row)}
-                      >
-                        <span className={picker.detail}>
-                          <span className={keyboard.name}>{row.label}</span>
-                          <span className={keyboard.provider}>
-                            {row.target && (
-                              <ProviderMark name={providers[row.target.provider].icon} size={12} />
-                            )}
-                            {row.subtitle}
-                          </span>
-                        </span>
-                      </Pick>
-                    </div>
-                  )}
-                />
-              ) : (
-                <div role="status" className={picker.empty}>
-                  {desktopText(locale, 'models.none_found')}
-                </div>
-              )}
-            </div>
-          </div>
-        </Popover.Popup>
-      )}
-    </Popover.Root>
+    <SettingsModelPicker
+      label={label}
+      title={title}
+      selected={selected}
+      triggerClass={styles.select}
+      disabled={disabled}
+      choices={(query) => routeChoices(locale, catalog, slots, recent, query, rule.scope)}
+      change={(row) => change({ ...rule, target: row.target })}
+    />
   )
 }
 

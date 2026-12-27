@@ -1,3 +1,4 @@
+import { supportsTitleModel } from './title-model'
 import {
   readComposerPreferences,
   writeComposerPreferences,
@@ -33,10 +34,13 @@ export function codingValues(settings: DaemonSettings) {
   return {
     disabled: settings.disabled_providers ?? [],
     paths: settings.provider_binary_overrides ?? {},
+    titles: settings.title_models ?? {},
   }
 }
 export type CodingValues = ReturnType<typeof codingValues>
-export type CodingEdit = { coding: ProviderKind } & ({ enabled: boolean } | { path: string })
+export type CodingEdit = { coding: ProviderKind } & (
+  { enabled: boolean } | { path: string } | { titleModel: string | null }
+)
 export function matchingCoding(locale: DesktopLocale, query: string, values?: CodingValues) {
   const tokens = query.trim().toLowerCase().split(/\s+/)
   const group = [
@@ -50,6 +54,8 @@ export function matchingCoding(locale: DesktopLocale, query: string, values?: Co
       ...agents[kind],
       providers[kind].name,
       values?.paths[kind],
+      supportsTitleModel(kind) ? desktopText(locale, 'providers.title_model') : '',
+      values?.titles[kind],
       values?.disabled.includes(kind)
         ? desktopText(locale, 'providers.disabled_for_new_tasks')
         : '',
@@ -69,9 +75,18 @@ export async function saveCodingProvider(
   const response = await client.request({ type: 'getSettings' })
   if (response.type !== 'settings' || !current()) throw new Error('Provider settings changed.')
   const settings = { ...response.settings }
-  const { disabled, paths } = codingValues(settings)
+  const { disabled, paths, titles } = codingValues(settings)
   const kind = edit.coding
-  if ('path' in edit) {
+  if ('titleModel' in edit) {
+    if (!supportsTitleModel(kind) || edit.titleModel?.trim() === '')
+      throw new Error('Unsupported title model.')
+    if (titles[kind] !== before.titles[kind]) throw new Error('Title model changed.')
+    if ((titles[kind] ?? null) === edit.titleModel) return settings
+    const next = { ...titles }
+    if (edit.titleModel === null) delete next[kind]
+    else next[kind] = edit.titleModel
+    settings.title_models = next
+  } else if ('path' in edit) {
     if (paths[kind] !== before.paths[kind]) throw new Error('Provider path changed.')
     const path = edit.path.trim()
     if (path === (paths[kind] ?? '')) return settings

@@ -52,6 +52,7 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
+  titleModel: css({ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '12px' }),
   editor: css({
     '&[hidden]': { display: 'none' },
     display: 'flex',
