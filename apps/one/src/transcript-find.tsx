@@ -1,17 +1,18 @@
-import type { WakuClient } from '@waku/client'
+import type { TranscriptWindow, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
-import { DesktopLanguage, desktopText, findStatus } from './desktop-language'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { useContext, useEffect, useRef, useState } from 'react'
-import { findRetainedTranscript, transcriptMatchLimit } from './transcript-find-pages'
+import { findRetainedTranscript } from './transcript-find-pages'
+import {
+  findWindowMessages,
+  transcriptGroups,
+  transcriptFindStatus,
+  type TranscriptTotals,
+} from './transcript-find-groups'
 import { findLegacyTranscript } from './legacy-transcript-find'
 import { createTranscriptFindRefresh, retainedTranscriptMatch } from './transcript-find-refresh'
 import type { LiveTranscript } from './live-transcript'
-import {
-  findLiveTranscript,
-  mergeLiveTranscriptMatches,
-  type FindMatch,
-  type LiveFindSnapshot,
-} from './live-transcript-find'
+import { findLiveTranscript, type FindMatch, type LiveFindSnapshot } from './live-transcript-find'
 import styles from './transcript-find.style'
 import { outputFind, type OutputFind } from './transcript-output-find'
 
@@ -22,6 +23,7 @@ export function TranscriptFind({
   initialQuery,
   inputRef,
   liveChange,
+  loadedWindow,
   onFind,
   onOutputFind,
   onClose,
@@ -30,6 +32,7 @@ export function TranscriptFind({
   taskId: string
   initialQuery: string
   inputRef: React.RefObject<HTMLInputElement | null>
+  loadedWindow: TranscriptWindow | null
   liveChange?: LiveTranscript | null
   onFind: (match: FindMatch) => void
   onOutputFind: (find: OutputFind | null) => void
@@ -47,7 +50,11 @@ export function TranscriptFind({
   }, [query, matches, selected, onOutputFind])
   useEffect(() => () => onOutputFind(null), [onOutputFind])
   const [loading, setLoading] = useState(false)
-  const [complete, setComplete] = useState(false)
+  const [totals, setTotals] = useState<TranscriptTotals | null>(null)
+  const loaded = useRef<Awaited<ReturnType<typeof findWindowMessages>>>(null)
+  const scanningWindow = useRef(false)
+  const latestWindow = useRef(loadedWindow)
+  latestWindow.current = loadedWindow
   const [error, setError] = useState<string | null>(null)
   const find = useRef(onFind)
   find.current = onFind
@@ -61,20 +68,44 @@ export function TranscriptFind({
   const savedComplete = useRef(false)
   const liveMatches = useRef<LiveFindSnapshot | null>(null)
   const firstReveal = useRef(true)
+  function reveal(match: FindMatch) {
+    const live = liveLatest.current
+    const covered = loaded.current?.covered.get(match.entryId)
+    // A loaded message already has a row. Keep the live renderer attached
+    // instead of opening a historical window for a static message.
+    if (
+      live?.session.id === taskId &&
+      !match.live &&
+      (match.field === 'content' || match.field === 'displayContent') &&
+      live.entrySequences.has(match.entryId) &&
+      covered != null &&
+      (match.offset ?? 0) + (match.len ?? 0) <= covered
+    ) {
+      find.current({ ...match, live: { rowKey: 'message-' + match.entryId } })
+    } else find.current(match)
+  }
   function publish() {
-    const all = mergeLiveTranscriptMatches(savedMatches.current, liveMatches.current)
-    const merged = all.slice(0, transcriptMatchLimit)
+    if (scanningWindow.current) return
+    // A mutable reply may have replaced the saved text before the first
+    // jump. Wait for the live overlay before committing a reveal.
+    if (firstReveal.current && liveLatest.current?.session.id === taskId && !liveMatches.current)
+      return
+    const { matches: merged, totals } = transcriptGroups(
+      loaded.current,
+      savedMatches.current,
+      savedComplete.current,
+      liveMatches.current,
+      client.transcriptWindowsAvailable,
+    )
     const index = retainedTranscriptMatch(currentMatches.current, currentSelected.current, merged)
     currentMatches.current = merged
     currentSelected.current = index
     setMatches(merged)
     setSelected(index)
-    setComplete(
-      savedComplete.current && (liveMatches.current?.complete ?? true) && all.length <= transcriptMatchLimit,
-    )
+    setTotals(totals)
     if (firstReveal.current && merged.length) {
       firstReveal.current = false
-      find.current(merged[0]!)
+      reveal(merged[0]!)
     }
   }
   useEffect(() => {
@@ -89,16 +120,32 @@ export function TranscriptFind({
     setMatches([])
     setSelected(0)
     setError(null)
-    setComplete(false)
+    setTotals(null)
+    loaded.current = null
+    scanningWindow.current = false
     if (!query) {
       setLoading(false)
       return
     }
     setLoading(true)
+    const origin =
+      client.transcriptWindowsAvailable && latestWindow.current?.sessionId === taskId
+        ? latestWindow.current
+        : null
+    scanningWindow.current = !!origin
     const coordinator = createTranscriptFindRefresh(async () => {
       const firstScan = initial
       try {
         setError(null)
+        // Freeze the query's origin. Revealing an older result replaces
+        // the visible window and must not change the navigation group.
+        if (firstScan && origin) {
+          const result = await findWindowMessages(origin, query, () => active)
+          if (!active) return
+          loaded.current = result
+          scanningWindow.current = false
+          publish()
+        }
         let result
         if (!client.transcriptWindowsAvailable) {
           const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
@@ -108,11 +155,16 @@ export function TranscriptFind({
           result = await findLegacyTranscript(response.session, query, () => active)
         } else {
           result = await findRetainedTranscript(
-            client, taskId, query, () => active,
-            firstScan ? (page) => {
-              savedMatches.current = page
-              publish()
-            } : undefined,
+            client,
+            taskId,
+            query,
+            () => active,
+            firstScan
+              ? (page) => {
+                  savedMatches.current = page
+                  publish()
+                }
+              : undefined,
           )
         }
         if (!active || !result) return
@@ -174,7 +226,7 @@ export function TranscriptFind({
     const index = (currentSelected.current + delta + current.length) % current.length
     currentSelected.current = index
     setSelected(index)
-    onFind(current[index]!)
+    reveal(current[index]!)
   }
   return (
     <div
@@ -188,7 +240,10 @@ export function TranscriptFind({
           event.stopPropagation()
           onClose()
         } else if (
-          event.key === 'Enter' && !event.altKey && !event.metaKey && !event.ctrlKey &&
+          event.key === 'Enter' &&
+          !event.altKey &&
+          !event.metaKey &&
+          !event.ctrlKey &&
           !(event.target as HTMLElement | null)?.closest('button')
         ) {
           event.preventDefault()
@@ -208,11 +263,11 @@ export function TranscriptFind({
       />
       <span className={styles.count} role="status">
         {error ??
-          findStatus(locale, query, loading && !matches.length ? undefined : {
-            current: selected,
-            total: matches.length,
-            limited: !complete,
-          })}
+          (totals
+            ? transcriptFindStatus(locale, query, loading, selected, totals)
+            : query
+              ? desktopText(locale, 'find.searching')
+              : '')}
       </span>
       <button
         type="button"
@@ -258,7 +313,12 @@ export function TranscriptFind({
           <path d="m19 12-7 7-7-7" />
         </svg>
       </button>
-      <button type="button" className={styles.button} aria-label={desktopText(locale, 'find.close')} onClick={onClose}>
+      <button
+        type="button"
+        className={styles.button}
+        aria-label={desktopText(locale, 'find.close')}
+        onClick={onClose}
+      >
         <svg
           width="14"
           height="14"

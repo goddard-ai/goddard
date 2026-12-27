@@ -2900,10 +2900,12 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (activeLive) followUps$.observeLive(activeLive.session)
   }, [activeLive, followUps$])
-  const savedTranscript = transcript.taskId === selectedTaskId ? transcript.data : null
+  const savedTranscript = transcript.taskId === selectedTaskId
+    ? (transcript.data as SavedTranscript | null)
+    : null
   const visibleLive = activeLanding ? null : activeLive
   const { landingActivityId, landingRowKey } = transcriptLanding(
-    savedTranscript as SavedTranscript | null,
+    savedTranscript,
     activeLanding?.messageId,
   )
 
@@ -2913,7 +2915,7 @@ function DesktopWorkspace() {
   const restoredInitialPosition = savedPosition?.kind === 'row' && savedEntry
     ? {
         ...savedPosition,
-        key: transcriptLanding(visibleTranscript as SavedTranscript | null, savedEntry).landingRowKey!,
+        key: transcriptLanding(visibleTranscript, savedEntry).landingRowKey!,
         revision: visibleTranscript?.kind === 'window' ? visibleTranscript.window.revision : undefined,
       }
     : savedPosition
@@ -7174,6 +7176,7 @@ function DesktopWorkspace() {
             client={connectedClient}
             taskId={selectedTask.id}
             liveChange={activeLive}
+            loadedWindow={visibleTranscript?.kind === 'window' ? visibleTranscript.window : null}
             inputRef={transcriptFindInput}
             onClose={closeTranscriptFind}
             onOutputFind={setOutputFind}
@@ -7649,7 +7652,7 @@ function DesktopWorkspace() {
             allowAccountReset
             usageLive={activeLive}
             landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
-            landTurn={landCandidate(selectedTask, activeLive?.session, savedTranscript as SavedTranscript | null)}
+            landTurn={landCandidate(selectedTask, activeLive?.session, savedTranscript)}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}

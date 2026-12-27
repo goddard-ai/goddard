@@ -362,18 +362,19 @@ async function loadMatch(
   current: () => boolean,
 ) {
   const { entryId, field, offset, len } = match
-  if (offset == null || len == null || (field !== 'content' && field !== 'output')) return
+  if (offset == null || len == null || (field !== 'content' && field !== 'displayContent' && field !== 'output')) return
   const entry = window.entries.find(({ data }) =>
     data.kind === 'message' ? data.message.id === entryId : data.activity.id === entryId,
   )?.data
   if (!entry) return
   // Raw content offsets cannot address a separate display string.
-  if (entry.kind === 'message' && (entry.message.hidden || entry.message.display_content != null))
-    return
+  if (entry.kind === 'message') {
+    if (entry.message.hidden || field !== (entry.message.display_content != null ? 'displayContent' : 'content')) return
+  } else if (field !== 'output') return
   const descriptor = entry.payloads.find((item) => item.field === field)
   const end = offset + len
   if (!descriptor?.available || !Number.isSafeInteger(end) || end > descriptor.bytes) return
-  const initial = entry.kind === 'message' ? entry.message.content : (entry.activity.output ?? '')
+  const initial = entry.kind === 'message' ? (entry.message.display_content ?? entry.message.content) : (entry.activity.output ?? '')
   let cursor = utf8Length(initial)
   if (cursor >= end) return
   const parts = [initial]
@@ -383,8 +384,10 @@ async function loadMatch(
     parts.push(payload.content)
     cursor = payload.end
   }
-  if (entry.kind === 'message') entry.message.content = parts.join('')
-  else {
+  if (entry.kind === 'message') {
+    if (field === 'displayContent') entry.message.display_content = parts.join('')
+    else entry.message.content = parts.join('')
+  } else {
     entry.activity.output = parts.join('')
     if (cursor === descriptor.bytes && descriptor.truncated) entry.activity.output_truncated = true
   }

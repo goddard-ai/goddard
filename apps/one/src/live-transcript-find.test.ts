@@ -119,3 +119,14 @@ test('dense live replies support the desktop limit and yield before exhausting i
   queueMicrotask(() => { active = false })
   expect(await findLiveTranscript(live, 'z', () => active)).toBeNull()
 })
+
+test('a live display override supersedes both raw content and raw matches', async () => {
+  const live = liveFixture()
+  live.session.messages[1]!.display_content = '🎯shown'
+  const found = await findLiveTranscript(live, 'shown', () => true)
+  const merged = mergeLiveTranscriptMatches(
+    [{ entryId: 'reply', field: 'content', seq: 12, offset: 3, len: 5 }], found,
+  )
+  expect(merged).toHaveLength(1)
+  expect(merged[0]).toMatchObject({ entryId: 'reply', field: 'displayContent', offset: 4 })
+})

@@ -1,5 +1,6 @@
 import { transcriptMatchLimit } from './transcript-find-pages'
 import type { AgentSession } from '@waku/client'
+import type { SavedTranscript } from './transcript-data'
 import { transcriptRows } from './transcript-rows'
 import type { FindMatch } from './live-transcript-find'
 import { utf8Length } from './utf8'
@@ -17,18 +18,41 @@ export async function findLegacyTranscript(
   query: string,
   active: () => boolean,
 ): Promise<{ matches: FindMatch[]; complete: boolean } | null> {
+  return findLoadedTranscript({ kind: 'legacy', session }, query, active)
+}
+
+export async function findLoadedTranscript(
+  data: SavedTranscript,
+  query: string,
+  active: () => boolean,
+) {
   const needle = foldAscii(query)
   if (!needle) return { matches: [], complete: true }
   const queryBytes = utf8Length(query)
   const matches: FindMatch[] = []
-  const rows = transcriptRows({ kind: 'legacy', session })
+  const rows = transcriptRows(data)
+  const sequences = new Map<string, number>()
+  if (data.kind === 'window') {
+    for (const entry of data.window.entries) {
+      if (entry.data.kind === 'message') sequences.set(entry.data.message.id, entry.seq)
+    }
+  }
   let work = 0
   let seq = 0
   for (const row of rows) {
     const fields =
       row.kind === 'message'
-        ? [{ entryId: row.message.id, text: row.message.content, field: 'content' as const }]
-        : row.kind === 'activity-group'
+        ? [
+            {
+              entryId: row.message.id,
+              text: row.message.display_content ?? row.message.content,
+              field:
+                row.message.display_content != null
+                  ? ('displayContent' as const)
+                  : ('content' as const),
+            },
+          ]
+        : data.kind === 'legacy' && row.kind === 'activity-group'
           ? row.items.map(({ activity }) => ({
               entryId: activity.id,
               text: activity.output ?? '',
@@ -36,7 +60,7 @@ export async function findLegacyTranscript(
             }))
           : []
     for (const { entryId, text, field } of fields) {
-      const entrySeq = seq++
+      const entrySeq = sequences.get(entryId) ?? seq++
       let next = 0
       let baseBytes = 0
       for (let start = 0; start < text.length;) {

@@ -333,9 +333,8 @@ test('restores cached pages while validating the revision and isolates clients',
   store.clear()
   const reopening = store.open(client, 'task')
   expect(snapshot(store).loading).toBe(true)
-  expect(
-    snapshot(store).data?.kind === 'window' && snapshot(store).data?.window.entries.length,
-  ).toBe(1)
+  const cached = snapshot(store).data
+  expect(cached?.kind === 'window' && cached.window.entries.length).toBe(1)
   expect(commands[1].request.knownRevision).toBe(3)
   resolveRefresh({
     type: 'transcriptWindow',
@@ -595,4 +594,32 @@ test('search stops reading a superseded activity and retries stale output at the
   const entry = data?.kind === 'window' && data.window.entries[0]?.data
   expect(entry && entry.kind === 'activity' && entry.activity.output).toBe('abcdef')
   expect(store.error).toBeNull()
+})
+
+test('a display match extends only the visible payload, never the raw prompt', async () => {
+  const client = {
+    transcriptWindowsAvailable: true,
+    request: async (command: any) => {
+      if (command.type === 'readTranscriptWindow') return {
+        type: 'transcriptWindow',
+        window: { sessionId: 'task', entries: [{ data: {
+          kind: 'message',
+          message: { id: 'm', content: 'raw prompt', display_content: 'é' },
+          payloads: [{ field: 'displayContent', revision: 2, bytes: 5, available: true }],
+        } }] },
+      }
+      expect(command.request).toMatchObject({ field: 'displayContent', offset: 2 })
+      return { type: 'transcriptPayload', payload: {
+        entryId: 'm', field: 'displayContent', revision: 2, offset: 2,
+        totalBytes: 5, content: 'hit', complete: true,
+      } }
+    },
+  } as unknown as WakuClient
+  const store = createTranscriptStore()
+  await store.open(client, 'task', { entryId: 'm', field: 'displayContent', offset: 2, len: 3 })
+  const data = snapshot(store).data
+  expect(store.error).toBeNull()
+  expect(data?.kind === 'window' && data.window.entries[0]?.data).toMatchObject({
+    message: { content: 'raw prompt', display_content: 'éhit' },
+  })
 })

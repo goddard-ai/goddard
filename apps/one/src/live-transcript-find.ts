@@ -48,8 +48,11 @@ export async function findLiveTranscript(
         ? [
             {
               id: row.message.id,
-              field: 'content' as const,
-              text: row.message.content,
+              field:
+                row.message.display_content != null
+                  ? ('displayContent' as const)
+                  : ('content' as const),
+              text: row.message.display_content ?? row.message.content,
               activityId: undefined,
               mutable:
                 row.message.streaming ||
@@ -160,12 +163,24 @@ export function mergeLiveTranscriptMatches(
 ) {
   if (!live) return [...saved]
   const coverage = new Map(live.coverage.map((item) => [`${item.entryId}\0${item.field}`, item]))
+  const liveMessages = new Set(
+    live.coverage
+      .filter((item) => item.field === 'content' || item.field === 'displayContent')
+      .map((item) => item.entryId),
+  )
   const liveKeys = new Set(
     live.matches.map((item) => `${item.entryId}\0${item.field}\0${item.offset}`),
   )
   const retained = saved.filter((match) => {
     if (liveKeys.has(`${match.entryId}\0${match.field}\0${match.offset}`)) return false
     const seen = coverage.get(`${match.entryId}\0${match.field}`)
+    // A display override replaces the raw message, including its byte coordinates.
+    if (
+      !seen &&
+      (match.field === 'content' || match.field === 'displayContent') &&
+      liveMessages.has(match.entryId)
+    )
+      return false
     if (!seen || match.offset === undefined) return true
     return !seen.complete && match.offset + (match.len ?? 0) > seen.bytes
   })

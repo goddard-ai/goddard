@@ -461,6 +461,7 @@ export function RemoteTranscript({
             client={client}
             taskId={sessionId}
             liveChange={activeLive}
+            loadedWindow={data?.kind === 'window' ? data.window : null}
             inputRef={findInput}
             onClose={closeFind}
             onOutputFind={setOutputFind}

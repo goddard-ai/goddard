@@ -1,0 +1,1 @@
+- Transcript Find in One separates loaded message matches from retained history and searches displayed text when it differs from the original prompt.

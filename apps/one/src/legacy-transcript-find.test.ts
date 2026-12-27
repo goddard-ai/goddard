@@ -52,3 +52,12 @@ test('legacy byte offsets remain correct when a chunk boundary splits an emoji',
   const result = await findLegacyTranscript(current, 'find', () => true)
   expect(result?.matches.find((match) => match.entryId === 'first')?.offset).toBe(65539)
 })
+
+test('legacy search uses display text in place of the raw message', async () => {
+  const current = session()
+  current.messages[0]!.display_content = 'é shown'
+  const shown = await findLegacyTranscript(current, 'shown', () => true)
+  expect(shown?.matches[0]).toMatchObject({ entryId: 'first', field: 'displayContent', offset: 3 })
+  const raw = await findLegacyTranscript(current, 'find', () => true)
+  expect(raw?.matches.some((match) => match.entryId === 'first')).toBe(false)
+})
