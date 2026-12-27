@@ -1,3 +1,4 @@
+import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
 import { managedChats, managedProject, mergeChat, openManagedChat, type ChatRole } from './managed-chats'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
@@ -2066,17 +2067,31 @@ function DesktopWorkspace() {
   useEffect(() => chats.observe(), [chats])
   const chatRows = useSnapshot(chats.state).rows
   const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
+  const [chatHosts, setChatHosts] = useState<RemoteChatHost[]>([])
+  useEffect(() => {
+    setChatHosts([])
+    if (remoteWorkspace) return observeRemoteChats(remoteWorkspace.remotes, setChatHosts)
+  }, [remoteWorkspace])
+  const managedRemoteIds = useMemo(() => remoteChatIds(chatHosts), [chatHosts])
   const openingChat = useRef<WakuClient | null>(null)
-  async function visitManagedChat(role: ChatRole) {
-    const client = connectedClient
+  async function visitManagedChat(role: ChatRole, host?: RemoteChatHost) {
+    const client = host?.client ?? connectedClient
     if (!client || !taskState || openingChat.current === client) return
     const visit = ++navigationVersion.current
-    const current = () => connectedClientRef.current === client && navigationVersion.current === visit &&
-      chats.state.rows.some(row => row.role === role)
+    const current = () => navigationVersion.current === visit && (host
+      ? !!remoteWorkspace && workspaceCatalogs.current === remoteWorkspace.catalogs &&
+        ownsChatHost(remoteWorkspace.remotes, host)
+      : connectedClientRef.current === client && chats.state.rows.some(row => row.role === role))
     openingChat.current = client
     try {
-      const source = selectedTaskRef.current ?? {
+      const source = remoteRow?.task ?? selectedTaskRef.current ?? {
         provider: 'codex' as const, model: null, runtime_mode: accessPreferences(selectionScope).initial(''),
+      }
+      if (host) {
+        if (!remoteWorkspace || !current()) return
+        const target = await openRemoteChat(remoteWorkspace.remotes, host, role, source, current)
+        if (!target || !current()) return
+        return openRemoteTask(target)
       }
       const result = await openManagedChat(client, role, source, current)
       if (!result || !current()) return
@@ -2213,14 +2228,17 @@ function DesktopWorkspace() {
   const switchTargets = useRef<typeof switchRemotes.targets>(new Map())
   const remoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
-      ? remoteProjectGroups(remoteRows, remoteWorkspace.catalogs.hosts, sidebarOrdering, projectName)
+      ? remoteProjectGroups(
+          remoteRows.filter(({target}) => !managedRemoteIds.has(JSON.stringify([target.hostId, target.sessionId]))),
+          remoteWorkspace.catalogs.hosts, sidebarOrdering, projectName,
+        )
       : [],
-    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName],
+    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, managedRemoteIds],
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
-      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks),
-    [remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks, managedRemoteIds),
+    [managedRemoteIds, remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
       desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks],
   )
   const mergeDateRows = (key: string, tasks: AgentSession[]) =>
@@ -2509,6 +2527,9 @@ function DesktopWorkspace() {
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
+  const selectedChatHost = remoteRow && chatHosts.find(host => host.hostId === remoteRow.target.hostId &&
+    host.identity === remoteRow.target.identity && host.client === remoteWorkspace?.remotes.clientFor(host.hostId))
+  const remoteCounsel = selectedChatHost?.rows.find(row => row.role === 'counsel')
   const activeRemoteDraft = !selectedTerminalId && remoteDraftFinder && remoteSelected ===
     JSON.stringify([remoteDraftFinder.hostId, 'new', remoteDraftFinder.projectId]) ? remoteDraftFinder : null
   const remoteFinderHostId = remoteRow?.target.hostId ?? activeRemoteDraft?.hostId
@@ -6807,6 +6828,8 @@ function DesktopWorkspace() {
           )}
           {phase === 'connected' && taskState && !focusedProject && (
             <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
+              hosts={chatHosts} workspace={remoteWorkspace}
+              remoteSelected={!selectedTerminalId && !inboxOpen ? remoteSelected : null}
               selected={!remoteSelected && !selectedTerminalId && !inboxOpen ? selectedTaskId : null}
               unread={task => hasUnseenReply(task, unseen.watermarks)} open={visitManagedChat} />
           )}
@@ -7220,6 +7243,9 @@ function DesktopWorkspace() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
+            openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
+              ? () => visitManagedChat('counsel', selectedChatHost) : undefined}
             workspacePreferences={desktopPreferences.workspace}
             projectName={projectName}
             turnNavigation={{ owner: pageScope, handle: turnHandle }}

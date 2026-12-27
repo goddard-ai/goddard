@@ -80,6 +80,8 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({
+  counsel,
+  openCounsel,
   projectName,
   turnNavigation,
   workspaceTarget,
@@ -109,6 +111,8 @@ export function RemoteTranscript({
   openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
+  counsel?: boolean
+  openCounsel?: () => Promise<boolean | undefined>
   projectName: (projectId: string, hostId?: string) => string | undefined
   turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
   workspaceTarget?: React.ComponentProps<typeof Composer>['workspaceTarget']
@@ -795,6 +799,8 @@ export function RemoteTranscript({
           workspaceTarget={workspaceTarget}
           usageLive={activeLive}
           savedTranscript={data}
+          counsel={counsel}
+          openCounsel={openCounsel}
           landCheckout={landingCheckout ?? undefined}
           landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}
           goalState={composerGoal(
