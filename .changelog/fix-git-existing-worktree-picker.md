@@ -1,0 +1,1 @@
+- When creating a task, **Existing worktree** now shows the project’s linked worktrees so you can select one.
