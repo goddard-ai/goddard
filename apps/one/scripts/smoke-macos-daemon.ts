@@ -1883,11 +1883,16 @@ async function checkTerminal(
   )
 }
 
-async function checkTerminalExit(client: WakuClient) {
+async function checkTerminalExit(
+  client: WakuClient,
+  directory = data,
+  reconnect?: () => Promise<WakuClient>,
+) {
+  const id = crypto.randomUUID()
   let output = ''
   let exited = false
   let failure: string | undefined
-  const terminal = new TerminalBridge(client, crypto.randomUUID(), undefined, data, {
+  const renderer = (resume: boolean) => new TerminalBridge(client, id, undefined, directory, {
     async write(base64) {
       // Simulate WebKit still processing the last frame when the shell exits.
       await Bun.sleep(25)
@@ -1896,14 +1901,29 @@ async function checkTerminalExit(client: WakuClient) {
     title() {},
     exit() {
       exited = true
-      if (!/\ngoddard-final-line\r?\n/.test(output))
+      if (output.match(/\ngoddard-final-line\r?\n/g)?.length !== 1)
         failure = 'The terminal exited before its final line reached the renderer.'
     },
     error(message) { failure = message },
-  })
+  }, resume)
+  let terminal = renderer(false)
   try {
     terminal.receive({ type: 'ready', cols: 80, rows: 24 })
-    terminal.receive({ type: 'input', data: "printf '\\n%s%s\\n' 'goddard-' 'final-line'; exit\n" })
+    if (reconnect) {
+      // Prove that the original shell, including its environment, handles
+      // input queued while the replacement SSH client claims the PTY.
+      terminal.receive({ type: 'input', data: 'marker=goddard-; touch exit-ready\n' })
+      const ready = join(directory, 'exit-ready')
+      const deadline = Date.now() + 5000
+      while (!failure && !existsSync(ready) && Date.now() < deadline) await Bun.sleep(25)
+      if (failure || !existsSync(ready)) throw new Error(failure ?? 'SSH shell did not start.')
+      terminal.detach()
+      client = await reconnect()
+      terminal = renderer(true)
+      terminal.receive({ type: 'ready', cols: 80, rows: 24 })
+    }
+    const prefix = reconnect ? '"$marker"' : "'goddard-'"
+    terminal.receive({ type: 'input', data: `printf '\\n%s%s\\n' ${prefix} 'final-line'; exit\n` })
     const deadline = Date.now() + 5000
     while (!failure && !exited && Date.now() < deadline) await Bun.sleep(25)
     if (failure || !exited) throw new Error(failure ?? 'The terminal did not report shell exit.')
@@ -2431,6 +2451,7 @@ async function runSmoke() {
         await verifyRecovery(recovered)
         await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
         await checkTerminal(await reconnect(), directory, reconnect)
+        await checkTerminalExit(await reconnect(), directory, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
         const attentionDirectory = join(directory, 'attention')
         await mkdir(attentionDirectory)
