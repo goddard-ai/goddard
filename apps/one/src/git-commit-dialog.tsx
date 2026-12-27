@@ -1,7 +1,8 @@
 import { useGitShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
 import { beginGitOperation, gitPanelFor } from './git-operation'
 import {
@@ -14,14 +15,13 @@ import {
   type CommitAction,
 } from './git-dialog-actions'
 import { commitBranchWarning, readPendingCommit } from './git-commit-journal'
-import panel from './git-panel.style'
 import styles from './git-commit-dialog.style'
 
 const actions = [
-  ['generate', 'Generate message', 'Generating commit message…', 'generate'],
-  ['commit', 'Commit', 'Committing…', 'commit'],
-  ['both', 'Commit and push', 'Committing and pushing…', null],
-  ['push', 'Push', 'Pushing…', null],
+  ['generate', 'commit.generate', 'commit.generating_message', 'generate'],
+  ['commit', 'commit.commit', 'commit.committing', 'commit'],
+  ['both', 'commit.commit_and_push', 'commit.committing_and_pushing', null],
+  ['push', 'commit.push', 'commit.pushing', null],
 ] as const
 
 export function GitCommitDialog({
@@ -31,6 +31,7 @@ export function GitCommitDialog({
   context: NonNullable<PaletteGit['commit']>
   onClose: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [review, setReview] = useState<Awaited<ReturnType<typeof loadCommitReview>> | null>(null)
   const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof loadCommitRecovery>> | null>(
     null,
@@ -138,6 +139,7 @@ export function GitCommitDialog({
         message,
         include,
         localStorage,
+        locale,
       )
       if (result.subject !== undefined) {
         if (alive.current && context.current()) {
@@ -202,8 +204,8 @@ export function GitCommitDialog({
             autoFocus
             ref={input}
             className={styles.message}
-            aria-label="Commit message"
-            placeholder="Commit message (leave blank to generate)…"
+            aria-label={desktopText(locale, 'commit.message')}
+            placeholder={desktopText(locale, 'commit.message_placeholder')}
             value={branchWarning ? '' : (recovery?.intent?.message ?? message)}
             onValueChange={setMessage}
             readOnly={!enabled}
@@ -212,23 +214,30 @@ export function GitCommitDialog({
             <div className={styles.include}>
               <button
                 type="button"
-                className={panel.includeRow}
+                className={styles.includeRow}
                 role="checkbox"
                 aria-checked={include}
                 disabled={!enabled}
-                onClick={() => setInclude(!include)}
+                onClick={() => {
+                  setInclude(!include)
+                  setError(null)
+                }}
               >
-                <span className={panel.includeBox}>{include && <Icon name="check" />}</span>
-                <span className={panel.includeLabel}>Include unstaged changes</span>
+                <span className={styles.includeBox}>
+                  {include && <Icon name="check" size={12} />}
+                </span>
+                <span className={styles.includeLabel}>
+                  {desktopText(locale, 'commit.include_unstaged')}
+                </span>
                 {counts && (
-                  <span className={panel.includeCounts}>
-                    <span className={panel.includeAdded}>
+                  <span className={styles.includeCounts}>
+                    <span className={styles.includeAdded}>
                       +
                       {(
                         (include ? counts?.additions : counts?.staged_additions) ?? 0
                       ).toLocaleString('en-US')}
                     </span>
-                    <span className={panel.includeRemoved}>
+                    <span className={styles.includeRemoved}>
                       -
                       {(
                         (include ? counts?.deletions : counts?.staged_deletions) ?? 0
@@ -287,12 +296,14 @@ export function GitCommitDialog({
               </button>
             </div>
           )}
+          <div className={styles.separator} />
           <div className={styles.actions}>
             {actions.map(([kind, label, status, hint]) => (
               <button
                 type="button"
                 key={kind}
                 className={styles.action}
+                aria-busy={pending === kind}
                 disabled={
                   kind === 'push'
                     ? !enabled || !counts?.can_push
@@ -301,12 +312,18 @@ export function GitCommitDialog({
                 onClick={() => void submit(kind)}
               >
                 <Icon name={pending === kind ? 'loading' : kind} />
-                <span>{pending === kind ? status : label}</span>
+                <span className={styles.label} aria-live="polite">
+                  {desktopText(locale, pending === kind ? status : label)}
+                </span>
                 {hint && shortcuts.hint(hint) && <kbd>{shortcuts.hint(hint)}</kbd>}
               </button>
             ))}
           </div>
-          {task && <div className={styles.provider}>Generates with {generationLabel(task)}</div>}
+          {task && (
+            <div className={styles.provider}>
+              {desktopText(locale, 'commit.generates_with', { name: generationLabel(task) })}
+            </div>
+          )}
         </AlertDialog.Popup>
       </AlertDialog.Viewport>
     </AlertDialog.Root>

@@ -1,3 +1,4 @@
+import styles from './git-action-icon.style'
 import type { CommitAction } from './git-dialog-actions'
 
 export function GitActionIcon({
@@ -9,6 +10,7 @@ export function GitActionIcon({
 }) {
   return (
     <svg
+      className={name === 'loading' ? styles.loading : undefined}
       width={size}
       height={size}
       viewBox="0 0 24 24"

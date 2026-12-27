@@ -743,3 +743,28 @@ test('only confirmed empty history permits acknowledging an uncertain first comm
   expect(resumed.historyHead).toBeNull()
   expect(f.values.has(key)).toBeFalse()
 })
+
+test('commit notices use the viewing language without changing the message or requested Git action', async () => {
+  const f = fixture()
+  const review = await loadCommitReview(f.context)
+  const subject = '修正 %{name} · {count}'
+  const run = (action: CommitAction, locale: 'ja' | 'zh-CN') =>
+    runCommitAction(f.context, review, action, subject, false, f.storage, locale)
+  expect(await run('commit', 'ja')).toEqual({ notice: '変更をコミットしました' })
+  expect(await run('both', 'zh-CN')).toEqual({ notice: '已提交并推送更改' })
+  expect(await run('push', 'ja')).toEqual({ notice: '変更をプッシュしました' })
+  expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toEqual([
+    { type: 'commit', cwd: '/remote', message: subject, include_unstaged: false, push: false },
+    { type: 'commit', cwd: '/remote', message: subject, include_unstaged: false, push: true },
+    { type: 'push', cwd: '/remote' },
+  ])
+})
+
+test('blank confirm reports an unavailable generator in the desktop language without starting Git', async () => {
+  const f = fixture()
+  const review = await loadCommitReview(f.context)
+  await expect(runCommitAction({ ...f.context, task: null }, review, 'commit', '', false, f.storage, 'ja'))
+    .rejects.toThrow('現在のエージェント CLI')
+  expect(f.values.size).toBe(0)
+  expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+})

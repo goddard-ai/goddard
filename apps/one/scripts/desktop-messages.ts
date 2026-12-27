@@ -1,6 +1,17 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
-const attention = [
+const keys = [
+  'common.cancel',
+  'git_panel.sync_changes',
+  'git_panel.syncing_rebase',
+  'git_panel.syncing_merge',
+  'git_panel.aborting',
+  'git_panel.commit',
+  'git_panel.push_changes',
+  'git_panel.nothing_staged',
+  'git_panel.nothing_staged_description',
+  'git_panel.commit_all_one',
+  'git_panel.commit_all',
   'a11y.answer',
   'archive.confirm_title_named',
   'common.deny',
@@ -19,8 +30,8 @@ export async function desktopMessages() {
   const catalog: Record<string, Record<string, string>> = {}
   for (const key of Object.keys(app)) {
     if (
-      !attention.includes(key) &&
-      !/^(permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !keys.includes(key) &&
+      !/^(commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

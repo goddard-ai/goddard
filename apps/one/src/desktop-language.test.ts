@@ -51,3 +51,11 @@ test('translated question progress and Computer Use scopes use the desktop catal
     requestText('zh-CN', { key: 'computer_use.allow_control', args: { app: 'Finder' } }, ''),
   ).toBe('允许 Goddard 控制“Finder”吗？')
 })
+
+test('commit prompts preserve model names and distinguish the staged and all-files choices', () => {
+  expect(desktopText('ja', 'commit.generates_with', { name: 'Codex CLI · GPT-5.6-Luna' }))
+    .toBe('Codex CLI · GPT-5.6-Luna で生成')
+  expect(desktopText('zh-CN', 'git_panel.commit_all', { count: 12 })).toBe('提交所有更改（12 个文件）')
+  expect(desktopText('en', 'git_panel.commit_all_one')).toBe('Commit all changes (1 file)')
+  expect(desktopText('ja', 'commit.include_unstaged')).toBe('ステージしていない変更を含める')
+})

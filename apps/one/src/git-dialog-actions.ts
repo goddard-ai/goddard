@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { pendingGitOperation, watchGitCheckout } from './git-operation'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
@@ -174,8 +175,9 @@ export async function generateSubject(
   task: AgentSession | null,
   include: boolean,
   current: () => boolean,
+  locale: DesktopLocale = 'en',
 ) {
-  const unavailable = 'The current agent CLI is unavailable, so it cannot generate a commit message'
+  const unavailable = desktopText(locale, 'commit.agent_unavailable')
   if (!task) throw new Error(unavailable)
   const settings = await client.request({ type: 'getSettings' })
   if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
@@ -220,6 +222,7 @@ export async function runCommitAction(
   message: string,
   include: boolean,
   storage: Storage,
+  locale: DesktopLocale = 'en',
 ) {
   const { reviewed, workingPatch } = review
   const { client, cwd, task, base, checkout } = context
@@ -236,7 +239,7 @@ export async function runCommitAction(
     const action = commitAction(requested, message)
     if (action === 'push') {
       await pushReviewedBranch(client, cwd, base, review, current)
-      return { notice: 'Pushed changes' }
+      return { notice: desktopText(locale, 'commit.pushed') }
     }
     const head = action === 'generate' && review.historyHead === undefined
       ? undefined : await readCommitHead(client, cwd)
@@ -253,7 +256,7 @@ export async function runCommitAction(
     if (!current() || !matchesCommitScope(reviewed, next, include))
       throw new Error('The checkout changed after review. Reopen the dialog before committing.')
     if (action === 'generate') {
-      const subject = await generateSubject(client, cwd, task, include, current)
+      const subject = await generateSubject(client, cwd, task, include, current, locale)
       return { subject }
     }
     const push = action === 'both'
@@ -280,7 +283,7 @@ export async function runCommitAction(
       throw new Error('The daemon did not confirm the commit.')
     if (!clearCommitIntent(storage, key, receipt))
       throw new Error('Commit confirmed. Another pending commit needs review.')
-    return { notice: push ? 'Committed and pushed changes' : 'Committed changes' }
+    return { notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed') }
   } finally {
     visit.stop()
   }

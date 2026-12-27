@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { useGitShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
@@ -157,6 +158,7 @@ function ReadyGitPanel({
   fileAnnotations,
   onClose,
 }: GitPanelProps & { checkout: string; enabled: boolean }) {
+  const locale = useContext(DesktopLanguage)
   const { view, dispatch } = useCommitOverview()
   const overview = view?.request.client === client && view.request.cwd === cwd ? view : null
   const [baseline, setBaseline] = useState<CommitBaseline | null>(null)
@@ -399,7 +401,12 @@ function ReadyGitPanel({
     if (!finish) return
     busy.current = true
     setPending(true)
-    setPendingLabel({ sync: 'Rebasing…', merge: 'Merging…', abort: 'Aborting…', save: 'Saving…' }[kind])
+    setPendingLabel({
+      sync: desktopText(locale, 'git_panel.syncing_rebase'),
+      merge: desktopText(locale, 'git_panel.syncing_merge'),
+      abort: desktopText(locale, 'git_panel.aborting'),
+      save: 'Saving…',
+    }[kind])
     setActionError(null)
     setNotice(null)
     let stopped: ReturnType<typeof pickerConflict> = null
@@ -489,13 +496,13 @@ function ReadyGitPanel({
     if (!finish) return
     busy.current = true
     setPending(true)
-    setPendingLabel('Pushing…')
+    setPendingLabel(desktopText(locale, 'commit.pushing'))
     setActionError(null)
     setNotice(null)
     const visit = watchGitCheckout(client, activeCheckout)
     try {
       await pushReviewedBranch(client, cwd, base, baseline, visit.current)
-      setNotice('Push completed.')
+      setNotice(desktopText(locale, 'commit.pushed'))
     } catch (cause) {
       reportGitIssue(
         'push',
@@ -564,7 +571,7 @@ function ReadyGitPanel({
     setConfirmAll(null)
     busy.current = true
     setPending(true)
-    setPendingLabel(message.trim() ? 'Committing…' : 'Generating commit message…')
+    setPendingLabel(desktopText(locale, message.trim() ? 'commit.committing' : 'commit.generating_message'))
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
@@ -578,10 +585,10 @@ function ReadyGitPanel({
     try {
       let commitMessage = message.trim()
       if (!commitMessage) {
-        commitMessage = await generateSubject(client, cwd, task, includeUnstaged, visit.current)
+        commitMessage = await generateSubject(client, cwd, task, includeUnstaged, visit.current, locale)
         confirmCheckout()
         setMessage(commitMessage)
-        setPendingLabel('Committing…')
+        setPendingLabel(desktopText(locale, 'commit.committing'))
       }
       const head = await readCommitHead(client, cwd)
       confirmCheckout()
@@ -1196,18 +1203,21 @@ function ReadyGitPanel({
           <div className={styles.commitArea}>
             <TextArea
               className={styles.message}
-              aria-label="Commit message"
-              placeholder="Commit message (leave blank to generate)…"
+              aria-label={desktopText(locale, 'commit.message')}
+              placeholder={desktopText(locale, 'commit.message_placeholder')}
               value={message}
               readOnly={pending}
               onValueChange={setMessage}
             />
-            <PrimaryButton disabled={primaryDisabled} onClick={() => void runPrimary()}>
+            <PrimaryButton aria-busy={!!pendingLabel} disabled={primaryDisabled} onClick={() => void runPrimary()}>
               <GitActionIcon
                 size={12}
                 name={pendingLabel ? 'loading' : primary === 'sync' || primary === 'push' ? primary : 'commit'}
               />
-              {pendingLabel ?? (primary === 'sync' ? 'Sync changes' : primary === 'push' ? 'Push changes' : 'Commit')}
+              {pendingLabel ?? desktopText(locale,
+                primary === 'sync' ? 'git_panel.sync_changes' :
+                primary === 'push' ? 'git_panel.push_changes' : 'git_panel.commit',
+              )}
               {!primaryDisabled && (
                 <span className={styles.accessory}>
                   {shortcuts.hint('primary') && <span className={styles.shortcut}>{shortcuts.hint('primary')}</span>}
@@ -1234,12 +1244,12 @@ function ReadyGitPanel({
               className={styles.confirmCard}
               {...commitAllKeys}
             >
-              <AlertDialog.Title className={styles.confirmTitle}>No staged changes</AlertDialog.Title>
+              <AlertDialog.Title className={styles.confirmTitle}>{desktopText(locale, 'git_panel.nothing_staged')}</AlertDialog.Title>
               <AlertDialog.Description className={styles.confirmText}>
-                Staged changes are committed by default. Commit all unstaged changes instead?
+                {desktopText(locale, 'git_panel.nothing_staged_description')}
               </AlertDialog.Description>
               <div className={styles.confirmActions}>
-                <AlertDialog.Close className={styles.cancel}>Cancel</AlertDialog.Close>
+                <AlertDialog.Close className={styles.cancel}>{desktopText(locale, 'common.cancel')}</AlertDialog.Close>
                 {confirmAll && (
                   <button
                     type="button"
@@ -1248,8 +1258,8 @@ function ReadyGitPanel({
                     onClick={() => void commit(true)}
                   >
                     {confirmAll.reviewed.unstaged.length === 1
-                      ? 'Commit all changes (1 file)'
-                      : `Commit all changes (${confirmAll.reviewed.unstaged.length} files)`}
+                      ? desktopText(locale, 'git_panel.commit_all_one')
+                      : desktopText(locale, 'git_panel.commit_all', { count: confirmAll.reviewed.unstaged.length })}
                   </button>
                 )}
               </div>

@@ -1,0 +1,1 @@
+- One’s commit dialog and Git panel now use the desktop language for commit actions and show progress during generation, commit and push.
