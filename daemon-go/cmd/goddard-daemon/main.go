@@ -217,6 +217,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	friendStore := &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
 	peers := friends.NewNetwork(ctx, friendStore, filepath.Join(filepath.Dir(executable), "goddard-iroh"))
+	peers.Cleanup = backend.FriendCleanup(friendStore.Dir)
+	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)
 	defer peers.Close()
 	contacts := &backend.FriendsBackend{Store: friendStore, Network: peers, RenameSessions: state.Live.RenameFriendSessions, Fallback: automations}

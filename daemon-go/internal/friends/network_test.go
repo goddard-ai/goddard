@@ -20,6 +20,12 @@ func TestIrohFriendRequests(t *testing.T) {
 	makePeer := func(name string) (*Network, string) {
 		store := &Store{Dir: t.TempDir(), DefaultName: name}
 		n := NewNetwork(ctx, store, binary)
+		n.Repositories = func(context.Context) []Repository {
+			if name == "Bob" {
+				return []Repository{{Name: "Shared", Path: "/shared", Origin: "git@host:Owner/Repo"}}
+			}
+			return []Repository{{Name: "Local", Path: "/local", Origin: "https://host/owner/repo.git"}}
+		}
 		n.ListSessions = func(path string) []SessionSummary {
 			if path != "/shared" {
 				t.Error("unexpected repo path")
@@ -106,13 +112,41 @@ func TestIrohFriendRequests(t *testing.T) {
 	if _, err := a.Sessions(ctx, bob, origin); err == nil || err.Error() != "session sharing is off for that project" {
 		t.Fatal("unexpected session grant", err)
 	}
-	shares, err := json.Marshal(row{"outgoing": []row{{"peer": alice, "share_sessions": true, "origin_url": "git@host:Owner/Repo", "repo_path": "/shared"}}})
-	if err != nil {
+	if err = b.Share(ctx, alice, "/shared"); err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(b.store.Dir+"/share.json", shares, 0600); err != nil {
+	if err = b.Share(ctx, alice, "/shared"); err == nil {
+		t.Fatal("accepted duplicate share")
+	}
+	waitShare := func(enabled bool) {
+		t.Helper()
+		for {
+			var p projects
+			if err := read(a.store.Dir+"/share.json", &p); err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Incoming) == 1 && p.Incoming[0].Sessions == enabled {
+				i := p.Incoming[0]
+				if i.MatchedPath == nil || *i.MatchedPath != "/local" || i.Repo != "" || i.Name != "Shared" {
+					t.Fatal("incorrect project match")
+				}
+				return
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatal("missing project announcement")
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	waitShare(false)
+	if _, err = a.Sessions(ctx, bob, origin); err == nil {
+		t.Fatal("sessions on by default")
+	}
+	if err = b.SetSessionSharing(alice, origin, true); err != nil {
 		t.Fatal(err)
 	}
+	waitShare(true)
 	if _, err := a.Sessions(ctx, bob, "https://host/owner/private"); err == nil {
 		t.Fatal("wrong origin granted")
 	}
@@ -120,6 +154,44 @@ func TestIrohFriendRequests(t *testing.T) {
 	if err != nil || len(sessions) != 1 || len(sessions[0].Title) != 70000 || sessions[0].CreatedAt != 123 {
 		t.Fatal("session list", err)
 	}
+	if err = b.SetSessionSharing(alice, origin, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Sessions(ctx, bob, origin); err == nil {
+		t.Fatal("revoked sessions still listed")
+	}
+	waitShare(false)
+	if err = b.SetSessionSharing(alice, origin, true); err != nil {
+		t.Fatal(err)
+	}
+	waitShare(true)
+	if err = b.Unshare(alice, origin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.Sessions(ctx, bob, origin); err == nil {
+		t.Fatal("unshared project still listed")
+	}
+	for {
+		var p projects
+		if err := read(a.store.Dir+"/share.json", &p); err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Incoming) == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("missing revocation")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err = b.Share(ctx, alice, "/shared"); err != nil {
+		t.Fatal(err)
+	}
+	if err = b.SetSessionSharing(alice, origin, true); err != nil {
+		t.Fatal(err)
+	}
+	waitShare(true)
 	if err := b.store.Remove(alice); err != nil {
 		t.Fatal(err)
 	}

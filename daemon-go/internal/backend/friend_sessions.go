@@ -1,7 +1,10 @@
 package backend
 
 import (
+	"context"
 	"encoding/json"
+	"sync"
+	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
@@ -42,5 +45,33 @@ func FriendSessionSource(live *storage.LiveSessions) func(string) []friends.Sess
 			list = append(list, summary)
 		}
 		return list
+	}
+}
+
+// Cache origin lookups for one minute, matching the Rust project resolver.
+func FriendRepositories(live *storage.LiveSessions) func(context.Context) []friends.Repository {
+	var mu sync.Mutex
+	var repos []friends.Repository
+	var loaded time.Time
+	return func(ctx context.Context) []friends.Repository {
+		mu.Lock()
+		defer mu.Unlock()
+		if time.Since(loaded) < time.Minute {
+			return repos
+		}
+		projects, _ := live.CatalogSnapshot()
+		next := make([]friends.Repository, 0, len(projects))
+		for _, p := range projects {
+			if ctx.Err() != nil {
+				return nil
+			}
+			origin, _ := branchGit(ctx, p.Path, "remote", "get-url", "origin")
+			next = append(next, friends.Repository{Path: p.Path, Name: p.Name, Origin: origin})
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		repos, loaded = next, time.Now()
+		return repos
 	}
 }

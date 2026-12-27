@@ -11,18 +11,21 @@ import (
 )
 
 type Network struct {
-	ListSessions func(string) []SessionSummary
-	store        *Store
-	ctx          context.Context
-	cancel       context.CancelFunc
-	binary       string
-	loopback     bool
-	portFor      func(string) uint16
-	start        sync.Mutex
-	ep           *endpoint
-	mu           sync.Mutex
-	pending      map[string]chan any
-	sending      map[string]bool
+	Cleanup       func(context.Context, IntegrationCleanup) error
+	Repositories  func(context.Context) []Repository
+	announcements announcement
+	ListSessions  func(string) []SessionSummary
+	store         *Store
+	ctx           context.Context
+	cancel        context.CancelFunc
+	binary        string
+	loopback      bool
+	portFor       func(string) uint16
+	start         sync.Mutex
+	ep            *endpoint
+	mu            sync.Mutex
+	pending       map[string]chan any
+	sending       map[string]bool
 }
 
 func NewNetwork(ctx context.Context, store *Store, binary string) *Network {
@@ -94,6 +97,10 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		return "Ack"
 	}
 	var requestBody struct {
+		SyncDisabled *struct {
+			Origin string `json:"origin_url"`
+		}
+		ShareProjects *struct{ Projects []sharedRepo }
 		FriendRequest *struct{ Name string }
 		SessionList   *struct {
 			Origin string `json:"origin_url"`
@@ -101,6 +108,15 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 	}
 	if json.Unmarshal(msg.Body, &requestBody) != nil {
 		return nil
+	}
+	if requestBody.SyncDisabled != nil {
+		if n.disableLink("", msg.Peer, requestBody.SyncDisabled.Origin, false, false) == nil {
+			return "Ack"
+		}
+		return nil
+	}
+	if requestBody.ShareProjects != nil {
+		return n.receiveProjects(ctx, msg.Peer, requestBody.ShareProjects.Projects)
 	}
 	if requestBody.SessionList != nil {
 		return n.sessionList(msg.Peer, requestBody.SessionList.Origin)

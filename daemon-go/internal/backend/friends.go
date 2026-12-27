@@ -30,7 +30,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -48,6 +48,51 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		}
 		if err := b.peer(ctx, request.Command, kind); err != nil {
 			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "disableFriendSync":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		fields, err := exactObject(request.Command, "type", "linkId")
+		var id string
+		if err != nil || requiredWorkspaceString(fields, "linkId", &id) != nil || id == "" {
+			return nil, errors.New("invalid sync link id")
+		}
+		if err = b.Network.DisableSync(id); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		var peer, origin, path string
+		if kind == "unshareProjectWithFriend" {
+			fields, err := exactObject(request.Command, "type", "nodeId", "originUrl")
+			if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "originUrl", &origin) != nil {
+				return nil, errors.New("invalid project share")
+			}
+			if err = b.Network.Unshare(peer, origin); err != nil {
+				return nil, err
+			}
+		} else if kind == "shareProjectWithFriend" {
+			fields, err := exactObject(request.Command, "type", "nodeId", "projectPath")
+			if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "projectPath", &path) != nil {
+				return nil, errors.New("invalid project share")
+			}
+			if err = b.Network.Share(ctx, peer, path); err != nil {
+				return nil, err
+			}
+		} else {
+			fields, err := exactObject(request.Command, "type", "nodeId", "originUrl", "enabled")
+			var enabled *bool
+			if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "originUrl", &origin) != nil || json.Unmarshal(fields["enabled"], &enabled) != nil || enabled == nil {
+				return nil, errors.New("invalid session sharing configuration")
+			}
+			if err = b.Network.SetSessionSharing(peer, origin, *enabled); err != nil {
+				return nil, err
+			}
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	case "getFriendSessions":
