@@ -5,6 +5,7 @@ import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { planHasContent } from './plan-document'
 import { PlanPanel } from './plan-panel'
 import { approvalPrompt } from './plan-approval'
+import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
 import {
@@ -4959,6 +4960,39 @@ function DesktopWorkspace() {
     panelTask.planning?.finalizedAt == null && panelTask.planning?.planFile &&
     (!remoteSelected || remoteRow?.target.identity === panelIdentity) ? panelTask : null
   const planPath = planningTask?.planning?.planFile ?? null
+  const planVisit = navigationVersion.current
+  async function handoffPlan(client: WakuClient) {
+    if (!planningTask) return
+    const target = remoteRow?.target
+    // A finalized plan disappears from the remote sidebar before the
+    // approval reply can arrive. Keep the original host identity and visit.
+    const current = () => {
+      if (planVisit !== navigationVersion.current || selectedTerminalRef.current) return false
+      if (!target) return connectedClientRef.current === client &&
+        selectedTaskRef.current?.id === planningTask.id
+      return !!remoteWorkspace && workspaceCatalogs.current === remoteWorkspace.catalogs &&
+        remoteWorkspace.remotes.identityFor(target.hostId) === target.identity &&
+        remoteWorkspace.remotes.clientFor(target.hostId) === client
+    }
+    try {
+      const chat = await openPlanBoss(client, planningTask, current)
+      if (!chat || !current()) return
+      if (target && remoteWorkspace) {
+        await remoteWorkspace.remotes.connect(target.hostId)
+        if (!current()) return
+        await openRemoteTask({ ...target, projectId: chat.project_id, sessionId: chat.id })
+      } else {
+        // Existing chats arrive as list projections. Preserve resident detail.
+        setTaskState(state => state && !state.sessions.some(row => row.id === chat.id)
+          ? { ...state, sessions: [...state.sessions, chat] } : state)
+        navigationVersion.current++
+        setSelectedTaskId(chat.id)
+        refreshWorkspace.current?.()
+      }
+    } catch {
+      if (current()) setWorkspaceError('The plan was finalized, but the Boss chat could not be opened.')
+    }
+  }
   const { document: planDocument, displayed, approval } = usePlanApproval(
     planningTask ? (remoteSelected ? remoteFinderClient ?? null : connectedClient) : null,
     planningTask?.id ?? null,
@@ -4972,6 +5006,7 @@ function DesktopWorkspace() {
       setProjectFile(null)
       setMode(undefined)
     },
+    handoffPlan,
   )
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
   useEffect(() => {

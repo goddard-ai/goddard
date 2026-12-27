@@ -89,8 +89,8 @@ test('finalize dispatch is bound to the displayed review and stays sealed across
   expect(f.lookup(f.client, 'session', 'other.md').pending).toBe(false)
   await f.approve()
   f.resolve(success)
-  await pending
-  await f.approve()
+  expect(await pending).toBe(true)
+  expect(await f.approve()).toBeUndefined()
   expect(f.state.finalized).toBe(true)
   expect(f.state.pending).toBe(false)
   expect(f.calls).toEqual([
@@ -108,14 +108,14 @@ test('rejection invalidates old callbacks and requires a fresh displayed review'
     type: 'boss',
     result: { type: 'planRejected', error: { kind: 'contentChanged', detail: 'Read again' } },
   })
-  await pending
+  expect(await pending).toBeUndefined()
   expect(f.state.error).toBe('Read again')
   await f.approve()
   expect(f.calls).toHaveLength(1)
   const next = { content: 'updated', reviewed: { ...preview.reviewed, contentDigest: 'fresh' } }
   const retry = f.approve(next, next, 1)
   f.resolve(success)
-  await retry
+  expect(await retry).toBe(true)
   expect(f.calls[1]).toMatchObject({ operation: { reviewed: next.reviewed } })
   expect(f.state.error).toBe('')
 })
@@ -124,7 +124,7 @@ test('wrong-session reply unlocks the composer without retrying', async () => {
   const f = fixture()
   const pending = f.approve()
   f.resolve({ ...success, result: { ...success.result, sessionId: 'other' } })
-  await pending
+  expect(await pending).toBeUndefined()
   expect(f.state.pending || f.state.finalized).toBe(false)
   expect(f.state.error).toBeTruthy()
   expect(f.calls).toHaveLength(1)

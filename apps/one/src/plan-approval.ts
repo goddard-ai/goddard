@@ -80,6 +80,7 @@ export async function finalizePlan(
       result.planFile === path
     ) {
       state.finalized = true
+      return true
     } else {
       state.error = 'Unexpected daemon response.'
     }

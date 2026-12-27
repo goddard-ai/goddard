@@ -13,6 +13,7 @@ export function usePlanApproval(
   path: string | null,
   prompt: string,
   reveal: () => void,
+  handoff: (client: WakuClient) => void,
 ) {
   const [lookup] = useState(createPlanApprovals)
   const state = lookup(client, session, path)
@@ -49,7 +50,9 @@ export function usePlanApproval(
           displayed.current,
           refresh,
           reveal,
-        )
+        ).then((approved) => {
+          if (approved) handoff(client)
+        })
       },
     },
   }
