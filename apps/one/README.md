@@ -90,9 +90,12 @@ workflows. After One stops, the older daemon reads the original task and
 message along with the project, tasks, saved transcript, and landing
 history from One.
 
-To obtain a CI preview, run the **One desktop** workflow manually and
-download its macOS artifact. The workflow verifies and smoke tests the app
-after unpacking the zip. The preview is ad hoc signed. Its managed daemon
+Every **One desktop** workflow run unpacks the macOS archive and checks
+the app signature, WebKit terminal, runtime host, and bundled daemon.
+To download the zip, run the workflow manually. Only manual runs upload
+the verified archive as a macOS artifact.
+
+The preview is ad hoc signed. Its managed daemon
 requires an explicit `GODDARD_DEV_DATA_DIR`. When running the preview,
 point that variable at an isolated directory and clear inherited
 external-daemon settings. Keep the unpacked preview in its own directory.

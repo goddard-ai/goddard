@@ -60,10 +60,7 @@ jobs:
           else
             bun run --filter @waku/one build
           fi
-      - name: Smoke test bundled daemon
-        run: bun apps/one/scripts/smoke-macos-daemon.ts
-      - name: Package and verify preview
-        if: github.event_name == 'workflow_dispatch'
+      - name: Package and verify relocated preview
         env:
           GODDARD_ONE_SMOKE_SSH: ${{ inputs.smoke_ssh && '1' || '0' }}
           RELEASE_PROFILE: ${{ inputs.release_profile && '1' || '0' }}
