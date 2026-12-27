@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -52,7 +51,10 @@ func (b *WorkspaceFileBackend) agentMergeSubmit(ctx context.Context, rpc transpo
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	var result struct{ Type, SHA, Message string }
+	var result struct {
+		Type, SHA, Message string
+		Backup             *submitBackupOutcome
+	}
 	if entry.job.State == "canceled" {
 		return nil, errors.New("merge submit was canceled")
 	}
@@ -62,9 +64,11 @@ func (b *WorkspaceFileBackend) agentMergeSubmit(ctx context.Context, rpc transpo
 		}
 		return nil, errors.New(result.Message)
 	}
-	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{
-		"type": "agentMergeSubmitted", "sha": result.SHA,
-	}})
+	payload := map[string]any{"type": "agentMergeSubmitted", "sha": result.SHA}
+	if result.Backup != nil {
+		payload["backup"] = result.Backup
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": payload})
 }
 
 func (b *WorkspaceFileBackend) agentSubmissionRequest(ctx context.Context, task string) (landingRequest, bool, error) {
@@ -115,31 +119,12 @@ func (b *WorkspaceFileBackend) agentSubmissionRequest(ctx context.Context, task 
 	if err != nil || repository == nil {
 		return request, false, errors.New("employee worktree is no longer linked to its recorded project")
 	}
-	settings, err := b.ReadSubmissionSettings()
+	branch, err := b.submissionQABranch(project)
 	if err != nil {
 		return request, false, err
 	}
-	var daemon struct {
-		QABranch string `json:"qa_branch"`
-	}
-	if json.Unmarshal(settings, &daemon) != nil {
-		return request, false, errors.New("invalid daemon settings")
-	}
-	branch := strings.TrimSpace(daemon.QABranch)
-	if project.QABranch != nil && strings.TrimSpace(*project.QABranch) != "" {
-		branch = strings.TrimSpace(*project.QABranch)
-	}
-	if branch == "" {
-		branch = "dev"
-	}
 	if _, err := branchRequired(ctx, cwd, "check-ref-format", "refs/heads/"+branch); err != nil || strings.HasPrefix(branch, "-") {
 		return request, false, errors.New("invalid project QA branch")
-	}
-	if _, err := os.Stat(filepath.Join(b.SubmissionDataRoot, "merge-submit-backups", project.ID+".json")); !errors.Is(err, os.ErrNotExist) {
-		if err != nil {
-			return request, false, err
-		}
-		return request, false, errors.New("merge submit backup has not been migrated for this project")
 	}
 	request = landingRequest{
 		repository: *repository, cwd: cwd, task: task, base: branch, strategy: "rebase", hasBase: true,
@@ -198,7 +183,11 @@ func (b *WorkspaceFileBackend) executeAgentSubmission(ctx context.Context, entry
 			}
 		}
 	}
-	return json.Marshal(map[string]string{"type": "submitted", "sha": sha})
+	result := map[string]any{"type": "submitted", "sha": sha}
+	if backup := b.backupAfterSubmit(ctx, req, sha); backup != nil {
+		result["backup"] = backup
+	}
+	return json.Marshal(result)
 }
 
 func (b *WorkspaceFileBackend) recordAgentSubmission(ctx context.Context, req landingRequest, sha string) error {
@@ -265,4 +254,25 @@ func submissionCommitURL(ctx context.Context, cwd, sha string) *string {
 	}
 	commit := "https://github.com/" + url.PathEscape(parts[0]) + "/" + url.PathEscape(strings.TrimSuffix(parts[1], ".git")) + "/commit/" + sha
 	return &commit
+}
+
+func (b *WorkspaceFileBackend) submissionQABranch(project storage.Project) (string, error) {
+	settings, err := b.ReadSubmissionSettings()
+	if err != nil {
+		return "", err
+	}
+	var daemon struct {
+		QABranch string `json:"qa_branch"`
+	}
+	if json.Unmarshal(settings, &daemon) != nil {
+		return "", errors.New("invalid daemon settings")
+	}
+	branch := strings.TrimSpace(daemon.QABranch)
+	if project.QABranch != nil && strings.TrimSpace(*project.QABranch) != "" {
+		branch = strings.TrimSpace(*project.QABranch)
+	}
+	if branch == "" {
+		branch = "dev"
+	}
+	return branch, nil
 }

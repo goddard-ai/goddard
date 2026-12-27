@@ -32,6 +32,8 @@ type WorkspaceFileBackend struct {
 	OnLandingActivity      func(error)
 	ReadSubmissionSettings func() ([]byte, error)
 	SubmissionDataRoot     string
+	SubmissionProjectless  *storage.ProjectlessStore
+	backups                repositoryIntegrationGate
 }
 
 func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -45,6 +47,15 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	}
 	if kind == "agentMergeSubmit" && b.ReadSubmissionSettings != nil {
 		return b.agentMergeSubmit(ctx, request, agent)
+	}
+	if b.ReadSubmissionSettings != nil {
+		switch kind {
+		case "inspectMergeSubmitBackup", "configureMergeSubmitBackup", "retryMergeSubmitBackup":
+			if agent != "" {
+				return nil, errors.New("backup settings and retry require user authority")
+			}
+			return b.mergeSubmitBackup(ctx, kind, request.Command)
+		}
 	}
 	if kind != "workspace" {
 		return b.fallback(ctx, request, agent)

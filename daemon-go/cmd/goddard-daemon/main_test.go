@@ -880,6 +880,17 @@ func testCandidate(t *testing.T, host string) {
 				t.Fatalf("prepare automation worktree fixture: %v: %s", err, out)
 			}
 		}
+		backupProject := send("20000000-0000-4000-8000-000000000813", map[string]any{"type": "inspectMergeSubmitBackup", "projectId": project})
+		var inspected struct {
+			Type    string
+			Project struct {
+				QABranch string
+				Remotes  []json.RawMessage
+			}
+		}
+		if json.Unmarshal(backupProject, &inspected) != nil || inspected.Type != "mergeSubmitBackupProject" || inspected.Project.QABranch != "review/dev" || inspected.Project.Remotes == nil || len(inspected.Project.Remotes) != 0 {
+			t.Fatalf("unexpected backup inspection type=%q branch=%q remotes=%d", inspected.Type, inspected.Project.QABranch, len(inspected.Project.Remotes))
+		}
 		send("20000000-0000-4000-8000-000000000059", map[string]any{
 			"type": "upsertAutomation", "input": map[string]any{
 				"id": "20000000-0000-4000-8000-000000000099", "name": "Worktree review", "prompt": "assistant-answer",

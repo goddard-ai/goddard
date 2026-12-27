@@ -25,7 +25,9 @@ func runWorkspaceMutation(ctx context.Context, cwd string, cmd *exec.Cmd) (works
 		return result, ctx.Err()
 	}
 	cmd.Dir = cwd
-	cmd.Env = os.Environ()
+	if cmd.Env == nil {
+		cmd.Env = os.Environ()
+	}
 	cmd.WaitDelay = time.Second
 	stdout, stderr := &gitDiagnostic{}, &gitDiagnostic{}
 	cmd.Stdout = stdout
