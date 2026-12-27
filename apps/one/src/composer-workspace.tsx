@@ -1,4 +1,7 @@
-import { inspectBranches } from './branch-choice'
+import { WorkspaceKeyboardPicker } from './workspace-keyboard-picker'
+import { workspaceKeys } from './workspace-keyboard'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { branchBusy, inspectBranches } from './branch-choice'
 import { PickerIcon as Icon } from './picker-icon'
 import { ComposerBranch, useCheckoutBranches } from './composer-branch'
 import type { AgentSession, BranchSnapshot, RepoWorktree, WakuClient } from '@waku/client'
@@ -56,29 +59,10 @@ export function ComposerWorkspace({
   const branches = useCheckoutBranches(client, task.id, cwd, task.status)
   const hidden = branches.snapshot === null && !bound && !open
   const locked = blocked || disabled || !!pending || (!draft && !movable)
+  const [hint, setHint] = useState<string>()
+  useEffect(() => setHint(workspaceKeys(desktopShortcutProfile()).hint), [])
   useEffect(() => {
-    if (locked || hidden) {
-      setOpen(false)
-      return
-    }
-    const toggle = (raw: Event) => {
-      const event = raw as KeyboardEvent
-      if (
-        event.defaultPrevented ||
-        event.isComposing ||
-        event.repeat ||
-        !event.metaKey ||
-        !event.altKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.code !== 'KeyN'
-      )
-        return
-      event.preventDefault()
-      setOpen((value) => !value)
-    }
-    document.addEventListener('keydown', toggle)
-    return () => document.removeEventListener('keydown', toggle)
+    if (locked || hidden) setOpen(false)
   }, [locked, hidden])
   useEffect(() => {
     if (!open) {
@@ -128,7 +112,17 @@ export function ComposerWorkspace({
   useEffect(() => {
     if (browse) setHighlight(query.trim() && existing.length ? 1 : null)
   }, [browse, query, existing.length])
-  if (hidden) return null
+  const keyboard =
+    draft && !disabled && !pending && !branchBusy(task.status) ? (
+      <WorkspaceKeyboardPicker
+        key={JSON.stringify([task.project_id, task.workspace])}
+        workspace={workspace}
+        git={branches.snapshot !== null}
+        blocked={blocked || open}
+        choose={(kind) => applyChoice({ kind })}
+      />
+    ) : null
+  if (hidden) return keyboard
   const work: Item[] = []
   if (bound && !browse) work.push({ label: workspace.name, action: 'current', selected: true })
   work.push({ label: 'Local', action: { kind: 'local' }, selected: local })
@@ -164,6 +158,10 @@ export function ComposerWorkspace({
     }
     setOpen(false)
     if (choice === 'current' || item.selected || (!draft && choice.kind !== 'move')) return
+    applyChoice(choice)
+  }
+  function applyChoice(choice: WorkspaceChoice) {
+    if (locked) return
     setPending(choice.kind)
     void target
       .choose(choice, preferences)
@@ -218,6 +216,7 @@ export function ComposerWorkspace({
         : 'No existing worktrees.'
   return (
     <>
+      {keyboard}
       <Popover.Root
         open={open}
         onOpenChange={setOpen}
@@ -239,7 +238,9 @@ export function ComposerWorkspace({
             <Icon icon={local ? 'local' : 'fork'} />
             <span className={styles.label}>{label}</span>
           </Tooltip.Trigger>
-          <Tooltip.Popup className={styles.tooltip}>Toggle Workspace (⌥⌘N)</Tooltip.Popup>
+          <Tooltip.Popup className={styles.tooltip}>
+            Toggle Workspace{hint && ' (' + hint + ')'}
+          </Tooltip.Popup>
         </Tooltip.Root>
         {open && (
           <Popover.Popup

@@ -1,3 +1,4 @@
+import type { WorkspaceCommand } from './workspace-keyboard-picker'
 import type { TaskIdentifier } from './task-identifiers'
 import { GitActionIcon } from './git-action-icon'
 import { abbreviateHomePath } from './home-path'
@@ -75,6 +76,7 @@ export function CommandPalette({
   onNewIncognitoTaskIn,
   worktrees,
   sameWorktree,
+  workspaceCommand,
   onMoveToWorktree,
   onToggleSidebar,
   rightPanel,
@@ -127,6 +129,7 @@ export function CommandPalette({
   onNewIncognitoTaskIn?: () => void
   worktrees: WorktreeNavigation
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
+  workspaceCommand: WorkspaceCommand | null
   onMoveToWorktree?: () => void
   onToggleSidebar: () => void
   rightPanel?: { open: boolean; toggle: () => void }
@@ -553,6 +556,11 @@ export function CommandPalette({
             openIncognito()
           }, 'incognito temporary session chat private ephemeral shared checkout branch')
       }
+      if (workspaceCommand)
+        add('toggle-workspace', desktopText(locale, 'menu.toggle_workspace'), workspaceCommand.hint, 0, () => {
+          onClose()
+          workspaceCommand.open()
+        }, 'toggle switch workspace worktree local checkout draft')
       if (onMoveToWorktree)
         add('move-to-worktree', 'Move to worktree', undefined, 0, () => {
           onClose()
@@ -907,6 +915,7 @@ export function CommandPalette({
     onNewTaskIn,
     onNewIncognitoTaskIn,
     sameWorktree,
+    workspaceCommand,
     onMoveToWorktree,
     onToggleSidebar,
     rightPanel,

@@ -1,3 +1,4 @@
+import { workspaceBaseMemory } from './workspace-base-memory'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useRemoteGitOwner } from './remote-git-owner'
@@ -218,7 +219,7 @@ export function RemoteDraftComposer({
           onSubmittedPrompt={onSubmittedPrompt}
           task={draft}
           usageLive={null}
-          workspaceTarget={client ? {
+          workspaceTarget={client && !projectless ? {
             path, draft: true, disabled: busy || moving || !!pending,
             choose: async (choice, preferences) => {
               if (!current() || operation.current || submissionBusy.current) return
@@ -228,8 +229,9 @@ export function RemoteDraftComposer({
                 const branch = choice.kind === 'branch' && choice.mode !== 'plan'
                 if (branch && (!checkout || gitOwner.state !== 'ready'))
                   throw new Error('Check the remote checkout in the Git panel before switching branches.')
+                const bases = workspaceBaseMemory(remoteScope ?? null, draft)
                 const next = await chooseDraftWorkspace(
-                  client, draft, path, choice, preferences,
+                  client, draft, path, choice.kind === 'planned' ? { ...choice, base: bases.read() } : choice, preferences,
                   () => current() && (!branch || gitOwner.current()),
                   checkout?.daemon, remoteScope ?? undefined,
                 )
@@ -237,6 +239,7 @@ export function RemoteDraftComposer({
                   const location = next.kind === 'worktree' ? ' The checkout is at ' + next.path + '.' : ''
                   throw new Error('The remote draft changed during the workspace switch.' + location)
                 }
+                bases.remember(next)
                 setDraft((previous) => ({ ...previous, workspace: next }))
               } finally {
                 operation.current = null

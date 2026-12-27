@@ -9,7 +9,12 @@ import type {
 import { createDraftWorktree } from './draft-workspace'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree } from './move-task-worktree'
 
-export type WorkspacePreferences = { accent: boolean; syncDefault: boolean; syncBranches: string[] }
+export type WorkspacePreferences = {
+  defaultBase?: boolean
+  accent: boolean
+  syncDefault: boolean
+  syncBranches: string[]
+}
 export const workspaceDefaults: WorkspacePreferences = {
   accent: true,
   syncDefault: false,
@@ -19,6 +24,7 @@ export const workspaceDefaults: WorkspacePreferences = {
 export type WorkspaceChoice =
   | BranchChoice
   | { kind: 'local' }
+  | { kind: 'planned'; base?: string | null }
   | { kind: 'existing'; path: string; name: string; branch: string | null }
   | { kind: 'create'; base: string | null; name: string | null }
   | { kind: 'move'; name: string | null }
@@ -110,6 +116,11 @@ export async function chooseDraftWorkspace(
       current,
       remoteScope,
     )
+  if (choice.kind === 'planned')
+    return {
+      kind: 'newWorktree',
+      baseBranch: preferences.defaultBase ? null : (choice.base ?? null),
+    }
   if (choice.kind === 'local') return { kind: 'local' }
   if (choice.kind === 'existing') {
     const entries = await listExistingWorktrees(client, projectPath)

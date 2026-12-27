@@ -24,6 +24,11 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "menu.toggle_workspace": {
+    "en": "Toggle Workspace",
+    "ja": "作業場所を切り替える",
+    "zh-CN": "切换工作位置"
+  },
   "menu.close_window": {
     "en": "Close Window",
     "ja": "ウインドウを閉じる",
@@ -828,6 +833,16 @@
     "en": "%{current} of %{total}",
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
+  },
+  "workspace.local": {
+    "en": "Local",
+    "ja": "ローカル",
+    "zh-CN": "本地"
+  },
+  "workspace.new_worktree": {
+    "en": "New worktree",
+    "ja": "新しいワークツリー",
+    "zh-CN": "新建工作树"
   },
   "sync.behind_one": {
     "en": "1 commit behind %{upstream}",
@@ -2393,6 +2408,26 @@
     "en": "Copy Error",
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
+  },
+  "keyboard_options.choose_workspace": {
+    "en": "Choose a workspace",
+    "ja": "ワークスペースを選択",
+    "zh-CN": "选择工作区"
+  },
+  "keyboard_options.current_worktree": {
+    "en": "Keep current worktree — %{branch}",
+    "ja": "現在のワークツリーを維持 — %{branch}",
+    "zh-CN": "保留当前工作树 — %{branch}"
+  },
+  "keyboard_options.current_worktree_unknown": {
+    "en": "Keep current worktree",
+    "ja": "現在のワークツリーを維持",
+    "zh-CN": "保留当前工作树"
+  },
+  "keyboard_options.keyboard_hint": {
+    "en": "↑ ↓ Move · Enter Select · Esc Close",
+    "ja": "↑ ↓ 移動 · Enter 選択 · Esc 閉じる",
+    "zh-CN": "↑ ↓ 移动 · Enter 选择 · Esc 关闭"
   },
   "boss.trigger_employee": {
     "en": "Employee",

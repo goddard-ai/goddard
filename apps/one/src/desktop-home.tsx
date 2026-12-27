@@ -22,6 +22,8 @@ import { TaskLoadingMark } from './task-loading-mark'
 import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
 import { branchBusy, changeComposerBranch } from './branch-choice'
+import { legacyWorkspaceBases, workspaceBaseMemory } from './workspace-base-memory'
+import { WorkspaceCommandHost, type WorkspaceCommand } from './workspace-keyboard-picker'
 import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
 import type { LandingOwner, OwnerDelivery } from './auto-resolve-landing'
@@ -602,6 +604,7 @@ function DesktopWorkspace() {
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const planPrompt = useRef(approvalPrompt(undefined))
+  const importedWorkspaceBases = useRef<ReadonlyMap<string,string> | undefined>(undefined)
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
@@ -1605,6 +1608,7 @@ function DesktopWorkspace() {
         legacy = readMacDesktopState()
         planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
+        importedWorkspaceBases.current = legacyWorkspaceBases(legacy)
         if (legacy !== undefined) {
           const result = importLegacySavedDrafts(
             globalThis.localStorage,
@@ -3129,6 +3133,7 @@ function DesktopWorkspace() {
   const moveOwner = remoteRow?.target
   const moveProject = moveTask && moveProjectFor(moveTask, moveOwner)
   const moveClient = remoteSelected ? remoteFinderClient : connectedClient
+  const workspaceCommand = useRef<WorkspaceCommand | null>(null)
   const [movingWorktree, setMovingWorktree] = useState(false)
   const movingDraft = useRef<string | null>(null)
 
@@ -3161,11 +3166,15 @@ function DesktopWorkspace() {
     if (!current()) throw new Error('The draft or its checkout changed.')
     movingDraft.current = task.id
     try {
-      const workspace = await chooseDraftWorkspace(client, task, projectPath, choice, preferences, current, daemonIdentity)
+      const bases = workspaceBaseMemory(selectionScope, task, importedWorkspaceBases.current)
+      const workspace = await chooseDraftWorkspace(client, task, projectPath,
+        choice.kind === 'planned' ? { ...choice, base: bases.read() } : choice,
+        preferences, current, daemonIdentity)
       if (!current()) {
         const location = workspace.kind === 'worktree' ? ' The checkout is at ' + workspace.path + '.' : ''
         throw new Error('The draft changed during the workspace switch.' + location)
       }
+      bases.remember(workspace)
       const draft = localCatalog.current.draftTasks[task.id]!
       // Fence submission immediately; the selected composer can still hold the
       // old draft object until React commits the next render.
@@ -6359,6 +6368,7 @@ function DesktopWorkspace() {
     !error
   return (
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
+    <WorkspaceCommandHost.Provider value={workspaceCommand}>
     <GithubInboxProvider
       client={connectedClient}
       enabled={desktopPreferences.githubInbox}
@@ -8951,6 +8961,7 @@ function DesktopWorkspace() {
             name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
+          workspaceCommand={!daemonSettings && !selectedTerminalId && !inboxOpen ? workspaceCommand.current : null}
           onMoveToWorktree={activeRemoteDraft?.moveToWorktree && activeRemoteDraft.current()
             ? () => void activeRemoteDraft.moveToWorktree?.().catch((error) =>
               setWorkspaceError(error instanceof Error ? error.message : 'Could not move the remote draft.'),
@@ -9123,6 +9134,7 @@ function DesktopWorkspace() {
     </LandedActions.Provider>
     </LandingFollowUpAction.Provider>
     </GithubInboxProvider>
+    </WorkspaceCommandHost.Provider>
     </DesktopLanguage.Provider>
   )
 }

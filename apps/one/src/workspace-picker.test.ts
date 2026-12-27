@@ -44,7 +44,7 @@ function fixture(onRead = () => {}) {
   return { client, operations }
 }
 test('workspace bases match the project checkout, default and a distinct saved draft base', () => {
-  expect(workspaceBases(null, null)).toEqual(['HEAD', null])
+  expect(workspaceBases(undefined, null)).toEqual(['HEAD', null])
   expect(
     workspaceBases({ kind: 'newWorktree', baseBranch: 'topic' }, {
       detached_head: '123abc',
@@ -165,4 +165,42 @@ test('creating from a base carries the name and sync preferences while moving co
     },
     { type: 'createWorktreeFromCheckout', project_path: '/project', name: 'test' },
   ])
+})
+
+test('a keyboard workspace choice plans the checkout without creating or copying one', async () => {
+  const { client, operations } = fixture()
+  const choice = { kind: 'planned' as const, base: 'dev' }
+  const planned = await chooseDraftWorkspace(
+    client,
+    draft,
+    '/project',
+    choice,
+    workspaceDefaults,
+    () => true,
+  )
+  expect(planned).toEqual({ kind: 'newWorktree', baseBranch: 'dev' })
+  expect(
+    await chooseDraftWorkspace(
+      client,
+      draft,
+      '/project',
+      choice,
+      { ...workspaceDefaults, defaultBase: true },
+      () => true,
+    ),
+  ).toEqual({ kind: 'newWorktree', baseBranch: null })
+  expect(
+    await chooseDraftWorkspace(
+      client,
+      { ...draft, workspace: planned },
+      '/project',
+      { kind: 'local' },
+      workspaceDefaults,
+      () => true,
+    ),
+  ).toEqual({ kind: 'local' })
+  await expect(
+    chooseDraftWorkspace(client, draft, '/project', choice, workspaceDefaults, () => false),
+  ).rejects.toThrow('changed')
+  expect(operations).toEqual([])
 })

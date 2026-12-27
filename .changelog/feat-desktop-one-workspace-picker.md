@@ -1,0 +1,1 @@
+- Toggle Workspace in One now cycles draft destinations with Cmd-Option-N and recalls the project’s chosen worktree base when available.
