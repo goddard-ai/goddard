@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { capturePosition, missingTranscriptEntry, positionIndex } from './transcript-position'
+import { capturePosition, missingTranscriptEntry, positionIndex, showTranscriptBottom } from './transcript-position'
 
 test('restores a row by identity after rows are prepended', () => {
   const position = capturePosition(['a', 'b'], 1, 210, 235, false, 4)
@@ -44,4 +44,28 @@ test('a work divider follows its stable turn across transcript revisions', () =>
   expect(positionIndex(['message-prompt', 'fold-t', 'message-answer'], position, 2)).toBe(1)
   expect(positionIndex(['message-prompt', 'message-answer'], position, 2)).toBeUndefined()
   expect(missingTranscriptEntry(position, { hasMoreBefore: true, entries: [] })).toBe('work')
+})
+
+test('live output growing ahead of a pinned viewport does not flash the bottom button', () => {
+  const viewport = { height: 400, content: 800, offset: 400, tail: true }
+  expect(showTranscriptBottom(viewport, false)).toBe(false)
+  viewport.content += 100
+  expect(showTranscriptBottom(viewport, false)).toBe(false)
+  viewport.tail = false
+  expect(showTranscriptBottom(viewport, false)).toBe(true)
+})
+
+test('the bottom button ignores overscroll, unmeasured lists and subpixel gaps', () => {
+  const viewport = { height: 400, content: 800, offset: 399.5, tail: false }
+  expect(showTranscriptBottom(viewport, false)).toBe(false)
+  expect(showTranscriptBottom({ ...viewport, offset: 399 }, false)).toBe(true)
+  expect(showTranscriptBottom({ ...viewport, offset: 405 }, false)).toBe(false)
+  expect(showTranscriptBottom({ ...viewport, height: 0 }, false)).toBe(false)
+  expect(showTranscriptBottom({ ...viewport, content: 400, offset: -20 }, false)).toBe(false)
+})
+
+test('a short historical page still offers a route back to the live transcript', () => {
+  const viewport = { height: 400, content: 200, offset: 0, tail: true }
+  expect(showTranscriptBottom(viewport, true)).toBe(true)
+  expect(showTranscriptBottom(viewport, false)).toBe(false)
 })

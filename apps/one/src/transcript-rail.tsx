@@ -24,7 +24,7 @@ import styles from './transcript-rail.style'
 const turnKey = (turn: RailTurn) => turn.id
 const Tick = createButton(() => styles.button)
 export function railViewport(tail: boolean) {
-  return proxy({ width: 0, height: 0, content: 0, first: 0, tail })
+  return proxy({ width: 0, height: 0, content: 0, offset: 0, first: 0, tail })
 }
 
 type Props = {

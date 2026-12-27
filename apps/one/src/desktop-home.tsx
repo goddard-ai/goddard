@@ -6030,6 +6030,15 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
+  const showTranscript =
+    selectedTask &&
+    transcript.taskId === selectedTaskId &&
+    transcript.targetMessage === (activeLanding?.messageId ?? null) &&
+    !openingParked &&
+    transcript.data &&
+    connectedClient &&
+    phase === 'connected' &&
+    !error
   return (
     <GithubInboxProvider
       client={connectedClient}
@@ -6701,7 +6710,7 @@ function DesktopWorkspace() {
           {gitCwd && connectedClient && (
             <TaskPanelToggles panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
-          {activeLanding && (
+          {activeLanding && !showTranscript && (
             <button
               type="button"
               className="retry-button"
@@ -7059,14 +7068,7 @@ function DesktopWorkspace() {
             }}
           />
         )}
-        {selectedTask &&
-        transcript.taskId === selectedTaskId &&
-        transcript.targetMessage === (activeLanding?.messageId ?? null) &&
-        !openingParked &&
-        transcript.data &&
-        connectedClient &&
-        phase === 'connected' &&
-        !error ? (
+        {showTranscript ? (
           <TranscriptView
             turnNavigation={!remoteSelected && !selectedTerminalId ? { owner: pageScope, handle: turnHandle } : undefined}
             onTurnPage={messageId => {

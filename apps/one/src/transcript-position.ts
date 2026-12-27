@@ -49,3 +49,15 @@ export function missingTranscriptEntry(
     return
   return id
 }
+
+export const transcriptFollowEnd = { threshold: 0.5 }
+
+export function showTranscriptBottom(
+  viewport: { height: number; content: number; offset: number; tail: boolean },
+  historical: boolean,
+) {
+  // The end of a search or restored window may still be far from the live tail.
+  if (historical) return true
+  if (viewport.tail || viewport.height <= 0) return false
+  return viewport.content - viewport.height - Math.max(0, viewport.offset) > transcriptFollowEnd.threshold
+}

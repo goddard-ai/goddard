@@ -423,7 +423,7 @@ export function RemoteTranscript({
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
         {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
-        {searching && (
+        {searching && (offline || !client || missing || !data) && (
           <button
             type="button"
             className="retry-button"

@@ -1,3 +1,4 @@
+import { TranscriptBottom } from './transcript-bottom'
 import { TranscriptRail, railViewport } from './transcript-rail'
 import railStyles from './transcript-rail.style'
 import { turnDestination, type TurnNavigation } from './transcript-turn-navigation'
@@ -45,7 +46,7 @@ import {
   messageCopyText,
 } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
-import { capturePosition, positionIndex, type TranscriptPosition } from './transcript-position'
+import { capturePosition, positionIndex, transcriptFollowEnd, type TranscriptPosition } from './transcript-position'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
 import { PastedTextAttachment } from './pasted-text-attachment'
@@ -435,6 +436,19 @@ export function TranscriptView({
       savePosition.current(position.current)
     }, 250)
   }, [keys, revision, visibleRows])
+  const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const returnToBottom = useCallback(() => {
+    if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
+    foldAnchor.current = null
+    restore.current = 'done'
+    position.current = { kind: 'tail' }
+    scroll.current.followingEnd = true
+    rail.tail = true
+    if (onTurnTail) return onTurnTail()
+    setFollowTail(true)
+    list.current?.scrollToEnd({ animated: false })
+    savePosition.current(position.current)
+  }, [onTurnTail, rail])
   const jumpToPrompt = useCallback((index: number) => {
     setFollowTail(false)
     rail.tail = false
@@ -456,14 +470,7 @@ export function TranscriptView({
           onTurnPage?.(target.messageId)
           return
         }
-        if (target.kind === 'tail') {
-          if (onTurnTail) return onTurnTail()
-          rail.tail = true
-          position.current = { kind: 'tail' }
-          setFollowTail(true)
-          list.current.scrollToEnd({ animated: false })
-          return
-        }
+        if (target.kind === 'tail') return returnToBottom()
         jumpToPrompt(target.index)
       },
     }
@@ -471,7 +478,7 @@ export function TranscriptView({
     return () => {
       if (handle.current === binding) handle.current = null
     }
-  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, onTurnTail, jumpToPrompt])
+  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, returnToBottom, jumpToPrompt])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
@@ -626,7 +633,6 @@ export function TranscriptView({
     [outputFind?.entryId, outputFind?.active, outputFind?.query, liveFindLanding?.key],
   )
   const lastLiveFindLanding = useRef<{ visit: string; row: string; folded: boolean } | null>(null)
-  const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const liveFindRows = useRef(visibleRows)
   liveFindRows.current = visibleRows
   useEffect(() => () => {
@@ -1280,7 +1286,7 @@ export function TranscriptView({
           renderItem={renderRow}
           estimatedRowHeight={80}
           initialIndex={initialIndex}
-          followEnd={followTail}
+          followEnd={followTail && transcriptFollowEnd}
           onRange={({ first }) => {
             rail.first = first
             scroll.current.first = first
@@ -1307,15 +1313,13 @@ export function TranscriptView({
           onScroll={(event) => {
             if (event.phase !== 'scroll') return
             lastTranscriptScroll.current = Date.now()
-            if (restore.current === 'scrolling') {
-              restore.current = 'done'
-              setFollowTail(true)
-            }
-            if (!followTail && event.userInitiated &&
-              event.content.height - event.viewport.height - event.offset.y <= 0.5) setFollowTail(true)
-            scroll.current.y = event.offset.y
-            rail.tail = event.followingEnd
-            scroll.current.followingEnd = event.followingEnd
+            if (restore.current === 'scrolling') restore.current = 'done'
+            const atEnd = event.content.height - event.viewport.height - event.offset.y <=
+              transcriptFollowEnd.threshold
+            const resume = !followTail && event.userInitiated && atEnd
+            if (resume) setFollowTail(true)
+            scroll.current.y = rail.offset = event.offset.y
+            scroll.current.followingEnd = rail.tail = event.followingEnd || resume
             capture()
           }}
           style={{ flex: 1, minHeight: 0 }}
@@ -1333,6 +1337,7 @@ export function TranscriptView({
           }
           empty={<div className="empty-state">No messages yet</div>}
         />
+        <TranscriptBottom viewport={rail} historical={!!onTurnTail} onReturn={returnToBottom} />
         {turnNavigation && (
           <TranscriptRail
             viewport={rail}
