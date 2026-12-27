@@ -50,11 +50,32 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                         window.terminalWrite(btoa('expired-row' + '\\r\\nolder'.repeat(200)));
                         window.writeHistory(2000);
                         for (let i = 0; i < 79; i++) window.terminalWrite(btoa('\\r\\nmore'.repeat(100)));
-                        window.terminalWrite(btoa('final-marker'));
+                        window.terminalWrite(btoa(' https://example.test/doc final-marker'));
                         function checkSelection() {
                             const grid = document.querySelector('.term-grid');
                             if (!grid?.textContent.includes('final-marker')) {
                                 requestAnimationFrame(checkSelection);
+                                return;
+                            }
+                            const row = [...grid.querySelectorAll('.term-row')].findLast(item =>
+                                item.textContent.includes('https://example.test/doc'));
+                            if (!row) throw new Error('Missing link fixture');
+                            row.scrollIntoView({block:'end'});
+                            const range = document.createRange();
+                            range.selectNodeContents(row);
+                            const rect = range.getBoundingClientRect();
+                            const hover = (metaKey, altKey) => {
+                                window.dispatchEvent(new MouseEvent('mousemove', {
+                                    clientX:rect.left + (row.textContent.indexOf('example') + 1) * rect.width / row.textContent.length,
+                                    clientY:rect.top + rect.height / 2, metaKey, altKey
+                                }));
+                                return document.querySelector('#terminal').hasAttribute('data-link');
+                            };
+                            window.terminalConfigureLinks({modifier:'cmd_or_ctrl', openInMouseMode:true}, false);
+                            const command = hover(true,false) && !hover(false,true);
+                            window.terminalConfigureLinks({modifier:'alt', openInMouseMode:true}, false);
+                            if (!command || !hover(false,true) || hover(true,false)) {
+                                window.webkit.messageHandlers.terminal.postMessage({type:'error',message:'Terminal link modifier did not update.'});
                                 return;
                             }
                             window.terminalSelectAll();
@@ -265,5 +286,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }

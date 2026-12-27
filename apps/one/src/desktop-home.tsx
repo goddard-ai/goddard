@@ -90,6 +90,7 @@ import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
 import { PickerConflictDialog } from './palette-sync-conflict'
+import { readTerminalPreferences, terminalPreferences } from './terminal-settings'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
@@ -1113,7 +1114,9 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    Object.assign(terminalPreferences, preferences.terminal)
     try {
+      Object.assign(terminalPreferences, readTerminalPreferences(desktopPreferencesOwner, preferences.terminal, localStorage))
       preferences.friendsEnabled = friendsEnabled(
         localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,
       )
@@ -7300,6 +7303,7 @@ function DesktopWorkspace() {
                   id={terminal.id}
                   owner={terminal.owner}
                   remote={!!terminal.remote}
+                  localFiles={!terminal.remote && daemonConfig.kind !== 'external'}
                   commandTask={() => {
                     if (terminal.remote) {
                       const host = remoteWorkspace?.remotes.state.hosts[terminal.remote.hostId]
@@ -8802,6 +8806,7 @@ function DesktopWorkspace() {
             return true
           }}
           workspacePreferences={desktopPreferences.workspace}
+          preferencesOwner={desktopPreferencesOwner}
           notificationPreferences={desktopPreferences}
           changeNotificationPreference={changeNotificationPreference}
           changeWorkspacePreference={changeWorkspacePreference}

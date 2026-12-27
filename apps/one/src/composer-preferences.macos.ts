@@ -3,6 +3,7 @@ import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { desktopLocale, type DesktopLocale } from './desktop-language'
 import { FileManager, ProcessInfo, NSLocale } from 'one/macos/Foundation'
+import { legacyTerminalPreferences, type TerminalPreferences } from './terminal-settings'
 import { terminalFont } from './terminal-font'
 import { githubReferencesEnabled } from './github-reference-preference'
 
@@ -25,7 +26,7 @@ export function readMacDesktopPreferences(): {
   codeFontFamily: string | null
   uiFontSize: number
   codeFontSize: number
-  terminalCopyOnSelect: boolean
+  terminal: TerminalPreferences
   terminalFontSize: number
   notifyTurnFinished: boolean
   notifyWaitingInput: boolean
@@ -67,7 +68,7 @@ export function readMacDesktopPreferences(): {
     codeFontFamily: null,
     uiFontSize: 14,
     codeFontSize: 13,
-    terminalCopyOnSelect: true,
+    terminal: legacyTerminalPreferences({}),
     terminalFontSize: 13,
     notifyTurnFinished: true,
     notifyWaitingInput: true,
@@ -125,6 +126,8 @@ export function readMacDesktopPreferences(): {
       ui_font_size?: unknown
       code_font_size?: unknown
       terminal_copy_on_select?: unknown
+      terminal_link_modifier?: unknown
+      terminal_open_links_in_mouse_mode?: unknown
       terminal_font_size?: unknown
       notify_turn_finished?: unknown
       notify_waiting_input?: unknown
@@ -179,7 +182,7 @@ export function readMacDesktopPreferences(): {
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),
-      terminalCopyOnSelect: value.terminal_copy_on_select !== false,
+      terminal: legacyTerminalPreferences(value),
       terminalFontSize: terminalFont(value).size,
       notifyTurnFinished: value.notify_turn_finished !== false,
       notifyWaitingInput: value.notify_waiting_input !== false,

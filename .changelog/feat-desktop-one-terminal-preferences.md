@@ -1,0 +1,1 @@
+- One's Terminal settings now control text size, copy on selection, and Command or Option clicks for URLs and local file paths, including how mouse-aware programs handle those clicks.

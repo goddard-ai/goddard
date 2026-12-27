@@ -1,3 +1,4 @@
+import { installTerminalLinks } from "./links.web"
 import { terminalShortcutMatcher, terminalShortcuts } from '../src/terminal-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { fontAction } from '../src/desktop-font'
@@ -312,6 +313,7 @@ void (async () => {
       if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
     }
 
+    installTerminalLinks(container, () => core.mouseTracking() !== 0, send)
     window.terminalFind = installTerminalFind(container, send)
     window.terminalPreparePaste = () => {
       clearOutputSelection()

@@ -1,3 +1,6 @@
+import { terminalLinkTarget } from '../terminal/links'
+import { terminalPreferences } from './terminal-settings'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { terminalMenu } from './terminal-menu'
 import { TerminalMenuPopup } from './terminal-menu-popup'
 import { createTerminalCommand } from './terminal-command'
@@ -10,7 +13,7 @@ import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
 import type { AgentSession, CustomCommand, WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
-import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
+import { Bundle, FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { NSApplication, NSPasteboard, NSPasteboard_PasteboardType, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useContext, useEffect, useRef, useState } from 'react'
@@ -33,6 +36,7 @@ export function TerminalView({
   owner,
   commandTask,
   remote,
+  localFiles = false,
   command,
   commandTerminal,
   cwd,
@@ -69,6 +73,7 @@ export function TerminalView({
   owner?: string
   commandTask: () => AgentSession | null
   remote?: boolean
+  localFiles?: boolean
   command?: CustomCommand
   commandTerminal?: boolean
   cwd: string
@@ -103,6 +108,13 @@ export function TerminalView({
   const { running } = shell
   const [view, setView] = useState<WKWebView | null>(null)
   const [rendererReady, setRendererReady] = useState(false)
+  const { modifier, openInMouseMode } = useSnapshot(terminalPreferences)
+  useEffect(() => {
+    if (!view || !rendererReady) return
+    const options = JSON.stringify({ modifier, openInMouseMode })
+    void view.evaluateJavaScript('window.terminalConfigureLinks?.(' + options + ',' + localFiles + ')')
+      .catch(() => callbacks.current.onError('Could not configure terminal links.'))
+  }, [view, rendererReady, modifier, openInMouseMode, localFiles])
   const { terminalFontSize } = useSnapshot(desktopFonts)
   useEffect(() => {
     if (!view || !rendererReady) return
@@ -346,7 +358,7 @@ export function TerminalView({
                   body.type === 'copySelection'
                 ) {
                   if (
-                    preferences.terminalCopyOnSelect &&
+                    terminalPreferences.copyOnSelect &&
                     'text' in body &&
                     typeof body.text === 'string' &&
                     body.text &&
@@ -357,6 +369,18 @@ export function TerminalView({
                   return
                 }
                 if (body && typeof body === 'object' && 'type' in body) {
+                  if (body.type === 'openTerminalLink' && 'value' in body && typeof body.value === 'string') {
+                    const owner = commandOwner.current
+                    if (!owner.active || !epoch || epoch !== bridge?.inputEpoch) return
+                    const target = terminalLinkTarget(body.value, localFiles && !remote ? {
+                      home: NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path ?? '',
+                      cwd: owner.shell.workingDirectory || cwd,
+                      exists: path => FileManager.default.fileExistsAtPath(path),
+                    } : undefined)
+                    if (target?.kind === 'url') await One.Linking.open(target.url)
+                    else if (target?.kind === 'file') revealWorkspacePath(target.path)
+                    return
+                  }
                   if (body.type === 'server' && 'url' in body && typeof body.url === 'string') {
                     const url = localServerURL(body.url)
                     if (url) callbacks.current.onServer?.(url)

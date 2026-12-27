@@ -1,3 +1,6 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { desktopFonts, setTerminalFontSize } from './desktop-font-store'
+import { saveTerminalPreference, terminalPreferences, terminalSettingsRows, type TerminalEdit } from './terminal-settings'
 import { NotificationSettingsGroup } from './notification-settings-group'
 import { notificationCards, type NotificationEdit } from './notification-settings'
 import type { TaskNotificationPreferences } from './task-notification-observer'
@@ -221,6 +224,7 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  preferencesOwner,
   notificationPreferences,
   changeNotificationPreference,
   workspacePreferences,
@@ -243,6 +247,7 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  preferencesOwner: string
   notificationPreferences: TaskNotificationPreferences
   changeNotificationPreference(edit: NotificationEdit): boolean
   workspacePreferences: WorkspacePreferences
@@ -262,7 +267,7 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'general' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
+  const [page, setPage] = useState<'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
     initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
@@ -336,7 +341,21 @@ export function DaemonSettingsPage({
   }
   const gitVisible = !!base || !!sync || generalCards.length > 0
   const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const terminal = useSnapshot(terminalPreferences)
+  const { terminalFontSize } = useSnapshot(desktopFonts)
+  const terminalRows = terminalSettingsRows(locale, query, terminalFontSize)
+  const terminalTitle = desktopText(locale, 'settings.terminal')
+  const [terminalError, setTerminalError] = useState<TerminalEdit | null>(null)
+  function changeTerminal(edit: TerminalEdit) {
+    try {
+      if (edit.field === 'font') setTerminalFontSize(edit.value)
+      else saveTerminalPreference(preferencesOwner, edit, localStorage)
+      setTerminalError(previous => previous?.field === edit.field ? null : previous)
+    } catch {
+      setTerminalError(edit)
+    }
+  }
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -382,6 +401,17 @@ export function DaemonSettingsPage({
                   <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
                 </svg>
                 {general}
+              </button>
+            )}
+            {pages.terminal && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'terminal' ? 'page' : undefined}
+                onClick={() => { setPage('terminal'); setQuery('') }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+                  <rect x="3" y="3" width="18" height="18" rx="2" />
+                  <path d="m7 8 4 4-4 4m6 0h4" />
+                </svg>
+                {terminalTitle}
               </button>
             )}
             {visible && (
@@ -447,7 +477,7 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {active === 'general' ? general : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
               {active === 'general' && mode && (
                 <section className={styles.group}>
@@ -556,6 +586,38 @@ export function DaemonSettingsPage({
                   preferences={notificationPreferences}
                   change={changeNotificationPreference}
                 />
+              )}
+              {active === 'terminal' && (
+                <div className={styles.cards}>
+                  {terminalRows.map(({field, label, description, options, icon}) => (
+                    <SwitchCard
+                      key={field}
+                      label={label}
+                      description={description}
+                      icon={icon}
+                      retry={terminalError?.field === field ? () => changeTerminal(terminalError) : undefined}
+                      error="Could not save this setting. Retry"
+                      enabled={terminal.copyOnSelect}
+                      toggle={() => changeTerminal({field: 'copyOnSelect', value: !terminal.copyOnSelect})}
+                      control={field === 'copyOnSelect' ? undefined : (
+                        <select
+                          aria-label={label}
+                          className={field === 'font' ? styles.terminalFont : field === 'modifier' ? styles.workspaceMode : styles.resolution}
+                          value={String(field === 'font' ? terminalFontSize : terminal[field])}
+                          onChange={event => {
+                            const value = event.target.value
+                            if (!options.some(option => option.value === value)) return
+                            if (field === 'font') changeTerminal({field, value: Number(value)})
+                            else if (field === 'modifier') changeTerminal({field, value: value === 'alt' ? 'alt' : 'cmd_or_ctrl'})
+                            else changeTerminal({field, value: value === 'true'})
+                          }}
+                        >
+                          {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                        </select>
+                      )}
+                    />
+                  ))}
+                </div>
               )}
               {active === 'friends' && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (

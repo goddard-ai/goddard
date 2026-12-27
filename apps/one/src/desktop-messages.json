@@ -299,6 +299,16 @@
     "ja": "一般",
     "zh-CN": "通用"
   },
+  "settings.terminal": {
+    "en": "Terminal",
+    "ja": "ターミナル",
+    "zh-CN": "终端"
+  },
+  "settings.terminal_keywords": {
+    "en": "terminal shell console font size text monospace link modifier command option alt ctrl click open mouse mode program vim htop copy select selection clipboard paste",
+    "ja": "ターミナル 端末 シェル コンソール フォント サイズ 文字 等幅 リンク 修飾キー クリック 開く マウス プログラム vim htop コピー 選択 クリップボード 貼り付け terminal shell font size link modifier click open mouse copy select clipboard paste",
+    "zh-CN": "终端 终端机 控制台 shell 字体 字号 等宽 链接 修饰键 点击 打开 鼠标 程序 vim htop 复制 选择 剪贴板 粘贴 terminal shell font size link modifier click open mouse copy select clipboard paste"
+  },
   "settings.group_sessions": {
     "en": "Sessions",
     "ja": "セッション",
@@ -328,6 +338,16 @@
     "en": "Connecting",
     "ja": "接続中",
     "zh-CN": "正在连接"
+  },
+  "settings.terminal_font_size": {
+    "en": "Terminal font size",
+    "ja": "ターミナルのフォントサイズ",
+    "zh-CN": "终端字号"
+  },
+  "settings.terminal_font_size_description": {
+    "en": "Text size in the integrated terminal. Follows the code font size while they match",
+    "ja": "内蔵ターミナルの文字サイズ。コードのフォントサイズと同じ間は連動します",
+    "zh-CN": "内置终端的文字大小。与代码字号相同时随之变化"
   },
   "settings.sync_strategy": {
     "en": "Sync strategy",
@@ -458,6 +478,46 @@
     "en": "develop, release/1.2",
     "ja": "develop, release/1.2",
     "zh-CN": "develop, release/1.2"
+  },
+  "settings.terminal_mouse_mode_click": {
+    "en": "%{modifier}-click in mouse-aware programs",
+    "ja": "マウス対応プログラムでの %{modifier}-クリック",
+    "zh-CN": "在响应鼠标的程序中 %{modifier}-点击"
+  },
+  "settings.terminal_mouse_mode_click_description": {
+    "en": "What %{modifier}-click does while a program like vim or htop handles the mouse — Shift-%{modifier}-click always opens links and file paths",
+    "ja": "vim や htop などのプログラムがマウスを使用中の %{modifier}-クリックの動作 — Shift-%{modifier}-クリックは常にリンクとファイルパスを開きます",
+    "zh-CN": "当 vim、htop 等程序接管鼠标时 %{modifier}-点击的行为 — Shift-%{modifier}-点击始终打开链接和文件路径"
+  },
+  "settings.terminal_mouse_mode_click_links": {
+    "en": "Open links",
+    "ja": "リンクを開く",
+    "zh-CN": "打开链接"
+  },
+  "settings.terminal_mouse_mode_click_program": {
+    "en": "Send to the program",
+    "ja": "プログラムに送る",
+    "zh-CN": "发送给程序"
+  },
+  "settings.terminal_link_modifier": {
+    "en": "Terminal link modifier",
+    "ja": "ターミナルのリンク修飾キー",
+    "zh-CN": "终端链接修饰键"
+  },
+  "settings.terminal_link_modifier_description": {
+    "en": "The key that opens links and file paths when clicked in the integrated terminal; the other key does a plain click",
+    "ja": "ターミナルでクリックしてリンクやファイルパスを開くキー。もう一方のキーは通常のクリックになります",
+    "zh-CN": "在终端中点击以打开链接和文件路径的按键；另一个键保持普通点击"
+  },
+  "settings.terminal_copy_on_select": {
+    "en": "Copy on select",
+    "ja": "選択時にコピー",
+    "zh-CN": "选中即复制"
+  },
+  "settings.terminal_copy_on_select_description": {
+    "en": "Copy text to the clipboard as soon as it's selected in the integrated terminal; the selection itself stays visible",
+    "ja": "ターミナルでテキストを選択した時点でクリップボードにコピーします。選択表示はそのまま残ります",
+    "zh-CN": "在终端中选中文字后立即复制到剪贴板；选中区域保持可见"
   },
   "settings.completion_sound": {
     "en": "Play sound on completed turn",

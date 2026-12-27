@@ -18,7 +18,7 @@ function locate(row: Element, offset: number): [Node, number] | undefined {
   }
 }
 
-function rangeFor(rows: Element[], match: TerminalMatch) {
+export function rangeFor(rows: Element[], match: TerminalMatch) {
   const start = locate(rows[match.start.row], match.start.offset)
   const end = locate(rows[match.end.row], match.end.offset)
   if (!start || !end) return

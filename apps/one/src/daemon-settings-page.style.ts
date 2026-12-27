@@ -12,6 +12,7 @@ const toggle = {
   _disabled: { opacity: 0.55 },
 } as const
 export default {
+  terminalFont: css({ ...focus, width: '116px', flexShrink: 0 }),
   workspaceMode: css({ ...focus, width: '220px', flexShrink: 0 }),
   workspaceBase: css({ ...focus, width: '160px', flexShrink: 0 }),
   syncBranches: css({
