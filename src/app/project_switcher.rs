@@ -333,6 +333,16 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.project_switcher.open
+            && self.settings_page.is_none()
+            && !self.big_picture.is_open()
+            && !self.command_palette.is_open()
+            && self.main_screen(self.live_deliverable_page().is_some()) == render::MainScreen::Brain
+            && let Some((key, _)) = self.boss_ui.page
+        {
+            self.chat_with_boss(key, cx);
+            return;
+        }
         self.cycle_project_switcher(false, window, cx);
     }
 
