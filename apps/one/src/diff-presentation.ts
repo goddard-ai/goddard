@@ -313,12 +313,14 @@ export function activityDiffRows(changes: readonly ActivityFileChange[]) {
     if (total >= MAX_PARSED_LINES) break
   }
   const hidden = Math.max(0, Math.min(total, MAX_PARSED_LINES) - MAX_DIFF_LINES)
-  const note = capped
-    ? 'Additional diff lines omitted.'
-    : hidden
-      ? hidden +
+  const note = capped ? 'Additional diff lines omitted.' : hiddenDiffNote(hidden)
+  return { files, showHeaders, note }
+}
+
+export function hiddenDiffNote(hidden: number) {
+  return hidden > 0
+    ? hidden +
         (hidden === 1 ? ' more line' : ' more lines') +
         ' · open Review to read the whole change'
-      : null
-  return { files, showHeaders, note }
+    : null
 }

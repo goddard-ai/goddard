@@ -86,18 +86,10 @@ export function ActivityDiff({
             )}
             {lines.map((line, index) =>
               line.kind === 'gap' || line.kind === 'hunk' ? (
-                <div key={index} className={styles.separator}>
-                  <span className={styles.gutter} aria-hidden="true">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
-                      <circle cx="5" cy="12" r="1.6" />
-                      <circle cx="12" cy="12" r="1.6" />
-                      <circle cx="19" cy="12" r="1.6" />
-                    </svg>
-                  </span>
-                  <span className={styles.caption}>
-                    {line.kind === 'gap' ? line.hiddenLines + ' unmodified lines' : line.text}
-                  </span>
-                </div>
+                <DiffBreak
+                  key={index}
+                  label={line.kind === 'gap' ? line.hiddenLines + ' unmodified lines' : line.text}
+                />
               ) : (
                 <DiffCodeRow key={index} line={line} markerFallback />
               ),
@@ -106,6 +98,21 @@ export function ActivityDiff({
         )
       })}
       {note && <div className={styles.note}>{note}</div>}
+    </div>
+  )
+}
+
+export function DiffBreak({ label }: { label: string }) {
+  return (
+    <div className={styles.separator}>
+      <span className={styles.gutter} aria-hidden="true">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+          <circle cx="5" cy="12" r="1.6" />
+          <circle cx="12" cy="12" r="1.6" />
+          <circle cx="19" cy="12" r="1.6" />
+        </svg>
+      </span>
+      <span className={styles.caption}>{label}</span>
     </div>
   )
 }

@@ -1,5 +1,10 @@
 import { reviewLanguages } from './git-attributes'
-import { diffText } from './diff-code-row'
+import { DiffCodeRow } from './diff-code-row'
+import { createButton } from 'onyxia/pandacss'
+import { DiffBreak } from './activity-diff'
+import { hiddenDiffNote } from './diff-presentation'
+import { activityFileTarget } from './file-finder-links'
+import { previewLayout, previewRowLimit, quietDelay } from './git-preview-layout'
 import type { WakuClient } from '@waku/client'
 import { VirtualList } from 'one/ui'
 import { createPortal } from 'react-dom'
@@ -9,6 +14,23 @@ import { collapseReviewContext, type ReviewRow } from './git-review-context'
 import { parseGitReviewDiff } from './git-review-diff'
 import { readSelectedFileReview } from './workspace-review-data'
 import styles from './git-file-hover.style'
+
+const PathButton = createButton(() => styles.pathButton)
+
+type PreviewItem = ReviewRow | { kind: 'note'; key: string; text: string }
+
+function previewRow(item: PreviewItem) {
+  if (item.kind === 'note') return <div className={styles.note}>{item.text}</div>
+  if (item.kind === 'gap')
+    return (
+      <DiffBreak
+        key={item.key}
+        label={(item.missing ?? item.end - item.start) + ' unmodified lines'}
+      />
+    )
+  if (item.line.kind === 'hunk') return <DiffBreak key={item.key} label={item.line.text} />
+  return <DiffCodeRow key={item.key} line={item.line} markerFallback />
+}
 
 /** Hover uses its own bounded view and never changes the selected review. */
 export function GitFileHover({
@@ -20,6 +42,8 @@ export function GitFileHover({
   deletions,
   revision,
   loadDiff,
+  openFile,
+  lastScroll,
   children,
 }: {
   client: WakuClient
@@ -30,6 +54,8 @@ export function GitFileHover({
   deletions: number
   revision?: number
   loadDiff?: (path: string) => Promise<{ patch: string; completeContext: boolean }>
+  lastScroll?: { current: number }
+  openFile?: (target: string) => void
   children: ReactNode
 }) {
   const row = useRef<HTMLDivElement>(null)
@@ -37,9 +63,8 @@ export function GitFileHover({
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opened = useRef(false)
   const [active, setActive] = useState(false)
-  const [position, setPosition] = useState<{ left: number; top?: number; bottom?: number; width: number } | null>(
-    null,
-  )
+  const [layout, setLayout] = useState<ReturnType<typeof previewLayout> | null>(null)
+  const position = layout?.position
   const [result, setResult] = useState<{
     client: WakuClient
     cwd: string
@@ -59,31 +84,30 @@ export function GitFileHover({
     cancelTimer()
     opened.current = false
     setActive(false)
-    setPosition(null)
+    setLayout(null)
   }
   function enter() {
     cancelTimer()
     setActive(true)
     if (opened.current) return
-    timer.current = setTimeout(() => {
+    timer.current = setTimeout(function show() {
+      const delay = quietDelay(lastScroll?.current, Date.now())
+      if (delay) {
+        timer.current = setTimeout(show, delay)
+        return
+      }
       timer.current = null
       const bounds = row.current?.getBoundingClientRect()
       const panel = row.current?.closest('aside')?.getBoundingClientRect()
       if (!bounds || (!panel && !loadDiff)) return
-      const width = loadDiff
-        ? Math.min(560, bounds.width, window.innerWidth - 16)
-        : Math.min(560, Math.max(240, window.innerWidth - panel!.width - 24))
       opened.current = true
-      if (loadDiff) {
-        const below = window.innerHeight - bounds.bottom
-        const edge = below >= 376 || below >= bounds.top
-          ? { top: bounds.bottom }
-          : { bottom: window.innerHeight - bounds.top }
-        setPosition({ left: Math.max(8, bounds.right - width), width, ...edge })
-      } else if (panel) {
-        setPosition({ left: Math.max(8, panel.left - width + 8), width,
-          top: Math.max(8, Math.min(bounds.top, window.innerHeight - 376)) })
-      }
+      setLayout(
+        previewLayout(
+          bounds,
+          { width: window.innerWidth, height: window.innerHeight },
+          loadDiff ? undefined : panel,
+        ),
+      )
     }, 350)
   }
   function leave() {
@@ -95,27 +119,40 @@ export function GitFileHover({
     timer.current = setTimeout(close, 150)
   }
   useEffect(() => () => cancelTimer(), [])
-  const shouldLoad = loadDiff ? position !== null : active
+  const shouldLoad = loadDiff ? layout !== null : active
   useEffect(() => {
     if (!shouldLoad) return
     let current = true
     setResult(null)
     void (async () => {
       try {
-        const data = await (loadDiff ? loadDiff(path) : readSelectedFileReview(client, cwd, {
-          path,
-          source: staged ? 'staged' : 'unstaged',
-        }))
+        const data = await (loadDiff
+          ? loadDiff(path)
+          : readSelectedFileReview(client, cwd, {
+              path,
+              source: staged ? 'staged' : 'unstaged',
+            }))
         const languages = await reviewLanguages(client, cwd, [path], () => current)
         if (!current) return
         const lines = await parseGitReviewDiff(data.patch, () => current, path, languages.get(path))
         if (!current || !lines) return
-        if (!lines.length && data.patch) {
-          setResult({ client, cwd, path, staged, revision, loadDiff, rows: [], error: null, raw: data.patch })
+        if (!lines.length && data.patch && !loadDiff) {
+          setResult({
+            client,
+            cwd,
+            path,
+            staged,
+            revision,
+            loadDiff,
+            rows: [],
+            error: null,
+            raw: data.patch,
+          })
           return
         }
         const rows = await collapseReviewContext(lines, data.completeContext, () => current)
-        if (current && rows) setResult({ client, cwd, path, staged, revision, loadDiff, rows, error: null })
+        if (current && rows)
+          setResult({ client, cwd, path, staged, revision, loadDiff, rows, error: null })
       } catch (cause) {
         if (current)
           setResult({
@@ -156,6 +193,13 @@ export function GitFileHover({
     result.loadDiff === loadDiff
       ? result
       : null
+  const target = openFile && activityFileTarget(cwd, path)
+  const items: PreviewItem[] = shown?.rows ?? []
+  const note = loadDiff ? hiddenDiffNote(items.length - previewRowLimit) : null
+  const visible: PreviewItem[] = note
+    ? [...items.slice(0, previewRowLimit), { kind: 'note', key: 'overflow', text: note }]
+    : items
+  const maxHeight = (layout?.maxBody ?? 360) - 12
   const popup =
     position &&
     document.body &&
@@ -169,9 +213,37 @@ export function GitFileHover({
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
       >
-        <div className={styles.header}>
-          <FileTypeIcon name={path.split('/').at(-1) ?? path} />
-          <span className={styles.path}>{path}</span>
+        <div className={loadDiff ? styles.turnHeader : styles.header}>
+          {loadDiff ? (
+            <svg
+              width="12"
+              height="12"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M9 12h6m-3-3v6m-3 3h6" />
+            </svg>
+          ) : (
+            <FileTypeIcon name={path.split('/').at(-1) ?? path} size={13} />
+          )}
+          {target && openFile ? (
+            <PathButton
+              type="button"
+              onClick={() => {
+                close()
+                openFile(target)
+              }}
+            >
+              {path}
+            </PathButton>
+          ) : (
+            <span className={styles.path}>{path}</span>
+          )}
           <span className={styles.additions}>+{additions}</span>
           <span className={styles.deletions}>-{deletions}</span>
         </div>
@@ -184,33 +256,26 @@ export function GitFileHover({
             {shown.error}
           </div>
         ) : shown.raw ? (
-          <pre className={styles.raw}>{shown.raw}</pre>
+          <pre className={styles.raw} style={{ maxHeight }}>
+            {shown.raw}
+          </pre>
         ) : !shown.rows.length ? (
           <div className={styles.status}>No changes</div>
         ) : (
-          <div className={styles.list} style={{ height: Math.min(330, shown.rows.length * 18) }}>
-            <VirtualList
-              style={{ height: '100%' }}
-              items={shown.rows}
-              itemKey={(item) => item.key}
-              estimatedRowHeight={18}
-              renderItem={(item) =>
-                item.kind === 'gap' ? (
-                  <div className={styles.gap}>
-                    {item.missing ?? item.end - item.start} unmodified lines
-                  </div>
-                ) : (
-                  <div
-                    className={`${styles.line} ${item.line.kind === 'add' ? styles.added : item.line.kind === 'remove' ? styles.removed : ''}`}
-                  >
-                    <span className={styles.gutter}>
-                      {item.line.newLine ?? item.line.oldLine ?? ''}
-                    </span>
-                    <span>{diffText(item.line)}</span>
-                  </div>
-                )
-              }
-            />
+          <div className={styles.body}>
+            {visible.length * 20 < maxHeight ? (
+              <div className={styles.list} style={{ maxHeight }}>
+                {visible.map(previewRow)}
+              </div>
+            ) : (
+              <VirtualList
+                style={{ height: maxHeight }}
+                items={visible}
+                itemKey={(item) => item.key}
+                estimatedRowHeight={20}
+                renderItem={previewRow}
+              />
+            )}
           </div>
         )}
       </div>,

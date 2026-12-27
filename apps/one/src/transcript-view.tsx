@@ -321,6 +321,7 @@ export function TranscriptView({
   const initialIndex = positionIndex(keys, initial.current, revision)
   const [followTail, setFollowTail] = useState(initialIndex === undefined)
   const list = useRef<VirtualListHandle>(null)
+  const lastTranscriptScroll = useRef(0)
   const restore = useRef<'pending' | 'scrolling' | 'done'>(
     initialIndex === undefined ? 'done' : 'pending',
   )
@@ -1009,6 +1010,7 @@ export function TranscriptView({
             checkpoint?.status === 'ready' && checkpoint.files.length > 0 &&
             lastAssistantInTurn.get(rewindTurn.id) === row.message.id && (
               <TranscriptTurnChanges checkpoint={checkpoint} client={client} cwd={reviewCwd}
+                openFile={onLinkPress} lastScroll={lastTranscriptScroll}
                 taskId={task.id} turnId={rewindTurn.id} turnCount={rewindTurn.turn_count} open={(path) => {
                 onReviewTurn({
                   id: crypto.randomUUID(), client, cwd: reviewCwd, path,
@@ -1181,6 +1183,7 @@ export function TranscriptView({
         }}
         onScroll={(event) => {
           if (event.phase !== 'scroll') return
+          lastTranscriptScroll.current = Date.now()
           if (restore.current === 'scrolling') {
             restore.current = 'done'
             setFollowTail(true)
