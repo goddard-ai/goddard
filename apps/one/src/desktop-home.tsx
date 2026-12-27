@@ -7767,6 +7767,7 @@ function DesktopWorkspace() {
       )}
       {daemonSettings && workspaceCatalogs.current && (
         <DaemonSettingsPage
+          projects={projects}
           friendsEnabled={desktopPreferences.friendsEnabled}
           changeFriends={(enabled) => {
             try {

@@ -1,9 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { Command, FriendsState, FriendInfo, WakuClient } from '@waku/client'
 import { One } from 'one'
 import { AlertDialog, Input, Menu } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { activeTransfer, transferStatus, revealTransfer, type FileOffer } from './friend-transfers'
+import { FriendSharingPanel } from './friend-sharing-panel'
+import type { ShareProject } from './friend-sharing'
 import { FriendFileDialog } from './friend-file-dialog'
 import { pickFriendFile } from './attachment-picker.macos'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -57,8 +59,10 @@ export function FriendSettingsPage({
   query,
   local,
   openChat,
+  projects,
   pairing,
 }: {
+  projects: readonly ShareProject[]
   pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
   openChat(id: string): Promise<boolean>
@@ -97,6 +101,7 @@ export function FriendSettingsPage({
   if (!state) return <div role="status">Loading…</div>
   return (
     <Contacts
+      projects={projects}
       pairing={pairing}
       local={local}
       openChat={openChat}
@@ -114,8 +119,10 @@ function Contacts({
   query,
   local,
   openChat,
+  projects,
   pairing,
 }: {
+  projects: readonly ShareProject[]
   pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
   openChat(id: string): Promise<boolean>
@@ -157,6 +164,7 @@ function Contacts({
   useEffect(() => {
     if (offer && (!local || !sameFriend(state.friends, offer.friend))) setOffer(undefined)
   }, [offer, state, local])
+  const [sharing, setSharing] = useState<string>()
   const [remove, setRemove] = useState<FriendInfo>()
   const pending = useRef(false)
   const active = useRef(false)
@@ -172,9 +180,10 @@ function Contacts({
     return () => clearTimeout(timer)
   }, [copied])
   useEffect(() => {
+    if (sharing && !state.friends.some((f) => f.nodeId === sharing)) setSharing(undefined)
     if (remove && !sameFriend(state.friends, remove)) setRemove(undefined)
     if (editing && !state.friends.some((f) => f.nodeId === editing.id)) setEditing(undefined)
-  }, [state, remove, editing])
+  }, [state, remove, editing, sharing])
   async function run(command: Command, done?: () => void) {
     if (!active.current || pending.current || !client.connected) return
     pending.current = true
@@ -362,53 +371,76 @@ function Contacts({
               )
             }
             return (
-              <div key={nodeId} className={styles.row}>
-                <span className={styles.dot} data-online={friend.online ? 'true' : 'false'} />
-                <div className={styles.name}>
-                  {friend.nickname || friend.name}
-                  <div className={styles.hint}>{friendStatus(friend, Date.now())}</div>
+              <Fragment key={nodeId}>
+                <div className={styles.row}>
+                  <span className={styles.dot} data-online={friend.online ? 'true' : 'false'} />
+                  <div className={styles.name}>
+                    {friend.nickname || friend.name}
+                    <div className={styles.hint}>{friendStatus(friend, Date.now())}</div>
+                  </div>
+                  {local && (
+                    <button
+                      type="button"
+                      className={styles.send}
+                      disabled={busy}
+                      onClick={() => void pick(friend)}
+                    >
+                      Send file or folder…
+                    </button>
+                  )}
+                  <Menu.Root>
+                    <Menu.Trigger
+                      className={styles.button}
+                      disabled={busy}
+                      aria-label="Friend actions"
+                    >
+                      <svg
+                        viewBox="0 0 24 24"
+                        width="16"
+                        height="16"
+                        fill="currentColor"
+                        aria-hidden="true"
+                      >
+                        <circle cx="5" cy="12" r="2" />
+                        <circle cx="12" cy="12" r="2" />
+                        <circle cx="19" cy="12" r="2" />
+                      </svg>
+                    </Menu.Trigger>
+                    <Menu.Popup className={menu.menu}>
+                      <Menu.Item
+                        className={menu.menuItem}
+                        onClick={() => setEditing({ id: nodeId, value: friend.nickname ?? '' })}
+                      >
+                        Nickname
+                      </Menu.Item>
+                      <Menu.Item
+                        className={menu.menuItem}
+                        onClick={() =>
+                          setSharing((current) => (current === nodeId ? undefined : nodeId))
+                        }
+                      >
+                        Sharing…
+                      </Menu.Item>
+                      <Menu.Item className={menu.menuItem} onClick={() => setRemove(friend)}>
+                        Remove
+                      </Menu.Item>
+                    </Menu.Popup>
+                  </Menu.Root>
                 </div>
-                {local && (
-                  <button
-                    type="button"
-                    className={styles.send}
-                    disabled={busy}
-                    onClick={() => void pick(friend)}
-                  >
-                    Send file or folder…
-                  </button>
+                {sharing === nodeId && (
+                  <FriendSharingPanel
+                    projects={projects}
+                    state={state}
+                    client={client}
+                    nodeId={nodeId}
+                    busy={busy}
+                    run={(command) => {
+                      if (latest.current === state && sameFriend(latest.current.friends, friend))
+                        void run(command)
+                    }}
+                  />
                 )}
-                <Menu.Root>
-                  <Menu.Trigger
-                    className={styles.button}
-                    disabled={busy}
-                    aria-label="Friend actions"
-                  >
-                    <svg
-                      viewBox="0 0 24 24"
-                      width="16"
-                      height="16"
-                      fill="currentColor"
-                      aria-hidden="true"
-                    >
-                      <circle cx="5" cy="12" r="2" />
-                      <circle cx="12" cy="12" r="2" />
-                      <circle cx="19" cy="12" r="2" />
-                    </svg>
-                  </Menu.Trigger>
-                  <Menu.Popup className={menu.menu}>
-                    <Menu.Item
-                      className={menu.menuItem}
-                      onClick={() => setEditing({ id: nodeId, value: friend.nickname ?? '' })}
-                    >
-                      Nickname
-                    </Menu.Item>
-                    <Menu.Item className={menu.menuItem} onClick={() => setRemove(friend)}>
-                      Remove
-                    </Menu.Item>
-                  </Menu.Popup>
-                </Menu.Root>
-              </div>
+              </Fragment>
             )
           })}
         </section>

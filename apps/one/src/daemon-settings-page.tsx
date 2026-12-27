@@ -12,6 +12,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { friendRows, friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
+import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage } from './friend-settings-page'
 import { matchesExperiment, daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitExperiment, type GitPreferences } from './git-experiments'
@@ -171,6 +172,7 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
 }
 
 export function DaemonSettingsPage({
+  projects,
   friendsEnabled,
   changeFriends,
   gitPreferences,
@@ -187,6 +189,7 @@ export function DaemonSettingsPage({
   onCustomCommands,
   close,
 }: {
+  projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
   gitPreferences: GitPreferences
@@ -360,7 +363,7 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'friends' && <FriendSettingsPage pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
+              {active === 'friends' && <FriendSettingsPage projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}
