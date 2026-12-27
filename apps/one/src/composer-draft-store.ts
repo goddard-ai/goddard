@@ -35,6 +35,7 @@ type DraftState = {
       queuedMessage?: QueuedMessage
       steerTurnId?: string | null
       journaled?: boolean
+      firstTurn?: QueueSaveEntry['firstTurn']
     }
   >
   setClient(client: WakuClient | null): void
@@ -54,6 +55,8 @@ type DraftState = {
     queuedMessage?: QueuedMessage,
     steerTurnId?: string | null,
   ): void
+  checkFirstPrompt(projectId: string): void
+  recordFirstPrompt(projectId: string, ids: { taskId: string; turnId: string; messageId: string }): void
   recordDirectPrompt(taskId: string, messageId: string): void
   notePendingQueueSave(taskId: string, draftVersion: number): void
   finishQueueSave(task: Task, messageId: string): Promise<void>
@@ -103,6 +106,15 @@ export function createComposerDraftStore(
     beginSend,
     endSend,
     markUncertain,
+    checkFirstPrompt(projectId) {
+      if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
+      if (queueSaveJournal.read().has('new:' + projectId))
+        throw new Error('Check the previous message before starting another task.')
+    },
+    recordFirstPrompt(projectId, { taskId, turnId, messageId }) {
+      if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
+      queueSaveJournal.begin('new:' + projectId, { messageId, firstTurn: { taskId, turnId } })
+    },
     recordDirectPrompt(taskId, messageId) {
       if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
       queueSaveJournal.begin(taskId, { messageId })

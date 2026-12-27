@@ -672,6 +672,17 @@ function DesktopWorkspace() {
       return updated
     })
   }
+  function openStartedTask(id: string) {
+    if (draftTask?.id !== id) return
+    setDraftTask(null)
+    preparedDrafts.current.delete(id)
+    setUncertainTaskIds((current) => {
+      const next = new Set(current)
+      next.delete(id)
+      return next
+    })
+    refreshWorkspace.current?.()
+  }
   const [projectlessPending, setProjectlessPending] = useState(false)
   const [projectPickerOpen, setProjectPickerOpen] = useState<boolean | 'task' | 'incognito'>(false)
   const terminalActions = useRef(new Map<string, TerminalActions>())
@@ -7389,16 +7400,7 @@ function DesktopWorkspace() {
                   <button
                     type="button"
                     className="retry-button"
-                    onClick={() => {
-                      setDraftTask(null)
-                      preparedDrafts.current.delete(selectedTask.id)
-                      setUncertainTaskIds((current) => {
-                        const next = new Set(current)
-                        next.delete(selectedTask.id)
-                        return next
-                      })
-                      refreshWorkspace.current?.()
-                    }}
+                    onClick={() => openStartedTask(selectedTask.id)}
                   >
                     Open task
                   </button>
@@ -7533,6 +7535,7 @@ function DesktopWorkspace() {
         {selectedTask && (
           <Composer
             promptHandle={localPrompt}
+            onFirstPromptResolved={openStartedTask}
             onSubmittedPrompt={(draft) => {
               if (!connectedClient || connectedClientRef.current !== connectedClient) return
               if (draft.text?.trim()) lastSubmittedPrompt.current = { client: connectedClient, text: draft.text.trim() }
@@ -7670,6 +7673,7 @@ function DesktopWorkspace() {
                 if (movingDraft.current === task.id ||
                     JSON.stringify(current?.workspace ?? null) !== JSON.stringify(task.workspace ?? null))
                   throw new Error('The draft workspace changed. Check it before sending.')
+                if (!task.incognito) drafts$.checkFirstPrompt(task.project_id)
                 let prepared = preparedDrafts.current.get(task.id)
                 if (
                   prepared &&
@@ -7712,6 +7716,11 @@ function DesktopWorkspace() {
                     false,
                     undefined,
                     annotations,
+                    () => {
+                      if (connectedClientRef.current !== connectedClient || !connectedClient.connected)
+                        throw new Error('The daemon connection changed.')
+                    },
+                    task.incognito ? undefined : (ids) => drafts$.recordFirstPrompt(task.project_id, ids),
                   )
                 } catch (cause) {
                   if (cause instanceof PromptDeliveryUncertainError) {
@@ -7724,7 +7733,7 @@ function DesktopWorkspace() {
                 setDraftTask((current) => (current?.id === task.id ? null : current))
                 preparedDrafts.current.delete(task.id)
                 refreshWorkspace.current?.()
-                return
+                return task.incognito ? undefined : prepared.messageId
               }
               const checkTarget = () => {
                 if (connectedClientRef.current !== connectedClient || !connectedClient.connected)

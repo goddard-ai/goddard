@@ -1,3 +1,4 @@
+import { firstPromptStarted } from './new-task'
 import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
 import { LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
 import type { LandCandidate } from './land-suggestion'
@@ -104,6 +105,7 @@ function EditableComposer({
   client,
   focusRequest,
   promptHandle,
+  onFirstPromptResolved,
   onSubmittedPrompt,
   onFocusHandled,
   enterSteers = false,
@@ -147,6 +149,7 @@ function EditableComposer({
   draftProjectId?: string
   focusRequest?: number
   promptHandle?: RefObject<ComposerPromptHandle | null>
+  onFirstPromptResolved?: (taskId: string) => void
   onSubmittedPrompt?: (draft: ComposerDraft) => void
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
@@ -221,7 +224,7 @@ function EditableComposer({
   attachmentVisit.update(visitKey, client, store)
   const editHistory = useMemo(createComposerEditHistory, [visitKey, client, store])
   const slot = state.drafts[draftTarget.id]
-  const uncertain = state.uncertain[task.id]
+  const uncertain = state.uncertain[draftTarget.id]
   useEffect(() => setMissingMessageId(null), [client, task.id, uncertain?.messageId])
   useEffect(() => {
     if (!state.queueRecoveryError) return
@@ -605,7 +608,8 @@ function EditableComposer({
           cause.queuedMessage,
           cause.steerTurnId,
         )
-      if (!draftProjectId) store.notePendingQueueSave(task.id, version)
+      if (!task.incognito && (!draftProjectId || onFirstPromptResolved))
+        store.notePendingQueueSave(draftTarget.id, version)
       setSendError(cause instanceof Error ? cause.message : 'Could not send the message.')
     } finally {
       store.endSend(task.id)
@@ -1001,16 +1005,22 @@ function EditableComposer({
                       uncertain.steerTurnId,
                     )
                   } else {
-                    const response = await client.request({
-                      type: 'hydrateSession',
-                      sessionId: task.id,
-                    })
-                    if (response.type !== 'session' || response.session?.id !== task.id)
-                      throw new Error('Could not check the task.')
-                    found = response.session.messages.some((item) => item.id === uncertain.messageId) ||
-                      !!(uncertain.journaled && response.session.queued_messages?.some(
-                        (item) => item.id === uncertain.messageId,
-                      ))
+                    const sessionId = uncertain.firstTurn?.taskId ?? task.id
+                    const response = await client.request({ type: 'hydrateSession', sessionId })
+                    if (response.type !== 'session') throw new Error('Could not check the task.')
+                    const original = response.session
+                    if (original && original.id !== sessionId) throw new Error('The task changed.')
+                    if (uncertain.firstTurn) {
+                      found = !!original && firstPromptStarted(
+                        original, task.project_id, uncertain.firstTurn, uncertain.messageId,
+                      )
+                    } else {
+                      if (!original) throw new Error('Could not check the task.')
+                      found = original.messages.some((item) => item.id === uncertain.messageId) ||
+                        !!(uncertain.journaled && original.queued_messages?.some(
+                          (item) => item.id === uncertain.messageId,
+                        ))
+                    }
                   }
                   if (currentClient.current !== client || !client.connected)
                     throw new Error('The daemon connection changed while checking the task.')
@@ -1020,6 +1030,7 @@ function EditableComposer({
                     return
                   }
                   await store.resolveUncertain(draftTarget, uncertain.messageId)
+                  if (uncertain.firstTurn) onFirstPromptResolved?.(uncertain.firstTurn.taskId)
                 }
                 void check()
                   .then(() => {
@@ -1045,7 +1056,10 @@ function EditableComposer({
                   onClick={() => {
                     setCheckingDelivery(true)
                     void store.resolveUncertain(draftTarget, uncertain.messageId, 'missing')
-                      .then(() => setSendError(null))
+                      .then(() => {
+                        if (uncertain.firstTurn) onFirstPromptResolved?.(uncertain.firstTurn.taskId)
+                        setSendError(null)
+                      })
                       .catch((cause) => setSendError(cause instanceof Error ? cause.message : 'Could not update recovery state.'))
                       .finally(() => setCheckingDelivery(false))
                   }}

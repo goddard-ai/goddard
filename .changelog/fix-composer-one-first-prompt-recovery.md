@@ -1,0 +1,1 @@
+- The One desktop preview checks whether the provider started a new local task after a lost reply. Reopening the project draft no longer treats the initial transcript entry as proof of delivery.

@@ -102,3 +102,17 @@ export async function activateNewTask(
   )
     throw new Error('The daemon did not save the new task.')
 }
+
+/** Task creation persists the user message before the provider sees it. */
+export function firstPromptStarted(
+  task: AgentSession,
+  projectId: string,
+  first: { taskId: string; turnId: string },
+  messageId: string,
+) {
+  return task.id === first.taskId && task.project_id === projectId && !task.incognito &&
+    task.messages.some((message) =>
+      message.role === 'user' && message.id === messageId && message.turn_id === first.turnId,
+    ) &&
+    task.turns.some((turn) => turn.id === first.turnId && turn.provider_turn_started === true)
+}
