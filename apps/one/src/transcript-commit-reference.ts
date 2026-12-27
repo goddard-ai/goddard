@@ -1,7 +1,7 @@
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
-import type { ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
+import type { CommitEntry, ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
 import { earlierTranscriptReference } from './file-finder-links'
 
 const shaPattern = /\b[0-9a-f]{7,40}\b/gi
@@ -88,4 +88,70 @@ export async function readTranscriptCommit(client: WakuClient, cwd: string, sha:
   if (result.type !== 'workspace' || result.result.type !== 'commitEntry' ||
       !result.result.entry.sha.toLowerCase().startsWith(sha.toLowerCase())) return null
   return result.result.entry
+}
+
+// Bound lookups across mounted messages on each daemon. A row has at most
+// two workers waiting, so a long message cannot queue every hash ahead of others.
+type Pool = { active: number; waiting: Array<() => void> }
+const pools = new WeakMap<WakuClient, Pool>()
+
+async function lookupSlot(client: WakuClient) {
+  let pool = pools.get(client)
+  if (!pool) {
+    pool = { active: 0, waiting: [] }
+    pools.set(client, pool)
+  }
+  const lane = pool
+  if (lane.active < 4) lane.active++
+  else await new Promise<void>((resolve) => lane.waiting.push(resolve))
+  return () => {
+    const next = lane.waiting.shift()
+    if (next) next()
+    else lane.active--
+  }
+}
+
+export function transcriptHashKey(candidates: readonly Candidate[]) {
+  return [...new Set(candidates.map(({ sha }) => sha))].join(',')
+}
+
+export async function resolveTranscriptCommits(
+  client: WakuClient,
+  cwd: string,
+  hashes: string,
+  current: () => boolean,
+  publish: (entries: Map<string, CommitEntry>) => void,
+) {
+  const pending = hashes ? hashes.split(',') : []
+  const entries = new Map<string, CommitEntry>()
+  let next = 0
+  let published = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  function flush() {
+    timer = undefined
+    if (!current() || entries.size === published) return
+    published = entries.size
+    publish(new Map(entries))
+  }
+  async function worker() {
+    while (next < pending.length && current()) {
+      const sha = pending[next++]!
+      const release = await lookupSlot(client)
+      try {
+        if (!current()) return
+        const entry = await readTranscriptCommit(client, cwd, sha)
+        if (!entry || !current()) continue
+        entries.set(sha, entry)
+        // Batch Markdown updates while other candidates are still resolving.
+        if (timer === undefined) timer = setTimeout(flush, 120)
+      } catch {
+        // Unknown hexadecimal tokens and failed reads leave the original text intact.
+      } finally {
+        release()
+      }
+    }
+  }
+  await Promise.all([worker(), worker()])
+  clearTimeout(timer)
+  flush()
 }

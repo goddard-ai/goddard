@@ -6,7 +6,7 @@ import { Markdown } from 'one/markdown'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
 import { transcriptCodeBlocks } from './transcript-code-blocks'
-import { readTranscriptCommit, transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
+import { resolveTranscriptCommits, transcriptHashKey, transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
 import styles from './transcript-code-block.style'
 
 export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, commitCwd, commitContext, commitWindow, commitTurnId, onCommit }: {
@@ -21,14 +21,19 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
   onCommit?: (cwd: string, entry: CommitEntry) => void
 }) {
   const enabled = useContext(GitPanelEnabled)
+  const candidates = useMemo(
+    () => enabled && commitClient && commitCwd ? transcriptCommitCandidates(source) : [],
+    [enabled, source, commitClient, commitCwd],
+  )
+  // Streaming edits can move a link without changing which hashes need confirmation.
+  const hashes = useMemo(() => transcriptHashKey(candidates), [candidates])
   const lookup = useMemo(() => {
-    if (!enabled || !commitClient || !commitCwd) return null
-    const candidates = transcriptCommitCandidates(source)
-    return candidates.length ? {
+    if (!hashes || !commitClient || !commitCwd) return null
+    return {
       client: commitClient, cwd: commitCwd, context: commitContext,
-      window: commitWindow, turnId: commitTurnId, candidates,
-    } : null
-  }, [enabled, source, commitClient, commitCwd, commitContext, commitWindow, commitTurnId])
+      window: commitWindow, turnId: commitTurnId, hashes,
+    }
+  }, [hashes, commitClient, commitCwd, commitContext, commitWindow, commitTurnId])
   const [resolved, setResolved] = useState<{
     lookup: NonNullable<typeof lookup>; cwd: string; entries: Map<string, CommitEntry>
   } | null>(null)
@@ -40,18 +45,9 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
         ? { window: lookup.window, turnId: lookup.turnId, current }
         : undefined
       const cwd = await transcriptCommitCheckout(lookup.client, lookup.cwd, lookup.context, clipped)
-      const entries = new Map<string, CommitEntry>()
-      const hashes = [...new Set(lookup.candidates.map((candidate) => candidate.sha))].slice(0, 12)
-      for (const sha of hashes) {
-        if (!current()) return
-        try {
-          const entry = await readTranscriptCommit(lookup.client, cwd, sha)
-          if (entry) entries.set(sha, entry)
-        } catch {
-          // Git may not know this hexadecimal token.
-        }
-      }
-      if (current()) setResolved({ lookup, cwd, entries })
+      await resolveTranscriptCommits(lookup.client, cwd, lookup.hashes, current, (entries) => {
+        setResolved({ lookup, cwd, entries })
+      })
     }
     const stop = lookup.client.subscribeConnectionState((state) => {
       const visit = ++generation
@@ -64,8 +60,8 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
   const originalParts = useMemo(() => transcriptCodeBlocks(source), [source])
   const parts = useMemo(() => confirmed ? originalParts.map((part) => part.code ? part : {
     ...part,
-    source: transcriptCommitLinks(part.source, confirmed.lookup.candidates, confirmed.entries, part.offset),
-  }) : originalParts, [originalParts, confirmed])
+    source: transcriptCommitLinks(part.source, candidates, confirmed.entries, part.offset),
+  }) : originalParts, [originalParts, confirmed, candidates])
   function openLink(target: string) {
     if (!target.startsWith(transcriptCommitScheme)) return onLinkPress?.(target)
     const entry = confirmed?.entries.get(target.slice(transcriptCommitScheme.length))
