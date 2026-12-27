@@ -130,11 +130,15 @@ function git(cwd: string, ...args: string[]) {
   return result.stdout.toString()
 }
 
-async function createRepository(repository: string) {
+async function initRepository(repository: string) {
   await mkdir(repository)
   git(repository, 'init', '-b', 'main')
   git(repository, 'config', 'user.name', 'Goddard Smoke Test')
   git(repository, 'config', 'user.email', 'smoke@example.invalid')
+}
+
+async function createRepository(repository: string) {
+  await initRepository(repository)
   await writeFile(join(repository, 'staged.txt'), 'original\n')
   await writeFile(join(repository, 'unstaged.txt'), 'original\n')
   git(repository, 'add', '--', 'staged.txt', 'unstaged.txt')
@@ -150,6 +154,38 @@ function fixtureStorage(): Storage {
     clear: () => entries.clear(),
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
+  }
+}
+
+async function checkFirstCommit(client: WakuClient) {
+  for (const mode of ['staged', 'untracked', 'concurrent']) {
+    const include = mode === 'untracked'
+    const cwd = join(data, 'first-' + mode)
+    await initRepository(cwd)
+    await writeFile(join(cwd, 'first.txt'), 'initial contents\n')
+    if (!include) git(cwd, 'add', '--', 'first.txt')
+    const context = {
+      client, cwd, base: null, task: null, checkout: cwd, current: () => client.connected,
+    }
+    const storage = fixtureStorage()
+    const review = await loadCommitReview(context)
+    if (review.historyHead !== null || gitPanelPrimary(review.reviewed) !== (include ? 'confirm-all' : 'commit'))
+      throw new Error('The initial review did not identify the expected action on an unborn branch.')
+    const submit = () => runCommitAction(context, review, 'commit', 'First change', include, storage)
+    if (mode === 'concurrent') {
+      git(cwd, 'commit', '--allow-empty', '--only', '-m', 'Concurrent root')
+      const head = git(cwd, 'rev-parse', 'HEAD')
+      await rejects(submit(), /checkout changed after review/)
+      if (git(cwd, 'rev-parse', 'HEAD') !== head ||
+          git(cwd, 'diff', '--cached', '--name-only').trim() !== 'first.txt' || storage.length)
+        throw new Error('Rejecting a stale root commit changed the checkout or journal.')
+    } else {
+      await submit()
+      if (git(cwd, 'rev-list', '--count', 'HEAD').trim() !== '1' ||
+          git(cwd, 'show', 'HEAD:first.txt') !== 'initial contents\n' ||
+          git(cwd, 'status', '--porcelain') || storage.length)
+        throw new Error('The first commit did not record only the reviewed file.')
+    }
   }
 }
 
@@ -229,6 +265,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await writeFile(stagedPath, 'working copy change\n')
 
   // Exercise the same commit paths against a pre-revision Git panel response.
+  let dropHistory = false
   const legacyContext = {
     ...context,
     client: {
@@ -236,6 +273,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
       subscribeConnectionState: client.subscribeConnectionState.bind(client),
       async request(...args: Parameters<WakuClient['request']>) {
         const reply = await client.request(...args)
+        if (dropHistory && reply.type === 'workspace' && reply.result.type === 'commits')
+          throw new Error('Fixture dropped the history response.')
         if (reply.type !== 'workspace' || reply.result.type !== 'gitPanel' || !reply.result.snapshot)
           return reply
         const snapshot = { ...reply.result.snapshot }
@@ -265,6 +304,21 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     !unstaged?.patch.includes('-reviewed change\n+working copy change\n')
   ) throw new Error('One did not keep the index and working-copy diffs separate.')
   const storage = fixtureStorage()
+  dropHistory = true
+  const incomplete = await loadCommitReview(legacyContext)
+  await rejects(
+    runCommitAction(legacyContext, legacyReview, 'commit', 'No current HEAD', false, storage),
+    /Could not verify checkout history/,
+  )
+  dropHistory = false
+  await rejects(
+    runCommitAction(legacyContext, incomplete, 'commit', 'No reviewed HEAD', false, storage),
+    /Could not verify checkout history/,
+  )
+  if (git(worktree, 'rev-parse', 'HEAD') !== base || storage.length ||
+      git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
+      await readFile(stagedPath, 'utf8') !== 'working copy change\n')
+    throw new Error('A missing history reply changed the worktree, index or commit journal.')
   await writeFile(stagedPath, 'different staged bytes\n')
   git(worktree, 'add', '--', 'staged.txt')
   await writeFile(stagedPath, 'working copy change\n')
@@ -1756,12 +1810,13 @@ async function runSmoke() {
   if (gitOnly) {
     const daemon = makeDaemon()
     const client = await connect(daemon)
+    await checkFirstCommit(client)
     await checkWorktreeCommit(client, repository)
     await checkLandingFollowUp(client, project)
     await checkArchiveRestoration(client, project, data)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
+    console.log('Bundled daemon passed first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
   const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
@@ -1996,6 +2051,7 @@ async function runSmoke() {
       })
     console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command terminal reattachment, and cleanup checks.')
   }
+  await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)
   const checkLandingHistory = await checkBaseChange(
     second, repository, project, task, () => connect(restarted), data,
