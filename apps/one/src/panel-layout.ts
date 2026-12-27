@@ -82,6 +82,7 @@ export function encodePanelLayout(
       tab.scope !== owner.scope ||
       tab.kind === 'browser' ||
       tab.kind === 'paste' ||
+      tab.kind === 'planFile' ||
       tab.kind === 'plan'
     )
       continue

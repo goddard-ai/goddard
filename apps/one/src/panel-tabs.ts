@@ -1,3 +1,4 @@
+import type { PlanLocation } from './plan-links'
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
 import type { GitFileTarget } from './git-file-content'
@@ -24,7 +25,8 @@ export type PanelTab = {
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & (
-  | { kind: 'plan'; path: string }
+  | { kind: 'plan'; path: string; location?: PlanLocation }
+  | { kind: 'planFile'; path: string; plan: string; location?: PlanLocation }
   | PastedTextTab
   | { kind: 'browser'; url: string }
   | { kind: Exclude<PanelChoice, 'browser'> }
@@ -74,6 +76,33 @@ export function labelPanelTab(state: PanelTabs, id: string, label: string): Pane
   return { ...state, tabs: state.tabs.map((tab) => (tab === current ? { ...tab, label } : tab)) }
 }
 
+export function openPlanFile(
+  state: PanelTabs,
+  scope: string,
+  plan: string,
+  path: string,
+  location?: PlanLocation,
+): PanelTabs {
+  const pinned = state.tabs.find((tab) => tab.scope === scope && tab.kind === 'plan')
+  if (pinned?.kind !== 'plan' || pinned.path !== plan) return state
+  const tab: PanelTab =
+    plan === path
+      ? pinned
+      : {
+          scope,
+          plan,
+          path,
+          kind: 'planFile',
+          id: JSON.stringify(['planFile', scope, path]),
+          label: path.split('/').pop() || path,
+        }
+  const next = openPanelTab(state, tab)
+  return {
+    ...next,
+    tabs: next.tabs.map((item) => (item.id === tab.id ? { ...tab, location } : item)),
+  }
+}
+
 // A plan belongs to the session. Only the owning session can remove it.
 export function syncPlanTab(
   state: PanelTabs,
@@ -83,6 +112,9 @@ export function syncPlanTab(
 ): PanelTabs {
   const current = state.tabs.find((tab) => tab.scope === scope && tab.kind === 'plan')
   if (current?.kind === 'plan' && current.path === path) return state
+  for (const tab of state.tabs) {
+    if (tab.scope === scope && tab.kind === 'planFile') state = removePanelTab(state, tab)
+  }
   if (current) state = removePanelTab(state, current)
   if (!path || !ready) return state
   const tab: PanelTab = {

@@ -2,14 +2,15 @@ import {
   encodePanelLayout, legacyPanelSessions, panelLayoutKey, panelTaskEligible, readPanelLayout, restorePanelTabs, type PanelOwner,
 } from './panel-layout'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
+import type { PlanLocation } from './plan-links'
 import { planHasContent } from './plan-document'
-import { PlanPanel } from './plan-panel'
+import { LinkedPlanPanel, PlanPanel } from './plan-panel'
 import { approvalPrompt } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -682,7 +683,7 @@ function DesktopWorkspace() {
   const mode = panelModes[pageScope]
   const activeTab = mode === undefined ? selectedTab : undefined
   const browserVisible = activeTab?.kind === 'browser'
-  const planVisible = activeTab?.kind === 'plan' && !inboxOpen && !projectFile && !selectedTerminalId
+  const planVisible = (activeTab?.kind === 'plan' || activeTab?.kind === 'planFile') && !inboxOpen && !projectFile && !selectedTerminalId
   const pastedTextTabs = pageTabs.filter(tab => tab.kind === 'paste').filter(tab => tab.current())
   const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
   useEffect(() => {
@@ -4960,6 +4961,11 @@ function DesktopWorkspace() {
     panelTask.planning?.finalizedAt == null && panelTask.planning?.planFile &&
     (!remoteSelected || remoteRow?.target.identity === panelIdentity) ? panelTask : null
   const planPath = planningTask?.planning?.planFile ?? null
+  function openLinkedPlanFile(path: string, location?: PlanLocation) {
+    if (!planPath || planVisit !== navigationVersion.current) return
+    setPanelTabs(state => openPlanFile(state, pageScope, planPath, path, location))
+    setMode(undefined)
+  }
   const planVisit = navigationVersion.current
   async function handoffPlan(client: WakuClient) {
     if (!planningTask) return
@@ -7081,8 +7087,13 @@ function DesktopWorkspace() {
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
-      {planVisible && activeTab.path === planPath && (
-        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed} />
+      {planVisible && activeTab.kind === 'plan' && activeTab.path === planPath && (
+        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed}
+          path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
+      )}
+      {planVisible && activeTab.kind === 'planFile' && activeTab.plan === planPath && approval.client && (
+        <LinkedPlanPanel key={activeTab.id} client={approval.client}
+          path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
       {!!pastedTextTabs.length && (
         <PastedTextPanel

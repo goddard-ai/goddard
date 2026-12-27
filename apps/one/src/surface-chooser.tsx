@@ -126,7 +126,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                 aria-label={accessibleLabel}
                 onClick={() => actions.select(tab)}
               >
-                {tab.kind === 'plan' ? (
+                {tab.kind === 'plan' || tab.kind === 'planFile' ? (
                   <FileTypeIcon name={tab.path} size={13} />
                 ) : tab.file ? (
                   <FileTypeIcon name={tab.file.target.path} size={13} />

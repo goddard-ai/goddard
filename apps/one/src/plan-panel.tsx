@@ -1,11 +1,17 @@
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
 import { Markdown } from 'one/markdown'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { SurfaceStrip } from './surface-chooser'
-import { watchPlanDocument, type PlanDocument } from './plan-document'
+import {
+  watchPlanDocument,
+  watchLinkedDocument,
+  type LinkedDocument,
+  type PlanDocument,
+} from './plan-document'
 import styles from './plan-panel.style'
+import { planLink, planLanding, type PlanLocation } from './plan-links'
 
 export function usePlanDocument(
   client: WakuClient | null,
@@ -57,19 +63,73 @@ export function usePlanDocument(
     : null
 }
 
+type Navigation = {
+  path: string
+  location?: PlanLocation
+  openFile: (path: string, location?: PlanLocation) => void
+  openTask: (target: { taskId?: string; messageId?: string }) => Promise<unknown>
+}
+
 export function PlanPanel({
   document,
   displayed,
-}: {
+  ...navigation
+}: Navigation & {
   document: PlanDocument | null
   displayed: { current: PlanDocument | null }
 }) {
   useEffect(() => {
     displayed.current = document
   }, [document, displayed])
+  return <PlanReader {...navigation} document={document} pinned />
+}
+
+export function LinkedPlanPanel({ client, ...navigation }: Navigation & { client: WakuClient }) {
+  const [loaded, setLoaded] = useState<{
+    client: WakuClient
+    path: string
+    document: LinkedDocument
+  } | null>(null)
+  const { path } = navigation
+  useEffect(
+    () => watchLinkedDocument(client, path, (document) => setLoaded({ client, path, document })),
+    [client, path],
+  )
+  const document = loaded?.client === client && loaded.path === path ? loaded.document : null
+  return <PlanReader {...navigation} document={document} />
+}
+
+function PlanReader({
+  path,
+  location,
+  openFile,
+  openTask,
+  document,
+  pinned,
+}: Navigation & { document: LinkedDocument | null; pinned?: boolean }) {
   const [linkError, setLinkError] = useState(false)
+  const text = document && 'content' in document ? document.content : null
+  const landing = useMemo(() => (text ? planLanding(text, location) : null), [text, location])
+  const anchor = useRef<HTMLDivElement | null>(null)
+  const hasLanding = !!landing
+  useEffect(() => {
+    if (hasLanding) anchor.current?.scrollIntoView({ block: 'start' })
+  }, [location, hasLanding])
+  function openLink(url: string) {
+    const link = planLink(path, url)
+    setLinkError(!link)
+    if (!link) return
+    if (link.kind === 'file') return openFile(link.path, link.location)
+    const opening = link.kind === 'task' ? openTask(link.task) : One.Linking.open(link.url)
+    void opening.catch(() => setLinkError(true))
+  }
   return (
-    <DesktopSidePanel surface="plan" tabIndex={-1} aria-label="Plan" className={styles.panel}>
+    <DesktopSidePanel
+      surface="plan"
+      tabIndex={-1}
+      aria-label={pinned ? 'Plan' : path}
+      className={styles.panel}
+    >
       <SurfaceStrip />
       {!document ? (
         <div role="status" className={styles.status}>
@@ -77,20 +137,22 @@ export function PlanPanel({
         </div>
       ) : 'error' in document ? (
         <div role="status" className={styles.status}>
-          <strong>The design doc could not be loaded.</strong>
+          <strong>
+            {pinned ? 'The design doc could not be loaded.' : 'The file could not be loaded.'}
+          </strong>
           <span>{document.error}</span>
         </div>
       ) : (
-        <div tabIndex={0} aria-label="Plan document" className={styles.body}>
+        <div tabIndex={0} aria-label={pinned ? 'Plan document' : path} className={styles.body}>
           {linkError && <div role="status">Could not open the link.</div>}
-          <Markdown
-            source={document.content}
-            onLinkPress={(url) => {
-              if (!/^(?:https?:\/\/|mailto:)/i.test(url)) return setLinkError(true)
-              setLinkError(false)
-              void One.Linking.open(url).catch(() => setLinkError(true))
-            }}
-          />
+          {landing?.before && <Markdown source={landing.before} onLinkPress={openLink} />}
+          {landing ? (
+            <div ref={anchor}>
+              <Markdown source={landing.after} onLinkPress={openLink} />
+            </div>
+          ) : (
+            <Markdown source={document.content} onLinkPress={openLink} />
+          )}
         </div>
       )}
     </DesktopSidePanel>

@@ -16,18 +16,26 @@ function hasScopedDefinitions(node: MarkdownNode): boolean {
     (node.children?.some((child) => child.type === 'definition' || hasScopedDefinitions(child)) ?? false)
 }
 
-/** Isolate complete top-level fences without splitting lists, quotes, or reference scopes. */
-export function transcriptCodeBlocks(source: string): MarkdownPart[] {
-  if (!source.includes('```') && !source.includes('~~~')) return [{ offset: 0, source }]
+export function markdownSplitContext(source: string) {
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
   // A footnote's numbering and backlinks depend on the whole document.
-  if (tree.children.some(hasScopedDefinitions)) return [{ offset: 0, source }]
+  if (tree.children.some(hasScopedDefinitions)) return null
   const definitions = tree.children.flatMap((node) => {
     if (node.type !== 'definition') return []
     const start = node.position?.start.offset
     const end = node.position?.end.offset
     return start == null || end == null ? [] : [source.slice(start, end)]
   })
+  // Prepend definitions in document order so the first definition still wins.
+  return { tree, referencePrefix: definitions.length ? definitions.join('\n\n') + '\n\n' : '' }
+}
+
+/** Isolate complete top-level fences without splitting lists, quotes, or reference scopes. */
+export function transcriptCodeBlocks(source: string): MarkdownPart[] {
+  if (!source.includes('```') && !source.includes('~~~')) return [{ offset: 0, source }]
+  const context = markdownSplitContext(source)
+  if (!context) return [{ offset: 0, source }]
+  const { tree, referencePrefix } = context
   const parts: MarkdownPart[] = []
   let cursor = 0
   for (const node of tree.children) {
@@ -47,9 +55,6 @@ export function transcriptCodeBlocks(source: string): MarkdownPart[] {
   }
   if (!parts.length) return [{ offset: 0, source }]
   if (cursor < source.length) parts.push({ offset: cursor, source: source.slice(cursor) })
-  if (!definitions.length) return parts
-  // Keep the original order ahead of each fragment so the first definition
-  // still wins when a later fragment contains a duplicate label.
-  const referencePrefix = definitions.join('\n\n') + '\n\n'
+  if (!referencePrefix) return parts
   return parts.map((part) => part.code ? part : { ...part, referencePrefix })
 }
