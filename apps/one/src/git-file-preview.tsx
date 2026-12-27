@@ -20,7 +20,7 @@ import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
-import { existingFilePassage, saveFilePassage, type FileAnnotations } from './plan-annotation-edit'
+import { existingFilePassage, pressedFilePassage, saveFilePassage, type FileAnnotations } from './plan-annotation-edit'
 import { markdownPassage, markdownSelection } from './plan-annotation'
 import { AnnotationOffer, annotationSelection } from './annotation-offer'
 import {
@@ -440,13 +440,17 @@ export function GitFilePreview({
             <AnnotationOffer
               key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask, showMarkdown, showWireframe])}
               owner={body}
-              read={(event) => {
+              markdown={showMarkdown}
+              read={(event, click) => {
                 if (showMarkdown) {
                   const root = preview.current
                   const target = event.type === 'keydown' ? document.activeElement : event.target as Node
                   if (!root || !root.contains(target) || state.text !== editor.getSnapshot().text) return null
-                  const selection = markdownSelection(annotationSelection(), root)
-                  if (!selection) return null
+                  const native = annotationSelection()
+                  const selection = markdownSelection(native, root)
+                  if (!selection) return click ? pressedFilePassage(
+                    fileAnnotations, annotationPath, state.text, native, event.target as Element, click.option,
+                  ) : null
                   const passage = markdownPassage(annotationPath, state.text, selection.text, selection.context)
                   if (!passage) {
                     if (event.type === 'keydown')

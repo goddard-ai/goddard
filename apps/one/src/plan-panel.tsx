@@ -134,7 +134,6 @@ function PlanReader({
   annotations?: PlanAnnotations
 }) {
   const body = useRef<HTMLDivElement | null>(null)
-  const press = useRef<{ x: number; y: number } | null>(null)
   const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [linkError, setLinkError] = useState(false)
   const text = document && 'content' in document ? document.content : null
@@ -182,9 +181,6 @@ function PlanReader({
         ) : (
           <div
             ref={body}
-            onPointerDown={(event) => {
-              press.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null
-            }}
             tabIndex={0}
             aria-label={pinned ? 'Plan document' : path}
             className={styles.body}
@@ -207,7 +203,8 @@ function PlanReader({
         <AnnotationOffer
           owner={body}
           focus={annotations.focus}
-          read={(event) => {
+          markdown
+          read={(event, click) => {
             const root = body.current
             if (
               !root ||
@@ -218,21 +215,10 @@ function PlanReader({
               )
             )
               return null
-            const start = press.current
-            press.current = null
             const selection = annotationSelection()
             const selected = markdownSelection(selection, root)
             if (!selected) {
-              const pointer = event as PointerEvent
-              if (
-                event.type !== 'pointerup' ||
-                pointer.button !== 0 ||
-                !event.target ||
-                !start ||
-                Math.abs(start.x - pointer.clientX) > 4 ||
-                Math.abs(start.y - pointer.clientY) > 4
-              )
-                return null
+              if (!click) return null
               return pressedPlanPassage(
                 annotations.store,
                 annotations.session,
@@ -240,7 +226,7 @@ function PlanReader({
                 text,
                 selection,
                 event.target as Element,
-                pointer.altKey,
+                click.option,
               )
             }
             const passage = planPassage(

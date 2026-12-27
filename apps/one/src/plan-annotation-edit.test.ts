@@ -4,6 +4,7 @@ import { createComposerDraftStore } from './composer-draft-store'
 import { markdownPassage, planPassage } from './plan-annotation'
 import {
   existingFilePassage,
+  pressedFilePassage,
   saveFilePassage,
   existingPlanPassage,
   pressedPlanPassage,
@@ -156,4 +157,28 @@ test('private project draft file comments remain local and separate from task qu
   expect(existingFilePassage(owner, quote).editing).toBeUndefined()
   expect(f.writes).toHaveLength(0)
   expect(f.draft().annotations).toHaveLength(2)
+})
+
+test('worktree Option-click keeps existing file comments ahead of line fallback and ignores plan pins', async () => {
+  const f = await fixture()
+  const owner = { store: f.store, task, current: () => true }
+  const node = { nodeType: 3, textContent: 'First line\nSecond line' } as Element
+  const target = { contains: (value: unknown) => value === node } as unknown as Element
+  const selection = {
+    anchorNode: node,
+    focusNode: node,
+    anchorOffset: 13,
+    isCollapsed: true,
+    rangeCount: 1,
+  } as TranscriptSelection
+  const click = (option: boolean) =>
+    pressedFilePassage(owner, path, source, selection, target, option)
+  expect(click(false)).toBeNull()
+  expect(click(true)).toMatchObject({ text: 'Second line', file: { start_line: 4, end_line: 4 } })
+  await saveFilePassage(owner, markdownPassage(path, source, 'Second')!, 'file')
+  expect(click(false)?.editing?.comment).toBe('file')
+  expect(click(true)?.editing?.comment).toBe('file')
+  expect(
+    pressedFilePassage({ ...owner, current: () => false }, path, source, selection, target, true),
+  ).toBeNull()
 })

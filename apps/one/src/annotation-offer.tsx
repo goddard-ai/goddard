@@ -70,6 +70,7 @@ export function TranscriptAnnotationOffer({
 export function AnnotationOffer({
   owner,
   pins,
+  markdown = false,
   commit,
   remove,
   focus,
@@ -78,16 +79,17 @@ export function AnnotationOffer({
 }: {
   owner: RefObject<HTMLDivElement | null>
   pins?: TranscriptPins
+  markdown?: boolean
   commit: (passage: Passage, comment: string) => void
   remove?: (passage: Passage) => void
   focus: () => void
-  read?: (event: Event) => Passage | null
+  read?: (event: Event, click: { option: boolean } | null) => Passage | null
   clear?: () => void
 }) {
   const [offer, setOffer] = useState<Anchor | null>(null)
   const [editor, setEditor] = useState<Anchor | null>(null)
   const [comment, setComment] = useState('')
-  const press = useRef<{ target: EventTarget; x: number; y: number } | null>(null)
+  const press = useRef<{ target: EventTarget; x: number; y: number; option: boolean } | null>(null)
   const card = useRef<HTMLDivElement>(null)
   const context = read ? 'FileEditorPane' : 'Transcript'
   const shortcut = useRef<ReturnType<typeof composerMatcher> | null>(null)
@@ -118,8 +120,17 @@ export function AnnotationOffer({
     function down(event: Event) {
       const pointer = event as PointerEvent
       press.current =
-        pointer.button === 0 && pointer.target
-          ? { target: pointer.target, x: pointer.clientX, y: pointer.clientY }
+        pointer.button === 0 &&
+        pointer.target &&
+        owner.current?.contains(pointer.target as Node) &&
+        (!pins || (pointer.target as Element).closest?.('[data-annotation-message]')) &&
+        !(pointer.target as Element).closest?.('a, button, input, textarea, [role="button"]')
+          ? {
+              target: pointer.target,
+              x: pointer.clientX,
+              y: pointer.clientY,
+              option: pointer.altKey,
+            }
           : null
     }
     function update(event: Event) {
@@ -135,22 +146,24 @@ export function AnnotationOffer({
         if (!transcript.contains(target)) return setOffer(null)
       }
       const pointer = event as PointerEvent
+      const released = event.type === 'pointerup' && pointer.button === 0 ? start : null
+      const click =
+        released &&
+        released.target === event.target &&
+        Math.abs(released.x - pointer.clientX) <= 4 &&
+        Math.abs(released.y - pointer.clientY) <= 4
+          ? released
+          : null
       let passage: Passage | null = read
-        ? read(event)
+        ? read(event, click)
         : transcript && selectedPassage(annotationSelection(), transcript)
-      if (
-        !passage &&
-        transcript &&
-        pins &&
-        event.type === 'pointerup' &&
-        pointer.button === 0 &&
-        start &&
-        start.target === event.target &&
-        Math.abs(start.x - pointer.clientX) <= 4 &&
-        Math.abs(start.y - pointer.clientY) <= 4 &&
-        !(start.target as Element).closest?.('a, button, input, textarea, [role="button"]')
-      ) {
-        passage = pressedTranscriptPassage(pins, annotationSelection(), start.target as Element)
+      if (!passage && transcript && pins && click) {
+        passage = pressedTranscriptPassage(
+          pins,
+          annotationSelection(),
+          click.target as Element,
+          click.option,
+        )
       }
       if (!passage) return setOffer(null)
       if (event.type === 'pointerup' && transcript && !transcript.contains(document.activeElement))
@@ -168,7 +181,7 @@ export function AnnotationOffer({
       if (
         event.type === 'keydown' ||
         (passage.editing && (pins || annotationSelection()?.isCollapsed)) ||
-        (passage.file?.plan_session && pointer.altKey)
+        released?.option
       ) {
         event.preventDefault()
         event.stopPropagation()
@@ -193,7 +206,7 @@ export function AnnotationOffer({
       }
     }
     const hide = () => setOffer(null)
-    if (pins) document.addEventListener('pointerdown', down, true)
+    if (pins || markdown) document.addEventListener('pointerdown', down, true)
     document.addEventListener('pointerup', update)
     document.addEventListener('keydown', key, true)
     document.addEventListener('scroll', hide, true)
@@ -203,7 +216,7 @@ export function AnnotationOffer({
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('scroll', hide, true)
     }
-  }, [editor, owner, read, clear, pins])
+  }, [editor, owner, read, clear, pins, markdown])
   useEffect(() => {
     if (!editor) return
     const outside = (event: Event) => {

@@ -8,9 +8,14 @@ export function pressedTranscriptPassage(
   pins: TranscriptPins,
   selection: TranscriptSelection | null,
   target: Element,
+  option = false,
 ): AnnotationPassage | null {
   const slot = pins.store.drafts[pins.session]
-  if (!slot?.draft.annotations?.length || !selection?.isCollapsed || selection.rangeCount !== 1)
+  if (
+    (!option && !slot?.draft.annotations?.length) ||
+    !selection?.isCollapsed ||
+    selection.rangeCount !== 1
+  )
     return null
   const { anchorNode: node, anchorOffset: at } = selection
   if (!node || node !== selection.focusNode || node.nodeType !== 3 || !target.contains?.(node))
@@ -33,8 +38,8 @@ export function pressedTranscriptPassage(
   const painted = row.textContent ?? ''
   const offset = painted.indexOf(text)
   if (offset < 0 || painted.lastIndexOf(text) !== offset) return null
-  for (const item of [...slot.draft.annotations].reverse()) {
-    if (item.message_id !== messageId || item.file || item.history) continue
+  for (const item of [...(slot?.draft.annotations ?? [])].reverse()) {
+    if (!slot || item.message_id !== messageId || item.file || item.history) continue
     let quote: string
     try {
       quote = annotationQuote({ ...item, spans: [...item.spans] })
@@ -62,5 +67,16 @@ export function pressedTranscriptPassage(
       editing: { id: item.id, comment: item.comment ?? '', version: slot.version },
     }
   }
-  return null
+  if (!option) return null
+  const start = text.slice(0, at).lastIndexOf('\n') + 1
+  const end = text.indexOf('\n', at)
+  const line = text.slice(start, end < 0 ? undefined : end)
+  if (!line.trim()) return null
+  const encoder = new TextEncoder()
+  const byte = encoder.encode(text.slice(0, start)).length
+  return {
+    messageId,
+    text: line,
+    span: { text, start: byte, end: byte + encoder.encode(line).length },
+  }
 }

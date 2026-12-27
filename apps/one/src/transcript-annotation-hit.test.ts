@@ -9,7 +9,10 @@ import { pressedTranscriptPassage } from './transcript-annotation-hit'
 const task = { id: 'local', incognito: true }
 async function fixture() {
   const store = createComposerDraftStore({
-    request: async () => ({ type: 'settings', settings: { composer_drafts_experiment_enabled: false } }),
+    request: async () => ({
+      type: 'settings',
+      settings: { composer_drafts_experiment_enabled: false },
+    }),
   } as unknown as WakuClient)
   await store.load()
   const text = '😀 one and one'
@@ -65,4 +68,37 @@ test('ambiguous legacy quotes, other messages, duplicated nodes and drags cannot
   expect(pressedTranscriptPassage({ store, session: task.id }, selection, owner)).toBeNull()
   row.textContent += row.textContent
   expect(press(12)).toBeNull()
+})
+
+test('Option-click selects a logical line with UTF-8 offsets and prioritizes existing pins', async () => {
+  const { store, row, selection, owner } = await fixture()
+  const value = '😀\n  second café\n\nlast'
+  row.textContent = value
+  const node = selection.anchorNode!
+  node.textContent = value
+  function press(at: number, option = true) {
+    return pressedTranscriptPassage(
+      { store, session: task.id },
+      {
+        ...selection,
+        anchorNode: node,
+        focusNode: node,
+        anchorOffset: at,
+        focusOffset: at,
+        isCollapsed: true,
+      },
+      owner,
+      option,
+    )
+  }
+  expect(press(7, false)).toBeNull()
+  expect(press(2)?.text).toBe('😀')
+  expect(press(value.indexOf('\n\n') + 1)).toBeNull()
+  expect(press(value.length)?.text).toBe('last')
+  const line = press(7)!
+  expect(line.text).toBe('  second café')
+  expect(line.span?.start).toBe(5)
+  await saveTranscriptPassage(store, task, line, 'comment')
+  expect(press(7)?.editing?.comment).toBe('comment')
+  expect(press(7, false)?.editing?.comment).toBe('comment')
 })

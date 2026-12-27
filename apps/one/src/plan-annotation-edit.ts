@@ -1,7 +1,7 @@
 import type { AgentSession, ComposerDraftAnnotation } from '@waku/client'
 import { composerDraftTarget } from './composer-drafts'
 import { annotationQuote } from './annotation-submission'
-import { planPassage } from './plan-annotation'
+import { markdownPassage } from './plan-annotation'
 import {
   appendPassageToDraft,
   type AnnotationPassage,
@@ -88,6 +88,32 @@ export function pressedPlanPassage(
   target: Element,
   option: boolean,
 ): AnnotationPassage | null {
+  return pressedMarkdownPassage(store, session, path, source, selection, target, option, session)
+}
+
+export function pressedFilePassage(
+  owner: FileAnnotations,
+  path: string,
+  source: string,
+  selection: TranscriptSelection | null,
+  target: Element,
+  option: boolean,
+) {
+  if (!owner.current()) return null
+  const draft = composerDraftTarget(owner.task, owner.task.draftProjectId)
+  return pressedMarkdownPassage(owner.store, draft.id, path, source, selection, target, option)
+}
+
+function pressedMarkdownPassage(
+  store: Store,
+  session: string,
+  path: string,
+  source: string,
+  selection: TranscriptSelection | null,
+  target: Element,
+  option: boolean,
+  plan?: string,
+): AnnotationPassage | null {
   if (
     !selection?.isCollapsed ||
     selection.rangeCount !== 1 ||
@@ -104,7 +130,7 @@ export function pressedPlanPassage(
   const { items } = snapshot(store, session)
   for (let i = items.length - 1; i >= 0; i--) {
     const pin = items[i]!
-    if (pin.file?.plan_session !== session || pin.file.path !== path) continue
+    if (pin.file?.path !== path || (pin.file.plan_session ?? undefined) !== plan) continue
     let quote: string
     try {
       quote = annotationQuote(pin)
@@ -119,22 +145,22 @@ export function pressedPlanPassage(
       offset !== value.lastIndexOf(quote)
     )
       continue
-    const passage = planPassage(session, path, source, quote, value)
+    const passage = markdownPassage(path, source, quote, value, plan)
     if (!passage) continue
-    const hit = existingPlanPassage(store, passage)
+    const hit = existingPassage(store, session, passage)
     if (hit.editing?.id === pin.id) return hit
   }
   if (!option) return null
   const start = at === 0 ? 0 : value.lastIndexOf('\n', at - 1) + 1
   const end = value.indexOf('\n', at)
-  const line = planPassage(
-    session,
+  const line = markdownPassage(
     path,
     source,
     value.slice(start, end < 0 ? undefined : end),
     value,
+    plan,
   )
-  return line && existingPlanPassage(store, line)
+  return line && existingPassage(store, session, line)
 }
 
 export function savePlanPassage(
