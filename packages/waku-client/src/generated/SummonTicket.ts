@@ -13,7 +13,7 @@ import type { ResourceSet } from "./ResourceSet";
  * Everything the deferred launch needs lives here so a restart re-creates
  * the pending admission idempotently rather than re-asking the boss.
  */
-export type SummonTicket = { requireVerification: boolean, checks: Array<EmployeeCheck>,
+export type SummonTicket = { localWriteApproved: boolean | null, checks: Array<EmployeeCheck>,
 /**
  * Queue order across the daemon — monotonic, never reused. The boss's
  * oldest queued sequence is the only entry that may dispatch.

@@ -26,6 +26,30 @@ impl WakuBackend {
                  is required to proceed; otherwise report results at turn end"
             );
         }
+        if let EmployeeControl::ApproveLocalWrites { project } = &action {
+            anyhow::ensure!(caller.is_none(), "Only a human can approve local edits");
+            let lifecycle = self.runtime_lifecycles.session(session_id);
+            let _owner = lifecycle.lock();
+            let employee = self.boss.employee(session_id).context("Unknown employee")?;
+            anyhow::ensure!(
+                employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued
+                    && employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor
+                    && employee.ticket.as_ref().is_some_and(|ticket| {
+                        ticket.local_write_approved == Some(false)
+                            && ticket.workspace == Some(AgentWorkspace::Local)
+                            && ticket.project == *project
+                    })
+                    && employee_admission::outside_git(Path::new(project)),
+                "This employee is no longer waiting for local edits in that folder"
+            );
+            self.boss.update_employee_ticket(session_id, |ticket| {
+                ticket.local_write_approved = Some(true);
+                ticket.blocked_by.clear();
+            })?;
+            drop(_owner);
+            self.wake_summon_queue();
+            return Ok(BossResult::Saved);
+        }
         // `startNow` owns its locking: the flag commits under the
         // operation lock while the dispatch attempt runs after it
         // — a provider launch must never stall other operations.
@@ -166,7 +190,7 @@ impl WakuBackend {
                     previous.permissions.integration_ids != current.permissions.integration_ids
                         || previous.permissions.computer_use != current.permissions.computer_use);
                 if capabilities_changed { self.integrations.revoke_task(session_id); }
-                let grants_changed = self.employee_requires_verification(session_id)
+                let grants_changed = self.verify_employee_launches()
                     && previous.as_ref().is_some_and(|previous| previous.permissions != current.permissions);
                 if let Some(previous) = previous
                     && previous.assignment_kind
@@ -346,6 +370,7 @@ impl WakuBackend {
                 | EmployeeControl::SetResources { .. }
                 | EmployeeControl::SetPlan { .. }
                 | EmployeeControl::SetPurpose { .. }
+                | EmployeeControl::ApproveLocalWrites { .. }
                 | EmployeeControl::StartNow => {
                     unreachable!("handled above")
                 }
@@ -423,7 +448,7 @@ impl WakuBackend {
             "only the Boss or a human can change employee access"
         );
         anyhow::ensure!(
-            !self.employee_requires_verification(id) || mode == crate::model::RuntimeMode::Auto,
+            !self.verify_employee_launches() || mode == crate::model::RuntimeMode::Auto,
             "verified employees require Auto access"
         );
         anyhow::ensure!(
@@ -566,7 +591,7 @@ impl WakuBackend {
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         self.boss.require_active(session_id)?;
         anyhow::ensure!(
-            workspace != AgentWorkspace::Local || !self.employee_requires_verification(session_id),
+            workspace != AgentWorkspace::Local || !self.verify_employee_launches(),
             "Employees require a managed Git worktree"
         );
         if self.boss.employee(session_id).is_none() {
@@ -696,6 +721,7 @@ impl WakuBackend {
             return Err(error);
         }
         self.boss.update_employee_ticket(session_id, |ticket| {
+            ticket.local_write_approved = None;
             ticket.workspace = Some(workspace);
             ticket.base_branch = base_branch;
             ticket.adopt_worktree = None;

@@ -26,10 +26,6 @@ import type { WaveNotification } from "./WaveNotification";
 
 export type BossState = { chatPrompts: Array<BossChatPrompt>, chatTimeline: BossChatTimeline, chatRequests: Array<BossChatRequest>, chatEvents: Array<BossChatEvent>, chatAppearances: Array<BossChatAppearance>, chatReadPosition?: BossChatReadPosition,
 /**
- * Only a human can change the minimum for future employee admissions.
- */
-requireVerifiedEmployees: boolean,
-/**
  * Independent advisory conversation and human-approved Boss handoffs.
  */
 counsel: CounselState,

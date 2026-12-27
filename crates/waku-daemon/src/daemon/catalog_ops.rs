@@ -336,7 +336,7 @@ impl WakuBackend {
                         != waku_protocol::boss::PlanAssignmentKind::Research,
                 "Read-only employees cannot submit changes"
             );
-            if self.employee_requires_verification(owner) {
+            if self.verify_employee_launches() {
                 let ticket = employee
                     .ticket
                     .as_ref()

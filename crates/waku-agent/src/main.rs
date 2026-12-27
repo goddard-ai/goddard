@@ -451,12 +451,12 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent read TASK_ID --turn 3".to_owned(),
         ),
         "boss assist" => (
-            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["worktree"],"default":"worktree"},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
+            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local"],"default":"local"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
             employee_launch_output(),
             "goddard-agent boss assist --title 'Explain the task filter' --file question.md".to_owned(),
         ),
         "boss act" => (
-            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["worktree","adopt","local"],"default":"worktree","notes":"Local is blocked under the default verification requirements."},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--service-tier":{"type":"string","optional":true,"notes":"Provider tier ID. Omit to inherit when compatible, or use default to override it."},"--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
+            json!({"--persona":{"type":"exact visible persona name or UUID — an employee role layered on the canonical Employee base (a shipped specialist or custom persona); omit for the base alone","optional":true},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--icon":{"enum":employee_icons,"optional":true},"--workspace":{"enum":["worktree","adopt","local"],"notes":"Omit for a managed Git worktree or human-approved edits outside Git."},"--base-branch":{"type":"Git branch or revision","default":"repository default"},"--adopt-worktree":{"requiredWhen":"workspace=adopt; worktree address"},"--assignment-kind":{"enum":["implementation","research"],"optional":true,"notes":"Research is read-only; explicit implementation defaults purpose to Building, explicit research to Helping"},"--purpose":{"enum":["building","helping"],"requiredUnless":"a selected persona default or --assignment-kind","notes":"Lasting changes are Building; research, reviews, checks, monitoring and chores are Helping. Explicit purpose overrides the persona default, then assignment kind fallback without changing access"},"--plan":{"type":"plan id, planning-session id, or plans/<file>.md; otherwise inherit the outcome attached plan","optional":true},"--item":{"type":"work item UUID inside the explicit or outcome attached plan","optional":true},"--project":{"type":"absolute path","default":"current project; required if none is assigned"},"--provider":{"enum":providers,"optional":"inherits current provider"},"--model":"optional; inherits current model","--effort":"optional; inherits current reasoning effort","--service-tier":{"type":"string","optional":true,"notes":"Provider tier ID. Omit to inherit when compatible, or use default to override it."},"--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","notes":"flag the employee for user attention: its sidebar entry stays unread once finished and is never swept by roster retirement"},"--boss-authority":{"type":"boolean flag","notes":"grant Boss-level operation authority for this admission — boss or human callers only; fixed at summon, ends with the assignment, cannot be passed on"}}),
             employee_launch_output(),
             "goddard-agent boss act --outcome-id OUTCOME_ID --purpose building --title 'Apply the fix' --file brief.md"
                 .to_owned(),
@@ -2759,7 +2759,6 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
     let work_goal = if assist { "assistant" } else { "actor" };
     let common = [
         "workspace",
-        "base-branch",
         "persona",
         "title",
         "icon",
@@ -2773,6 +2772,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "text",
     ];
     let actor_options = [
+        "base-branch",
         "provider",
         "assignment-kind",
         "purpose",
@@ -2845,17 +2845,17 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         }
         None => None,
     };
-    let workspace = opts
-        .get("workspace")
-        .map(String::as_str)
-        .unwrap_or("worktree");
-    if workspace != "worktree" && (assist || !matches!(workspace, "adopt" | "local")) {
-        bail!(
-            "Employees require a managed worktree. Use --workspace worktree and optionally --base-branch"
-        );
-    }
-    if workspace == "adopt" && !opts.contains_key("adopt-worktree") {
-        bail!("--adopt-worktree is required with --workspace adopt");
+    let workspace = opts.get("workspace").map(String::as_str);
+    match workspace {
+        None | Some("local") => {}
+        Some("worktree") if !assist => {}
+        Some("adopt") if !assist => {
+            anyhow::ensure!(
+                opts.contains_key("adopt-worktree"),
+                "--adopt-worktree is required with --workspace adopt"
+            );
+        }
+        _ => bail!("Invalid workspace for this employee role"),
     }
     let project = opts
         .get("project")
@@ -2949,7 +2949,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                     "name":persona.as_ref().map(|persona| persona.1.as_str()),"id":session_id,"provider":admission.as_ref().map(|a|a.provider),
                     "model":admission.as_ref().map(|a|a.model.as_str()),"effort":admission.as_ref().and_then(|a|a.reasoning_effort.as_deref()),
                     "workGoal":work_goal,
-                    "project":project,"workspace":workspace,"state":state,"admission":admission
+                    "project":project,"workspace":admission.as_ref().and_then(|a| a.workspace),"state":state,"admission":admission
                 }))?
             );
             if let Some(reason) = blocked {
@@ -3421,7 +3421,6 @@ fn print_view_digest(state: &waku_protocol::boss::BossState) -> anyhow::Result<(
             "digest": {
                 "revision": state.revision,
                 "sessionId": state.session_id,
-                "requireVerifiedEmployees": state.require_verified_employees,
                 "counts": {
                     "chains": state.chains.len(),
                     "personas": state.personas.len(),
@@ -3456,7 +3455,7 @@ fn print_view_section(state: &waku_protocol::boss::BossState, section: &str) -> 
             "nextEventId": state.next_event_id,
             "revision": state.revision,
         }),
-        "employees" => json!({"requireVerifiedEmployees": state.require_verified_employees, "employees": state.employees}),
+        "employees" => json!({"employees": state.employees}),
         "retired-employees" => json!({"retiredEmployees": state.retired_employees}),
         "personas" => json!({"personas": state.personas}),
         "planning" => json!({"planning": state.planning}),

@@ -1269,22 +1269,6 @@
           "type": "object",
           "properties": {
             "type": {
-              "const": "setEmployeeDefaults"
-            },
-            "requireVerification": {
-              "type": "boolean"
-            }
-          },
-          "required": [
-            "type",
-            "requireVerification"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
               "const": "setAvatarStyle"
             },
             "sessionId": {
@@ -1907,6 +1891,22 @@
           },
           "required": [
             "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "approveLocalWrites"
+            },
+            "project": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "project"
           ],
           "additionalProperties": false
         },

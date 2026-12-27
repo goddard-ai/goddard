@@ -693,7 +693,7 @@ mod tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
-            require_verification: false,
+            local_write_approved: None,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,

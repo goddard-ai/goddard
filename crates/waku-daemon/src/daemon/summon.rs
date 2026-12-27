@@ -622,6 +622,15 @@ impl WakuBackend {
         if shell.is_none() {
             self.restore_employee_shell(employee, &ticket)?;
         }
+        if ticket.local_write_approved == Some(false) {
+            self.boss.record_blocked(
+                session_id,
+                vec![waku_protocol::boss::AdmissionBlocker::OutcomeWait {
+                    detail: "Waiting for human approval of local edits in the employee chat".into(),
+                }],
+            )?;
+            return Ok(false);
+        }
         // A chain-bound ticket may only launch while its attempt still
         // waits for a dispatcher — a pause/cancel landed meanwhile, or a
         // newer attempt superseded it, ends the stale admission here.
@@ -792,7 +801,7 @@ impl WakuBackend {
         // prove its configuration. No prompt reaches a rejected replacement.
         let mut previous = None;
         let dispatch = (|| {
-            if self.employee_requires_verification(session_id) {
+            if self.verify_employee_launches() {
                 let mut state = self.task_state.lock();
                 let session = state
                     .sessions
@@ -879,7 +888,7 @@ impl WakuBackend {
                         self.task_store.save(&mut state)?;
                     }
                 }
-                let error = if self.employee_requires_verification(session_id) {
+                let error = if self.verify_employee_launches() {
                     let reason = employee_admission::failure_reason(&error);
                     self.record_employee_failure(employee, &ticket, reason.clone())?;
                     anyhow!(reason)
@@ -934,13 +943,13 @@ impl WakuBackend {
         ticket: &waku_protocol::boss::SummonTicket,
     ) -> anyhow::Result<bool> {
         let session_id = employee.session_id;
-        let required = self.employee_requires_verification(session_id);
+        let required = self.verify_employee_launches();
         if required {
             anyhow::ensure!(
                 matches!(
                     ticket.workspace,
                     Some(AgentWorkspace::Worktree | AgentWorkspace::Adopt)
-                ),
+                ) || employee_admission::local_access_allowed(employee.work_goal, ticket),
                 "Blocked before execution. Allocate a daemon-managed Git worktree"
             );
             self.employee_provider(ticket.provider)?;
@@ -1136,9 +1145,6 @@ impl WakuBackend {
             }
         };
         let (workspace, adopted_from) = match ticket.workspace.unwrap_or_default() {
-            AgentWorkspace::Local if required => {
-                bail!("Local checkouts cannot run verified employees")
-            }
             AgentWorkspace::Local => (SessionWorkspace::Local, None),
             AgentWorkspace::Worktree => {
                 let mut base_branch = ticket.base_branch.clone();
@@ -1634,8 +1640,8 @@ impl WakuBackend {
                 "an Assistant cannot join an outcome, plan, or wave"
             );
             anyhow::ensure!(
-                !boss_authority && matches!(workspace, None | Some(AgentWorkspace::Worktree)),
-                "an Assistant requires a new managed read-only worktree without Boss authority"
+                !boss_authority && workspace != Some(AgentWorkspace::Adopt),
+                "an Assistant cannot adopt a worktree or have Boss authority"
             );
         }
         if work_goal == EmployeeGoal::Actor {
@@ -1718,16 +1724,28 @@ impl WakuBackend {
                 bail!("requestId was already used for a different summon");
             }
         }
-        let required = assistant || self.boss.require_verified_employees();
-        let workspace = if required {
-            Some(workspace.unwrap_or(AgentWorkspace::Worktree))
-        } else {
+        let project = dunce::canonicalize(&project)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| anyhow!("Invalid project path"))?;
+        let mut local_write_approved = None;
+        let workspace = if assistant {
+            Some(AgentWorkspace::Local)
+        } else if !self.verify_employee_launches() {
             workspace
+        } else if work_goal == EmployeeGoal::Actor
+            && matches!(workspace, None | Some(AgentWorkspace::Local))
+            && employee_admission::outside_git(Path::new(&project))
+        {
+            local_write_approved = Some(false);
+            Some(AgentWorkspace::Local)
+        } else {
+            anyhow::ensure!(
+                workspace != Some(AgentWorkspace::Local),
+                "Local checkout blocked. Request a managed worktree. No employee started"
+            );
+            Some(workspace.unwrap_or(AgentWorkspace::Worktree))
         };
-        anyhow::ensure!(
-            !required || workspace != Some(AgentWorkspace::Local),
-            "Local checkout blocked. Request a managed worktree. No employee started"
-        );
         let purpose = resolved_purpose.ok_or_else(|| anyhow!(
             "summon requires purpose (building or helping) or a persona default or explicit assignmentKind (implementation or research)"
         ))?;
@@ -1821,7 +1839,8 @@ impl WakuBackend {
         } else {
             None
         };
-        let mut base_branch = base_branch;
+        let mut workspace = workspace;
+        let mut base_branch = if assistant { None } else { base_branch };
         if assistant && base_branch.is_none()
             && self.boss.document().chat_requests.iter().any(|request| {
                 request.coordinator_session == Some(supervisor) && request.project_id.is_none()
@@ -1829,11 +1848,12 @@ impl WakuBackend {
         {
             let owned = dunce::canonicalize(self.boss.owned_workspace()?)?;
             if dunce::canonicalize(&project).is_ok_and(|requested| owned == requested) {
+                workspace = Some(AgentWorkspace::Worktree);
                 base_branch = Some(ensure_projectless_assistant_base(&owned)?);
             }
         }
         let ticket = waku_protocol::boss::SummonTicket {
-            require_verification: required,
+            local_write_approved,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,
@@ -2010,7 +2030,7 @@ impl WakuBackend {
         newly_admitted: bool,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::{BossResult, EmployeeLifecycle};
-        let timeout = if self.employee_requires_verification(session_id) {
+        let timeout = if self.verify_employee_launches() {
             20
         } else {
             2
@@ -2086,8 +2106,7 @@ impl WakuBackend {
             session_id,
             state: employee.lifecycle(),
             admission: employee.ticket.as_ref().map(|ticket| SummonAdmission {
-                require_verification: ticket.require_verification
-                    || self.boss.require_verified_employees(),
+                workspace: ticket.workspace,
                 checks: ticket.checks.clone(),
                 provider: ticket.provider,
                 model: ticket.model.clone(),
@@ -2162,12 +2181,11 @@ impl WakuBackend {
         session.set_title(&employee.identity.name);
         session.agent_rename_allowed = false;
         session.boss_managed = true;
-        session.runtime_mode =
-            if ticket.require_verification || self.boss.require_verified_employees() {
-                crate::model::RuntimeMode::Auto
-            } else {
-                resolved.sender_mode
-            };
+        session.runtime_mode = if self.verify_employee_launches() {
+            crate::model::RuntimeMode::Auto
+        } else {
+            resolved.sender_mode
+        };
         session.environment = resolved.sender_environment;
         session.model = Some(ticket.model.clone());
         if let Some(run) = &resolved.routed {
@@ -2489,8 +2507,7 @@ impl WakuBackend {
                 base_branch,
             } => {
                 anyhow::ensure!(
-                    workspace != AgentWorkspace::Local
-                        || !self.employee_requires_verification(session_id),
+                    workspace != AgentWorkspace::Local || !self.verify_employee_launches(),
                     "Employees require a managed Git worktree"
                 );
                 if matches!(workspace, AgentWorkspace::Adopt) {
@@ -2508,6 +2525,7 @@ impl WakuBackend {
                 if !self.boss.reticket(session_id, |ticket| {
                     ticket.workspace = Some(workspace);
                     ticket.base_branch = base_branch.clone();
+                    ticket.local_write_approved = None;
                     ticket.adopt_worktree = None;
                 })? {
                     bail!("employee is no longer queued");
@@ -2534,7 +2552,7 @@ impl WakuBackend {
                 self.boss.set_employee_plan(session_id, plan, item)?;
                 Ok(BossResult::Saved)
             }
-            EmployeeControl::StartNow => {
+            EmployeeControl::StartNow | EmployeeControl::ApproveLocalWrites { .. } => {
                 unreachable!("startNow resolves ahead of queued-state routing")
             }
         }
@@ -2589,7 +2607,7 @@ impl WakuBackend {
                 .retired_employees
                 .iter()
                 .any(|e| e.session_id == session_id);
-        let required = self.employee_requires_verification(session_id);
+        let required = self.verify_employee_launches();
         let (model_id, effort) =
             self.check_employee_replacement(session_id, provider, model, reasoning_effort)?;
         if was_expired {
@@ -2759,7 +2777,7 @@ impl WakuBackend {
         }
         let (base, started) = self.ticket_base_for(session_id)?;
         if started
-            && self.employee_requires_verification(session_id)
+            && self.verify_employee_launches()
             && let Err(error) = self.check_employee_workspace(session_id, &base)
         {
             if let Some(employee) = self.boss.employee(session_id)
@@ -2964,6 +2982,14 @@ impl WakuBackend {
                 session.has_started(),
             )
         };
+        let local_write_approved = self
+            .boss
+            .employee_including_retired(session_id)
+            .and_then(|employee| employee.ticket)
+            .filter(|ticket| {
+                ticket.project == project && ticket.workspace == Some(AgentWorkspace::Local)
+            })
+            .and_then(|ticket| ticket.local_write_approved);
         let model = model
             .or_else(|| {
                 let catalog = crate::model_catalog::cached_models(provider)
@@ -2977,7 +3003,7 @@ impl WakuBackend {
             .ok_or_else(|| anyhow!("could not resolve a concrete model for re-admission"))?;
         Ok((
             waku_protocol::boss::SummonTicket {
-                require_verification: self.boss.require_verified_employees(),
+                local_write_approved,
                 checks: Vec::new(),
                 sequence: 0,
                 generation: 0,

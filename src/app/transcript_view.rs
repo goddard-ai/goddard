@@ -4480,6 +4480,8 @@ impl Waku {
             .get()
             .filter(|fade| Some(fade.session_id) == self.transcript_session_id());
         let card = self.queued_employee_card();
+        let local_project = card.as_ref().and_then(|card| card.local_project.clone());
+        let approving_edits = local_project.is_some();
         let (phase, headline, secondary, session_id, key) = match (card, fade) {
             (Some(card), _) => (
                 card.phase,
@@ -4533,7 +4535,11 @@ impl Waku {
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.on_inverse)
                 .child(icon("icons/play.svg", 10.0, theme.on_inverse))
-                .child(tr!("boss.queue_card_start_now"));
+                .child(if approving_edits {
+                    tr!("boss.allow_local_writes")
+                } else {
+                    tr!("boss.queue_card_start_now")
+                });
             if enabled {
                 button
                     .hover(|element| element.opacity(0.9))
@@ -4541,7 +4547,12 @@ impl Waku {
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .on_activation(cx, move |this, _, cx| {
                         if let Some(key) = key {
-                            this.start_queued_employee_now(key, session_id, cx);
+                            this.start_queued_employee_now(
+                                local_project.clone(),
+                                key,
+                                session_id,
+                                cx,
+                            );
                         }
                     })
             } else {
@@ -4580,8 +4591,8 @@ impl Waku {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                    .when(approving_edits, |row| row.flex_col().gap(px(2.0)))
+                    .when(!approving_edits, |row| row.items_center().gap(px(8.0)))
                     .child(
                         div()
                             .text_size(sp(12.5))
@@ -4593,7 +4604,7 @@ impl Waku {
                         row.child(
                             div()
                                 .min_w_0()
-                                .truncate()
+                                .when(!approving_edits, |text| text.truncate())
                                 .text_size(sp(11.5))
                                 .text_color(theme.text_tertiary)
                                 .child(secondary),

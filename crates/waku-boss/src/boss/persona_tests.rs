@@ -735,7 +735,7 @@ fn summon_validates_the_role_selection() {
     assert!(prompt.contains("custom role"));
     assert!(prompt.contains("is unavailable"));
     let ticket = || SummonTicket {
-        require_verification: false,
+        local_write_approved: None,
         checks: Vec::new(),
         sequence: 0,
         generation: 0,

@@ -6,8 +6,8 @@ use anyhow::{Context as _, bail};
 use uuid::Uuid;
 use waku_protocol::boss::{
     AdmissionBlocker, BossEmployee, BossResourcePolicy, BossState, BossWave, DispatchNotification,
-    EmployeeGoal, EmployeeLifecycle, ModelLimit, NewOutcome, SummonTicket, WaveMember,
-    WaveMemberOutcome, WaveNotification,
+    EmployeeLifecycle, ModelLimit, NewOutcome, SummonTicket, WaveMember, WaveMemberOutcome,
+    WaveNotification,
 };
 use waku_protocol::model::ProviderKind;
 
@@ -222,8 +222,6 @@ impl BossService {
         if let Some(group) = ticket.group_id.clone() {
             join_wave(state, &group, employee);
         }
-        ticket.require_verification |=
-            state.require_verified_employees || employee.work_goal == EmployeeGoal::Assistant;
         employee.ticket = Some(ticket);
         state.employees.push(employee.clone());
         record_assignment_admission(state, employee, now);
@@ -594,7 +592,6 @@ impl BossService {
             state.next_sequence = state.next_sequence.saturating_add(1);
             ticket.sequence = state.next_sequence;
             ticket.generation = generation;
-            ticket.require_verification |= state.require_verified_employees;
             let employee = if let Some(index) = state
                 .employees
                 .iter()
@@ -971,7 +968,7 @@ pub(super) fn reconcile_waves(state: &mut BossState, now: u64) {
 mod tests {
     use super::*;
     use std::fs;
-    use waku_protocol::boss::ExpiryCause;
+    use waku_protocol::boss::{EmployeeGoal, ExpiryCause};
 
     /// A member admitted under a `groupId` joins the wave in the same
     /// durable write; when the last member commits to terminal the wave
@@ -990,7 +987,7 @@ mod tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
-            require_verification: false,
+            local_write_approved: None,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,
@@ -1111,7 +1108,7 @@ mod tests {
             .unwrap();
         let persona = service.document().personas[0].id;
         let ticket = || SummonTicket {
-            require_verification: false,
+            local_write_approved: None,
             checks: Vec::new(),
             sequence: 0,
             generation: 1,

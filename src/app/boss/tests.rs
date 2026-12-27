@@ -78,7 +78,6 @@ fn deliverable_state(updated_at: u64, viewed_at: Option<u64>) -> BossState {
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::new_v4(),
@@ -756,7 +755,7 @@ fn ticket(
     blocked_by: Vec<waku_protocol::boss::AdmissionBlocker>,
 ) -> waku_protocol::boss::SummonTicket {
     waku_protocol::boss::SummonTicket {
-        require_verification: false,
+        local_write_approved: None,
         checks: Vec::new(),
         sequence,
         generation: 1,
@@ -1362,6 +1361,17 @@ fn queued_card_copy_tracks_the_ticket_state() {
         ))
     );
 
+    // A forced start never hides the folder being approved.
+    let mut pending = plain.clone();
+    let local = pending.ticket.as_mut().unwrap();
+    local.force_start = true;
+    local.project = "/projects/plain".into();
+    local.local_write_approved = Some(false);
+    let (phase, headline, secondary) = queued_card_copy(&pending, None, false);
+    assert_eq!(phase, QueuedCardPhase::Waiting);
+    assert_eq!(headline, tr!("boss.local_write_request"));
+    assert_eq!(secondary.as_deref(), Some("/projects/plain"));
+
     // A committed startNow — flagged on the ticket or still in flight —
     // reads Starting while admission has not reported a blocker.
     let mut forced = plain.clone();
@@ -1623,7 +1633,6 @@ fn boss_state_for_queue_test() -> BossState {
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::from_u128(u128::MAX - 2),

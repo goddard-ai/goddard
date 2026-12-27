@@ -8,7 +8,7 @@ fn fixture() -> (PathBuf, WakuBackend, Uuid, String) {
     let root = std::env::temp_dir().join(format!("employee-access-{}", Uuid::new_v4()));
     let (mut backend, boss, head) = chain_backend(&root);
     assert_eq!(open_test_boss(&backend), boss);
-    set_test_employee_defaults(&backend, true);
+    use_synthetic_employee_driver(&backend, false);
     backend.runtime_test_start = None;
     backend
         .summon_scheduler_started
@@ -112,33 +112,57 @@ fn launch(
 }
 
 #[test]
-fn default_is_strict_and_scoped_callers_cannot_weaken_queued_tickets() {
-    let root = std::env::temp_dir().join(format!("employee-policy-{}", Uuid::new_v4()));
-    let (backend, boss) = surface_test_backend(&root);
-    backend.boss.set_session_id(boss).unwrap();
-    *backend.broker_root.lock() = Some(root.join("broker"));
-    assert!(backend.boss.require_verified_employees());
-    assert!(
-        backend
-            .boss
-            .handle(
-                Some(boss),
-                BossOperation::SetEmployeeDefaults {
-                    require_verification: false
-                }
-            )
-            .is_err()
-    );
-    set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 0, 0);
-    let (id, status, _) = launch(&root, &backend, boss, EmployeeGoal::Actor, "main");
+fn local_actor_needs_human_approval_for_the_exact_non_git_project() {
+    let (root, backend, boss, _) = fixture();
+    let folder = root.join("plain");
+    std::fs::create_dir_all(folder.join("repo")).unwrap();
+    let (id, status, admission) = launch(&folder, &backend, boss, EmployeeGoal::Actor, "main");
     assert_eq!(status, EmployeeLifecycle::Queued);
-    set_test_employee_defaults(&backend, false);
-    assert!(backend.employee_requires_verification(id));
+    assert_eq!(admission.workspace, Some(AgentWorkspace::Local));
+    let stub = std::fs::read(root.join("provider-stub")).unwrap();
     drop(backend);
-    let restored = reopen_backend(&root);
-    assert!(!restored.boss.require_verified_employees());
-    assert!(restored.employee_requires_verification(id));
-    drop(restored);
+    let mut backend = reopen_backend(&root);
+    use_synthetic_employee_driver(&backend, false);
+    backend.runtime_test_start = None;
+    *backend.broker_root.lock() = Some(root.join("broker"));
+    std::fs::write(root.join("provider-stub"), stub).unwrap();
+    backend.run_summon_scheduler();
+    assert_eq!(
+        backend.boss.employee(id).unwrap().lifecycle(),
+        EmployeeLifecycle::Queued
+    );
+    let approve = |caller, project| {
+        backend.submit_boss_operation(
+            caller,
+            BossOperation::Control {
+                session_id: id,
+                action: waku_protocol::boss::EmployeeControl::ApproveLocalWrites { project },
+            },
+            &EventSink::detached(),
+        )
+    };
+    let path = dunce::canonicalize(folder.join("repo"))
+        .unwrap()
+        .display()
+        .to_string();
+    assert!(approve(Some(boss), path.clone()).is_err());
+    assert!(approve(None, "another folder".into()).is_err());
+    backend.control_employee_start_now(None, id).unwrap();
+    assert_eq!(
+        backend.boss.employee(id).unwrap().lifecycle(),
+        EmployeeLifecycle::Queued
+    );
+    assert!(!root.join("sent").exists());
+    approve(None, path.clone()).unwrap();
+    backend.run_summon_scheduler();
+    wait_for_prompts(&root, 1);
+    let ticket = backend.boss.employee(id).unwrap().ticket.unwrap();
+    assert_eq!(ticket.checks[0].verified.as_ref().unwrap().workspace, path);
+    let (base, started) = backend.ticket_base_for(id).unwrap();
+    assert!(started && backend.check_employee_workspace(id, &base).is_ok());
+    git2::Repository::init(&path).unwrap();
+    assert!(backend.check_employee_workspace(id, &ticket).is_err());
+    drop(backend);
     remove_tree(root);
 }
 
@@ -155,8 +179,13 @@ fn distinct_verified_roles_preserve_evidence_and_recheck_effort_and_resume() {
     let read = read.verified.as_ref().unwrap();
     let write = write.verified.as_ref().unwrap();
     assert!(read.auto && write.auto);
-    assert_eq!(read.revision, head);
+    assert_eq!(
+        Path::new(&read.workspace),
+        dunce::canonicalize(root.join("repo")).unwrap()
+    );
+    assert!(read.managed_id.is_empty());
     assert_eq!(write.revision, head);
+    assert!(!write.managed_id.is_empty());
     assert_ne!(read.workspace, write.workspace);
     assert_ne!(read.managed_id, write.managed_id);
     let sent = wait_for_prompts(&root, 2);
@@ -237,7 +266,7 @@ fn capacity_wait_does_not_authorize_a_disabled_provider_or_bad_base() {
     }
     assert_ne!(boss, source);
     backend.boss.start_background_request(input, "Check this project".into(), boss, None).unwrap();
-    let (_, status, bad) = launch(&root, &backend, boss, EmployeeGoal::Assistant, "missing");
+    let (_, status, bad) = launch(&root, &backend, boss, EmployeeGoal::Actor, "missing");
     assert_eq!(status, EmployeeLifecycle::Expired);
     assert!(
         bad.checks[0]
@@ -288,30 +317,6 @@ fn live_provider_drift_stops_work_and_preserves_the_checkout() {
     assert!(
         verified.committed.is_none() && verified.submitted.is_none() && verified.landed.is_none()
     );
-    drop(backend);
-    remove_tree(root);
-}
-
-#[test]
-fn enabling_verification_while_queued_blocks_the_old_local_request() {
-    let (root, backend, boss, _) = fixture();
-    set_test_employee_defaults(&backend, false);
-    set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 0, 0);
-    let (id, status, _) = launch(&root, &backend, boss, EmployeeGoal::Actor, "main");
-    assert_eq!(status, EmployeeLifecycle::Queued);
-    set_test_employee_defaults(&backend, true);
-    set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
-    backend.run_summon_scheduler();
-    let employee = backend.boss.employee(id).unwrap();
-    assert!(employee.expired());
-    assert!(
-        employee.ticket.unwrap().checks[0]
-            .blocked
-            .as_ref()
-            .unwrap()
-            .contains("worktree")
-    );
-    assert!(!root.join("sent").exists());
     drop(backend);
     remove_tree(root);
 }

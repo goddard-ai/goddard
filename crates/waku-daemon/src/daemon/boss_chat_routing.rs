@@ -2696,11 +2696,6 @@ mod tests {
         assert_eq!(session.queued_messages[0].attachments, [attachment.clone()]);
 
         reopened.summon_scheduler_started.store(true, std::sync::atomic::Ordering::SeqCst);
-        reopened.handle_boss_operation(
-            None,
-            waku_protocol::boss::BossOperation::SetEmployeeDefaults { require_verification: false },
-            &EventSink::detached(),
-        ).unwrap();
         // Finish the interrupted roster entry without launching a supervisor
         // to deliver its completion report in this queue recovery fixture.
         reopened.boss.expire(employee_id).unwrap();

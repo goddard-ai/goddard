@@ -9728,7 +9728,6 @@ mod tests {
             chat_appearances: Vec::new(),
             chat_read_position: None,
             counsel: Default::default(),
-            require_verified_employees: true,
             employee_prompt_controls: Default::default(),
             identity: BossIdentity {
                 id: Uuid::new_v4(),

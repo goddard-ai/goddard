@@ -319,10 +319,6 @@ impl BossService {
         Ok(service)
     }
 
-    pub fn require_verified_employees(&self) -> bool {
-        self.state.lock().require_verified_employees
-    }
-
     pub fn chat_reply_context(
         &self,
         target: waku_protocol::boss_chat::ReplyTarget,
@@ -2630,30 +2626,6 @@ impl BossService {
                     state: self.document(),
                 })
             }
-            BossOperation::SetEmployeeDefaults {
-                require_verification,
-            } => {
-                anyhow::ensure!(
-                    caller.is_none(),
-                    "Only a human can change employee defaults"
-                );
-                self.update(|state| {
-                    state.require_verified_employees = require_verification;
-                    if require_verification {
-                        for employee in &mut state.employees {
-                            if !employee.expired()
-                                && let Some(ticket) = &mut employee.ticket
-                            {
-                                ticket.require_verification = true;
-                            }
-                        }
-                    }
-                    Ok(())
-                })?;
-                Ok(BossResult::State {
-                    state: self.document(),
-                })
-            }
             BossOperation::SetAvatarStyle {
                 session_id: _,
                 avatar_style,
@@ -4855,7 +4827,6 @@ fn fresh_state() -> BossState {
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
         chat_read_position: None,
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id,
@@ -4900,7 +4871,6 @@ fn disabled_state() -> BossState {
         chat_events: Vec::new(),
         chat_appearances: Vec::new(),
         chat_read_position: None,
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::nil(),

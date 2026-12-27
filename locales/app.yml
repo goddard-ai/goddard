@@ -7779,10 +7779,10 @@ boss.project_context_picker_placeholder:
   en: Choose a project to attach…
 boss.project_context_no_projects:
   en: Add a project to attach it to a Boss message
-boss.employee_defaults:
-  en: Employee defaults
-boss.employee_requirements:
-  en: Require verified Auto and a separate daemon-managed Git worktree. Block incompatible launches. Turning this off lets future Actors inherit access and use local checkouts. Assistants always require Auto and read-only worktrees.
+boss.allow_local_writes:
+  en: Allow local edits
+boss.local_write_request:
+  en: Allow this Actor to edit files directly in this folder?
 boss.employee_blocked:
   en: Blocked
 boss.employee_checking:

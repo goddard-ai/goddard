@@ -212,7 +212,7 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
-        if employee_snapshot.is_some() && self.employee_requires_verification(session_id) {
+        if employee_snapshot.is_some() && self.verify_employee_launches() {
             anyhow::ensure!(
                 provider == ProviderKind::Codex
                     && !environment.is_cloud()
@@ -637,7 +637,7 @@ impl WakuBackend {
             None
         };
         if let Some(employee) = employee
-            && self.employee_requires_verification(session_id)
+            && self.verify_employee_launches()
         {
             anyhow::ensure!(
                 owner.is_none() && root.is_none(),

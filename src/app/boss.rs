@@ -306,6 +306,10 @@ fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedStr
                 runtime.effort,
                 limits
             ));
+            if runtime.managed_id.is_empty() {
+                lines.push(runtime.workspace.clone());
+                continue;
+            }
             lines.push(format!(
                 "{} · {} @ {}",
                 check.project,
@@ -1365,9 +1369,7 @@ impl Waku {
                     self.boss_ui.managed.insert(id);
                 }
                 for employee in state.employees.iter().chain(state.retired_employees.iter()) {
-                    if let Some(ticket) = &employee.ticket
-                        && (ticket.require_verification || !ticket.checks.is_empty())
-                    {
+                    if let Some(ticket) = &employee.ticket {
                         self.boss_ui
                             .employee_checks
                             .insert(employee.session_id, employee_check_text(ticket));
@@ -3338,6 +3340,11 @@ impl Waku {
             key,
             session_id: employee.session_id,
             phase,
+            local_project: employee
+                .ticket
+                .as_ref()
+                .filter(|ticket| ticket.local_write_approved == Some(false))
+                .map(|ticket| ticket.project.clone()),
             headline,
             secondary,
         })
@@ -3351,6 +3358,7 @@ impl Waku {
     /// restores the waiting card with the error surfaced.
     pub(super) fn start_queued_employee_now(
         &mut self,
+        local_project: Option<String>,
         key: DaemonKey,
         session_id: Uuid,
         cx: &mut Context<Self>,
@@ -3371,7 +3379,14 @@ impl Waku {
                         waku_client::Command::Boss {
                             operation: BossOperation::Control {
                                 session_id,
-                                action: waku_client::boss::EmployeeControl::StartNow,
+                                action: match local_project {
+                                    Some(project) => {
+                                        waku_client::boss::EmployeeControl::ApproveLocalWrites {
+                                            project,
+                                        }
+                                    }
+                                    None => waku_client::boss::EmployeeControl::StartNow,
+                                },
                             },
                         },
                     )
@@ -3599,6 +3614,7 @@ pub(super) struct QueuedEmployeeCard {
     pub key: DaemonKey,
     pub session_id: Uuid,
     pub phase: QueuedCardPhase,
+    pub local_project: Option<String>,
     pub headline: String,
     pub secondary: Option<String>,
 }
@@ -3613,6 +3629,17 @@ fn queued_card_copy(
 ) -> (QueuedCardPhase, String, Option<String>) {
     use waku_protocol::boss::AdmissionBlocker;
     let ticket = employee.ticket.as_ref();
+    if let Some(ticket) = ticket.filter(|t| t.local_write_approved == Some(false)) {
+        return (
+            if start_pending {
+                QueuedCardPhase::Starting
+            } else {
+                QueuedCardPhase::Waiting
+            },
+            tr!("boss.local_write_request"),
+            Some(ticket.project.clone()),
+        );
+    }
     let blocker = ticket.and_then(|ticket| {
         ticket
             .blocked_by

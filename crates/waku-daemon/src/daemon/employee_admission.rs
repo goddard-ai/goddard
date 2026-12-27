@@ -1,4 +1,4 @@
-//! A ticket records intent. Only a live provider reply plus the Git allocation
+//! A ticket records intent. Only a live provider reply plus the workspace
 //! check can release an employee prompt. A previous generation never suffices.
 use super::*;
 use waku_protocol::boss::{
@@ -29,6 +29,29 @@ pub(super) fn failure_reason(error: &anyhow::Error) -> String {
     format!("No new work authorized. {reason}")
 }
 
+pub(super) fn outside_git(path: &Path) -> bool {
+    path.is_dir()
+        && git2::Repository::discover(path).is_err_and(|e| e.code() == git2::ErrorCode::NotFound)
+        && path
+            .ancestors()
+            .all(|dir| matches!(dir.join(".git").try_exists(), Ok(false)))
+}
+
+// Local access is bound to the canonical directory shown at delegation.
+// Never fall back to a shared checkout when Git allocation fails.
+pub(super) fn local_access_allowed(goal: EmployeeGoal, ticket: &SummonTicket) -> bool {
+    let project = Path::new(&ticket.project);
+    ticket.workspace == Some(AgentWorkspace::Local)
+        && dunce::canonicalize(project).is_ok_and(|path| path == project)
+        && match goal {
+            EmployeeGoal::Assistant => true,
+            EmployeeGoal::Actor => {
+                ticket.local_write_approved == Some(true) && outside_git(project)
+            }
+            _ => false,
+        }
+}
+
 fn read_only(employee: &BossEmployee) -> bool {
     employee.work_goal == EmployeeGoal::Assistant
         || employee.assignment_kind == waku_protocol::boss::PlanAssignmentKind::Research
@@ -50,17 +73,17 @@ fn check_record(employee: &BossEmployee, ticket: &SummonTicket) -> EmployeeCheck
 }
 
 impl WakuBackend {
-    pub(super) fn employee_requires_verification(&self, id: Uuid) -> bool {
-        self.boss.require_verified_employees()
-            || self
-                .boss
-                .employee_including_retired(id)
-                .is_some_and(|employee| {
-                    employee.work_goal == EmployeeGoal::Assistant
-                        || employee
-                            .ticket
-                            .is_some_and(|ticket| ticket.require_verification)
-                })
+    // Every real driver must confirm the effective policy. Only synthetic
+    // drivers in scheduler fixtures lack a provider to query.
+    pub(super) fn verify_employee_launches(&self) -> bool {
+        #[cfg(test)]
+        if self
+            .synthetic_employee_driver
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return false;
+        }
+        true
     }
 
     pub(super) fn check_employee_replacement(
@@ -70,7 +93,7 @@ impl WakuBackend {
         model: &str,
         effort: Option<String>,
     ) -> anyhow::Result<(String, Option<String>)> {
-        let required = self.employee_requires_verification(id);
+        let required = self.verify_employee_launches();
         let result = (|| {
             if required {
                 self.employee_provider(provider)?;
@@ -130,6 +153,21 @@ impl WakuBackend {
                 matches!(&other.workspace,SessionWorkspace::Worktree {path,adopted_by:None,..} if Some(path.as_path()) == session.workspace.path()));
             (project.path.clone(), session.workspace.clone(), claimed)
         };
+        if matches!(workspace, SessionWorkspace::Local)
+            && ticket.workspace == Some(AgentWorkspace::Local)
+        {
+            let employee = self
+                .boss
+                .employee_including_retired(id)
+                .context(ISOLATION)?;
+            let project = dunce::canonicalize(project).context(ISOLATION)?;
+            anyhow::ensure!(
+                project == Path::new(&ticket.project)
+                    && local_access_allowed(employee.work_goal, ticket),
+                ISOLATION
+            );
+            return Ok((project, String::new(), String::new()));
+        }
         let SessionWorkspace::Worktree {
             path,
             name,
@@ -171,7 +209,7 @@ impl WakuBackend {
         &self,
         employee: &BossEmployee,
         runtime_id: Uuid,
-        options: DriverStartOptions,
+        mut options: DriverStartOptions,
         sender: driver::DriverEventSender,
     ) -> anyhow::Result<DriverHandle> {
         let id = employee.session_id;
@@ -181,6 +219,9 @@ impl WakuBackend {
             .context("Missing admission ticket. Requeue the employee")?;
         let (path, managed_id, revision) = self.check_employee_workspace(id, ticket)?;
         let provider = self.employee_provider(ticket.provider)?;
+        if ticket.workspace == Some(AgentWorkspace::Local) {
+            options.cwd = dunce::canonicalize(&options.cwd).context(ISOLATION)?;
+        }
         anyhow::ensure!(
             matches!(
                 employee.lifecycle(),
@@ -217,6 +258,8 @@ impl WakuBackend {
         let project = PathBuf::from(&ticket.project);
         let checkout = path.clone();
         let name = managed_id.clone();
+        let local = ticket.workspace == Some(AgentWorkspace::Local);
+        let goal = employee.work_goal;
         let generation = ticket.generation;
         let permissions = grants.clone();
         let state = self.task_state.clone();
@@ -235,7 +278,11 @@ impl WakuBackend {
                     .find_map(|check| check.verified.as_ref());
                 !current.cancelled
                     && !current.workspace_transition
+                    && current.work_goal == goal
                     && current.permissions == permissions
+                    && (!local
+                        || (Path::new(&ticket.project) == checkout
+                            && local_access_allowed(goal, ticket)))
                     && current.assignment_kind == kind
                     && matches!(
                         current.lifecycle(),
@@ -247,23 +294,42 @@ impl WakuBackend {
                     && ticket.reasoning_effort == expected_effort
                     && latest.is_some_and(|confirmed| confirmed.runtime_id == runtime_id)
             });
-            let matching_session = state.lock().sessions.iter().any(|session| {
+            let state = state.lock();
+            let mut local_project = None;
+            let matching_session = state.sessions.iter().any(|session| {
                 session.id == id
                     && session.runtime_mode == crate::model::RuntimeMode::Auto
                     && session.provider == ProviderKind::Codex
                     && session.model.as_ref() == Some(&expected_model)
                     && session.reasoning_effort == expected_effort
-                    && matches!(&session.workspace, SessionWorkspace::Worktree {
-                        path, adopted_by: None, borrowed: false, ..
-                    } if path == &checkout)
+                    && match &session.workspace {
+                        SessionWorkspace::Local => {
+                            local_project = state.projects.iter()
+                                .find(|p| p.id == session.project_id)
+                                .map(|p| p.path.clone());
+                            local && local_project.is_some()
+                        }
+                        SessionWorkspace::Worktree {
+                            path,
+                            adopted_by: None,
+                            borrowed: false,
+                            ..
+                        } => !local && path == &checkout,
+                        _ => false,
+                    }
             });
+            drop(state);
             let valid = authorized
                 && matching_session
                 && !settings
                     .get()
                     .disabled_providers
                     .contains(&ProviderKind::Codex)
-                && crate::worktree::verify_employee_checkout(&project, &checkout, &name).is_ok();
+                && if let Some(root) = local_project {
+                    dunce::canonicalize(root).is_ok_and(|path| path == checkout)
+                } else {
+                    crate::worktree::verify_employee_checkout(&project, &checkout, &name).is_ok()
+                };
             if !valid
                 && boss.employee(id).is_some_and(|employee| {
                     employee
@@ -278,7 +344,7 @@ impl WakuBackend {
                         && !employee.workspace_transition
                 })
             {
-                let reason = "Employee stopped before sending more work. Restore its access and managed checkout, then retry.";
+                let reason = "Employee stopped before sending more work. Check its access and project folder, then retry.";
                 if let Some(employee) = boss.employee(id)
                     && let Some(ticket) = employee.ticket.as_ref()
                 {
@@ -351,7 +417,7 @@ impl WakuBackend {
         else {
             return;
         };
-        if runtime.committed.is_some() {
+        if runtime.managed_id.is_empty() || runtime.committed.is_some() {
             return;
         }
         let Ok((cwd, _, head)) = self.check_employee_workspace(employee.session_id, ticket) else {
@@ -386,7 +452,7 @@ impl WakuBackend {
             };
             if employee.lifecycle() != EmployeeLifecycle::Working
                 || employee.workspace_transition
-                || !self.employee_requires_verification(id)
+                || !self.verify_employee_launches()
             {
                 continue;
             }
@@ -421,7 +487,7 @@ impl WakuBackend {
             let _owner = lifecycle.lock();
             if let Some(entry) = self.remove_runtime(id, Some(runtime), false) {
                 drop_detached(Some(entry));
-                let reason = "Employee stopped after access or worktree verification changed. Restore Codex and the managed checkout before resuming.";
+                let reason = "Employee stopped after its access or workspace changed. Check Codex and the project folder before resuming.";
                 if let Some(ticket) = &employee.ticket {
                     let _ = self.record_employee_failure(&employee, ticket, reason.into());
                 }

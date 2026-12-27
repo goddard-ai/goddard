@@ -6461,7 +6461,7 @@ fn employee_finish_backend(root: &Path, coordinator: bool) -> (WakuBackend, Uuid
         backend.boss.set_session_id(supervisor).unwrap();
     }
     // This legacy, pre-ticket employee has only a local checkout.
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -8266,7 +8266,7 @@ fn a_supervisor_prompt_resurrects_an_expired_employee() {
     let (backend, supervisor) = surface_test_backend(&root);
     backend.boss.set_session_id(supervisor).unwrap();
     // This legacy, pre-ticket employee has only a local checkout.
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -8844,7 +8844,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
 
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     let mut daemon_settings = backend.settings.get();
     daemon_settings.provider_binary_overrides.insert(
         ProviderKind::Codex,
@@ -8931,7 +8931,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
     std::fs::create_dir_all(&project).unwrap();
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     let mut daemon_settings = backend.settings.get();
     daemon_settings.provider_binary_overrides.insert(
         ProviderKind::Codex,
@@ -9162,7 +9162,7 @@ impl AdoptFixture {
 
         let (backend, boss) = surface_test_backend(&root);
         backend.boss.set_session_id(boss).unwrap();
-        set_test_employee_defaults(&backend, false);
+        use_synthetic_employee_driver(&backend, true);
         let mut daemon_settings = backend.settings.get();
         daemon_settings.provider_binary_overrides.insert(
             ProviderKind::Codex,
@@ -9650,7 +9650,7 @@ fn summoned_employee_requires_auto_regardless_of_saved_supervisor_access() {
     ] {
         let root = std::env::temp_dir().join(format!("summon-access-{}", Uuid::new_v4()));
         let (backend, boss) = summon_test_backend(&root);
-        set_test_employee_defaults(&backend, true);
+        use_synthetic_employee_driver(&backend, false);
         {
             let mut state = backend.task_state.lock();
             let session = state.session_mut(boss).unwrap();
@@ -9720,16 +9720,11 @@ fn assert_blocked_launch(result: BossResult) {
     );
 }
 
-fn set_test_employee_defaults(backend: &WakuBackend, require_verification: bool) {
+// Synthetic queue and lifecycle fixtures have no provider handshake.
+fn use_synthetic_employee_driver(backend: &WakuBackend, enabled: bool) {
     backend
-        .boss
-        .handle(
-            None,
-            BossOperation::SetEmployeeDefaults {
-                require_verification,
-            },
-        )
-        .unwrap();
+        .synthetic_employee_driver
+        .store(enabled, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// A backend wired for summon-queue tests: the boss session id set,
@@ -9739,9 +9734,9 @@ fn set_test_employee_defaults(backend: &WakuBackend, require_verification: bool)
 fn summon_test_backend(root: &Path) -> (WakuBackend, Uuid) {
     let (backend, boss) = surface_test_backend(root);
     backend.boss.set_session_id(boss).unwrap();
-    // These queue fixtures exercise the human-selected inherited mode with
+    // These queue fixtures exercise scheduling with
     // synthetic drivers and non-Git projects. Admission tests use real Git.
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     *backend.broker_root.lock() = Some(root.join("broker"));
     let mut daemon_settings = backend.settings.get();
     for provider in [ProviderKind::Claude, ProviderKind::Codex] {
@@ -13005,10 +13000,10 @@ fn boss_employee_access_interrupts_only_after_validation_and_preserves_work() {
             &EventSink::detached(),
         )
     };
-    set_test_employee_defaults(&backend, true);
+    use_synthetic_employee_driver(&backend, false);
     assert!(access(boss).is_err());
     assert!(backend.agent.has_open_turn(id));
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     assert!(access(id).is_err());
     assert!(backend.agent.has_open_turn(id));
     // The fixture has no provider binary. A failed restart must preserve
@@ -16280,7 +16275,7 @@ fn boss_set_workspace_moves_an_employee_between_workspaces() {
     let (backend, supervisor) = surface_test_backend(&root);
     let backend = Arc::new(backend);
     backend.boss.set_session_id(supervisor).unwrap();
-    set_test_employee_defaults(&backend, false);
+    use_synthetic_employee_driver(&backend, true);
     let persona = backend.boss.document().personas[0].id;
     let employee = backend
         .boss
@@ -20722,6 +20717,7 @@ fn reopen_backend(root: &Path) -> WakuBackend {
         .summon_scheduler_started
         .store(true, std::sync::atomic::Ordering::SeqCst);
     backend.set_daemon_address("http://127.0.0.1:1".into());
+    use_synthetic_employee_driver(&backend, true);
     backend.runtime_test_cli = Some("/usr/bin/true".into());
     backend.runtime_test_start = Some(Arc::new(|_, _, _| {
         Ok(DriverHandle::from_control(Arc::new(

@@ -629,6 +629,8 @@ pub struct WakuBackend {
     /// Guards spawning the scheduler thread — `set_event_source` and lazy
     /// Boss activation may both reach it.
     summon_scheduler_started: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    synthetic_employee_driver: std::sync::atomic::AtomicBool,
     /// Tests root their own broker ledger rather than the host's.
     pub(crate) broker_root: Mutex<Option<PathBuf>>,
     /// Set once the backend is inside its `Arc` — the stable-runtime

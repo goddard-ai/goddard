@@ -169,7 +169,6 @@ impl Changes {
             },
             employee_prompt_controls: Default::default(),
             chat_read_position: state.chat_read_position,
-            require_verified_employees: state.require_verified_employees,
             counsel: state.counsel.clone(),
             completion_reports: state.completion_reports.clone(),
             instruction_pins: state.instruction_pins.clone(),

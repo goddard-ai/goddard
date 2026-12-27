@@ -241,7 +241,6 @@ fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::Bos
         chat_appearances: Vec::new(),
         chat_read_position: None,
         counsel: Default::default(),
-        require_verified_employees: true,
         employee_prompt_controls: Default::default(),
         identity: BossIdentity {
             id: Uuid::from_u128(0xB0550000_0000_4000_8000_000000000000 | identity_seed as u128),

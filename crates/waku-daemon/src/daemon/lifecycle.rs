@@ -435,6 +435,8 @@ impl WakuBackend {
             boss_prompt_subscribers: Mutex::new(HashMap::new()),
             summon_wake: Arc::new((Mutex::new(false), Condvar::new())),
             summon_scheduler_started: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            synthetic_employee_driver: Default::default(),
             broker_root: Mutex::new(None),
             weak_self: Mutex::new(Weak::new()),
             #[cfg(unix)]

@@ -1185,7 +1185,8 @@ pub struct VerifiedEmployeeRuntime {
 #[serde(rename_all = "camelCase")]
 pub struct SummonTicket {
     #[serde(default)]
-    pub require_verification: bool,
+    // Only non-Git Actors request approval. None grants no local writes.
+    pub local_write_approved: Option<bool>,
     #[serde(default)]
     pub checks: Vec<EmployeeCheck>,
     /// Queue order across the daemon — monotonic, never reused. The boss's
@@ -1354,7 +1355,7 @@ pub enum AdmissionBlocker {
 #[serde(rename_all = "camelCase")]
 pub struct SummonAdmission {
     #[serde(default)]
-    pub require_verification: bool,
+    pub workspace: Option<AgentWorkspace>,
     #[serde(default)]
     pub checks: Vec<EmployeeCheck>,
     pub provider: ProviderKind,
@@ -2308,9 +2309,6 @@ pub struct BossState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub chat_read_position: Option<crate::boss_chat::ChatReadPosition>,
-    /// Only a human can change the minimum for future employee admissions.
-    #[serde(default = "default_true")]
-    pub require_verified_employees: bool,
     /// Independent advisory conversation and human-approved Boss handoffs.
     #[serde(default)]
     pub counsel: crate::counsel::CounselState,
@@ -3959,10 +3957,6 @@ pub enum BossOperation {
     RegenerateAvatar {
         session_id: Option<Uuid>,
     },
-    /// Human-only. Cannot relax a ticket that already requires verification.
-    SetEmployeeDefaults {
-        require_verification: bool,
-    },
     /// Change the avatar generator without re-rolling seeds. The style is
     /// global — it applies to the boss and every employee at once, so
     /// `session_id` is retained for compatibility and ignored. Human-only.
@@ -4546,6 +4540,9 @@ pub enum EmployeeControl {
     /// bind. Idempotent and state-resolving: on an employee already past
     /// the queue the op is a no-op that reports the settled lifecycle.
     StartNow,
+    ApproveLocalWrites {
+        project: String,
+    },
     Stop,
 }
 

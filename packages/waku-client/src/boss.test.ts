@@ -86,7 +86,6 @@ function bossState(overrides: Partial<BossState> = {}): BossState {
     chatEvents: [],
     chatAppearances: [],
     chatTimeline: { generation: 0, messages: {}, notices: {}, events: [], cleared: null },
-    requireVerifiedEmployees: true,
     counsel: {
       sessionId: null,
       recommendations: [],
