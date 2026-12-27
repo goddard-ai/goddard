@@ -12,6 +12,7 @@ import { createDraftWorktree } from './draft-workspace'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree } from './move-task-worktree'
 
 export type WorkspacePreferences = {
+  defaultWorkspace?: 'local' | 'last_used' | 'new_worktree'
   defaultBase?: boolean
   accent: boolean
   syncDefault: boolean
@@ -30,6 +31,14 @@ export type WorkspaceChoice =
   | { kind: 'existing'; path: string; name: string; branch: string | null }
   | { kind: 'create'; base: string | null; name: string | null }
   | { kind: 'move'; name: string | null }
+
+// Remember the mode, never the path of a materialized checkout.
+export function workspacePreference(choice: WorkspaceChoice, next: SessionWorkspace) {
+  if (choice.kind === 'create') return { kind: 'newWorktree' } as const
+  if (choice.kind === 'branch' && choice.mode === 'reset')
+    return { kind: 'newWorktree', baseBranch: choice.name.trim() } as const
+  return next
+}
 
 export type WorkspacePickerTarget = {
   path: string

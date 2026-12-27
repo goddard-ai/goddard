@@ -398,7 +398,9 @@ test('durable terminal scope follows the transport without exposing its credenti
   const store = createRemoteDaemons()
   store.setHosts([host('remote')])
   const identity = store.identityFor(id)!
+  expect(store.knownTerminalScope(id, identity)).toBeUndefined()
   const first = await store.terminalScopeFor(id, identity)
+  expect(store.knownTerminalScope(id, identity)).toBe(first!)
   expect(first).toMatch(/^remote-terminal-v1:[0-9a-f]{64}$/)
   expect(first).not.toContain('secret')
   store.setHosts([{ ...host('remote'), name: 'Renamed' }])
@@ -409,9 +411,11 @@ test('durable terminal scope follows the transport without exposing its credenti
   store.setHosts([
     { ...host('remote'), transport: { kind: 'direct', address: 'remote', token: 'other' } },
   ])
+  expect(store.knownTerminalScope(id, identity)).toBeUndefined()
   expect(await store.terminalScopeFor(id, identity)).toBeNull()
   expect(await store.terminalScopeFor(id, store.identityFor(id)!)).not.toBe(first)
   store.setHosts([])
+  expect(store.knownTerminalScope(id, identity)).toBeUndefined()
   expect(await store.terminalScopeFor(id, identity)).toBeNull()
 })
 

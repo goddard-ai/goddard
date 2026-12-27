@@ -1,0 +1,1 @@
+- New tasks in One honor the desktop workspace preference and remember each project's worktree mode and base branch separately.

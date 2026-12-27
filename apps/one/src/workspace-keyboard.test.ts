@@ -1,5 +1,9 @@
 import { expect, test } from 'bun:test'
-import { legacyWorkspaceBases, workspaceBaseMemory } from './workspace-base-memory'
+import {
+  legacyWorkspaceBases,
+  legacyWorkspaceModes,
+  workspaceBaseMemory,
+} from './workspace-base-memory'
 import {
   openWorkspaceOptions,
   stepWorkspace,
@@ -114,4 +118,60 @@ test('branch recall stays scoped to the project and host and never remembers a p
   hidden.remember({ kind: 'newWorktree', baseBranch: 'private' })
   expect(hidden.read()).toBeNull()
   expect(local.read()).toBe('dev')
+})
+
+test('fresh drafts resolve the project mode separately from the remembered base and never reuse a checkout', () => {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+  }
+  const modes = legacyWorkspaceModes({
+    project_workspaces: {
+      repo: { kind: 'newWorktree', baseBranch: 'old' },
+      borrowed: { kind: 'worktree', path: '/other' },
+      invalid: null,
+    },
+  })
+  expect([...modes]).toEqual([['repo', 'newWorktree']])
+  const task = { project_id: 'repo' }
+  const bases = new Map([['repo', 'dev']])
+  const prefs = workspaceBaseMemory('local', task, bases, storage)
+  const local = { kind: 'local' } as const
+  const planned = { kind: 'newWorktree', baseBranch: 'dev' } as const
+  expect(prefs.initial({}, true, modes)).toEqual(planned)
+  expect(prefs.initial({ defaultWorkspace: 'local' }, true, modes)).toEqual(local)
+  expect(prefs.initial({ defaultWorkspace: 'new_worktree' }, false, modes)).toEqual(local)
+  expect(prefs.initial({ defaultBase: true }, true, modes)).toEqual({
+    ...planned,
+    baseBranch: null,
+  })
+  prefs.remember(local)
+  expect(prefs.initial({}, true, modes)).toEqual(local)
+  expect(prefs.initial({ defaultWorkspace: 'new_worktree' }, true, modes)).toEqual(planned)
+  prefs.remember({ kind: 'newWorktree' })
+  prefs.remember({ kind: 'worktree', path: '/other', name: 'other' })
+  expect(prefs.initial({}, true)).toEqual(planned)
+  const remote = workspaceBaseMemory('ssh', task, undefined, storage)
+  expect(remote.initial({}, true)).toEqual(local)
+  remote.remember({ ...planned, baseBranch: 'remote' })
+  expect(remote.initial({}, true)).toEqual({ ...planned, baseBranch: 'remote' })
+  expect(prefs.initial({}, true)).toEqual(planned)
+  expect(
+    workspaceBaseMemory('local', { ...task, incognito: true }, bases, storage).initial(
+      {},
+      true,
+      modes,
+    ),
+  ).toEqual(local)
+  expect(
+    workspaceBaseMemory('local', task, bases, {
+      ...storage,
+      getItem() {
+        throw Error()
+      },
+    }).initial({}, true, modes),
+  ).toEqual(planned)
 })

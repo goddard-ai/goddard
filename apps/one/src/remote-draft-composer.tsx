@@ -4,7 +4,7 @@ import { workspaceBaseMemory } from './workspace-base-memory'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { chooseDraftWorkspace } from './workspace-picker'
+import { chooseDraftWorkspace, workspacePreference, type WorkspacePreferences } from './workspace-picker'
 import type { PendingSubmission } from './remote-submission'
 import { useEffect, useRef, useState } from 'react'
 import { useRemoteSubmission } from './remote-submission-recovery'
@@ -34,6 +34,7 @@ import styles from './desktop-home.style'
 import type { OpenPastedTextPanel } from './pasted-text-attachment'
 
 export function RemoteDraftComposer({
+  workspacePreferences,
   workspace,
   hostId,
   identity,
@@ -52,6 +53,7 @@ export function RemoteDraftComposer({
   onSubmittedPrompt,
   openPastedTextPanel,
 }: {
+  workspacePreferences: WorkspacePreferences
   workspace: RemoteWorkspace
   hostId: string
   identity: object
@@ -74,11 +76,18 @@ export function RemoteDraftComposer({
   const owner = JSON.stringify(['remote', hostId])
   const store = remoteDraftStore(identity)
   const draftKey = incognitoId ?? (initialWorktree?.kind === 'worktree' ? JSON.stringify([projectId, initialWorktree.path]) : projectId)
+  function freshWorkspace() {
+    const transport = workspace.remotes.knownTerminalScope(hostId, identity)
+    const scope = transport ? JSON.stringify(['remote', transport]) : null
+    return workspaceBaseMemory(scope, { project_id: projectId, incognito: !!incognitoId })
+      .initial(workspacePreferences, !projectless)
+  }
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
       return {
         ...newTask(projectId, prefs.lastProvider),
+        workspace: freshWorkspace(),
         ...(incognitoId ? { id: incognitoId, incognito: true } : {}),
         model: prefs.lastModel,
         reasoning_effort: prefs.lastReasoningEffort,
@@ -178,7 +187,9 @@ export function RemoteDraftComposer({
     current,
     resolved: async (id) => {
       if (!id && draft.incognito) return
-      setDraft((previous) => ({ ...previous, id: crypto.randomUUID() }))
+      setDraft((previous) => ({
+        ...previous, id: crypto.randomUUID(), workspace: id ? freshWorkspace() : previous.workspace,
+      }))
       if (id) await reveal(id)
     },
   })
@@ -249,7 +260,7 @@ export function RemoteDraftComposer({
                     'The remote draft changed during the workspace switch.' + location,
                   )
                 }
-                bases.remember(next)
+                bases.remember(workspacePreference(choice, next))
                 setDraft((previous) => ({ ...previous, workspace: next }))
                 if (
                   draft.workspace?.kind === 'worktree' &&
@@ -352,7 +363,7 @@ export function RemoteDraftComposer({
               acknowledged = true
               await recovery.finish(record!, 'confirmed', version)
               setPending(null)
-              setDraft((previous) => ({ ...previous, id: crypto.randomUUID() }))
+              setDraft((previous) => ({ ...previous, id: crypto.randomUUID(), workspace: freshWorkspace() }))
             } catch (error) {
               if (record) {
                 setNotice(

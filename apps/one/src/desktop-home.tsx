@@ -22,9 +22,9 @@ import { TaskLoadingMark } from './task-loading-mark'
 import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
 import { branchBusy, changeComposerBranch } from './branch-choice'
-import { legacyWorkspaceBases, workspaceBaseMemory } from './workspace-base-memory'
+import { legacyWorkspaceBases, legacyWorkspaceModes, workspaceBaseMemory } from './workspace-base-memory'
 import { WorkspaceCommandHost, type WorkspaceCommand } from './workspace-keyboard-picker'
-import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
+import { chooseDraftWorkspace, workspaceDefaults, workspacePreference, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
 import type { LandingOwner, OwnerDelivery } from './auto-resolve-landing'
 import { automaticResolution, startSyncResolution, type AutomaticConflict, type ResolutionTask } from './auto-resolve-sync'
@@ -436,6 +436,7 @@ function DesktopWorkspace() {
     standalone?: boolean
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
+    workspace: workspaceDefaults,
     locale: 'en' as DesktopLocale,
     autoFetchRemotes: false,
     autoCommitReminderOnLand: false,
@@ -606,6 +607,7 @@ function DesktopWorkspace() {
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const planPrompt = useRef(approvalPrompt(undefined))
+  const importedWorkspaceModes = useRef<ReturnType<typeof legacyWorkspaceModes> | undefined>(undefined)
   const importedWorkspaceBases = useRef<ReadonlyMap<string,string> | undefined>(undefined)
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
@@ -1612,6 +1614,7 @@ function DesktopWorkspace() {
         legacy = readMacDesktopState()
         planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
+        importedWorkspaceModes.current = legacyWorkspaceModes(legacy)
         importedWorkspaceBases.current = legacyWorkspaceBases(legacy)
         if (legacy !== undefined) {
           const result = importLegacySavedDrafts(
@@ -3068,8 +3071,17 @@ function DesktopWorkspace() {
     const preferences = existing
       ? null
       : readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner)
+    const catalog = localCatalog.current.taskState
+    const project = catalog?.projects.find((row) => row.id === projectId)
     const draftBase = existing ?? preset ?? {
       ...newTask(projectId, preferences!.lastProvider),
+      workspace: workspaceBaseMemory(
+        selectionScope, { project_id: projectId, incognito }, importedWorkspaceBases.current,
+      ).initial(
+        desktopPreferences.workspace,
+        !!project && !isProjectlessPath(project.path, catalog?.projectlessRoot),
+        importedWorkspaceModes.current,
+      ),
       model: preferences!.lastModel,
       reasoning_effort: preferences!.lastReasoningEffort,
       service_tier: preferences!.lastServiceTier,
@@ -3178,7 +3190,7 @@ function DesktopWorkspace() {
         const location = workspace.kind === 'worktree' ? ' The checkout is at ' + workspace.path + '.' : ''
         throw new Error('The draft changed during the workspace switch.' + location)
       }
-      bases.remember(workspace)
+      bases.remember(workspacePreference(choice, workspace))
       const draft = localCatalog.current.draftTasks[task.id]!
       // Fence submission immediately; the selected composer can still hold the
       // old draft object until React commits the next render.
@@ -7003,6 +7015,7 @@ function DesktopWorkspace() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            workspacePreferences={desktopPreferences.workspace}
             projectName={projectName}
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}

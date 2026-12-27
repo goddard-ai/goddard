@@ -5,6 +5,7 @@ import {
   existingWorktrees,
   workspaceBases,
   workspaceDefaults,
+  workspacePreference,
 } from './workspace-picker'
 import { picksWorktreeBase } from './git-base'
 const draft = {
@@ -204,4 +205,15 @@ test('a keyboard workspace choice plans the checkout without creating or copying
     chooseDraftWorkspace(client, draft, '/project', choice, workspaceDefaults, () => false),
   ).rejects.toThrow('changed')
   expect(operations).toEqual([])
+})
+
+test('creating a checkout remembers only its mode and an explicit reset also remembers the selected branch', () => {
+  const checkout = { kind: 'worktree', path: '/tree', name: 'tree', baseBranch: 'dev' } as const
+  expect(workspacePreference({ kind: 'create', base: 'dev', name: 'tree' }, checkout)).toEqual({
+    kind: 'newWorktree',
+  })
+  expect(workspacePreference({ kind: 'branch', mode: 'reset', name: 'dev' }, checkout)).toEqual({
+    kind: 'newWorktree',
+    baseBranch: 'dev',
+  })
 })

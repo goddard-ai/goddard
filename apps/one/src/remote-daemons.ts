@@ -26,6 +26,7 @@ type View = {
   error: string | null
 }
 type Entry = {
+  transportScope?: string
   saveCatalog?: RemoteCatalogCache['save']
   verified?: boolean
   host: RemoteHost
@@ -204,6 +205,8 @@ export function createRemoteDaemons(
           pending: false,
           failures: 0,
         })
+        // Cached catalogs can open drafts before the next connection.
+        if (cache) void transportScope(host.id, entries.get(host.id)!).catch(() => {})
         let catalog: OfflineCatalog | null = null
         if (!existing && !started && cache) {
           try {
@@ -233,10 +236,11 @@ export function createRemoteDaemons(
     const bytes = new TextEncoder().encode(JSON.stringify(['remote-terminal-v1', id, ...fields]))
     const digest = await crypto.subtle.digest('SHA-256', bytes)
     if (stopped || entries.get(id) !== entry) return null
-    return (
+    entry.transportScope = (
       'remote-terminal-v1:' +
       Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
     )
+    return entry.transportScope
   }
 
   async function refresh(id: string, entry: Entry, generation: number) {
@@ -480,6 +484,10 @@ export function createRemoteDaemons(
       return entry?.verified ? (entry.link?.client ?? null) : null
     },
     identityFor: (id: string) => entries.get(id)?.identity ?? null,
+    knownTerminalScope(id: string, identity: object) {
+      const entry = entries.get(id)
+      return !stopped && entry?.identity === identity ? entry.transportScope : undefined
+    },
     async terminalScopeFor(id: string, identity: object) {
       const entry = entries.get(id)
       if (!entry || entry.identity !== identity) return null

@@ -82,6 +82,7 @@ export function RemoteTranscript({
   projectName,
   turnNavigation,
   workspaceTarget,
+  workspacePreferences,
   workspace,
   readDelay,
   panel,
@@ -110,6 +111,7 @@ export function RemoteTranscript({
   projectName: (projectId: string, hostId?: string) => string | undefined
   turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
   workspaceTarget?: React.ComponentProps<typeof Composer>['workspaceTarget']
+  workspacePreferences: import('./workspace-picker').WorkspacePreferences
   workspace: RemoteWorkspace
   readDelay: number
   panel: TaskPanel | null
@@ -341,6 +343,7 @@ export function RemoteTranscript({
   if (draftProjectId && project)
     return (
       <RemoteDraftComposer
+        workspacePreferences={workspacePreferences}
         promptHandle={promptHandle}
         onSubmittedPrompt={onSubmittedPrompt}
         openPastedTextPanel={openPastedTextPanel}

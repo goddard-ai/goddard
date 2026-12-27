@@ -103,6 +103,7 @@ export function readMacDesktopPreferences(): {
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
       local_workspace_accent?: unknown
+      default_workspace?: unknown
       new_worktree_default_branch?: unknown
       new_worktree_sync_default_branch?: unknown
       new_worktree_sync_branches?: unknown
@@ -201,6 +202,10 @@ export function readMacDesktopPreferences(): {
           : value.github_enabled === true,
       friendsEnabled: typeof value.friends_enabled === 'boolean' ? value.friends_enabled : development,
       workspace: {
+        defaultWorkspace:
+          value.default_workspace === 'local' || value.default_workspace === 'new_worktree'
+            ? value.default_workspace
+            : 'last_used',
         defaultBase: value.new_worktree_default_branch === true,
         accent: value.local_workspace_accent !== false,
         syncDefault: value.new_worktree_sync_default_branch === true,
