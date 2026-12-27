@@ -1,0 +1,1 @@
+- One refreshes open views of the base checkout after a worktree lands, including when a queued landing finishes after reconnecting.

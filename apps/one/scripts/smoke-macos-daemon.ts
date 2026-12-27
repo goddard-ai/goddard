@@ -41,6 +41,7 @@ import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
 import { pushWorkspaceBranch } from '../src/workspace-push'
 import { gitLandingQueue } from '../src/git-landing-queue-state'
+import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -939,8 +940,20 @@ async function checkLandingFollowUp(client: WakuClient, project: Project) {
   if (saved.type !== 'taskStateSaved') throw new Error('Could not save the landing fixture.')
   const current = () => client.connected
   const warnings: string[] = []
-  const conflict = await landTask(client, task, 'local', fixtureStorage(), current, () => {},
-    warning => warnings.push(warning))
+  let refreshed = false
+  const unsubscribe = subscribeWorkspaceInvalidation(client, 'base-view', () => {
+    refreshed = true
+  }, await realpath(repo))
+  let conflict: boolean
+  try {
+    conflict = await landTask(client, task, 'local', fixtureStorage(), current, () => {},
+      warning => warnings.push(warning))
+    const deadline = Date.now() + 5000
+    while (!refreshed && Date.now() < deadline) await Bun.sleep(20)
+    if (!refreshed) throw new Error('Landing did not refresh the checked out base branch.')
+  } finally {
+    unsubscribe()
+  }
   const slot = landingFollowUp(client)
   const offer = slot.offer && { ...slot.offer }
   if (conflict || !offer || offer.phase !== 'push' || offer.base !== 'main' || !matchesFollowUp(task, offer) ||

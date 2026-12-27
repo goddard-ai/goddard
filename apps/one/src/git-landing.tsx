@@ -10,7 +10,7 @@ import { offerLandedPush } from './landing-follow-up'
 import { AutoResolveLanding, CommitReminder, LandingTasks } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
-import { submitQueuedLanding } from './landing-command'
+import { refreshLandedBase, submitQueuedLanding } from './landing-command'
 import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
 import {
   checkLandingQueue,
@@ -554,7 +554,9 @@ function LegacyLanding({
         )
         if (response.type !== 'workspace' || response.result.type !== 'land')
           throw new Error('Could not confirm the landing.')
-        return response.result.outcome
+        const outcome = response.result.outcome
+        if ('landed' in outcome) void refreshLandedBase(client, cwd, outcome.landed.base)
+        return outcome
       }
       let expected = state
       const outcome =

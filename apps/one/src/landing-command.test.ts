@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { landingFollowUp } from './landing-follow-up'
 import { landingReceipts } from './landing-receipt'
 import { landingMessage } from './landing-message'
@@ -21,7 +22,7 @@ function fixture() {
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   } as unknown as Storage
-  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, running: false, canceled: false, owner: task.id }
+  const state = { legacySuccess: false, lookupFails: false, latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, running: false, canceled: false, owner: task.id }
   let notify = () => {}
   const related: AgentSession[] = []
   const writes: any[] = []
@@ -62,6 +63,13 @@ function fixture() {
       const operation = payload.operation
       const reply = (result: unknown) => ({ type: 'workspace', result })
       switch (operation.type) {
+        case 'listRepoBranches':
+          if (state.lookupFails) throw new Error('Offline')
+          return reply({ type: 'repoBranches', entries: [
+            { name: 'main', remote: 'origin', checkedOutIn: '/remote' },
+            { name: 'other', checkedOutIn: '/other' },
+            { name: 'main', checkedOutIn: '/base' },
+          ] })
         case 'inspectBranchMetadata':
           return reply({ type: 'branchMetadata', snapshot: { repository: state.root, current: null, detached_head: 'stopped' } })
         case 'landingJob':
@@ -86,6 +94,7 @@ function fixture() {
           return reply({ type: 'landingCanceled', outcome: 'canceled' })
         case 'land':
           writes.push({ operation, taskId })
+          if (state.legacySuccess) return reply(job().result)
           return reply({
             type: 'land',
             outcome: state.already ? { alreadyLanded: { base: 'main' } } : { conflict: { base: 'main', in_progress: 'rebase', files: ['a.ts'] } },
@@ -345,13 +354,16 @@ test('reopening a queued transcript restores cancellation without another admiss
 
 test('a restored job replaces its original progress row on completion', async () => {
   const f = await reopened()
+  const views = watchBases(f.owner)
   const stop = f.resume()
   await Bun.sleep(0)
   const cancel = f.progress.cancel
+  expect(views).toEqual([])
   f.state.queued = false
   f.notify()
   await Bun.sleep(0)
   cancel?.()
+  expect(views).toEqual(['/base'])
   expect(f.progress.message?.notice?.type).toBe('landed')
   expect(f.progress.cancel).toBeNull()
   expect(f.writes).toHaveLength(2)
@@ -414,5 +426,45 @@ test('a queued checkout alias loses its cancel action when the daemon starts the
   expect(f.progress.message?.content).toBe('main already contains every commit here')
   expect(f.writes[1].payload).toMatchObject({ settled: true, receipt: { id } })
   expect(f.data.size).toBe(0)
+  stop?.()
+})
+
+function watchBases(client: WakuClient) {
+  const refreshed: string[] = []
+  for (const path of ['/remote', '/other', '/base'])
+    subscribeWorkspaceInvalidation(client, path, () => refreshed.push(path), path)
+  return refreshed
+}
+
+test('only a successful landing refreshes the local base checkout, even without tracking', async () => {
+  for (const mode of ['queued', 'legacy', 'no-receipts', 'conflict', 'already', 'offline']) {
+    const f = fixture()
+    const views = watchBases(f.owner)
+    f.client.landingQueueAvailable = mode !== 'legacy'
+    f.client.landingReceiptsAvailable = mode !== 'no-receipts'
+    f.state.legacySuccess = mode === 'legacy'
+    f.state.conflict = mode === 'conflict'
+    f.state.already = mode === 'already'
+    f.state.lookupFails = mode === 'offline'
+    expect(await f.run()).toBe(f.state.conflict)
+    expect(views).toEqual(['queued', 'legacy', 'no-receipts'].includes(mode) ? ['/base'] : [])
+    if (mode === 'offline') {
+      expect(f.progress.message?.notice?.type).toBe('landed')
+      expect(f.writes[1].payload.type).toBe('saveLandingReceipt')
+    }
+  }
+})
+
+test('a restored conflict refreshes the source worktree without touching the base', async () => {
+  const f = await reopened()
+  const views = watchBases(f.owner)
+  subscribeWorkspaceInvalidation(f.owner, 'source', () => views.push('/wt'), '/wt')
+  const stop = f.resume()
+  await Bun.sleep(0)
+  f.state.queued = false
+  f.state.conflict = true
+  f.notify()
+  await Bun.sleep(0)
+  expect(views).toEqual(['/wt'])
   stop?.()
 })

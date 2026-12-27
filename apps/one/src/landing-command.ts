@@ -1,3 +1,4 @@
+import { invalidateCheckout } from './workspace-invalidation'
 import { offerLandedPush } from './landing-follow-up'
 import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import type { LandingResolution } from './auto-resolve-landing'
@@ -28,6 +29,25 @@ export function landingProgress(client: WakuClient | null, task: AgentSession) {
 }
 
 type Owner = Parameters<typeof landingReceipts>[0]
+// Landing reports the resolved base name, not the path of its worktree.
+// A local base need not have an upstream. Keep discovery off the receipt path.
+export async function refreshLandedBase(client: WakuClient, cwd: string, base: string) {
+  if (!client.connected) return
+  try {
+    const reply = await client.request({
+      type: 'workspace',
+      operation: { type: 'listRepoBranches', cwd },
+    })
+    if (!client.connected || reply.type !== 'workspace' || reply.result.type !== 'repoBranches') return
+    const checkout = reply.result.entries?.find(
+      (row) => row.remote == null && row.name === base && row.checkedOutIn,
+    )?.checkedOutIn
+    if (checkout && checkout !== cwd) invalidateCheckout(client, checkout)
+  } catch {
+    // A failed status read cannot undo a confirmed landing.
+  }
+}
+
 export function submitQueuedLanding(
   client: WakuClient,
   owner: Owner,
@@ -46,16 +66,16 @@ export function submitQueuedLanding(
     owner.cwd,
     base,
     strategy,
-    client.landingReceiptsAvailable
-      ? (id, landed) => {
-          void journal
-            .save(client, id, landed)
-            .then(changed)
-            .catch((cause) =>
-              warn(cause instanceof Error ? cause.message : 'Could not save landing notice.'),
-            )
-        }
-      : undefined,
+    (id, landed) => {
+      void refreshLandedBase(client, owner.cwd, landed.base)
+      if (!client.landingReceiptsAvailable) return
+      void journal
+        .save(client, id, landed)
+        .then(changed)
+        .catch((cause) =>
+          warn(cause instanceof Error ? cause.message : 'Could not save landing notice.'),
+        )
+    },
     (id) => {
       admitted?.(id)
       if (client.landingReceiptsAvailable) {
@@ -88,6 +108,7 @@ async function legacyLand(
   if (reply.type !== 'workspace' || reply.result.type !== 'land' || storage.getItem(key) !== marker)
     throw new Error('Could not confirm the landing. Check Git before retrying.')
   const outcome = reply.result.outcome
+  if ('landed' in outcome) void refreshLandedBase(client, cwd, outcome.landed.base)
   if ('conflict' in outcome) {
     const record = JSON.stringify({ taskId, marker, conflict: outcome.conflict })
     storage.setItem(key, record)
@@ -312,6 +333,7 @@ export function resumeLandingProgress(
     storage,
   )
   const ids = new Set(journal.pendingProgress())
+  const refreshed = new Set<string>()
   if (existingId) ids.add(existingId)
   if (!ids.size) return
   const progress = landingProgress(client, task)
@@ -346,6 +368,12 @@ export function resumeLandingProgress(
       progress.cancel = cancel
     }
     if (job.state === 'finished' || job.state === 'canceled') {
+      if (job.state === 'finished' && !refreshed.has(job.id)) {
+        refreshed.add(job.id)
+        invalidateCheckout(client, cwd, taskId)
+        if (job.result?.type === 'land' && 'landed' in job.result.outcome)
+          void refreshLandedBase(client, cwd, job.result.outcome.landed.base)
+      }
       if (job.id === existingId && !journal.pendingProgress().includes(job.id)) {
         // A GPUI progress receipt predates the One journal. Settle only an
         // existing system row, without adding notices to any other task.
