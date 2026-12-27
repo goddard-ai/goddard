@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { activityScroll, reasoningStart } from './activity-viewport'
+import { activityEdges, activityScroll, reasoningStart } from './activity-viewport'
 import { utf8Length } from './utf8'
 
 test('live reasoning slides from 18 KiB to 6 KiB and holds its anchor across deltas', () => {
@@ -34,4 +34,13 @@ test('live output follows growth, pauses on scroll back, and resumes at the bott
   scroll = activityScroll(scroll, 55, 140)
   expect(scroll.following).toBe(false)
   expect(activityScroll(scroll, 139.5, 140).following).toBe(true)
+})
+
+test('edge fades show only hidden content beyond the half-pixel tolerance', () => {
+  const edges = (top: number, max: number) => activityEdges(activityScroll(undefined, top, max))
+  expect(edges(0, 0)).toBe('none')
+  expect(edges(-4, 0)).toBe('none')
+  expect(edges(0.5, 20)).toBe('bottom')
+  expect(edges(1, 20)).toBe('both')
+  expect(edges(19.5, 20)).toBe('top')
 })

@@ -16,7 +16,7 @@ function hasScopedDefinitions(node: MarkdownNode): boolean {
     (node.children?.some((child) => child.type === 'definition' || hasScopedDefinitions(child)) ?? false)
 }
 
-function parseMarkdown(source: string) {
+export function parseMarkdown(source: string) {
   return fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
 }
 

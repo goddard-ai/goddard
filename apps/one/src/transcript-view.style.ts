@@ -22,7 +22,8 @@ export default {
     minWidth: 0,
     borderRadius: '11px',
     border: '1px solid var(--hairline)',
-    background: 'rgba(var(--neutral-rgb), 0.025)',
+    '--activity-surface': 'color-mix(in srgb, rgb(var(--neutral-rgb)) 2.5%, var(--canvas))',
+    background: 'var(--activity-surface)',
   }),
   match: css({
     backgroundColor: 'rgba(249, 206, 31, 0.20)',

@@ -13,7 +13,25 @@ const panel = {
   minWidth: 0,
   color: 'var(--text-secondary)',
 } as const
+const fade = {
+  position: 'absolute',
+  left: 0,
+  width: '100%',
+  height: '18px',
+  pointerEvents: 'none',
+} as const
 export default {
+  frame: css({ position: 'relative', minWidth: 0 }),
+  fadeTop: css({
+    ...fade,
+    top: 0,
+    background: 'linear-gradient(180deg, var(--activity-surface), transparent)',
+  }),
+  fadeBottom: css({
+    ...fade,
+    bottom: 0,
+    background: 'linear-gradient(180deg, transparent, var(--activity-surface))',
+  }),
   reasoning: css({
     ...panel,
     ...viewport,

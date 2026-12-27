@@ -3,7 +3,8 @@ import { One, useReducedMotion } from 'one'
 import { Markdown } from 'one/markdown'
 import { Tooltip } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { activityScroll, reasoningStart, type ActivityScroll } from './activity-viewport'
+import { reasoningPreview, type ReasoningPreview } from './reasoning-preview'
+import { activityEdges, activityScroll, type ActivityScroll } from './activity-viewport'
 import styles from './activity-detail.style'
 import transcript from './transcript-view.style'
 
@@ -19,17 +20,24 @@ function ActivityViewport({
   const viewport = useRef<HTMLDivElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const position = useRef<ActivityScroll | undefined>(undefined)
-  const [scrollable, setScrollable] = useState(false)
+  const [edges, setEdges] = useState<ReturnType<typeof activityEdges>>('none')
+  function record(view: HTMLDivElement) {
+    const next = activityScroll(
+      position.current,
+      view.scrollTop,
+      Math.max(0, view.scrollHeight - view.clientHeight),
+    )
+    position.current = next
+    setEdges(activityEdges(next))
+    return next
+  }
   useLayoutEffect(() => {
     const view = viewport.current
     if (!view || !content.current) return
     function measure() {
       if (!view) return
-      const max = Math.max(0, view.scrollHeight - view.clientHeight)
-      const next = activityScroll(position.current, view.scrollTop, max)
-      position.current = next
-      setScrollable(max > 0.5)
-      if (live && next.following && max - next.top > 0.5) view.scrollTop = max
+      const next = record(view)
+      if (live && next.following && next.max - next.top > 0.5) view.scrollTop = next.max
     }
     const observer = new ResizeObserver(measure)
     observer.observe(content.current)
@@ -38,21 +46,22 @@ function ActivityViewport({
     return () => observer.disconnect()
   }, [live])
   return (
-    <div
-      ref={viewport}
-      className={reasoning ? styles.reasoning : styles.output}
-      tabIndex={scrollable ? 0 : undefined}
-      aria-label={reasoning ? 'Reasoning' : 'Command output'}
-      onScroll={(event) => {
-        const view = event.currentTarget
-        position.current = activityScroll(
-          position.current,
-          view.scrollTop,
-          Math.max(0, view.scrollHeight - view.clientHeight),
-        )
-      }}
-    >
-      <div ref={content}>{children}</div>
+    <div className={styles.frame}>
+      <div
+        ref={viewport}
+        className={reasoning ? styles.reasoning : styles.output}
+        tabIndex={edges !== 'none' ? 0 : undefined}
+        aria-label={reasoning ? 'Reasoning' : 'Command output'}
+        onScroll={(event) => record(event.currentTarget)}
+      >
+        <div ref={content}>{children}</div>
+      </div>
+      {(edges === 'top' || edges === 'both') && (
+        <div aria-hidden="true" className={styles.fadeTop} />
+      )}
+      {(edges === 'bottom' || edges === 'both') && (
+        <div aria-hidden="true" className={styles.fadeBottom} />
+      )}
     </div>
   )
 }
@@ -67,16 +76,16 @@ export function ActivityReasoning({
   onLinkPress?: (target: string) => void
 }) {
   const reducedMotion = useReducedMotion()
-  const anchor = useRef(0)
-  const start = live ? reasoningStart(source, anchor.current) : 0
+  const previous = useRef<ReasoningPreview | undefined>(undefined)
+  const preview = live ? reasoningPreview(source, previous.current) : undefined
   useLayoutEffect(() => {
-    anchor.current = start
-  }, [start])
+    previous.current = preview
+  }, [preview])
   return (
     <ActivityViewport live={live} reasoning>
       <Markdown
-        key={start}
-        source={source.slice(start)}
+        key={preview?.start ?? 0}
+        source={preview?.source ?? source}
         streaming={live && !reducedMotion}
         userSelect="text"
         onLinkPress={onLinkPress}

@@ -44,3 +44,10 @@ export function activityScroll(
     previous && Math.abs(top - previous.top) > 0.5 && Math.abs(max - previous.max) <= 0.5
   return { top, max, following: atBottom || (!moved && (previous?.following ?? true)) }
 }
+
+export function activityEdges({ top, max }: ActivityScroll) {
+  if (max <= 0.5) return 'none'
+  const above = top > 0.5
+  const below = max - top > 0.5
+  return above ? (below ? 'both' : 'top') : below ? 'bottom' : 'none'
+}
