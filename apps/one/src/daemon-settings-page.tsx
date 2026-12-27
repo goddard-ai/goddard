@@ -1,3 +1,7 @@
+import { JevSettingsPage } from './jev-settings-page'
+import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './jev-settings'
+import type { RoutingMode } from './routing-defaults'
+import { AccessIcon } from './workspace-keyboard-picker'
 import { useSnapshot } from 'onyxia/valtio'
 import { desktopFonts, setTerminalFontSize } from './desktop-font-store'
 import { saveTerminalPreference, terminalPreferences, terminalSettingsRows, type TerminalEdit } from './terminal-settings'
@@ -39,6 +43,7 @@ const appBuild = buildLabel(
 const warningKey = 'goddard.one.experiments-warning.v1'
 
 type SwitchValues = Record<DaemonSwitch, boolean> & {
+  jev: JevValues
   computer: ReturnType<typeof computerValues>
   owner: WakuClient | null
 }
@@ -46,11 +51,11 @@ type SwitchValues = Record<DaemonSwitch, boolean> & {
 function useDaemonSwitches(client: WakuClient | null) {
   const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | null>(null)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | null>(null)
   const generation = useRef(0)
   const broadcasts = useRef(0)
   const busy = useRef(false)
-  async function update(field?: DaemonSwitch | ComputerEdit) {
+  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
     const revision = broadcasts.current
@@ -61,6 +66,11 @@ function useDaemonSwitches(client: WakuClient | null) {
     try {
       if (typeof field === 'object') {
         if (values?.owner !== client) return
+        if ('backend' in field || 'tier' in field) {
+          const jev = await saveJev(client, values.jev, field, current)
+          if (current()) setValues(previous => previous && { ...previous, jev })
+          return generation.current === request
+        }
         const settings = await editComputerSettings(client, field, current)
         if (current()) publish(settings)
         return generation.current === request
@@ -78,7 +88,7 @@ function useDaemonSwitches(client: WakuClient | null) {
         if (current()) publish(response.settings)
       }
     } catch {
-      if (current()) setFailed(typeof field === 'object' ? 'computer' : field ?? 'load')
+      if (current()) setFailed(typeof field === 'object' ? ('backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -89,6 +99,7 @@ function useDaemonSwitches(client: WakuClient | null) {
   function publish(settings: DaemonSettings) {
     setValues({
       owner: client,
+      jev: jevValues(settings),
       computer: computerValues(settings),
       computer_use_experiment_enabled: settings.computer_use_experiment_enabled === true,
       keep_awake: settings.keep_awake,
@@ -231,6 +242,9 @@ export function DaemonSettingsPage({
   changeWorkspacePreference,
   gitPreferences,
   changeGitPreference,
+  initialJev,
+  routingMode,
+  changeRoutingMode,
   initialFriends,
   localFiles,
   openFriendChat,
@@ -254,6 +268,9 @@ export function DaemonSettingsPage({
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
+  initialJev: boolean
+  routingMode: RoutingMode
+  changeRoutingMode(mode: RoutingMode): boolean
   initialFriends: boolean
   localFiles: boolean
   openFriendChat(id: string): Promise<boolean>
@@ -267,8 +284,8 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
-    initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
+  const [page, setPage] = useState<'jev' | 'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
+    initialJev ? 'jev' : initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => {
@@ -355,7 +372,7 @@ export function DaemonSettingsPage({
       setTerminalError(edit)
     }
   }
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -401,6 +418,14 @@ export function DaemonSettingsPage({
                   <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
                 </svg>
                 {general}
+              </button>
+            )}
+            {pages.jev && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'jev' ? 'page' : undefined}
+                onClick={() => { setPage('jev'); setQuery('') }}>
+                <AccessIcon icon="provider-typesafe" size={16}/>
+                {desktopText(locale, 'settings.jev')}
               </button>
             )}
             {pages.terminal && (
@@ -477,8 +502,22 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
+              {active === 'jev' && (
+                <>
+                  {(switches.failed === 'jev' || switches.failed === 'load') && (
+                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+                      Could not update Jev settings. Reload
+                    </button>
+                  )}
+                  {client && switches.values ? (
+                    <JevSettingsPage client={client} values={switches.values.jev}
+                      change={edit => void switches.update(edit)} pending={switches.pending}
+                      mode={routingMode} setMode={changeRoutingMode} searching={!!query.trim()}/>
+                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
+                </>
+              )}
               {active === 'general' && mode && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>

@@ -23,9 +23,29 @@ export function routingMode(settings: unknown): RoutingMode {
 // Like desktop app state, the Auto pick belongs to the desktop profile.
 // Concrete provider/model preferences stay with the daemon that runs them.
 export function routingDefaults(profile: string) {
+  const modeKey = 'one.routingMode.' + profile
   const key = 'one.lastAutoRoute.' + profile
   let last: boolean | undefined
   return {
+    mode(storage: StorageLike, imported: RoutingMode): RoutingMode {
+      try {
+        const mode = storage?.getItem(modeKey)
+        if (mode === 'disabled' || mode === 'default_model' || mode === 'show_in_model_picker')
+          return mode
+      } catch {}
+      return imported
+    },
+    setMode(storage: StorageLike, mode: RoutingMode) {
+      if (!storage) return false
+      try {
+        if (mode === 'disabled') storage.setItem(key, 'false')
+        storage.setItem(modeKey, mode)
+        if (mode === 'disabled') last = false
+        return true
+      } catch {
+        return false
+      }
+    },
     restore(storage: StorageLike, legacy?: unknown) {
       if (last !== undefined) return
       try {

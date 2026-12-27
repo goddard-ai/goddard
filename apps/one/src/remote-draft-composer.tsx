@@ -119,6 +119,10 @@ export function RemoteDraftComposer({
     saveRemoteDraftState(identity, draftKey, next)
     setDraftValue(next)
   }
+  useEffect(() => {
+    if (routing === 'disabled' && latestDraft.current.auto_route)
+      setDraft({ ...latestDraft.current, auto_route: false })
+  }, [routing])
   const scopeKey = JSON.stringify([draft.id, draft.project_id, draft.workspace, !!draft.incognito])
   const scopeRevision = useRef({ key: scopeKey, value: 0 })
   if (scopeRevision.current.key !== scopeKey)

@@ -1,0 +1,1 @@
+- In One, open Jev settings from the composer or provider switch dialog, test the evaluation provider, and choose routing defaults and models by task difficulty.

@@ -52,7 +52,7 @@ export function ModelPickerControl({
   choose: (favorite: ModelFavorite | 'auto') => void
 }) {
   const locale = useContext(DesktopLanguage)
-  const { slots, recent, saveSlots } = useContext(DesktopFavorites)
+  const { slots, recent, saveSlots, openJev } = useContext(DesktopFavorites)
   type PickerRow =
     | ModelRow
     | {
@@ -68,6 +68,7 @@ export function ModelPickerControl({
   const [query, setQuery] = useState('')
   const [active, setActive] = useState<string | null>(null)
   const [catalog, setCatalog] = useState(new Map<ProviderKind, ProviderModel[]>())
+  const [configured, setConfigured] = useState(false)
   const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -100,7 +101,9 @@ export function ModelPickerControl({
     [surface, locale, task, catalog, slots, recent, parked],
   )
   const auto =
-    allowAuto && ready && [...catalog.keys()].some((kind) => supportsRouteEnvironment(task, kind))
+    allowAuto &&
+    configured &&
+    [...catalog.keys()].some((kind) => supportsRouteEnvironment(task, kind))
   const rows = useMemo<PickerRow[]>(() => {
     const result: PickerRow[] = filterModels(all, query)
     const label = desktopText(locale, 'models.auto')
@@ -140,6 +143,7 @@ export function ModelPickerControl({
     setParked(new Map())
     setError('')
     stepped.current = null
+    setConfigured(false)
     setReady(false)
     setCatalog(new Map())
     setLoading(!!next)
@@ -155,7 +159,10 @@ export function ModelPickerControl({
       (kind, models) => {
         setCatalog((current) => new Map(current).set(kind, models))
       },
-      (settings) => setReady(routingReady(settings)),
+      (settings) => {
+        setConfigured(!!settings.eval)
+        setReady(routingReady(settings))
+      },
     )
       .catch((cause) => {
         if (live) setError(String(cause))
@@ -175,7 +182,7 @@ export function ModelPickerControl({
     lastClient.current = client
   }, [blocked, surface, client])
   function pick(row: PickerRow) {
-    if (blocked) return
+    if (blocked || (row.combo === 'auto' && !ready)) return
     open(null)
     choose(row.combo)
   }
@@ -407,7 +414,12 @@ export function ModelPickerControl({
           }
         }}
       >
-        <Pick type="button" aria-pressed={row.selected} onClick={() => pick(row)}>
+        <Pick
+          type="button"
+          disabled={row.combo === 'auto' && !ready}
+          aria-pressed={row.selected}
+          onClick={() => pick(row)}
+        >
           <span className={styles.detail}>
             <span className={keyboard.name}>
               <span className={keyboard.truncate}>{row.label}</span>
@@ -438,6 +450,31 @@ export function ModelPickerControl({
           </span>
           {shortcut && <span className={styles.hint}>{shortcut}</span>}
         </Pick>
+        {row.combo === 'auto' && !ready && (
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              className={styles.star}
+              aria-label={desktopText(locale, 'models.auto_unavailable')}
+            >
+              <AccessIcon icon="alert" size={13} />
+            </Tooltip.Trigger>
+            <Tooltip.Popup className={common.tooltip}>
+              {desktopText(locale, 'models.auto_unavailable')}
+            </Tooltip.Popup>
+          </Tooltip.Root>
+        )}
+        {row.combo === 'auto' && openJev && (
+          <Star
+            type="button"
+            aria-label={desktopText(locale, 'settings.jev')}
+            onClick={() => {
+              open(null)
+              openJev()
+            }}
+          >
+            <AccessIcon icon="settings" size={15} />
+          </Star>
+        )}
         <Star
           type="button"
           aria-pressed={starred}

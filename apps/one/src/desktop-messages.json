@@ -314,6 +314,16 @@
     "ja": "ターミナル 端末 シェル コンソール フォント サイズ 文字 等幅 リンク 修飾キー クリック 開く マウス プログラム vim htop コピー 選択 クリップボード 貼り付け terminal shell font size link modifier click open mouse copy select clipboard paste",
     "zh-CN": "终端 终端机 控制台 shell 字体 字号 等宽 链接 修饰键 点击 打开 鼠标 程序 vim htop 复制 选择 剪贴板 粘贴 terminal shell font size link modifier click open mouse copy select clipboard paste"
   },
+  "settings.jev": {
+    "en": "Jev",
+    "ja": "Jev",
+    "zh-CN": "Jev"
+  },
+  "settings.jev_keywords": {
+    "en": "jev typesafe eval evaluation model auto routing router backend api key credential vercel gateway cloudflare policy prompts questions triggers status markers suggested actions",
+    "ja": "jev typesafe 評価 モデル 自動 ルーティング ルーター バックエンド APIキー 認証情報 vercel cloudflare ポリシー eval routing ステータスマーカー 提案アクション status markers suggested actions",
+    "zh-CN": "jev typesafe 评估 模型 自动 路由 后端 API密钥 凭据 vercel cloudflare 策略 eval routing 状态标记 建议操作 status markers suggested actions"
+  },
   "settings.group_sessions": {
     "en": "Sessions",
     "ja": "セッション",
@@ -328,6 +338,151 @@
     "en": "Notifications",
     "ja": "通知",
     "zh-CN": "通知"
+  },
+  "experiments.open_jev_settings": {
+    "en": "Open Jev settings",
+    "ja": "Jev 設定を開く",
+    "zh-CN": "打开 Jev 设置"
+  },
+  "routing.backend": {
+    "en": "Evaluation provider",
+    "ja": "評価バックエンド",
+    "zh-CN": "评估后端"
+  },
+  "routing.backend_description": {
+    "en": "The inference provider that classifies each task's first prompt. Each one answers the same typed evaluation questions; credentials come from Inference providers.",
+    "ja": "各タスクの最初のプロンプトを分類するサービスです。どのバックエンドも同じ型付きの評価質問に回答し、認証情報は「推論プロバイダー」から取得します。",
+    "zh-CN": "对每个任务首条提示词进行分类的服务。每个后端都会回答同一套类型化评估问题；凭据由“推理服务商”提供。"
+  },
+  "routing.credential": {
+    "en": "Credential",
+    "ja": "認証情報",
+    "zh-CN": "凭据"
+  },
+  "routing.credential_configured": {
+    "en": "Managed under Inference providers on the Providers page.",
+    "ja": "「プロバイダー」ページの「推論プロバイダー」で管理します。",
+    "zh-CN": "在“服务商”页面的“推理服务商”下管理。"
+  },
+  "routing.credential_missing_hint": {
+    "en": "No credential stored for this provider — add one under Inference providers on the Providers page.",
+    "ja": "このプロバイダーの認証情報は保存されていません — 「プロバイダー」ページの「推論プロバイダー」で追加してください。",
+    "zh-CN": "此服务商尚未保存凭据 — 请前往“服务商”页面的“推理服务商”添加。"
+  },
+  "routing.credential_ready": {
+    "en": "Configured",
+    "ja": "設定済み",
+    "zh-CN": "已配置"
+  },
+  "routing.credential_needed": {
+    "en": "Missing",
+    "ja": "未設定",
+    "zh-CN": "缺少"
+  },
+  "routing.test_connection": {
+    "en": "Test connection",
+    "ja": "接続をテスト",
+    "zh-CN": "测试连接"
+  },
+  "routing.testing": {
+    "en": "Checking…",
+    "ja": "確認中…",
+    "zh-CN": "正在检查…"
+  },
+  "routing.connection_ok": {
+    "en": "Connected — %{model} answered in %{latency} ms",
+    "ja": "接続しました — %{model} が %{latency} ms で応答",
+    "zh-CN": "已连接 — %{model} 在 %{latency} 毫秒内应答"
+  },
+  "routing.connection_failed": {
+    "en": "Connection failed: %{error}",
+    "ja": "接続に失敗しました：%{error}",
+    "zh-CN": "连接失败：%{error}"
+  },
+  "routing.class_easy": {
+    "en": "Easy",
+    "ja": "簡単",
+    "zh-CN": "简单"
+  },
+  "routing.class_easy_description": {
+    "en": "Mechanical, low-risk, or single-step work — routed cheap and fast.",
+    "ja": "機械的、低リスク、または単一ステップの作業 — 安く速く振り分けます。",
+    "zh-CN": "机械、低风险或单步骤的工作 — 路由到便宜快速的组合。"
+  },
+  "routing.class_medium": {
+    "en": "Medium",
+    "ja": "中程度",
+    "zh-CN": "中等"
+  },
+  "routing.class_medium_description": {
+    "en": "Ordinary tasks that benefit from a solid model — the default class.",
+    "ja": "堅実なモデルの恩恵がある通常のタスク — デフォルトのクラスです。",
+    "zh-CN": "适合稳定模型的普通任务 — 默认类别。"
+  },
+  "routing.class_hard": {
+    "en": "Hard",
+    "ja": "難しい",
+    "zh-CN": "困难"
+  },
+  "routing.class_hard_description": {
+    "en": "Subtle, high-stakes, or long-horizon work — routed to the strongest combo.",
+    "ja": "繊細で重要度が高い、または長期の作業 — 最強の組み合わせに振り分けます。",
+    "zh-CN": "微妙、高风险或长周期的工作 — 路由到最强的组合。"
+  },
+  "routing.class_route_count": {
+    "en": "Routed %{count} times at session start",
+    "ja": "セッション開始時に %{count} 回ルーティング",
+    "zh-CN": "会话开始时已路由 %{count} 次"
+  },
+  "routing.provider_classes": {
+    "en": "Per-provider models",
+    "ja": "プロバイダー別モデル",
+    "zh-CN": "各服务商模型"
+  },
+  "routing.provider_class_route_count": {
+    "en": "Routed %{count} times mid-session",
+    "ja": "セッション中に %{count} 回ルーティング",
+    "zh-CN": "会话中已路由 %{count} 次"
+  },
+  "routing.provider_default": {
+    "en": "default",
+    "ja": "デフォルト",
+    "zh-CN": "默认"
+  },
+  "routing.no_override": {
+    "en": "No override",
+    "ja": "オーバーライドなし",
+    "zh-CN": "不覆盖"
+  },
+  "routing.no_override_description": {
+    "en": "Keep my usual provider/model — Jev still classifies the task",
+    "ja": "いつものプロバイダーとモデルを使います — タスクの分類は Jev が行います",
+    "zh-CN": "沿用常用的服务商和模型 — Jev 仍会判断任务类型"
+  },
+  "jev.auto_model_routing": {
+    "en": "Auto model routing",
+    "ja": "自動モデルルーティング",
+    "zh-CN": "自动模型路由"
+  },
+  "jev.auto_model_routing_description": {
+    "en": "A task's first prompt is classified by the evaluation model, then routed to a provider and model from your routing policy.",
+    "ja": "タスクの最初のプロンプトを評価モデルが分類し、ルーティングポリシーのプロバイダーとモデルに振り分けます。",
+    "zh-CN": "任务的第一个提示词由评估模型分类，然后按你的路由策略路由到某个服务商和模型。"
+  },
+  "jev.auto_routing_picker": {
+    "en": "Show in model picker",
+    "ja": "モデルピッカーに表示",
+    "zh-CN": "在模型选择器中显示"
+  },
+  "jev.auto_routing_default": {
+    "en": "Force as default model",
+    "ja": "デフォルトモデルとして強制",
+    "zh-CN": "强制设为默认模型"
+  },
+  "jev.auto_routing_disabled": {
+    "en": "Disabled",
+    "ja": "無効",
+    "zh-CN": "已禁用"
   },
   "auto_prompts.disable": {
     "en": "Disable",

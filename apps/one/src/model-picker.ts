@@ -93,7 +93,7 @@ export function movePickerFavorite(slots: FavoriteSlot[], from: number, to: numb
 
 export function modelRows(
   locale: DesktopLocale,
-  task: AgentSession,
+  task: AgentSession | null,
   catalog: PickerCatalog,
   slots: FavoriteSlot[],
   recent: ModelFavorite[],
@@ -102,9 +102,9 @@ export function modelRows(
   const favorites = new Map<string, number>()
   const recents = new Map<string, number>()
   const rows = new Map<string, ModelRow>()
-  const current = currentCombo(task, catalog.get(task.provider) ?? [])
+  const current = task && currentCombo(task, catalog.get(task.provider) ?? [])
   const selected =
-    current && !modelLabel(locale, task, catalog.get(task.provider) ?? []).auto
+    task && current && !modelLabel(locale, task, catalog.get(task.provider) ?? []).auto
       ? comboId(current)
       : undefined
   const add = (combo: ModelFavorite, model?: ProviderModel) => {

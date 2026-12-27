@@ -23,6 +23,7 @@ export type ModelFavorite = {
 
 export type FavoriteSlot = ModelFavorite | 'auto' | null
 export const DesktopFavorites = createContext<{
+  openJev?: () => void
   routing?: RoutingMode
   defaults?: ReturnType<typeof routingDefaults>
   recent: ModelFavorite[]

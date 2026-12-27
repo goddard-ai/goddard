@@ -501,6 +501,7 @@ function DesktopWorkspace() {
   const favorites = useMemo(
     () => ({
       routing: desktopPreferences.routing,
+      openJev: () => setDaemonSettings('jev'),
       defaults,
       slots: desktopPreferences.favorites,
       saveSlots(slots: FavoriteSlot[]) {
@@ -974,7 +975,7 @@ function DesktopWorkspace() {
   )
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
-  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | null>(null)
+  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | 'jev' | null>(null)
   const [watch, setWatch] = useState<WatchList>()
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
     ? watch : undefined
@@ -1167,6 +1168,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
     defaults.restore(browserComposerPreferenceStorage())
+    preferences.routing = defaults.mode(browserComposerPreferenceStorage(), preferences.routing)
     Object.assign(terminalPreferences, preferences.terminal)
     try {
       preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
@@ -8931,6 +8933,18 @@ function DesktopWorkspace() {
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
           resolveAlert={resolveFriendAlert}
+          initialJev={daemonSettings === 'jev'}
+          routingMode={desktopPreferences.routing}
+          changeRoutingMode={(mode) => {
+            if (!defaults.setMode(browserComposerPreferenceStorage(), mode)) return false
+            setDesktopPreferences((current) => ({ ...current, routing: mode }))
+            if (mode === 'disabled') {
+              setDraftTasks((tasks) => Object.fromEntries(Object.entries(tasks).map(([id, task]) =>
+                [id, task.auto_route ? { ...task, auto_route: false } : task],
+              )))
+            }
+            return true
+          }}
           initialFriends={daemonSettings === 'friends'}
           localFiles={daemonConfig.kind === 'unconfigured'}
           openFriendChat={async (id) => {
