@@ -15,11 +15,39 @@ pub struct Prompt {
     // A quoted event with its appearance, or a request ID alone for a direct panel send.
     pub reply_to: Option<Uuid>,
     pub reply_appearance: Option<Uuid>,
+    /// Bounded display text for the selected reply source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reply_excerpt: Option<String>,
     /// Originating Boss Chat session when the human selected Full access at send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub full_access_source: Option<Uuid>,
     pub routing: Routing,
+}
+
+impl Prompt {
+    pub fn reply_target(&self) -> Option<ReplyTarget> {
+        Some(ReplyTarget {
+            event_id: self.reply_to?,
+            appearance_id: self.reply_appearance?,
+        })
+    }
+}
+
+pub fn reply_preview(text: &str) -> String {
+    let mut words = text.split_whitespace().peekable();
+    let mut normalized = std::iter::from_fn(|| {
+        let word = words.next()?;
+        let separator = words.peek().map(|_| ' ');
+        Some(word.chars().chain(separator))
+    })
+    .flatten();
+    let mut preview: String = normalized.by_ref().take(140).collect();
+    if normalized.next().is_some() {
+        preview.push_str(" […]");
+    }
+    preview
 }
 
 /// Current generation of the Boss-owned timeline. Legacy transcript rows

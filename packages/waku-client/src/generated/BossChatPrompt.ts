@@ -3,6 +3,10 @@ import type { BossChatRouting } from "./BossChatRouting";
 
 export type BossChatPrompt = { id: string, text: string, submittedAt: number, projectId: string | null, replyTo: string | null, replyAppearance: string | null,
 /**
+ * Bounded display text for the selected reply source.
+ */
+replyExcerpt?: string,
+/**
  * Originating Boss Chat session when the human selected Full access at send.
  */
 fullAccessSource?: string, routing: BossChatRouting, };

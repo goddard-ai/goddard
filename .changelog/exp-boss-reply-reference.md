@@ -1,0 +1,1 @@
+- Click the reference above a Boss Chat reply to jump back to the message you replied to.

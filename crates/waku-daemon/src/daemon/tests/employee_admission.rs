@@ -136,6 +136,7 @@ fn boss_request_access_survives_retry_and_queued_restart() {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: Some(Uuid::new_v4()),
             routing: Routing::Pending,
         };

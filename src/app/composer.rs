@@ -5299,7 +5299,7 @@ impl Waku {
                     }
                 });
             if let Some(text) = text {
-                let excerpt = crate::model::truncate_chars(text.lines().next().unwrap_or_default(), 140);
+                let excerpt = waku_protocol::boss_chat::reply_preview(text);
                 self.boss_ui.reply_drafts.insert(key, (target, excerpt));
             }
         }

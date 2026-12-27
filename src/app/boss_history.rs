@@ -1,6 +1,7 @@
 //! Boss Chat pages come from the conversation event stream.
 use super::*;
 use waku_client::DaemonKey;
+use waku_protocol::boss_chat::ReplyTarget;
 impl Waku {
     pub(super) fn transcript_session_for_turn(&self, turn_id: Uuid) -> Option<&AgentSession> {
         self.transcript_session()
@@ -18,6 +19,38 @@ impl Waku {
             self.load_older_boss_page(key, cx);
         }
     }
+    pub(super) fn jump_to_boss_reply_source(
+        &mut self,
+        key: DaemonKey,
+        target: ReplyTarget,
+        cx: &mut Context<Self>,
+    ) {
+        self.boss_ui.reply_jump = None;
+        if self.transcript_boss_chat_key() != Some(key) {
+            return;
+        }
+        self.sync_transcript_rows();
+        let row_index = self.boss_chat_row_positions.borrow()
+            .appearances.get(&target.appearance_id).copied();
+        if let Some(row_index) = row_index {
+            self.boss_ui.chat_reading.opening_landing = None;
+            self.transcript_anchor_following.set(false);
+            self.transcript_is_scrolled.set(true);
+            self.transcript_tail_recheck.set(false);
+            self.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: row_index,
+                offset_in_item: Pixels::ZERO,
+            });
+            cx.notify();
+        } else if !self.boss_ui.chat_reading.appearances.contains_key(&target.appearance_id)
+            && self.load_older_boss_page(key, cx)
+        {
+            self.boss_ui.reply_jump = Some((key, target));
+        } else {
+            self.show_toast(tr!("boss.reply_original_unavailable"));
+        }
+    }
+
     pub(super) fn load_older_boss_page(&mut self, key: DaemonKey, cx: &mut Context<Self>) -> bool {
         if !self
             .boss_ui
@@ -48,6 +81,11 @@ impl Waku {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.boss_ui.chat_page_loading.remove(&key);
+                let reply_jump = this.boss_ui.reply_jump
+                    .filter(|(host, _)| *host == key);
+                if reply_jump.is_some() {
+                    this.boss_ui.reply_jump = None;
+                }
                 match result {
                     Ok(state) => {
                         let _ = this.boss_tx.send((key, state));
@@ -56,6 +94,9 @@ impl Waku {
                             && this.searching_boss_history(cx)
                         {
                             this.refresh_transcript_search(cx);
+                        }
+                        if let Some((key, target)) = reply_jump {
+                            this.jump_to_boss_reply_source(key, target, cx);
                         }
                     }
                     Err(error) => {

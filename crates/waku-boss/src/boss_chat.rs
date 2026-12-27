@@ -89,7 +89,7 @@ impl BossService {
 
     fn register_chat_prompt_inner(
         &self,
-        prompt: Prompt,
+        mut prompt: Prompt,
         submission: Option<(Uuid, waku_protocol::model::Message)>,
     ) -> anyhow::Result<()> {
         self.update(|state| {
@@ -201,6 +201,10 @@ impl BossService {
                 (_, None) => {}
                 _ => anyhow::bail!("reply requires both event and appearance"),
             }
+            // Compute display text from the accepted source, never from client input
+            // or the private routing receipt.
+            prompt.reply_excerpt = prompt.reply_target()
+                .and_then(|target| crate::boss::chat_reply_excerpt(state, target.event_id));
             state.chat_appearances.push(original_appearance(prompt.id));
             state.chat_requests.push(new_chat_request(prompt.id, prompt.project_id, None));
             state.chat_prompts.push(prompt);
@@ -316,6 +320,7 @@ impl BossService {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Routed { request_id: id },
             });
@@ -1607,6 +1612,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             }).unwrap();
@@ -1676,6 +1682,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 })
@@ -1777,6 +1784,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(target),
                 reply_appearance: Some(target),
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             }).unwrap();
@@ -1905,6 +1913,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         }, boss).unwrap();
@@ -1945,6 +1954,7 @@ mod tests {
             project_id: Some(Uuid::new_v4()),
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -1980,6 +1990,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -1992,6 +2003,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(target),
                 reply_appearance: Some(target),
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             };
@@ -2034,6 +2046,7 @@ mod tests {
                     project_id: Some(project),
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 },
@@ -2050,6 +2063,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 },
@@ -2101,6 +2115,7 @@ mod tests {
                     project_id: Some(project),
                     reply_to: Some(target.event_id),
                     reply_appearance: Some(target.appearance_id),
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 },
@@ -2137,6 +2152,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2233,6 +2249,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             })
@@ -2284,6 +2301,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
@@ -2404,6 +2422,7 @@ mod tests {
                     project_id: None,
                     reply_to: reply_to.map(|pair| pair.0),
                     reply_appearance: reply_to.map(|pair| pair.1),
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 })
@@ -2504,6 +2523,12 @@ mod tests {
             ]
         );
         assert_eq!(state.chat_events, [early_answer, answer, blocker, later_blocker, newest_blocker]);
+        let saved_reply = state.chat_prompts.iter().find(|prompt| prompt.id == reply).unwrap();
+        assert_eq!(saved_reply.reply_target(), Some(waku_protocol::boss_chat::ReplyTarget {
+            event_id: parent,
+            appearance_id: repeated_parent,
+        }));
+        assert_eq!(saved_reply.reply_excerpt.as_deref(), Some("What happened?"));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
     }

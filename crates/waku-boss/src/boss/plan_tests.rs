@@ -428,6 +428,7 @@ fn boss_chat_plan_publication_tracks_revisions_without_an_approval_event() {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         })

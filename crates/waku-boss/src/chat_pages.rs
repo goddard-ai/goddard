@@ -121,15 +121,39 @@ impl Changes {
         // Select before cloning. An unchanged chat should copy no transcript
         // text, attachment references, or private intake receipts.
         let timeline = &state.chat_timeline;
+        let mut prompts: Vec<_> = state
+            .chat_prompts
+            .iter()
+            .filter(|prompt| ids.contains(&prompt.id))
+            .cloned()
+            .collect();
+        if prompts.iter().any(|prompt| prompt.reply_target().is_some()) {
+            let sources: HashMap<_, _> = rows.iter().map(|row| (row.id, row.event_id)).collect();
+            let deliverables: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
+            let removed: HashSet<_> = state.chat_events.iter().filter_map(|event| {
+                match event.content {
+                    waku_protocol::boss_chat::EventContent::Deliverable { deliverable_id }
+                        if !deliverables.contains(&deliverable_id) => Some(event.id),
+                    _ => None,
+                }
+            }).collect();
+            for prompt in &mut prompts {
+                if let Some(target) = prompt.reply_target() {
+                    if sources.get(&target.appearance_id) != Some(&target.event_id)
+                        || removed.contains(&target.event_id)
+                    {
+                        prompt.reply_excerpt = None;
+                    } else if prompt.reply_excerpt.is_none() {
+                        // Older records predate the saved excerpt.
+                        prompt.reply_excerpt = crate::boss::chat_reply_excerpt(state, target.event_id);
+                    }
+                }
+            }
+        }
         let mut state = BossState {
             chat_submissions: Vec::new(),
             chat_appearances: appearances,
-            chat_prompts: state
-                .chat_prompts
-                .iter()
-                .filter(|p| ids.contains(&p.id))
-                .cloned()
-                .collect(),
+            chat_prompts: prompts,
             chat_events: state
                 .chat_events
                 .iter()
@@ -223,6 +247,64 @@ mod tests {
     use super::*;
     use waku_protocol::boss::BossOperation;
     use waku_protocol::boss_chat::{Appearance, RequestNotice};
+
+    #[test]
+    fn explicit_reply_keeps_its_preview_when_the_source_is_on_an_older_page() {
+        use waku_protocol::boss_chat::{Prompt, Routing};
+
+        let source = row();
+        let reply = row();
+        let text = format!("Original\n  {}", "界".repeat(160));
+        let excerpt = format!("Original {} […]", "界".repeat(131));
+        let make_prompt = |id, text, reply_to, reply_appearance| Prompt {
+            id,
+            text,
+            submitted_at: 0,
+            project_id: None,
+            reply_to,
+            reply_appearance,
+            reply_excerpt: None,
+            full_access_source: None,
+            routing: Routing::Pending,
+        };
+        let mut state = BossService::disabled(Default::default()).document();
+        state.chat_appearances.push(source.clone());
+        state.chat_appearances.extend((0..PAGE).map(|_| row()));
+        state.chat_appearances.push(reply.clone());
+        state.chat_prompts.push(make_prompt(source.id, text, None, None));
+        state.chat_prompts.push(make_prompt(
+            reply.id,
+            "Follow-up".into(),
+            Some(source.event_id),
+            Some(source.id),
+        ));
+        state.chat_submissions.push(waku_protocol::boss_chat::AcceptedSubmission {
+            id: reply.id,
+            message: waku_protocol::model::Message::new(
+                waku_protocol::model::MessageRole::User,
+                "Follow-up",
+            ),
+            quote: Some("Private routing context".into()),
+        });
+        let changes = Changes::default();
+        let page = |state: &BossState| {
+            let BossResult::ChatPage { state, .. } = changes.page(state, None, true) else {
+                panic!("expected chat page")
+            };
+            assert!(!state.chat_appearances.iter().any(|row| row.id == source.id));
+            assert!(state.chat_submissions.is_empty());
+            assert_eq!(state.chat_prompts.len(), 1);
+            state.chat_prompts.into_iter().next().unwrap()
+        };
+        // Legacy records can still resolve their preview against the full history.
+        assert_eq!(page(&state).reply_excerpt.as_deref(), Some(excerpt.as_str()));
+        state.chat_prompts[1].reply_excerpt = Some(excerpt.clone());
+        assert_eq!(page(&state).reply_excerpt, Some(excerpt));
+        assert_eq!(page(&state).text, "Follow-up");
+
+        state.chat_appearances.remove(0);
+        assert_eq!(page(&state).reply_excerpt, None);
+    }
 
     fn row() -> Appearance {
         let id = Uuid::new_v4();

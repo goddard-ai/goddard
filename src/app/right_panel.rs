@@ -8513,6 +8513,7 @@ impl Waku {
                         MessageRender {
                             boss_chat: false,
                             reply_button: None,
+                            reply_reference: None,
                             theme: &theme,
                             message: &message,
                             provider: session.provider,

@@ -4,6 +4,7 @@ use waku_protocol::boss_chat::{Appearance, EventContent, Prompt, Request, Reques
 
 #[derive(Default)]
 pub(super) struct BossChatRowPositions {
+    pub(super) appearances: HashMap<Uuid, usize>,
     groups: HashMap<Uuid, usize>,
     divider: Option<usize>,
 }
@@ -670,6 +671,7 @@ impl Waku {
                     state.chat_appearances.get(index).filter(|row| row.id == id)
                 })
             {
+                positions.appearances.insert(appearance.id, index);
                 positions.groups.entry(appearance.group_id).or_insert(index);
             }
         }

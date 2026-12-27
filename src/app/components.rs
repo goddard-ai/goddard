@@ -481,6 +481,7 @@ pub(super) struct MessageRender<'a> {
     /// main transcript and on user messages.
     pub(super) voice_briefing: Option<VoiceBriefingFooter>,
     pub(super) reply_button: Option<AnyElement>,
+    pub(super) reply_reference: Option<AnyElement>,
     pub(super) user_message_viewport: Option<&'a UserMessageScrollViewport>,
     /// Whether the prompt's height cap is lifted, and the focus handle its
     /// "Show more" button tracks. Only meaningful for user messages.
@@ -1282,6 +1283,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         user_message_action,
         voice_briefing,
         reply_button,
+        reply_reference,
         user_message_viewport,
         user_message_expanded,
         user_message_expand_focus,
@@ -1531,7 +1533,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         ),
                 );
             } else {
-                if !content.trim().is_empty() {
+                if reply_reference.is_some() || !content.trim().is_empty() {
                     let body =
                         render_markdown_message_body(&content, &message_id, markdown, theme, ctx);
                     // A table claims no intrinsic width — its columns are
@@ -1543,6 +1545,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         .map(|viewport| viewport.overflowing.get())
                         .unwrap_or(false);
                     let show_expander = !user_message_expanded && overflowing;
+                    let has_reply_reference = reply_reference.is_some();
                     let viewport_max = USER_MESSAGE_VIEWPORT_MAX_HEIGHT
                         - if show_expander {
                             USER_MESSAGE_EXPANDER_HEIGHT
@@ -1556,7 +1559,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             )))
                             .max_w(px(540.0))
                             .when(has_table, |bubble| bubble.w_full())
-                            .when(!user_message_expanded, |bubble| {
+                            .when(!user_message_expanded && !has_reply_reference, |bubble| {
                                 bubble.max_h(px(USER_MESSAGE_MAX_HEIGHT))
                             })
                             .min_w_0()
@@ -1568,6 +1571,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             .py(px(USER_MESSAGE_PADDING_Y))
                             .text_size(sp(14.0))
                             .line_height(sp(21.0))
+                            .children(reply_reference)
                             .child(
                                 div()
                                     .min_w_0()

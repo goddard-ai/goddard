@@ -10560,6 +10560,7 @@ fn assert_queued_summon_launch_failure(routed: bool) {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: waku_protocol::boss_chat::Routing::Pending,
         }).unwrap();
@@ -18706,6 +18707,7 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             },
@@ -20825,6 +20827,7 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: full_access.then_some(boss),
                     routing: Routing::Pending,
                 },

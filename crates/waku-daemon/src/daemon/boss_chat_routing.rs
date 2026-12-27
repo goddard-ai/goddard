@@ -1780,6 +1780,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -1868,6 +1869,7 @@ mod tests {
                 text: "Include the last release".into(),
                 reply_to: Some(earlier.id),
                 reply_appearance: Some(earlier.id),
+                reply_excerpt: None,
                 full_access_source: None,
                 ..prompt
             }),
@@ -1883,6 +1885,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(id),
                 reply_appearance: Some(id),
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             }),
@@ -1922,6 +1925,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(id),
                 reply_appearance: Some(id),
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             };
@@ -1982,6 +1986,7 @@ mod tests {
             text: "Continue the review".into(),
             reply_to: Some(id),
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             submitted_at: 0,
             project_id: None,
@@ -2066,6 +2071,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2101,6 +2107,7 @@ mod tests {
             text: "Use the default release profile.".into(),
             reply_to: Some(blocker),
             reply_appearance: Some(blocker),
+            reply_excerpt: None,
             full_access_source: None,
             ..origin.clone()
         };
@@ -2155,6 +2162,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             };
@@ -2229,6 +2237,7 @@ mod tests {
             text: "Also check the examples".into(),
             reply_to: Some(first.id),
             reply_appearance: Some(first.id),
+            reply_excerpt: None,
             full_access_source: None,
             ..first.clone()
         });
@@ -2365,6 +2374,7 @@ mod tests {
                     project_id: (n == 2).then_some(project),
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 })
@@ -2451,7 +2461,7 @@ mod tests {
         let register = |text: &str, project_id| {
             let prompt = Prompt {
                 id: Uuid::new_v4(), text: text.into(), submitted_at: 0, project_id,
-                reply_to: None, reply_appearance: None, full_access_source: None, routing: Routing::Pending,
+                reply_to: None, reply_appearance: None, reply_excerpt: None, full_access_source: None, routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
             prompt
@@ -2504,6 +2514,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2565,6 +2576,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2607,6 +2619,7 @@ mod tests {
             text: "Check the logs".into(),
             reply_to: Some(report),
             reply_appearance: Some(report),
+            reply_excerpt: None,
             full_access_source: None,
             ..original.clone()
         };
@@ -2631,6 +2644,7 @@ mod tests {
             text: "cancel this request".into(),
             reply_to: Some(original.id),
             reply_appearance: Some(original.id),
+            reply_excerpt: None,
             full_access_source: None,
             ..original.clone()
         };
@@ -2647,6 +2661,7 @@ mod tests {
             text: "What did you find before stopping?".into(),
             reply_to: Some(cancellation.id),
             reply_appearance: Some(cancellation.id),
+            reply_excerpt: None,
             full_access_source: None,
             ..original.clone()
         };
@@ -2718,6 +2733,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2735,6 +2751,7 @@ mod tests {
             text: text.into(),
             reply_to: Some(origin.id),
             reply_appearance: Some(origin.id),
+            reply_excerpt: None,
             full_access_source: None,
             ..origin.clone()
         });
@@ -2897,6 +2914,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };
@@ -2934,6 +2952,7 @@ mod tests {
                 text: text.into(),
                 reply_to: Some(report),
                 reply_appearance: Some(report),
+                reply_excerpt: None,
                 full_access_source: None,
                 ..original.clone()
             };
@@ -3047,6 +3066,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Pending,
                 })
@@ -3107,6 +3127,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             })
@@ -3141,6 +3162,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(cancelled),
                 reply_appearance: Some(cancelled),
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Pending,
             })
@@ -3168,6 +3190,7 @@ mod tests {
             project_id: None,
             reply_to: Some(finished),
             reply_appearance: Some(finished),
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
@@ -3390,6 +3413,7 @@ mod tests {
             project_id: None,
             reply_to: Some(finished),
             reply_appearance: Some(finished),
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();

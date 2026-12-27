@@ -45,6 +45,7 @@ fn boss_chat_questions_and_requests_keep_the_same_coordinator_authority() {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            reply_excerpt: None,
             full_access_source: None,
             routing: Routing::Pending,
         };

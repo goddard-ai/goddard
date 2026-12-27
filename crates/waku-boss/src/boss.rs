@@ -4807,6 +4807,31 @@ pub(crate) fn chat_reply_context(
     Ok(waku_protocol::model::truncate_chars(text, 4_000))
 }
 
+pub(crate) fn chat_reply_excerpt(state: &BossState, event_id: Uuid) -> Option<String> {
+    use waku_protocol::boss_chat::{EventContent, reply_preview};
+
+    let text = if let Some(message) = state.chat_timeline.messages.get(&event_id) {
+        if message.hidden {
+            return None;
+        }
+        message.visible_content()
+    } else if let Some(prompt) = state.chat_prompts.iter().find(|prompt| prompt.id == event_id) {
+        &prompt.text
+    } else {
+        let event = state.chat_events.iter().find(|event| event.id == event_id)?;
+        match &event.content {
+            EventContent::Answer { text, .. }
+            | EventContent::Blocker { text, .. }
+            | EventContent::Decision { text }
+            | EventContent::Outcome { text }
+            | EventContent::Planning { text, .. } => text,
+            EventContent::Deliverable { deliverable_id } => &state.deliverables.iter()
+                .find(|item| item.id == *deliverable_id)?.name,
+        }
+    };
+    Some(reply_preview(text))
+}
+
 fn fresh_state() -> BossState {
     let id = Uuid::new_v4();
     let persona_id = Uuid::new_v4();

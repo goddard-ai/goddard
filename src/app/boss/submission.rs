@@ -528,6 +528,7 @@ impl Waku {
             project_id: None,
             reply_to: submission.boss_reply.map(|target| target.event_id).or(panel_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
+            reply_excerpt: None,
             full_access_source: retry_payload.full_access_source,
             routing: Routing::Pending,
         };

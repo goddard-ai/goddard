@@ -8261,6 +8261,10 @@ boss.approve_proposal:
   en: Approve proposal
 boss.dismiss_reply:
   en: Dismiss reply
+boss.reply_original:
+  en: Original message
+boss.reply_original_unavailable:
+  en: Original message unavailable
 
 boss.chat_new_divider:
   en: New

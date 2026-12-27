@@ -15535,6 +15535,7 @@ mod live_employee_approvals {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Routed { request_id },
             });
@@ -16135,6 +16136,7 @@ mod live_employee_approvals {
                 project_id: Some(ids.project.id),
                 reply_to: None,
                 reply_appearance: None,
+                reply_excerpt: None,
                 full_access_source: None,
                 routing: Routing::Routed { request_id: question },
             });
@@ -16667,6 +16669,7 @@ mod live_employee_approvals {
                     project_id: Some(ids.project.id),
                     reply_to: None,
                     reply_appearance: None,
+                    reply_excerpt: None,
                     full_access_source: None,
                     routing: Routing::Routed { request_id: request },
                 });

@@ -2827,6 +2827,7 @@ impl Waku {
                             reply_button: self.boss_reply_button_for(
                                 message.id, message.id, &display_content, &theme, cx,
                             ),
+                            reply_reference: self.boss_reply_reference(message.id, &theme, cx),
                             user_message_viewport: user_message_viewport.as_ref(),
                             user_message_expanded,
                             user_message_expand_focus,
@@ -5893,6 +5894,58 @@ impl Waku {
         Some(div().flex().items_center().gap(px(4.0)).child(reply).child(approve).into_any_element())
     }
 
+    #[track_caller]
+    fn boss_reply_reference(
+        &self,
+        message_id: Uuid,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = self.transcript_boss_chat_key()?;
+        let state = self.boss_ui.states.get(&key)?;
+        let reader = &self.boss_ui.chat_reading;
+        let prompt = state.chat_prompts.get(*reader.prompts.get(&message_id)?)?;
+        if prompt.id != message_id {
+            return None;
+        }
+        let target = prompt.reply_target()?;
+        let reference = div()
+            .min_w_0()
+            .flex_none()
+            .mb(px(5.0))
+            .pl(px(7.0))
+            .border_l_2()
+            .border_color(theme.border_subtle)
+            .ui_text(TextRole::Compact)
+            .text_color(theme.text_secondary);
+        let source_visible = self.boss_chat_row_positions.borrow()
+            .appearances.contains_key(&target.appearance_id);
+        let source_in_older_page = state.chat_timeline.has_older
+            && !reader.appearances.contains_key(&target.appearance_id);
+        let excerpt = prompt.reply_excerpt.as_ref()
+            .filter(|_| source_visible || source_in_older_page);
+        let Some(excerpt) = excerpt else {
+            return Some(reference.child(tr!("boss.reply_original_unavailable")).into_any_element());
+        };
+        let label = tr!("boss.reply_original");
+        let id = format!("boss-reply-reference-{message_id}");
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        Some(reference
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .aria_label(format!("{label}: {excerpt}"))
+            .on_activation(cx, move |this, _, cx| {
+                this.jump_to_boss_reply_source(key, target, cx);
+            })
+            .child(div().truncate().child(label))
+            .child(div().truncate().child(excerpt.clone()))
+            .into_any_element())
+    }
+
     fn chat_reply_control(
         &self,
         key: waku_client::DaemonKey,
@@ -5902,8 +5955,7 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let excerpt = content.split_whitespace().collect::<Vec<_>>().join(" ");
-        let excerpt = crate::model::truncate_chars(&excerpt, 140);
+        let excerpt = waku_protocol::boss_chat::reply_preview(content);
         let focus = self.transcript_control_focus(id.clone(), cx);
         div()
             .id(SharedString::from(id))
