@@ -1,0 +1,106 @@
+export const keybindingsLimit = 1 << 20
+
+function stroke(parts: unknown) {
+  if (!Array.isArray(parts) || !parts.length || parts.some((part) => typeof part !== 'string'))
+    return null
+  const key = parts.at(-1)
+  const modifiers = parts.slice(0, -1)
+  if (
+    !key ||
+    modifiers.some((part) => !['ctrl', 'alt', 'cmd', 'secondary', 'shift', 'fn'].includes(part))
+  )
+    return null
+  return {
+    key: key.toLowerCase() as string,
+    platform: modifiers.includes('cmd') || modifiers.includes('secondary'),
+    control: modifiers.includes('ctrl'),
+    alt: modifiers.includes('alt'),
+    shift: modifiers.includes('shift'),
+    function: modifiers.includes('fn'),
+  }
+}
+
+type Stroke = NonNullable<ReturnType<typeof stroke>>
+
+// The global catalog entry has no context. Context-specific additions
+// apply only in their own surface, including the native WebKit editor.
+export function composerShortcuts(bytes?: ArrayBuffer, context?: 'WireframePreview'): Stroke[][] {
+  const defaults = [[stroke(['secondary', 'l'])!]]
+  if (!bytes || bytes.byteLength > keybindingsLimit) return defaults
+  const replacements: Stroke[][] = []
+  const additions: Stroke[][] = []
+  let suppressed = false
+  try {
+    const file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+    if (
+      ![undefined, 0, 1].includes(file.schema_version) ||
+      !Array.isArray(file.overrides) ||
+      file.overrides.length > 5000
+    )
+      return defaults
+    for (const item of file.overrides) {
+      if (
+        typeof item?.command_id !== 'string' ||
+        !['add', 'replace', 'unbind'].includes(item.operation)
+      )
+        return defaults
+      if (item.command_id !== 'workspace.focus_composer') continue
+      const platforms = item.platforms === undefined ? ['all'] : item.platforms
+      if (!Array.isArray(platforms) || !platforms.some((p) => p === 'macos' || p === 'all'))
+        continue
+      if (item.context != null && (item.operation !== 'add' || item.context !== context)) continue
+      if (item.semantics !== undefined && item.semantics !== 'logical') continue
+      if (item.operation === 'unbind') {
+        suppressed = true
+        continue
+      }
+      if (!Array.isArray(item.sequence) || !item.sequence.length || item.sequence.length > 3)
+        continue
+      const sequence = item.sequence.map(stroke) as (Stroke | null)[]
+      if (!sequence.every((part): part is Stroke => !!part)) continue
+      if (item.operation === 'add') additions.push(sequence)
+      else {
+        suppressed = true
+        replacements.push(sequence)
+      }
+    }
+  } catch {
+    return defaults
+  }
+  return [...(suppressed ? replacements : defaults), ...additions]
+}
+
+const namedKeys = new Map([
+  [' ', 'space'],
+  ['arrowup', 'up'],
+  ['arrowdown', 'down'],
+  ['arrowleft', 'left'],
+  ['arrowright', 'right'],
+])
+
+export function composerMatcher(bindings: Stroke[][], blocked?: () => boolean) {
+  let remaining = bindings
+  let deadline = 0
+  let owner = ''
+  return (event: KeyboardEvent, scope: string, now = Date.now()) => {
+    const key = event.key.toLowerCase()
+    if (['alt', 'control', 'meta', 'shift'].includes(key)) return
+    const matches = ([part]: Stroke[]) =>
+      part.key === (namedKeys.get(key) ?? key) &&
+      part.platform === event.metaKey &&
+      part.control === event.ctrlKey &&
+      part.alt === event.altKey &&
+      part.shift === event.shiftKey &&
+      (!part.function || event.getModifierState?.('Fn'))
+    const candidates = owner === scope && now < deadline ? remaining : bindings
+    let next = candidates.filter(matches)
+    if (!next.length && candidates !== bindings) next = bindings.filter(matches)
+    remaining = bindings
+    if (!next.length || blocked?.()) return
+    if (next.some((sequence) => sequence.length === 1)) return 'focus'
+    remaining = next.map((sequence) => sequence.slice(1))
+    owner = scope
+    deadline = now + 1000
+    return 'prefix'
+  }
+}

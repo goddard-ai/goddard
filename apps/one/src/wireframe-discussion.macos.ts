@@ -1,3 +1,4 @@
+import { desktopComposerShortcuts } from './composer-shortcuts.macos'
 import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import type { WKWebView } from 'one/macos/WebKit'
 import type { WireframeCommentThread } from '@waku/client'
@@ -62,9 +63,7 @@ export function attachDiscussion(
         previous = await window.firstResponder
         if (disposed || !(await window.makeFirstResponder(page as unknown as NSResponder))) return
         editing = edit
-        await run('grantKeyboard', edit, [
-          [{ key: 'l', platform: true, control: false, shift: false, alt: false }],
-        ])
+        await run('grantKeyboard', edit, desktopComposerShortcuts('WireframePreview'))
       } else if (editing === edit) {
         editing = null
         const restore = previous

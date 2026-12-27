@@ -221,6 +221,8 @@ import { GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
+import { composerMatcher } from './composer-shortcuts'
+import { desktopComposerShortcuts } from './composer-shortcuts.macos'
 import { remoteTaskShortcut } from './remote-task-shortcut'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
@@ -3692,22 +3694,39 @@ function DesktopWorkspace() {
     setMode(undefined)
   }
 
+  const matchComposer = useRef<ReturnType<typeof composerMatcher> | null>(null)
+  useEffect(() => {
+    matchComposer.current = composerMatcher(desktopComposerShortcuts(), () =>
+      !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+    )
+  }, [pageScope, connectedClient])
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
       if (
         event.defaultPrevented ||
-        !event.metaKey ||
-        event.ctrlKey ||
         event.isComposing ||
         phase !== 'connected' ||
         !connectedClient ||
         imageViewerOpen ||
         projectPickerOpen ||
-        commandPaletteOpen ||
-        document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')
+        commandPaletteOpen
       )
         return
+      if (!selectedTerminalId && (remoteSelected || selectedTask)) {
+        const match = matchComposer.current?.(event, pageScope)
+        if (match) {
+          event.preventDefault()
+          if (match === 'prefix' || event.repeat) return
+          if (remoteSelected) remoteFocus.current?.()
+          else if (selectedTask) setComposerFocus(current => ({
+            taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+          }))
+          return
+        }
+      }
+      if (!event.metaKey || event.ctrlKey ||
+          document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return
       const key = event.key.toLowerCase()
       if (!event.altKey && !event.shiftKey && key === 'o') {
         event.preventDefault()
@@ -3723,8 +3742,7 @@ function DesktopWorkspace() {
         const action = remoteTaskShortcut(event, !!remoteTerminalFocused.current)
         if (action) {
           event.preventDefault()
-          if (action === 'composer') remoteFocus.current?.()
-          else if (action === 'unread') markRemoteUnread()
+          if (action === 'unread') markRemoteUnread()
           else if (remoteRow && remoteWorkspace) {
             const { target, task } = remoteRow
             void remoteWorkspace.catalogs
@@ -3773,14 +3791,6 @@ function DesktopWorkspace() {
         return
       }
       if (event.shiftKey) return
-      if (key === 'l' && selectedTask) {
-        event.preventDefault()
-        setComposerFocus((current) => ({
-          taskId: selectedTask.id,
-          sequence: (current?.sequence ?? 0) + 1,
-        }))
-        return
-      }
       if (key !== 'n') return
       event.preventDefault()
       newTaskFromSelection()

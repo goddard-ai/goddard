@@ -5,7 +5,7 @@ export function remoteTaskShortcut(
 ) {
   if (event.shiftKey || event.repeat) return null
   const key = event.key.toLowerCase()
-  if (!event.altKey) return key === 'l' ? 'composer' : null
+  if (!event.altKey) return null
   if (key === 'u' || event.code === 'KeyU') return 'unread'
   if (!terminalFocused && (key === 'p' || event.code === 'KeyP')) return 'pin'
   return null

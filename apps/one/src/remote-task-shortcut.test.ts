@@ -8,7 +8,5 @@ test('remote shortcuts accept Option-modified keys without stealing terminal pin
   expect(remoteTaskShortcut({ ...pin, repeat: true }, false)).toBeNull()
   expect(remoteTaskShortcut({ ...pin, shiftKey: true }, false)).toBeNull()
   expect(remoteTaskShortcut({ ...pin, key: '¨', code: 'KeyU' }, false)).toBe('unread')
-  expect(remoteTaskShortcut({ ...pin, altKey: false, key: 'l', code: 'KeyL' }, true)).toBe(
-    'composer',
-  )
+  expect(remoteTaskShortcut({ ...pin, altKey: false, key: 'l', code: 'KeyL' }, true)).toBeNull()
 })
