@@ -2,7 +2,7 @@ import { matchesStroke, type ShortcutKey, type Stroke } from './composer-shortcu
 
 export type Binding<Action> = { action: Action; keys: Stroke[] }
 
-export function shortcutSequence<Action extends string>() {
+export function shortcutSequence<Action extends string>(repeatable?: ReadonlySet<Action>) {
   let pending: Binding<Action>[] = []
   let expires = 0
   let previous: Binding<Action>[] | undefined
@@ -28,7 +28,15 @@ export function shortcutSequence<Action extends string>() {
       const matches = ({ keys }: Binding<Action>) => matchesStroke(keys[0]!, event)
       let next = pending.filter(matches)
       if (!next.length) next = active.filter(matches)
-      if (event.repeat) return next.length ? 'prefix' : null
+      if (event.repeat) {
+        if (!next.length) return null
+        const action = next[0]!.action
+        return !pending.length &&
+          repeatable?.has(action) &&
+          next.every((binding) => binding.keys.length === 1 && binding.action === action)
+          ? action
+          : 'prefix'
+      }
       reset()
       if (!next.length) return null
       const complete = next.filter((binding) => binding.keys.length === 1)

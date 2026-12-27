@@ -1,3 +1,4 @@
+import { taskNavigationProfile } from './task-navigation-shortcuts'
 import { terminalShortcuts, workspacePushBindings } from './terminal-shortcuts'
 import { FileHandle, FileManager, NSURL } from 'one/macos/Foundation'
 import {
@@ -10,6 +11,7 @@ import {
 let cached:
   | {
       saved?: ArrayBuffer
+      navigation: ReturnType<typeof taskNavigationProfile>
       terminal: ReturnType<typeof terminalShortcuts>
       push: ReturnType<typeof workspacePushBindings>
       desktop: ReturnType<typeof composerShortcuts>
@@ -38,6 +40,7 @@ function profile() {
     }
     cached = {
       saved,
+      navigation: taskNavigationProfile(saved),
       terminal: terminalShortcuts(saved),
       push: workspacePushBindings(saved),
       desktop: composerShortcuts(saved),
@@ -67,4 +70,8 @@ export function desktopTerminalShortcuts() {
 
 export function desktopPushBindings() {
   return profile().push
+}
+
+export function desktopTaskNavigation() {
+  return profile().navigation
 }

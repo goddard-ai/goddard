@@ -60,17 +60,17 @@ test('dormant, boss, side chat, draft and archived tasks cannot take a slot', ()
   })
 })
 
-test('Control-Tab, reverse, arrows, Home and End wrap over the opening snapshot', () => {
+test('forward, reverse, first and last wrap over the opening snapshot', () => {
   const start = taskCursor(tasks, live, [], 'a', true)!
   expect(start.index).toBe(2)
   expect(taskCursor([tasks[0]], live, [], 'a', false)?.index).toBe(0)
   expect(taskCursor(tasks, live, [], null, true)?.index).toBe(2)
-  const first = moveTaskCursor(start, 'Tab', false)
+  const first = moveTaskCursor(start, 'forward')
   expect(first.index).toBe(0)
-  for (const key of ['ArrowUp', 'ArrowLeft', 'Tab', 'End'])
-    expect(moveTaskCursor(first, key, true).index).toBe(2)
-  for (const key of ['ArrowDown', 'ArrowRight', 'Home'])
-    expect(moveTaskCursor(start, key, false).index).toBe(0)
+  for (const action of ['backward', 'last'] as const)
+    expect(moveTaskCursor(first, action).index).toBe(2)
+  for (const action of ['forward', 'first'] as const)
+    expect(moveTaskCursor(start, action).index).toBe(0)
   expect(start.index).toBe(2)
   expect(confirmTask(first, 'a', [task('b', 50), ...tasks], live)).toBe('a')
 })

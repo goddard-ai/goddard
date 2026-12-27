@@ -39,26 +39,48 @@ export function resolveShortcut(
   catalogContext?: string,
   defaultKeys = ['secondary', 'l'],
 ): Stroke[][] {
-  const defaults = defaultKeys.length ? [[stroke(defaultKeys)!]] : []
-  if (!bytes || bytes.byteLength > keybindingsLimit) return defaults
-  const replacements: Stroke[][] = []
-  const additions: Stroke[][] = []
-  let suppressed = false
-  try {
-    const file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
-    if (
-      ![undefined, 0, 1].includes(file.schema_version) ||
-      !Array.isArray(file.overrides) ||
-      file.overrides.length > 5000
-    )
-      return defaults
-    for (const item of file.overrides) {
+  return shortcutResolver(bytes)(command, context, catalogContext, defaultKeys)
+}
+
+// Parse and validate once when loading a whole group of catalog entries.
+export function shortcutResolver(bytes?: ArrayBuffer) {
+  const commands = new Map<string, Record<string, unknown>[]>()
+  if (bytes && bytes.byteLength <= keybindingsLimit) {
+    try {
+      const file = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
       if (
-        typeof item?.command_id !== 'string' ||
-        !['add', 'replace', 'unbind'].includes(item.operation)
-      )
-        return defaults
-      if (item.command_id !== command) continue
+        [undefined, 0, 1].includes(file.schema_version) &&
+        Array.isArray(file.overrides) &&
+        file.overrides.length <= 5000
+      ) {
+        for (const item of file.overrides) {
+          if (
+            typeof item?.command_id !== 'string' ||
+            !['add', 'replace', 'unbind'].includes(item.operation)
+          ) {
+            commands.clear()
+            break
+          }
+          const rows = commands.get(item.command_id) ?? []
+          rows.push(item)
+          commands.set(item.command_id, rows)
+        }
+      }
+    } catch {
+      // Corrupt files fall back to the built-in catalog.
+    }
+  }
+  return (
+    command: string,
+    context: string | undefined,
+    catalogContext: string | undefined,
+    defaultKeys: string[],
+  ): Stroke[][] => {
+    const defaults = defaultKeys.length ? [[stroke(defaultKeys)!]] : []
+    const replacements: Stroke[][] = []
+    const additions: Stroke[][] = []
+    let suppressed = false
+    for (const item of commands.get(command) ?? []) {
       const platforms = item.platforms === undefined ? ['all'] : item.platforms
       if (!Array.isArray(platforms) || !platforms.some((p) => p === 'macos' || p === 'all'))
         continue
@@ -84,10 +106,8 @@ export function resolveShortcut(
         replacements.push(sequence)
       }
     }
-  } catch {
-    return defaults
+    return [...(suppressed ? replacements : defaults), ...additions]
   }
-  return [...(suppressed ? replacements : defaults), ...additions]
 }
 
 const namedKeys = new Map([

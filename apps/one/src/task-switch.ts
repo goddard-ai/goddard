@@ -1,3 +1,4 @@
+import type { TaskMovement } from './task-navigation-shortcuts'
 import type { AgentSession } from '@waku/client'
 import { desktopTaskCanRestore } from './desktop-task-selection'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
@@ -89,15 +90,14 @@ export function taskCursor(
   return { ids, index, original }
 }
 
-export function moveTaskCursor(cursor: TaskCursor, key: string, shift: boolean) {
+export function moveTaskCursor(cursor: TaskCursor, action: TaskMovement) {
   const count = cursor.ids.length
-  const reverse = key === 'ArrowUp' || key === 'ArrowLeft' || (key === 'Tab' && shift)
   const index =
-    key === 'Home'
+    action === 'first'
       ? 0
-      : key === 'End'
+      : action === 'last'
         ? count - 1
-        : (cursor.index + (reverse ? count - 1 : 1)) % count
+        : (cursor.index + (action === 'backward' ? count - 1 : 1)) % count
   return { ...cursor, index }
 }
 

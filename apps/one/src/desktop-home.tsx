@@ -2255,57 +2255,6 @@ function DesktopWorkspace() {
     }
   }, [batch.ids.size])
 
-  useEffect(() => {
-    const visibleIds = visibleSidebarIds(true)
-    const onKeyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (
-        imageViewerOpen ||
-        projectPickerOpen ||
-        commandPaletteOpen ||
-        !event.metaKey ||
-        event.ctrlKey ||
-        event.altKey ||
-        event.shiftKey ||
-        event.isComposing
-      )
-        return
-      if (!/^[1-9]$/.test(event.key)) return
-      const id = visibleIds[Number(event.key) - 1]
-      if (!id) return
-      event.preventDefault()
-      const remote = remoteDates.targets.get(id)
-      if (remote) return selectRemoteTask(remote.target)
-      navigationVersion.current++
-      setSelectedTaskId(id)
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [
-    ordinaryProjects,
-    visibleDrafts,
-    tasksByProject,
-    projectlessTasks,
-    projectlessDrafts,
-    draftTasks,
-    phase,
-    imageViewerOpen,
-    projectPickerOpen,
-    commandPaletteOpen,
-    displayedPins,
-    sidebarGrouping,
-    remoteProjects,
-    remoteDates,
-    displayedDates,
-    dateGroups,
-    dormantTasks,
-    dormantCollapsed,
-    collapsedGroups,
-    projectReveals,
-    sidebarNow,
-    desktopPreferences.dormantAfterDays,
-  ])
-
   const selectedTask =
     draftTask?.id === selectedTaskId
       ? draftTask
@@ -6083,20 +6032,6 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
-  useEffect(() => {
-    const navigate = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (event.defaultPrevented || event.isComposing || event.repeat || imageViewerOpen ||
-          commandPaletteOpen || fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen ||
-          !event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return
-      if (event.key !== '[' && event.key !== ']') return
-      event.preventDefault()
-      moveHistory(event.key === '[' ? -1 : 1)
-    }
-    document.addEventListener('keydown', navigate)
-    return () => document.removeEventListener('keydown', navigate)
-  })
-
   return (
     <GithubInboxProvider
       client={connectedClient}
@@ -7965,6 +7900,23 @@ function DesktopWorkspace() {
         tasks={switchTasks}
         legacy={daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined}
         blocked={!!(imageViewerOpen || terminalToClose || projectPickerOpen)}
+        mode={commandPaletteOpen ? 'cycle' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
+          ? 'sidebar' : 'workspace'}
+        navigate={action => {
+          if (action === 'back' || action === 'next') {
+            moveHistory(action === 'back' ? -1 : 1)
+            return true
+          }
+          const id = visibleSidebarIds(true)[Number(action.slice('sidebar.'.length)) - 1]
+          if (!id) return false
+          const remote = remoteDates.targets.get(id)
+          if (remote) selectRemoteTask(remote.target)
+          else {
+            navigationVersion.current++
+            setSelectedTaskId(id)
+          }
+          return true
+        }}
         dormant={isDormant}
         project={task => {
           if (switchRemotes.targets.has(task.id)) return switchRemotes.names.get(task.project_id)

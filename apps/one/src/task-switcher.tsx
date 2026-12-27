@@ -2,6 +2,14 @@ import type { AgentSession } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import { proxy, ref, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { desktopTaskNavigation } from './desktop-shortcuts.macos'
+import {
+  taskNavigationMatcher,
+  navigationAction,
+  releasesTaskSwitch,
+  type NavigationAction,
+  type NavigationMode,
+} from './task-navigation-shortcuts'
 import { taskTitle } from './task-row'
 import { TaskStatus, taskStatusLabel } from './task-status'
 import {
@@ -24,6 +32,8 @@ type Props = {
   tasks: readonly AgentSession[]
   legacy?: () => unknown
   blocked: boolean
+  mode: Exclude<NavigationMode, 'switcher'>
+  navigate: (action: NavigationAction) => boolean
   dormant: (task: AgentSession) => boolean
   project: (task: AgentSession) => string | undefined
   unread: (task: AgentSession) => boolean
@@ -39,6 +49,8 @@ export function TaskSwitcher({
   tasks,
   legacy,
   blocked,
+  mode,
+  navigate,
   dormant,
   project,
   unread,
@@ -46,6 +58,13 @@ export function TaskSwitcher({
   select,
   error,
 }: Props) {
+  const keys = useRef<ReturnType<typeof taskNavigationMatcher> | null>(null)
+  useEffect(() => {
+    keys.current = taskNavigationMatcher(desktopTaskNavigation())
+    return () => {
+      keys.current = null
+    }
+  }, [scope, location, blocked, mode])
   const history = useRef<string[]>([])
   const [active] = useState(() => proxy<{ visit: Visit | null }>({ visit: null }))
   const { visit } = useSnapshot(active)
@@ -73,6 +92,7 @@ export function TaskSwitcher({
   function finish(commit: boolean, pointer?: number) {
     const cursor = active.visit
     if (!cursor) return
+    keys.current?.reset()
     active.visit = null
     if (cursor.scope !== scope || blocked) return
     if (pointer === undefined && cursor.location !== location) return
@@ -94,30 +114,37 @@ export function TaskSwitcher({
     // A quick Control release can arrive before the first overlay render.
     function down(raw: Event) {
       const e = raw as KeyboardEvent
-      if (!scope || blocked || e.defaultPrevented || e.isComposing) return
+      if (!scope || blocked) return
       const cursor = active.visit
-      const chord = e.ctrlKey && !e.altKey && !e.metaKey && e.key === 'Tab'
-      if (!chord && !cursor) return
+      const action = keys.current?.match(e, cursor ? 'switcher' : mode)
+      if (e.defaultPrevented || e.isComposing || (!action && !cursor)) return
+      if (action && navigationAction(action)) {
+        if (navigate(action)) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+        return
+      }
       e.preventDefault()
       e.stopPropagation()
+      if (!action || action === 'prefix') return
       if (!cursor) {
-        const initial = taskCursor(tasks, dormant, history.current, current, e.shiftKey)
+        if (action !== 'forward' && action !== 'backward') return
+        const initial = taskCursor(tasks, dormant, history.current, current, action === 'backward')
         if (!initial) return
         const previous = document.activeElement as HTMLElement | null
         open(initial.ids)
         active.visit = ref({ ...initial, scope, location, previous })
-      } else if (e.key === 'Escape') finish(false)
-      else if (e.key === 'Enter') finish(true)
-      else if (
-        chord ||
-        ['Home', 'End', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp'].includes(e.key)
-      )
-        active.visit = ref({ ...cursor, ...moveTaskCursor(cursor, e.key, e.shiftKey) })
+      } else if (action === 'cancel') finish(false)
+      else if (action === 'confirm') finish(true)
+      else active.visit = ref({ ...cursor, ...moveTaskCursor(cursor, action) })
     }
     function up(raw: Event) {
-      if (active.visit && !(raw as KeyboardEvent).ctrlKey) finish(true)
+      const event = raw as KeyboardEvent
+      if (active.visit && releasesTaskSwitch(event)) finish(true)
     }
     function blur() {
+      keys.current?.reset()
       active.visit = null
     }
     document.addEventListener('keydown', down, true)
