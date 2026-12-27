@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 use waku_protocol::{
     boss::{BossResult, BossState},
-    boss_chat::ChatCursor,
+    boss_chat::{APPROVE_PROPOSAL, ChatCursor},
 };
 
 const PAGE: usize = 100;
@@ -103,9 +103,11 @@ impl Changes {
             has_more: start > 0,
         };
         let mut ids = HashSet::new();
+        let mut visible_events = HashSet::new();
         let mut positions = Vec::new();
         let mut appearances = Vec::new();
         for (i, row) in rows.iter().enumerate().skip(start) {
+            visible_events.insert(row.event_id);
             if i < offset || self.inserted.get(&row.id).is_some_and(|r| *r > revision) {
                 positions.push(i - start);
                 appearances.push(row.clone());
@@ -124,10 +126,20 @@ impl Changes {
         let mut prompts: Vec<_> = state
             .chat_prompts
             .iter()
-            .filter(|prompt| ids.contains(&prompt.id))
+            .filter(|prompt| {
+                ids.contains(&prompt.id)
+                    || (prompt.text == APPROVE_PROPOSAL
+                        && prompt.reply_to.is_some_and(|event| {
+                            ids.contains(&event)
+                                || (visible_events.contains(&event)
+                                    && self.updated.get(&prompt.id).is_some_and(|v| *v > revision))
+                        }))
+            })
             .cloned()
             .collect();
-        if prompts.iter().any(|prompt| prompt.reply_target().is_some()) {
+        // A repeated proposal can be visible before the approval input
+        // is loaded. The extra prompt only carries decision metadata.
+        if prompts.iter().any(|prompt| ids.contains(&prompt.id) && prompt.reply_target().is_some()) {
             let sources: HashMap<_, _> = rows.iter().map(|row| (row.id, row.event_id)).collect();
             let deliverables: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
             let removed: HashSet<_> = state.chat_events.iter().filter_map(|event| {
@@ -138,7 +150,7 @@ impl Changes {
                 }
             }).collect();
             for prompt in &mut prompts {
-                if let Some(target) = prompt.reply_target() {
+                if ids.contains(&prompt.id) && let Some(target) = prompt.reply_target() {
                     if sources.get(&target.appearance_id) != Some(&target.event_id)
                         || removed.contains(&target.event_id)
                     {
@@ -316,6 +328,56 @@ mod tests {
             priority_after: None,
             priority_before: None,
         }
+    }
+
+    #[test]
+    fn proposal_approval_metadata_follows_a_repeated_proposal_on_reload() {
+        use waku_protocol::boss_chat::{Intent, Prompt, Routing};
+
+        let service = BossService::disabled(Default::default());
+        let mut state = service.document();
+        let original = row();
+        let input = row();
+        let mut quote = row();
+        quote.event_id = original.event_id;
+        quote.repeated_context = true;
+        let approval = Prompt {
+            id: input.event_id,
+            text: APPROVE_PROPOSAL.into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: Some(original.event_id),
+            reply_appearance: Some(original.id),
+            reply_excerpt: None,
+            full_access_source: None,
+            routing: Routing::Classified { request_id: Uuid::new_v4(), intent: Intent::Decision },
+        };
+        state.chat_prompts.push(approval.clone());
+        state.chat_appearances.extend([original, input]);
+        state.chat_appearances.extend((0..PAGE).map(|_| row()));
+        state.chat_appearances.push(quote);
+
+        let mut changes = Changes::default();
+        let BossResult::ChatPage { state: page, cursor, .. } = changes.page(&state, None, false)
+        else {
+            panic!("expected a chat page");
+        };
+        assert!(cursor.has_more);
+        assert!(page.chat_appearances.iter().all(|row| row.event_id != approval.id));
+        assert_eq!(page.chat_prompts, [approval.clone()]);
+
+        let mut next = state.clone();
+        next.revision += 1;
+        next.chat_prompts[0].routing = Routing::Retry { message: "Unavailable".into() };
+        changes.committed(&state, &next);
+        let BossResult::ChatPage { state: delta, reset, .. } =
+            changes.page(&next, Some(cursor), false)
+        else {
+            panic!("expected a chat delta");
+        };
+        assert!(!reset);
+        assert!(delta.chat_appearances.is_empty());
+        assert_eq!(delta.chat_prompts, next.chat_prompts);
     }
 
     #[test]

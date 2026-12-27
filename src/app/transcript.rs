@@ -150,6 +150,72 @@ pub(super) fn request_notice_kind(
     })
 }
 
+/// Classification alone does not admit a decision to the coordinator.
+pub(super) fn proposal_approval_receipt(
+    prompt: &Prompt,
+    request: Option<&Request>,
+) -> Option<waku_protocol::boss_chat::CoordinatorTurn> {
+    use waku_protocol::boss_chat::Intent;
+    let request = request?;
+    match prompt.routing {
+        Routing::Classified { request_id, intent: Intent::Decision }
+        | Routing::Routed { request_id } if request_id == request.id => {
+            request.coordinator_turn(prompt.id)
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn proposal_approval_uses_the_persisted_coordinator_receipt() {
+    use waku_protocol::boss_chat::{APPROVE_PROPOSAL, CoordinatorTurn, Intent};
+
+    let id = Uuid::from_u128(1);
+    let request_id = Uuid::from_u128(2);
+    let mut request: Request = serde_json::from_value(serde_json::json!({
+        "id": request_id,
+        "version": 0,
+        "status": "active",
+        "bossSessions": [],
+        "coordinatorTurns": {},
+        "resumedPrompts": [],
+        "delegatedPrompts": [],
+        "planningSessions": [],
+        "currentEmployeesFrom": 0,
+        "employees": [],
+    })).unwrap();
+    let mut prompt = Prompt {
+        id,
+        text: APPROVE_PROPOSAL.into(),
+        submitted_at: 0,
+        project_id: None,
+        reply_to: Some(Uuid::from_u128(3)),
+        reply_appearance: Some(Uuid::from_u128(3)),
+        reply_excerpt: None,
+        full_access_source: None,
+        routing: Routing::Classified { request_id, intent: Intent::Decision },
+    };
+    assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+    for receipt in [
+        CoordinatorTurn::Pending,
+        CoordinatorTurn::Settled(true),
+        CoordinatorTurn::Settled(false),
+        CoordinatorTurn::Unconfirmed,
+    ] {
+        request.set_coordinator_turn(id, receipt);
+        let reopened = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(proposal_approval_receipt(&prompt, Some(&reopened)), Some(receipt));
+    }
+    for routing in [
+        Routing::Pending,
+        Routing::Retry { message: "Unavailable".into() },
+        Routing::Clarify { message: "Cancelled".into() },
+    ] {
+        prompt.routing = routing;
+        assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+    }
+}
+
 fn superseded_boss_request_cards(
     notices: impl DoubleEndedIterator<Item = (usize, Uuid, RequestNotice)>,
 ) -> impl Iterator<Item = Uuid> {
@@ -734,9 +800,9 @@ impl Waku {
         }).collect();
         reader.replies = state.chat_prompts.iter().enumerate()
             .filter_map(|(index, prompt)| Some((prompt.reply_to?, index))).collect();
-        let approvals: HashSet<_> = state.chat_prompts.iter()
-            .filter(|prompt| prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL)
-            .filter_map(|prompt| prompt.reply_to)
+        reader.proposal_approval_prompts = state.chat_prompts.iter().enumerate()
+            .filter(|(_, prompt)| prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL)
+            .filter_map(|(index, prompt)| Some((prompt.reply_to?, index)))
             .collect();
         let open_requests: HashSet<_> = state.chat_requests.iter()
             .filter(|request| request.status != RequestStatus::Cancelled)
@@ -744,7 +810,7 @@ impl Waku {
             .collect();
         reader.approvable_proposals = state.chat_events.iter()
             .filter(|event| open_requests.contains(&event.request_id)
-                && !approvals.contains(&event.id) && event.content.is_proposal())
+                && event.content.is_proposal())
             .map(|event| event.id)
             .collect();
         reader.prompts = state.chat_prompts

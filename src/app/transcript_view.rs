@@ -5862,24 +5862,71 @@ impl Waku {
             theme,
             cx,
         );
-        if !reader.approvable_proposals.contains(&event_id) {
+        use waku_protocol::boss_chat::CoordinatorTurn;
+
+        let prompt = reader.proposal_approval_prompts.get(&event_id)
+            .and_then(|&index| state.chat_prompts.get(index));
+        let receipt = prompt.and_then(|prompt| {
+            let request = reader.request_turns.get(&prompt.id)
+                .and_then(|&index| state.chat_requests.get(index));
+            super::transcript::proposal_approval_receipt(prompt, request)
+        });
+        let in_flight = self.boss_ui.proposal_approvals_in_flight.contains(&(key, event_id));
+        let status = if in_flight {
+            Some((
+                motion::spin_slow(icon("icons/loader-circle.svg", 14.0, theme.text_secondary)),
+                tr!("boss.proposal_approving"),
+            ))
+        } else {
+            receipt.map(|receipt| {
+                let (glyph, label) = match receipt {
+                    CoordinatorTurn::Pending | CoordinatorTurn::Settled(true) => {
+                        ("icons/check.svg", tr!("boss.proposal_approved"))
+                    }
+                    CoordinatorTurn::Settled(false) => {
+                        ("icons/circle-alert.svg", tr!("boss.proposal_approval_failed"))
+                    }
+                    CoordinatorTurn::Unconfirmed => {
+                        ("icons/circle-alert.svg", tr!("boss.proposal_approval_unconfirmed"))
+                    }
+                };
+                (icon(glyph, 14.0, theme.text_secondary).into_any_element(), label)
+            })
+        };
+        if status.is_none() && !reader.approvable_proposals.contains(&event_id) {
             return Some(reply);
         }
-        let session = state.session_id?;
-        let id = format!("boss-approve-{appearance_id}");
-        let focus = self.transcript_control_focus(id.clone(), cx);
-        let approve = div()
-            .id(SharedString::from(id))
-            .track_focus(&focus)
-            .tab_index(0)
+        let actions = div().flex().items_center().gap(px(4.0)).child(reply);
+        let approval = div()
             .h(px(27.0))
             .px(px(7.0))
             .gap(px(5.0))
             .ui_text(TextRole::Compact)
             .text_color(theme.text_secondary)
-            .rounded(px(8.0))
             .flex()
-            .items_center()
+            .items_center();
+        if let Some((icon, label)) = status {
+            return Some(actions.child(approval.child(icon).child(label)).into_any_element());
+        }
+
+        let session = state.session_id?;
+        // Retry the durable input with its original quote, even from another
+        // appearance of the proposal or after reopening Boss Chat.
+        let (target, prompt_id) = prompt.and_then(|prompt| Some((
+            waku_protocol::boss_chat::ReplyTarget {
+                event_id,
+                appearance_id: prompt.reply_appearance?,
+            },
+            prompt.id,
+        ))).map_or((target, None), |(target, id)| (target, Some(id)));
+        let id = format!("boss-approve-{appearance_id}");
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        let approve = approval
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .rounded(px(8.0))
+            .cursor_pointer()
             .hover(|style| style.bg(theme.overlay_strong))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
@@ -5887,11 +5934,16 @@ impl Waku {
                     waku_protocol::boss_chat::APPROVE_PROPOSAL.into(),
                 );
                 submission.boss_reply = Some(target);
+                submission.queued_id = prompt_id;
                 this.submit_routed_boss_chat(key, session, submission, cx);
             })
             .child(icon("icons/check.svg", 14.0, theme.text_ghost))
-            .child(tr!("boss.approve_proposal"));
-        Some(div().flex().items_center().gap(px(4.0)).child(reply).child(approve).into_any_element())
+            .child(if prompt_id.is_some() {
+                tr!("boss.proposal_approval_retry")
+            } else {
+                tr!("boss.approve_proposal")
+            });
+        Some(actions.child(approve).into_any_element())
     }
 
     #[track_caller]
@@ -6352,7 +6404,9 @@ impl Waku {
         };
         let mut notice = div().flex().flex_wrap().items_center().gap(px(8.0)).pt(px(BOSS_CHAT_GROUP_GAP))
             .text_size(sp(12.0)).text_color(theme.text_secondary).child(explanation.clone());
-        if retry && !self.boss_ui.chat_retries_in_flight.contains(&prompt.id) {
+        if retry && prompt.text != waku_protocol::boss_chat::APPROVE_PROPOSAL
+            && !self.boss_ui.chat_retries_in_flight.contains(&prompt.id)
+        {
             let id = format!("boss-chat-retry-{}", prompt.id);
             let focus = self.transcript_control_focus(id.clone(), cx);
             let prompt = prompt.clone();

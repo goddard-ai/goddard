@@ -31,7 +31,10 @@ impl ChatRetryPayload {
             id.is_none_or(|id| id == *retry_id)
                 && payload.session == self.session
                 && payload.text == self.text
-                && payload.reply == self.reply
+                && (payload.reply == self.reply
+                    || (self.text == waku_protocol::boss_chat::APPROVE_PROPOSAL
+                        && payload.reply.map(|target| target.event_id)
+                            == self.reply.map(|target| target.event_id)))
                 && payload.display == self.display
                 && payload.atoms == self.atoms
                 && payload.attachments == self.attachments
@@ -485,7 +488,10 @@ impl Waku {
         } else {
             None
         };
-        let approval = submission.prompt == APPROVE_PROPOSAL && submission.boss_reply.is_some();
+        let approval_event = submission.boss_reply
+            .filter(|_| submission.prompt == APPROVE_PROPOSAL)
+            .map(|target| target.event_id);
+        let approval = approval_event.is_some();
         let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
             if !approval {
                 self.restore_composer_submission(session, submission, cx);
@@ -493,11 +499,17 @@ impl Waku {
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
+        if let Some(event_id) = approval_event
+            && !self.boss_ui.proposal_approvals_in_flight.insert((key, event_id))
+        {
+            return;
+        }
         let mut retry_payload = ChatRetryPayload::new(session, &submission);
         let retry = self.boss_ui.chat_retry.get_mut(&key)
             .and_then(|retries| retry_payload.take_retry(retries, submission.queued_id));
         let id = if let Some((id, original)) = retry {
             retry_payload = original;
+            submission.boss_reply = retry_payload.reply;
             id
         } else {
             let (source, full_access) = submission.boss_chat_access
@@ -543,18 +555,43 @@ impl Waku {
             }),
             attachments: submission.attachments.clone(),
         };
+        if approval {
+            cx.notify();
+        }
         cx.spawn(async move |this, cx| {
-            let result = cx
+            let (result, approval_state) = cx
                 .background_executor()
                 .spawn(async move {
-                    client.request(
+                    let result = client.request(
                         Uuid::nil(),
                         Uuid::nil(),
                         waku_client::Command::Boss { operation },
-                    )
+                    );
+                    // Keep the progress state through the first authoritative
+                    // read so a routing ack cannot briefly restore the button.
+                    let approval_state = if approval && matches!(
+                        &result,
+                        Ok(waku_client::ResponsePayload::Boss {
+                            result: BossResult::ChatRouting {
+                                routing: Routing::Classified { .. } | Routing::Routed { .. },
+                            },
+                        })
+                    ) {
+                        client.boss_chat_state(false).ok()
+                    } else {
+                        None
+                    };
+                    (result, approval_state)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(state) = approval_state {
+                    let _ = this.boss_tx.send((key, state));
+                    this.apply_boss_events(false, cx);
+                }
+                if let Some(event_id) = approval_event {
+                    this.boss_ui.proposal_approvals_in_flight.remove(&(key, event_id));
+                }
                 let recorded = matches!(
                     &result,
                     Ok(waku_client::ResponsePayload::Boss {
@@ -567,6 +604,7 @@ impl Waku {
                     }) => match routing {
                         Routing::Retry { message } => Some((message, true)),
                         Routing::Clarify { message } => Some((message, false)),
+                        Routing::Pending if approval => Some((tr!("boss.proposal_approval_unconfirmed").to_string(), true)),
                         _ => None,
                     },
                     Ok(_) => Some((tr!("boss.unreachable").to_string(), true)),

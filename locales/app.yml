@@ -8259,6 +8259,16 @@ boss.reply_to_event:
   en: Reply
 boss.approve_proposal:
   en: Approve proposal
+boss.proposal_approving:
+  en: Approving…
+boss.proposal_approved:
+  en: Approved
+boss.proposal_approval_failed:
+  en: Approval failed
+boss.proposal_approval_unconfirmed:
+  en: Approval unconfirmed
+boss.proposal_approval_retry:
+  en: Retry approval
 boss.dismiss_reply:
   en: Dismiss reply
 boss.reply_original:
