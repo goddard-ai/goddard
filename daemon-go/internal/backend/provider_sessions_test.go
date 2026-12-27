@@ -388,7 +388,9 @@ const nativeAgentFixture = `#!/usr/bin/env python3
 import json,sys,os
 agent=os.path.basename(sys.argv[0])
 if agent=="amp":
-    if sys.argv[1:]==["threads","list","--json","--include-archived","--limit","10"]:
+    if sys.argv[1:]==["threads","new"]:
+        print("T-independent")
+    elif sys.argv[1:]==["threads","list","--json","--include-archived","--limit","10"]:
         print(json.dumps([{"id":"T-1","tree":"file:///missing%20project","title":" Branch ","updated":1704164646000},{"id":"other","tree":"https://invalid","title":"ignore"}]))
     else:
         assert sys.argv[1:]==["threads","export","T-1"]

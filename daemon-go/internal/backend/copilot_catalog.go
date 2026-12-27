@@ -19,25 +19,44 @@ import (
 // discoverCopilotModels speaks the SDK's stdio transport. Failed probes return
 // the provider-owned auto route, as the Rust catalog does.
 func discoverCopilotModels(parent context.Context, binary string, searchPath *string, shellEnv []string, tr providers.Translate) []providers.Model {
-	auto := func() []providers.Model {
-		if parent.Err() != nil {
-			return nil
-		}
-		return []providers.Model{providers.CopilotAutoModel(tr)}
+	env := append(os.Environ(), shellEnv...)
+	if searchPath != nil {
+		env = append(env, "PATH="+*searchPath)
 	}
+	response := copilotRequest(parent, binary, "", env, "models.list", map[string]any{})
+	var models []providers.Model
+	if response != nil {
+		models, _ = providers.ParseCopilotModels(response, tr)
+	}
+	if parent.Err() != nil {
+		return nil
+	}
+	hasAuto := false
+	for _, model := range models {
+		if model.ID == "auto" {
+			hasAuto = true
+			break
+		}
+	}
+	if !hasAuto {
+		models = append([]providers.Model{providers.CopilotAutoModel(tr)}, models...)
+	}
+	return models
+}
+
+func copilotRequest(parent context.Context, binary, cwd string, env []string, method string, params map[string]any) json.RawMessage {
 	// The pinned Rust SDK is built without its in-process transport. Its
 	// default-transport environment override therefore fails discovery unless
 	// it is unset, empty, or explicitly selects stdio.
 	transport := os.Getenv("COPILOT_SDK_DEFAULT_CONNECTION")
-	for _, entry := range shellEnv {
+	for _, entry := range env {
 		key, value, ok := strings.Cut(entry, "=")
 		if ok && strings.EqualFold(key, "COPILOT_SDK_DEFAULT_CONNECTION") {
 			transport = value
-			break
 		}
 	}
 	if transport != "" && !strings.EqualFold(transport, "stdio") {
-		return auto()
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
@@ -45,26 +64,24 @@ func discoverCopilotModels(parent context.Context, binary string, searchPath *st
 	case providerCatalogSlots <- struct{}{}:
 		defer func() { <-providerCatalogSlots }()
 	case <-ctx.Done():
-		return auto()
+		return nil
 	}
 	cmd := exec.CommandContext(ctx, binary, "--server", "--stdio", "--no-auto-update")
-	cmd.Env = append(os.Environ(), shellEnv...)
-	if searchPath != nil {
-		cmd.Env = append(cmd.Env, "PATH="+*searchPath)
-	}
+	cmd.Env = env
+	cmd.Dir = cwd
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = 2 * time.Second
 	prepareProjectCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return auto()
+		return nil
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return auto()
+		return nil
 	}
 	if cmd.Start() != nil {
-		return auto()
+		return nil
 	}
 	defer func() { cancel(); _ = stdin.Close(); killProjectCommand(cmd); _ = cmd.Wait() }()
 	messages := make(chan []byte, 16)
@@ -150,16 +167,16 @@ func discoverCopilotModels(parent context.Context, binary string, searchPath *st
 		}
 	}
 	if !send(1, "connect", map[string]any{"supportedTaskKinds": []string{"agent", "client", "shell"}}) {
-		return auto()
+		return nil
 	}
 	response, code := recv(1)
 	if code != nil && *code == -32601 {
 		if !send(2, "ping", map[string]any{}) {
-			return auto()
+			return nil
 		}
 		response, code = recv(2)
 		if code != nil || response == nil {
-			return auto()
+			return nil
 		}
 		var ping struct {
 			Message         *string `json:"message"`
@@ -167,11 +184,11 @@ func discoverCopilotModels(parent context.Context, binary string, searchPath *st
 			ProtocolVersion *uint32 `json:"protocolVersion"`
 		}
 		if json.Unmarshal(response, &ping) != nil || ping.ProtocolVersion != nil && *ping.ProtocolVersion != 3 {
-			return auto()
+			return nil
 		}
 	} else {
 		if code != nil || response == nil {
-			return auto()
+			return nil
 		}
 		var connect struct {
 			OK              *bool    `json:"ok"`
@@ -180,39 +197,25 @@ func discoverCopilotModels(parent context.Context, binary string, searchPath *st
 			TaskKinds       []string `json:"taskKinds"`
 		}
 		if json.Unmarshal(response, &connect) != nil || connect.OK == nil || connect.ProtocolVersion == nil || *connect.ProtocolVersion != 3 || connect.Version == nil {
-			return auto()
+			return nil
 		}
 		for _, kind := range connect.TaskKinds {
 			if kind != "agent" && kind != "client" && kind != "shell" {
-				return auto()
+				return nil
 			}
 		}
 	}
-	if !send(3, "models.list", map[string]any{}) {
-		return auto()
+	if !send(3, method, params) {
+		return nil
 	}
 	response, code = recv(3)
-	var models []providers.Model
-	if code == nil && response != nil {
-		models, _ = providers.ParseCopilotModels(response, tr)
-	}
 	if send(4, "runtime.shutdown", map[string]any{}) {
 		timer := time.AfterFunc(2*time.Second, cancel)
 		_, _ = recv(4)
 		timer.Stop()
 	}
-	if parent.Err() != nil {
+	if code != nil || parent.Err() != nil {
 		return nil
 	}
-	hasAuto := false
-	for _, model := range models {
-		if model.ID == "auto" {
-			hasAuto = true
-			break
-		}
-	}
-	if !hasAuto {
-		models = append([]providers.Model{providers.CopilotAutoModel(tr)}, models...)
-	}
-	return models
+	return response
 }

@@ -156,3 +156,33 @@ func loadCopilotSession(ctx context.Context, id string) (nativeHistory, error) {
 	}
 	return h, nil
 }
+
+func (b *FixtureProviderProbeBackend) forkCopilotSession(ctx context.Context, req providerForkRequest) (map[string]string, error) {
+	var ids []string
+	if err := readCopilot(ctx, copilotRoot(), *req.SessionID, func(e copilotEvent) {
+		if e.AgentID == nil && e.Type == "user.message" && e.ID != nil {
+			ids = append(ids, *e.ID)
+		}
+	}); err != nil {
+		return nil, err
+	}
+	count := *req.TurnCount
+	if count > uint64(len(ids)) {
+		return nil, errors.New("Copilot fork exceeds native turn count")
+	}
+	params := map[string]any{"sessionId": *req.SessionID, "name": *req.Title}
+	// The boundary is exclusive. Omitting it retains the entire session.
+	if count < uint64(len(ids)) {
+		params["toEventId"] = ids[count]
+	}
+	env, err := b.nativeEnvironment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	raw := copilotRequest(ctx, *req.Binary, *req.CWD, env, "sessions.fork", params)
+	var result struct{ SessionID string }
+	if json.Unmarshal(raw, &result) != nil || result.SessionID == "" || result.SessionID == *req.SessionID {
+		return nil, errors.New("Copilot returned no independent session")
+	}
+	return map[string]string{"provider": "copilot", "sessionId": result.SessionID}, nil
+}

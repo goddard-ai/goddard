@@ -20,6 +20,20 @@ func codexOrderedJSON(raw json.RawMessage) (string, error) {
 	return codexActivityText(formatted), nil
 }
 
+// OrderedProviderJSON produces compact provider context with serde_json key
+// order and scalar formatting, without activity display truncation.
+func OrderedProviderJSON(raw json.RawMessage) (string, error) {
+	formatted, err := codexOrderedJSONUnbounded(raw)
+	if err != nil {
+		return "", err
+	}
+	var out bytes.Buffer
+	if err := json.Compact(&out, []byte(formatted)); err != nil {
+		return "", err
+	}
+	return out.String(), nil
+}
+
 func codexOrderedJSONUnbounded(raw json.RawMessage) (string, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
