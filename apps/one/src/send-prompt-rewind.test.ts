@@ -1,3 +1,4 @@
+import { promptConfigurationForSession } from '@waku/client'
 import { continuePrompt, continueState } from './continue-turn'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -434,6 +435,8 @@ test('Continue needs a confirmed turn and gives queued follow-ups precedence unl
   Object.assign(turn, { status: 'interrupted', interruption: 'you' })
   expect(continueState(selected)).toBe('ready')
   Object.assign(queued, { hidden: true, content: continuePrompt })
+  expect(continueState(selected)).toBe('ready')
+  turn.interruption = 'provider'
   expect(continueState(selected)).toBe('queued')
   selected.status = 'working'
   expect(continueState(selected)).toBeUndefined()
@@ -448,4 +451,75 @@ test('only a partial verdict on this task and generation enables Continue after 
   expect(continueState(selected, { ...verdict, generation: 3 })).toBeUndefined()
   expect(continueState(selected, { ...verdict, session: 'other' })).toBeUndefined()
   expect(continueState(selected, { ...verdict, visible: [{ id: 'aligned' }] })).toBeUndefined()
+})
+
+function parkedTask() {
+  const item = interrupted()
+  item.selected.turns[0]!.interruption = 'you'
+  item.selected.queued_messages = [
+    { id: 'later', content: 'keep paused', created_at: 1, durable: true },
+    {
+      id: 'agent',
+      content: continuePrompt,
+      hidden: true,
+      created_at: 2,
+      source: { agent: { sentBy: null } },
+    },
+    {
+      id: 'parked',
+      content: continuePrompt,
+      hidden: true,
+      created_at: 3,
+      source: 'user',
+      configuration: promptConfigurationForSession({ ...item.selected, model: 'original' }),
+    },
+  ]
+  return item
+}
+
+test('manual Continue submits only the parked user nudge with its original identity and settings', async () => {
+  for (const durable of [false, true]) {
+    const item = parkedTask()
+    item.selected.queued_messages![2]!.durable = durable
+    await item.send()
+    expect(item.receipts).toEqual(['parked'])
+    expect(item.requests.at(-1)).toMatchObject({
+      type: 'promptWithConfiguration',
+      messageId: 'parked',
+      hidden: true,
+      configuration: { provider: 'codex', options: { model: 'original' } },
+      presentation: { fromDurableQueue: durable, content: continuePrompt },
+    })
+  }
+})
+
+test('Continue cannot replace a parked message removed or reassigned during runtime attachment', async () => {
+  for (const change of [
+    { id: 'different' },
+    { source: { agent: { sentBy: null } } },
+    { hidden: false },
+    { configuration: null },
+  ]) {
+    const item = fixture(2, (task) => ({
+      ...task,
+      queued_messages: task.queued_messages!.map((message) =>
+        message.id === 'parked' ? { ...message, ...change } : message,
+      ),
+    }))
+    Object.assign(item.selected, parkedTask().selected)
+    await expect(
+      sendLocalComposerPrompt(
+        item.client,
+        item.selected,
+        continuePrompt,
+        async () => {},
+        [],
+        undefined,
+        () => {},
+        () => {},
+        true,
+      ),
+    ).rejects.toThrow('task changed')
+    expect(item.calls).not.toContain('promptWithConfiguration')
+  }
 })

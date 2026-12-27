@@ -1,3 +1,4 @@
+import { nextContinuation } from './continue-turn'
 import { pauseNativeGoalForDecision } from './goal-command'
 import { forgetStatus, witnessStatus } from './status-store'
 import { forgetPredictions, witnessTurn } from './next-action'
@@ -124,6 +125,8 @@ export function createFollowUpStore(
   const editing = new Set<string>()
   const signatures = new Map<string, string>()
   const activeTurns = new Set<string>()
+  const observedTurns = new Map<string, string>()
+  const armedContinuations = new Map<string, string>()
   const paused = new Set<string>()
   const explicitCleanup = new Map<string, { messageId: string; turnId: string | undefined }>()
   const steeringTasks = new Map<string, string>()
@@ -231,6 +234,8 @@ export function createFollowUpStore(
     generation++
     signatures.clear()
     activeTurns.clear()
+    observedTurns.clear()
+    armedContinuations.clear()
     paused.clear()
     explicitCleanup.clear()
     running.clear()
@@ -440,13 +445,23 @@ export function createFollowUpStore(
         ? queue.find(message => message.id === requested.messageId) : undefined
       if (!cleanup) explicitCleanup.delete(taskId)
       const next = cleanup ?? queue[0]
+      // Never wake a parked hidden prompt just by opening task history.
+      const history = turn && JSON.stringify([turn.id, task.history_generation ?? 0])
+      const ticket = next && history && !busy && !task.quarantined && turn?.provider_turn_started &&
+        nextContinuation(task, true)?.id === next.id ? history + ':' + next.id : undefined
+      if (ticket && settled && observedTurns.get(taskId) === history)
+        armedContinuations.set(taskId, ticket)
+      if (busy && history) observedTurns.set(taskId, history)
+      else observedTurns.delete(taskId)
+      const resume = !!ticket && armedContinuations.get(taskId) === ticket
+      if (!resume) armedContinuations.delete(taskId)
       if (next && temporaryUncertain.has(next.id))
         state$.errors[taskId] = 'This follow-up may have been sent. Check the task before continuing.'
       if (
         !next ||
         exclusive.has(taskId) ||
-        (!next.durable && !(task.incognito && remaining.some((item) => item.id === next.id))) ||
-        next.hidden ||
+        (!resume && !next.durable && !(task.incognito && remaining.some((item) => item.id === next.id))) ||
+        (next.hidden && !resume) ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
         paused.has(next.id) ||
@@ -455,14 +470,14 @@ export function createFollowUpStore(
         temporarySteers.has(next.id) ||
         temporaryInFlight.has(next.id) ||
         task.boss_managed ||
-        (cleanup ? !['idle', 'failed'].includes(task.status) :
+        (cleanup || resume ? !['idle', 'failed'].includes(task.status) :
           task.status !== 'idle' || turn?.status !== 'completed')
       )
         return
       if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
         throw new Error('The worktree belongs to another task. The follow-up remains queued.')
-      // The daemon consumes the durable row atomically with the submitted
-      // message; another client winning the same race cannot send it twice.
+      // Durable rows are consumed atomically. Legacy hidden nudges instead
+      // recheck the parked identity after runtime attachment.
       await beforeDispatch(taskId)
       if (
         request !== generation ||
@@ -487,7 +502,7 @@ export function createFollowUpStore(
           task,
           next.content,
           () => observe(task, current),
-          next,
+          resume ? undefined : next,
           undefined,
           [],
           false,
@@ -497,8 +512,12 @@ export function createFollowUpStore(
           undefined,
           !!task.incognito,
           !!cleanup,
+          resume && 'settled',
         )
+        if (resume && request === generation) armedContinuations.delete(taskId)
       } catch (cause) {
+        if (resume && request === generation && cause instanceof PromptDeliveryUncertainError)
+          armedContinuations.delete(taskId)
         if (task.incognito && cause instanceof PromptDeliveryUncertainError)
           temporaryUncertain.add(next.id)
         throw cause

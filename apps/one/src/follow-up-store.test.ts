@@ -154,3 +154,76 @@ test('archive cleanup queues behind running work and resumes only its own messag
     store.setClient(null)
   }
 })
+
+test('a parked Continue drains only after an observed turn settles without manual Stop', async () => {
+  for (const mode of ['complete', 'stopped', 'history', 'agent', 'failed', 'replaced', 'retry']) {
+    const task = newTask('project')
+    task.workspace = { kind: 'worktree', path: '/checkout', name: 'topic' }
+    const turn = {
+      id: 'first',
+      status: 'running',
+      provider_turn_started: true,
+    } as (typeof task.turns)[number]
+    task.turns = [turn]
+    task.status = 'working'
+    task.queued_messages = [
+      {
+        id: 'parked',
+        content: 'Continue the current task if able.',
+        hidden: true,
+        created_at: 1,
+        source: mode === 'agent' ? { agent: { sentBy: null } } : 'user',
+      },
+    ]
+    const sent: unknown[] = []
+    let attempts = 0
+    const store = createFollowUpStore(
+      () => {},
+      async () => {},
+      async () => {
+        if (mode === 'retry' && ++attempts === 1) throw new Error('Not ready')
+      },
+    )
+    store.setClient({
+      connected: true,
+      async request(command: { type: string }) {
+        switch (command.type) {
+          case 'hydrateSession':
+            return { type: 'session', session: task }
+          case 'loadTaskState':
+            return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+          case 'attachSession':
+            return { type: 'sessionRuntime', runtimeId: 'runtime' }
+          case 'promptWithConfiguration':
+            sent.push(command)
+            return { type: 'ack' }
+          case 'workspace':
+            return { type: 'workspace', result: { type: 'ack' } }
+          default:
+            throw new Error(command.type)
+        }
+      },
+    } as unknown as WakuClient)
+    if (mode !== 'history') await store.refresh(task.id)
+    task.status = mode === 'failed' ? 'failed' : 'idle'
+    turn.status = mode === 'stopped' ? 'interrupted' : mode === 'failed' ? 'failed' : 'completed'
+    if (mode === 'stopped') turn.interruption = 'you'
+    if (mode === 'replaced') turn.id = 'newer'
+    await store.refresh(task.id)
+    if (mode === 'retry') {
+      expect(store.errors[task.id]).toBe('Not ready')
+      store.retry(task.id)
+      await Bun.sleep(0)
+    }
+    await store.refresh(task.id)
+    expect(store.errors[task.id]).toBeUndefined()
+    if (mode === 'complete' || mode === 'failed' || mode === 'retry') {
+      expect(sent).toHaveLength(1)
+      expect(sent[0]).toMatchObject({
+        hidden: true,
+        messageId: 'parked',
+        presentation: { fromDurableQueue: false },
+      })
+    } else expect(sent).toEqual([])
+  }
+})

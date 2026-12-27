@@ -1,4 +1,4 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, QueuedMessage } from '@waku/client'
 
 export const continuePrompt = 'Continue the current task if able.'
 
@@ -32,13 +32,47 @@ function availability(task: AgentSession, partial: boolean) {
     turn.status !== 'failed'
   )
     return
-  const queue = task.queued_messages ?? []
-  if (queue.some((item) => item.hidden && item.content.trim() === continuePrompt)) return 'queued'
-  if (queue.length && !(turn.status === 'interrupted' && turn.interruption === 'you')) return
-  return 'ready'
+  const queue = (task.queued_messages ?? []).filter(composerOwned)
+  if (turn.status === 'interrupted' && turn.interruption === 'you') return 'ready'
+  if (queue.some(parkedContinue)) return 'queued'
+  if (!queue.length) return 'ready'
 }
 
-export function checkContinuation(selected: AgentSession, current: AgentSession) {
+function composerOwned(message: QueuedMessage) {
+  return message.source === undefined || message.source === 'user'
+}
+
+function parkedContinue(message: QueuedMessage) {
+  return (
+    composerOwned(message) &&
+    message.hidden &&
+    message.content === continuePrompt &&
+    !message.report_trigger &&
+    !message.outcome_reminder?.length &&
+    !message.attachments?.length
+  )
+}
+
+// Automatic delivery respects queue order. After Stop only the explicitly
+// requested nudge may pass older paused follow-ups.
+export function nextContinuation(task: AgentSession, automatic: boolean) {
+  const turn = task.turns.at(-1)
+  const stopped = turn?.status === 'interrupted' && turn.interruption === 'you'
+  if (stopped === automatic) return
+  const candidate = automatic
+    ? task.queued_messages?.find(composerOwned)
+    : task.queued_messages?.find(parkedContinue)
+  if (candidate && parkedContinue(candidate)) return candidate
+}
+
+export function checkContinuation(
+  selected: AgentSession,
+  current: AgentSession,
+  automatic = false,
+) {
+  const expected = nextContinuation(selected, automatic)
+  const queued = nextContinuation(current, automatic)
+  const required = automatic ? 'queued' : 'ready'
   const turn = selected.turns.at(-1)
   const latest = current.turns.at(-1)
   // A partial verdict belongs to the selected turn only. Never carry it over
@@ -52,8 +86,14 @@ export function checkContinuation(selected: AgentSession, current: AgentSession)
     turn.status !== latest.status ||
     turn.interruption !== latest.interruption ||
     (selected.history_generation ?? 0) !== (current.history_generation ?? 0) ||
-    availability(selected, partial) !== 'ready' ||
-    availability(current, partial) !== 'ready'
+    availability(selected, partial) !== required ||
+    availability(current, partial) !== required ||
+    (automatic && !expected) ||
+    expected?.id !== queued?.id ||
+    expected?.durable !== queued?.durable ||
+    JSON.stringify(expected?.configuration) !== JSON.stringify(queued?.configuration) ||
+    (queued && current.messages.some((message) => message.id === queued.id))
   )
     throw new Error('The task changed. Review the latest turn before continuing.')
+  return queued
 }

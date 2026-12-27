@@ -200,7 +200,7 @@ async function submitPrompt(
   selected: AgentSession,
   text: string,
   observe: () => Promise<void>,
-  queued?: QueuedMessage,
+  followUp?: QueuedMessage,
   prepared?: PreparedPrompt,
   attachments: MessageAttachment[] = [],
   rewindReplacement = false,
@@ -210,13 +210,13 @@ async function submitPrompt(
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
   explicitCleanup = false,
-  continuing = false,
+  continuing: boolean | 'settled' = false,
 ) {
-  if (continuing && (queued || prepared || rewindReplacement || attachments.length || annotations || text !== continuePrompt))
+  if (continuing && (followUp || prepared || rewindReplacement || attachments.length || annotations || text !== continuePrompt))
     throw new Error('Invalid continuation.')
   if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
     throw new Error('The replacement message identity is unavailable.')
-  const body = queued
+  const body = followUp
     ? text.trim()
     : [text.trim(), attachments.map(attachmentPromptToken).join(' ')].filter(Boolean).join(' ')
   const prompt = annotations
@@ -228,15 +228,15 @@ async function submitPrompt(
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   assertPromptTarget(selected, task, prepared)
-  if (continuing) checkContinuation(selected, task)
+  const parked = continuing ? checkContinuation(selected, task, continuing === 'settled') : undefined
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
   if (prepared) assertUnsentFirstTurn(task, prepared, selected)
   if (
-    queued &&
+    followUp &&
     ((temporaryQueue
-      ? !task.incognito || queued.durable
-      : !task.queued_messages?.some((item) => item.id === queued.id && item.durable)) ||
+      ? !task.incognito || followUp.durable
+      : !task.queued_messages?.some((item) => item.id === followUp.id && item.durable)) ||
       (explicitCleanup
         ? !canResumeCleanup(task) || task.turns.at(-1)?.id !== selected.turns.at(-1)?.id ||
           task.history_generation !== selected.history_generation || task.quarantined
@@ -337,7 +337,11 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   await recheckRewindHistory(false)
-  if (continuing) checkContinuation(selected, await loadComposerTarget(client, selected))
+  if (continuing) {
+    checkContinuation(selected, await loadComposerTarget(client, selected), continuing === 'settled')
+  }
+  // The original message ID retires a hidden queue entry even when it is non-durable.
+  const queued = parked ?? followUp
   if (prepared) {
     // Attaching or starting the runtime may outlive another client's first send.
     assertConnection?.()
@@ -360,7 +364,7 @@ async function submitPrompt(
         content: queued.content,
         displayContent: queued.display_content ?? null,
         atoms: queued.atoms ?? [],
-        fromDurableQueue: !temporaryQueue,
+        fromDurableQueue: parked ? !!parked.durable : !temporaryQueue,
       }
     : attachments.length || annotations || providerPrompt !== prompt
       ? {
@@ -398,7 +402,7 @@ async function submitPrompt(
             prompt: providerPrompt,
             turnId,
             messageId,
-            hidden: continuing,
+            hidden: !!continuing,
             attachments: queued?.attachments ?? attachments,
             presentation,
           },

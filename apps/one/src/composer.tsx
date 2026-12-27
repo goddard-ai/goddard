@@ -1205,7 +1205,7 @@ function EditableComposer({
                       if (!original) throw new Error('Could not check the task.')
                       found = original.messages.some((item) => item.id === uncertain.messageId) ||
                         !!(uncertain.journaled && original.queued_messages?.some(
-                          (item) => item.id === uncertain.messageId,
+                          (item) => !item.hidden && item.id === uncertain.messageId,
                         ))
                     }
                   }

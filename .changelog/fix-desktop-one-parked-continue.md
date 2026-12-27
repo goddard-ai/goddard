@@ -1,0 +1,1 @@
+- In One, Continue after Stop now uses the parked prompt and its original settings while leaving other queued messages paused.
