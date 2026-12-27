@@ -374,28 +374,7 @@ impl WakuBackend {
             .identity_and_session()
             .1
             .unwrap_or(employee.supervisor_id);
-        let chained = self.finish_chain_attempt(&employee, settle, failed, &final_message)?;
-        if employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor {
-            use crate::model::{MessageRole, TranscriptNotice};
-            if let Some(row) = self
-                .boss_task_handoff_rows(Some(session_id))
-                .into_iter()
-                .find(|row| !row.workspace_unavailable)
-            {
-                self.post_boss_transcript_message(
-                    actor_events_target,
-                    Uuid::from_u128(id.as_u128() ^ 1),
-                    MessageRole::System,
-                    row.job_title,
-                    TranscriptNotice::BossNeedsHandoff {
-                        employee: session_id,
-                        project: row.project_name,
-                        outcome: row.outcome,
-                    },
-                )?;
-            }
-        }
-        if chained {
+        if self.finish_chain_attempt(&employee, settle, failed, &final_message)? {
             self.boss.completion_report_delivered(id)?;
             self.deliver_wave_notifications();
             return Ok(());

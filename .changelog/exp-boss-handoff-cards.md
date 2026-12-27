@@ -1,0 +1,1 @@
+- Boss Chat no longer posts routine “Needs handoff” cards. Use the right-panel filter to find pending work.
