@@ -36,7 +36,7 @@ import { capturePosition, positionIndex, type TranscriptPosition } from './trans
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
 import { PastedTextAttachment } from './pasted-text-attachment'
-import { ActivityDiff } from './activity-diff'
+import { ActivityDiff, ActivityFileActions } from './activity-diff'
 import { landingProgress, resumeLandingProgress } from './landing-command'
 import { useSnapshot } from 'onyxia/valtio'
 import { LandedNotice } from './landed-notice'
@@ -633,32 +633,41 @@ export function TranscriptView({
                   const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
                   return (
                     <div key={activity.id}>
-                      <button
-                        type="button"
-                        className="activity-toggle"
-                        aria-expanded={isOpen}
-                        onClick={() => {
-                          if (isOpen) {
-                            for (const descriptor of payloads) {
-                              if (
-                                descriptor.field === 'fileChanges' ||
-                                descriptor.field === 'imageUrls'
-                              )
-                                attemptedActivityPayloads.current.delete(
-                                  `${activity.id}:${descriptor.field}:${descriptor.revision}`,
+                      <div className={activity.kind === 'fileChange' ? styles.fileChangeRow : undefined}>
+                        <button
+                          type="button"
+                          className="activity-toggle"
+                          aria-expanded={isOpen}
+                          onClick={() => {
+                            if (isOpen) {
+                              for (const descriptor of payloads) {
+                                if (
+                                  descriptor.field === 'fileChanges' ||
+                                  descriptor.field === 'imageUrls'
                                 )
+                                  attemptedActivityPayloads.current.delete(
+                                    `${activity.id}:${descriptor.field}:${descriptor.revision}`,
+                                  )
+                              }
                             }
-                          }
-                          setExpanded((previous) => {
-                            const next = new Set(previous)
-                            if (next.has(itemKey)) next.delete(itemKey)
-                            else next.add(itemKey)
-                            return next
-                          })
-                        }}
-                      >
-                        {activityDisplayTitle(activity)}
-                      </button>
+                            setExpanded((previous) => {
+                              const next = new Set(previous)
+                              if (next.has(itemKey)) next.delete(itemKey)
+                              else next.add(itemKey)
+                              return next
+                            })
+                          }}
+                        >
+                          {activityDisplayTitle(activity)}
+                        </button>
+                        {activity.kind === 'fileChange' && (
+                          <ActivityFileActions
+                            activity={activity}
+                            root={referencePath ?? workspacePath}
+                            open={onLinkPress}
+                          />
+                        )}
+                      </div>
                       {isOpen && (
                         <div>
                           {activity.reasoning?.content && (
@@ -696,7 +705,11 @@ export function TranscriptView({
                             </div>
                           ))}
                           {!!activity.file_changes?.length && (
-                            <ActivityDiff changes={activity.file_changes} />
+                            <ActivityDiff
+                              changes={activity.file_changes}
+                              root={referencePath ?? workspacePath}
+                              open={onLinkPress}
+                            />
                           )}
                           {activity.image_urls?.map((source, index) => (
                             <ActivityImage key={index} client={client} source={source} />

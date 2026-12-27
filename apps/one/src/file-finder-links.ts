@@ -47,6 +47,23 @@ function relativePath(root: string, raw: string): string | null {
   return relative && relative !== '.' ? relative : null
 }
 
+/** Activity paths are literal filenames, even when they contain URL or line syntax. */
+export function activityFileTarget(root: string, path: string) {
+  if (!path || path.includes('\0')) return null
+  const windows = isWindowsWorkspacePath(root)
+  const base = windows ? root.replace(/\\/g, '/') : root
+  const name = windows ? path.replace(/\\/g, '/') : path
+  const absolute = name.startsWith('/') || (windows && /^[a-z]:\//i.test(name))
+  const relative = absolute ? null : relativePath(root, name)
+  if (!absolute && !relative) return null
+  const target = absolute ? name : base.replace(/\/$/, '') + '/' + relative
+  try {
+    return target.split('/').map(encodeURIComponent).join('/')
+  } catch {
+    return null
+  }
+}
+
 export function transcriptFilePath(target: string): string | null {
   let value = stripLocation(target.trim())
   if (/\.(?:md|markdown|mdx|mdown)#[^#]+$/i.test(value)) value = value.slice(0, value.lastIndexOf('#'))

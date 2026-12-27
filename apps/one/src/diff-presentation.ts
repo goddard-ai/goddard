@@ -1,3 +1,4 @@
+import type { ActivityFileChange } from '@waku/client'
 import { diffHighlighter, type SyntaxToken } from './diff-highlight'
 export type DiffLineKind = 'hunk' | 'add' | 'remove' | 'context' | 'gap'
 
@@ -29,6 +30,7 @@ function* diffLines(diff: string): Generator<string> {
 
 interface ParseUnifiedDiffOptions {
   syntaxPath?: string
+  activityLimit?: number
   /** Collapse unchanged runs while retaining this many rows beside changes. */
   contextLines?: number
   /** Positioned hunk headers are redundant when numbered rows are shown. */
@@ -40,10 +42,8 @@ interface ParseUnifiedDiffOptions {
  * File headers are dropped (the surrounding UI already names the file) and
  * hunk headers may be a bare `@@` when the provider never reported positions.
  */
-export function parseUnifiedDiff(
-  diff: string,
-  options: ParseUnifiedDiffOptions = {},
-): { lines: DiffLine[]; truncated: boolean } {
+export function parseUnifiedDiff(diff: string, options: ParseUnifiedDiffOptions = {}) {
+  const activity = options.activityLimit !== undefined
   const parsed: DiffLine[] = []
   const boundaries = options.syntaxPath ? new Set<number>() : undefined
   const compact = options.contextLines !== undefined
@@ -66,13 +66,12 @@ export function parseUnifiedDiff(
       previousNewNext = 1
       continue
     }
+    if (activity && !raw) continue
     if (
       raw.startsWith('index ') ||
       raw.startsWith('--- ') ||
       raw.startsWith('+++ ') ||
-      raw === '---' ||
-      raw === '+++' ||
-      raw.startsWith('\\ No newline')
+      (!activity && (raw === '---' || raw === '+++' || raw.startsWith('\\ No newline')))
     ) {
       continue
     }
@@ -80,16 +79,18 @@ export function parseUnifiedDiff(
       boundaries?.add(parsed.length)
       const starts = parseHunkStarts(raw)
       if (starts) {
-        if (compact) {
+        if (compact || activity) {
           const hidden = Math.max(
             starts.oldLine - previousOldNext,
             starts.newLine - previousNewNext,
           )
           if (hidden > 0) appendGap(parsed, hidden)
+          else if (activity && (previousOldNext !== 1 || previousNewNext !== 1))
+            parsed.push({ kind: 'hunk', text: raw, oldLine: null, newLine: null })
         }
         oldLine = starts.oldLine
         newLine = starts.newLine
-        if (!options.hidePositionedHunks) {
+        if (!activity && !options.hidePositionedHunks) {
           parsed.push({
             kind: 'hunk',
             text: raw.trim(),
@@ -100,12 +101,13 @@ export function parseUnifiedDiff(
       } else {
         oldLine = null
         newLine = null
-        parsed.push({
-          kind: 'hunk',
-          text: raw.trim(),
-          oldLine: null,
-          newLine: null,
-        })
+        if (!activity || parsed.length)
+          parsed.push({
+            kind: 'hunk',
+            text: activity ? '' : raw.trim(),
+            oldLine: null,
+            newLine: null,
+          })
       }
       continue
     }
@@ -125,6 +127,11 @@ export function parseUnifiedDiff(
       }
       continue
     }
+    if (activity && !raw.startsWith(' ')) {
+      if (raw.startsWith('\\'))
+        parsed.push({ kind: 'hunk', text: raw.slice(1), oldLine: null, newLine: null })
+      continue
+    }
     parsed.push({
       kind: 'context',
       text: raw.startsWith(' ') ? raw.slice(1) : raw,
@@ -141,21 +148,26 @@ export function parseUnifiedDiff(
     }
   }
 
-  while (parsed.length && parsed.at(-1)!.text === '' && parsed.at(-1)!.kind === 'context') {
+  while (
+    !activity &&
+    parsed.length &&
+    parsed.at(-1)!.text === '' &&
+    parsed.at(-1)!.kind === 'context'
+  ) {
     parsed.pop()
   }
 
   const presented = compact
     ? collapseContext(parsed, Math.max(0, options.contextLines ?? DEFAULT_CONTEXT_LINES))
     : parsed
-  const lines = presented.slice(0, MAX_DIFF_LINES)
+  const lines = presented.slice(0, options.activityLimit ?? MAX_DIFF_LINES)
   // Activity parsing runs synchronously. Limit lexical work while retaining
   // comment and string state through collapsed context before visible edits.
   if (boundaries && options.syntaxPath) {
     const visible = new Set(lines)
     const highlight = diffHighlighter(options.syntaxPath)
     let remaining = 65536
-    for (let i = 0; highlight && i < parsed.length; i++) {
+    for (let i = 0; highlight && i < (activity ? lines.length : parsed.length); i++) {
       const line = parsed[i]!
       remaining -= line.text.length + 1
       if (remaining < 0) break
@@ -165,7 +177,9 @@ export function parseUnifiedDiff(
   }
   return {
     lines,
-    truncated: capped || presented.length > MAX_DIFF_LINES,
+    truncated: capped || presented.length > lines.length,
+    total: presented.length,
+    capped,
   }
 }
 
@@ -276,4 +290,35 @@ function appendGap(lines: DiffLine[], hiddenLines: number) {
 
 function isChange(line: DiffLine): boolean {
   return line.kind === 'add' || line.kind === 'remove'
+}
+
+// The provider already chose which context to send. Preserve every supplied
+// row, reserving space for file headers inside the same transcript budget.
+export function activityDiffRows(changes: readonly ActivityFileChange[]) {
+  const inputs = changes.filter((change) => change.diff != null)
+  const showHeaders = inputs.length > 1
+  const files: { change: ActivityFileChange; lines: DiffLine[] }[] = []
+  let total = 0
+  let capped = false
+  for (const change of inputs) {
+    const include = total < MAX_DIFF_LINES
+    if (showHeaders) total++
+    const parsed = parseUnifiedDiff(change.diff!, {
+      activityLimit: Math.max(0, MAX_DIFF_LINES - total),
+      syntaxPath: include ? change.path : undefined,
+    })
+    total += parsed.total
+    capped ||= parsed.capped
+    if (include && (showHeaders || parsed.lines.length)) files.push({ change, lines: parsed.lines })
+    if (total >= MAX_PARSED_LINES) break
+  }
+  const hidden = Math.max(0, Math.min(total, MAX_PARSED_LINES) - MAX_DIFF_LINES)
+  const note = capped
+    ? 'Additional diff lines omitted.'
+    : hidden
+      ? hidden +
+        (hidden === 1 ? ' more line' : ' more lines') +
+        ' · open Review to read the whole change'
+      : null
+  return { files, showHeaders, note }
 }

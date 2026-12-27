@@ -1,6 +1,7 @@
 import { css, cva } from '../styled-system/css/index.mjs'
 
 export default {
+  fileChangeRow: css({ display: 'flex', alignItems: 'center', minWidth: 0, gap: '6px' }),
   match: css({
     backgroundColor: 'rgba(249, 206, 31, 0.20)',
     '@media (prefers-color-scheme: dark)': { backgroundColor: 'rgba(239, 192, 6, 0.18)' },
