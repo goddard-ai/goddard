@@ -68,6 +68,8 @@ import {
   appendDeepLinkPrompt,
   desktopDeepLink,
   enqueueDesktopLink,
+  finishDesktopLink,
+  type DesktopLink,
   linkedDraftReadiness,
   desktopLinks,
   waitForLinkedTask,
@@ -3635,6 +3637,11 @@ function DesktopWorkspace() {
       return
     }
     const project = focusedProject ?? projects.find((item) => item.id === localDraftProjectId)
+    if (linkedPrompt && ((remoteSelected && !focusedProject && !selectedTerminalId) ||
+        (localDraftProjectId && !project))) {
+      setWorkspaceError('Could not confirm the draft destination. Open the link again in the intended project.')
+      return
+    }
     if (project && (!isProjectlessPath(project.path, taskState?.projectlessRoot) ||
         (linkedPrompt && draftTask?.project_id === project.id &&
           !preparedDrafts.current.has(draftTask.id) && !remoteSelected)))
@@ -3657,9 +3664,7 @@ function DesktopWorkspace() {
     return newTaskFromSelection(undefined, true)
   }
 
-  const [pendingDesktopLinks, setPendingDesktopLinks] = useState<
-    NonNullable<ReturnType<typeof desktopDeepLink>>[]
-  >([])
+  const [pendingDesktopLinks, setPendingDesktopLinks] = useState<DesktopLink[]>([])
   const linkDrafts = remoteDestination ? remoteDraftStore(remoteDestination.identity) : drafts$
   const draftLoadStatus = useSnapshot(linkDrafts).status
   const linkProjectId = remoteDestination?.projectId ?? localDraftProjectId
@@ -3684,14 +3689,16 @@ function DesktopWorkspace() {
         !taskState || !connectedClient || projectlessPending) return
     if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt) {
       const destination = { store: linkDrafts, projectId: linkProjectId }
-      const readiness = linkedDraftReadiness(waitingDraft.current, destination, draftLoadStatus)
+      const readiness = linkedDraftReadiness(
+        waitingDraft.current, destination, draftLoadStatus, pendingDesktopLink.expectedDraft,
+      )
       if (readiness === 'wait') {
         waitingDraft.current = destination
         return
       }
       if (readiness !== 'ready') {
-        setWorkspaceError(readiness === 'changed'
-          ? 'The draft destination changed. Open the link again in the intended project.'
+        setWorkspaceError(readiness === 'changed' || pendingDesktopLink.expectedDraft === null
+          ? 'Could not confirm the draft destination. Open the link again in the intended project.'
           : 'Could not load drafts. Open the link again when drafts are available.')
         setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
         return
@@ -3704,16 +3711,17 @@ function DesktopWorkspace() {
     const lookup = pendingDesktopLink.kind === 'task' ? new AbortController() : null
     desktopLookup.current = lookup
     void (async () => {
+      let opened: Awaited<ReturnType<typeof openDesktopTaskLink>>
       try {
         if (pendingDesktopLink.kind === 'new-task')
           await newTaskFromSelection(pendingDesktopLink.prompt)
-        else await openDesktopTaskLink(pendingDesktopLink, lookup?.signal)
+        else opened = await openDesktopTaskLink(pendingDesktopLink, lookup?.signal)
       } catch (cause) {
         if (!lookup?.signal.aborted)
           setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the desktop link.')
       } finally {
         if (!lookup?.signal.aborted)
-          setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
+          setPendingDesktopLinks((pending) => finishDesktopLink(pending, pendingDesktopLink, opened))
       }
     })()
   }, [
@@ -3723,13 +3731,11 @@ function DesktopWorkspace() {
 
   async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }, signal?: AbortSignal) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {
-      openLocalTranscriptTaskLink(link)
-      return
+      return openLocalTranscriptTaskLink(link)
     }
 
     if (!remoteWorkspace) {
-      openLocalTranscriptTaskLink(link)
-      return
+      return openLocalTranscriptTaskLink(link)
     }
     const { catalogs, remotes } = remoteWorkspace
     const owners = new Map(Object.keys(catalogs.hosts).map((id) => [id, catalogs.identityFor(id)]))
@@ -3757,8 +3763,7 @@ function DesktopWorkspace() {
     }
     let target = matches[0]
     if (!target) {
-      openLocalTranscriptTaskLink(link)
-      return
+      return openLocalTranscriptTaskLink(link)
     }
     if (target.cached) {
       const { hostId, identity } = target
@@ -3788,20 +3793,24 @@ function DesktopWorkspace() {
       target = match
     }
     setFocusedProjectId(null)
-    return openRemoteTask(target, link.messageId, signal)
+    if (await openRemoteTask(target, link.messageId, signal))
+      return { store: remoteDraftStore(target.identity), projectId: target.projectId }
   }
 
   function openLocalTranscriptTaskLink({ taskId, messageId }: {
     taskId?: string
     messageId?: string
   }) {
-    if (!taskId || !taskState?.sessions.some((task) => task.id === taskId)) {
+    const task = taskId && taskState?.sessions.find((item) => item.id === taskId)
+    if (!task) {
       setWorkspaceError('This task link points to an unknown task.')
       return
     }
     navigationVersion.current++
-    setSearchLanding(messageId ? { taskId, messageId, key: crypto.randomUUID() } : null)
-    setSelectedTaskId(taskId)
+    if (focusedProjectId !== task.project_id) setFocusedProjectId(null)
+    setSearchLanding(messageId ? { taskId: task.id, messageId, key: crypto.randomUUID() } : null)
+    setSelectedTaskId(task.id)
+    return { store: drafts$, projectId: task.project_id }
   }
 
   const paletteAttention = commandPaletteOpen

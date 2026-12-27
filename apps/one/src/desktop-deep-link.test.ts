@@ -4,6 +4,7 @@ import {
   createDesktopLinkListener,
   desktopDeepLink,
   enqueueDesktopLink,
+  finishDesktopLink,
   linkedDraftReadiness,
 } from './desktop-deep-link'
 
@@ -194,4 +195,35 @@ test('a linked prompt waits only for its original draft and releases the queue o
   expect(linkedDraftReadiness(original, { ...original, store: {} }, 'ready')).toBe('changed')
   expect(linkedDraftReadiness(original, original, 'ready')).toBe('ready')
   expect(linkedDraftReadiness(original, original, 'disabled')).toBe('ready')
+})
+
+test('queued prompts follow only the host and project opened by the preceding task link', () => {
+  const task = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=First')!
+  const second = desktopDeepLink('goddard-preview://new-task?prompt=Second')!
+  const other = desktopDeepLink('goddard-preview://task/b8d53827-cf8a-47e4-b129-2e60373ab3f9')!
+  const remote = { store: {}, projectId: 'project' }
+  const pending = [task, prompt, second, other, prompt]
+  const next = finishDesktopLink(pending, task, remote)
+  for (const link of next.slice(0, 2)) {
+    expect(linkedDraftReadiness(null, remote, 'ready', link.expectedDraft)).toBe('ready')
+    expect(linkedDraftReadiness(null, { ...remote, store: {} }, 'ready', link.expectedDraft))
+      .toBe('changed')
+    expect(linkedDraftReadiness(null, { ...remote, projectId: 'other' }, 'loading', link.expectedDraft))
+      .toBe('changed')
+  }
+  expect(next[2]).toBe(other)
+  expect(next[3]).toBe(prompt)
+  expect(next[3].expectedDraft).toBeUndefined()
+  expect(finishDesktopLink(next, task)).toBe(next)
+})
+
+test('an unsuccessful task lookup never stages its queued prompt in the previous project', () => {
+  const task = desktopDeepLink('goddard-preview://task/6e72122c-db05-47c2-b582-0044fde480e7')!
+  const prompt = desktopDeepLink('goddard-preview://new-task?prompt=Review')!
+  const previous = { store: {}, projectId: 'previous' }
+  const [blocked] = finishDesktopLink([task, prompt], task)
+  expect(linkedDraftReadiness(null, previous, 'ready', blocked.expectedDraft)).toBe('unavailable')
+  const [fresh] = enqueueDesktopLink([], prompt)
+  expect(linkedDraftReadiness(null, previous, 'ready', fresh.expectedDraft)).toBe('ready')
 })

@@ -30,7 +30,10 @@ export function desktopDeepLink(target: string) {
   return null
 }
 
-type DesktopLink = NonNullable<ReturnType<typeof desktopDeepLink>>
+type DraftDestination = { store: object; projectId?: string }
+export type DesktopLink = NonNullable<ReturnType<typeof desktopDeepLink>> & {
+  expectedDraft?: DraftDestination | null
+}
 
 // Navigation can be superseded. A draft uses the preceding selection, so never
 // coalesce across a new-task command or discard a prompt.
@@ -40,15 +43,36 @@ export function enqueueDesktopLink(pending: DesktopLink[], link: DesktopLink) {
     : [...pending, link]
 }
 
-type DraftDestination = { store: object; projectId?: string }
+// A prompt queued behind a task lookup must not fall back to the previously
+// selected checkout if that lookup fails or the destination disappears.
+export function finishDesktopLink(
+  pending: DesktopLink[],
+  completed: DesktopLink,
+  opened?: DraftDestination,
+) {
+  if (pending[0] !== completed) return pending
+  const next = pending.slice(1)
+  if (completed.kind === 'task') {
+    for (let i = 0; i < next.length; i++) {
+      const link = next[i]
+      if (link.kind === 'task') break
+      if (link.prompt) next[i] = { ...link, expectedDraft: opened ?? null }
+    }
+  }
+  return next
+}
 
 export function linkedDraftReadiness(
   waiting: DraftDestination | null,
   destination: DraftDestination,
   status: ReturnType<typeof createComposerDraftStore>['status'],
+  expected?: DraftDestination | null,
 ) {
-  if (waiting && (waiting.store !== destination.store || waiting.projectId !== destination.projectId))
-    return 'changed'
+  if (expected === null) return 'unavailable'
+  for (const owner of [expected, waiting]) {
+    if (owner && (owner.store !== destination.store || owner.projectId !== destination.projectId))
+      return 'changed'
+  }
   if (status === 'error' || status === 'offline') return 'unavailable'
   return status === 'ready' || status === 'disabled' ? 'ready' : 'wait'
 }
