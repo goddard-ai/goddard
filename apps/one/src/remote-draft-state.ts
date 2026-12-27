@@ -17,3 +17,7 @@ export function saveRemoteDraftState(identity: object, projectId: string, draft:
   if (!projects) hosts.set(identity, (projects = new Map()))
   projects.set(projectId, draft)
 }
+
+export function peekRemoteDraftState(identity: object, projectId: string) {
+  return hosts.get(identity)?.get(projectId)
+}

@@ -1,3 +1,7 @@
+import { ProjectMenuContext } from './composer-project'
+import type { ProjectSource, ProjectOption } from './project-switch'
+import { retargetDraft, transferProjectDraft, type ProjectDraftStore } from './project-draft'
+import { peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import { changeComposerBranch } from './branch-choice'
 import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
@@ -2851,9 +2855,10 @@ function DesktopWorkspace() {
   }[phase]
 
   function startDraft(projectId: string, focus = false, {
-    prompt, fixBranch, linkedPrompt, worktree, incognito = false,
+    prompt, fixBranch, linkedPrompt, worktree, incognito = false, preset,
   }: {
     prompt?: string
+    preset?: AgentSession
     fixBranch?: string | null
     linkedPrompt?: string
     worktree?: Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
@@ -2867,7 +2872,7 @@ function DesktopWorkspace() {
     const preferences = existing
       ? null
       : readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner)
-    const draftBase = existing ?? {
+    const draftBase = existing ?? preset ?? {
       ...newTask(projectId, preferences!.lastProvider),
       model: preferences!.lastModel,
       reasoning_effort: preferences!.lastReasoningEffort,
@@ -3128,6 +3133,77 @@ function DesktopWorkspace() {
     } catch (cause) {
       setWorkspaceError(cause instanceof Error ? cause.message : 'Could not start a task in this worktree.')
     }
+  }
+
+  function projectSources() {
+    const sources: ProjectSource[] = []
+    if (connectedClient && taskState) sources.push({
+      client: connectedClient,
+      projects: taskState.projects,
+      sessions: taskState.sessions,
+      projectlessRoot: taskState.projectlessRoot,
+      current: () => connectedClientRef.current === connectedClient && connectedClient.connected,
+      refresh: () => refreshWorkspace.current?.(),
+    })
+    const remotes = remoteWorkspace?.remotes
+    if (remotes) for (const [id, host] of Object.entries(remotes.state.hosts)) {
+      const client = remotes.clientFor(id)
+      const identity = remotes.identityFor(id)
+      if (!client || !identity || host.phase !== 'connected' || !host.catalog || !('type' in host.catalog)) continue
+      sources.push({
+        client,
+        host: { id, identity, name: host.name },
+        projects: host.catalog.projects,
+        sessions: host.catalog.sessions,
+        projectlessRoot: host.catalog.projectlessRoot,
+        current: () => remotes.identityFor(id) === identity && remotes.clientFor(id) === client && client.connected,
+        refresh: () => void remotes.connect(id).catch(() => {}),
+      })
+    }
+    return sources
+  }
+
+  async function openProjectDraft(task: AgentSession, store: ProjectDraftStore, option: ProjectOption | null, current: () => boolean) {
+    const source = option?.source ?? projectSources().find((row) => !row.host)
+    if (!source?.current() || preparedDrafts.current.has(task.id)) throw new Error('The project is unavailable.')
+    const version = navigationVersion.current
+    const active = () => current() && source.current() && navigationVersion.current === version &&
+      !preparedDrafts.current.has(task.id)
+    const host = source.host
+    const created = option ? null : await createProjectlessProject(source.client)
+    const project = created ?? option!.project
+    if (!active()) return
+    if (created) {
+      setTaskState((state) => state && !state.projects.some((row) => row.id === created.id)
+        ? { ...state, projects: [...state.projects, created] } : state)
+      source.refresh()
+    }
+    const destination = host ? remoteDraftStore(host.identity) : drafts$
+    const existing = () => task.incognito ? undefined : host
+      ? peekRemoteDraftState(host.identity, project.id)
+      : Object.values(localCatalog.current.draftTasks).find((row) => row.project_id === project.id && !row.incognito)
+    const previous = existing()
+    let git = false
+    if (option && !previous && task.workspace?.kind === 'newWorktree') {
+      const response = await source.client.request({
+        type: 'workspace', operation: { type: 'inspectBranchMetadata', cwd: project.path, identity_only: true },
+      })
+      git = response.type === 'workspace' && response.result.type === 'branchMetadata' && !!response.result.snapshot?.repository
+    }
+    const next = previous ?? { ...retargetDraft(task, project.id, git), id: crypto.randomUUID() }
+    const valid = () => active() && existing() === previous && !preparedDrafts.current.has(next.id)
+    await transferProjectDraft(store, task, destination, next, valid, () => {
+      if (host) {
+        if (!startRemoteProjectDraft(host.id, host.identity, project.id, {
+          incognito: !!next.incognito, privateId: next.incognito ? next.id : undefined,
+        })) return false
+        saveRemoteDraftState(host.identity, next.incognito ? next.id : project.id, next)
+        remoteFocus.current?.()
+      } else {
+        startDraft(project.id, true, { preset: next, incognito: !!next.incognito })
+      }
+      return true
+    })
   }
 
   async function startProjectless(focus = false, linkedPrompt?: string, incognito = false) {
@@ -6443,6 +6519,19 @@ function DesktopWorkspace() {
           }}
         />
       )}
+      <ProjectMenuContext.Provider value={{
+        sources: projectSources,
+        add: () => setProjectPickerOpen(true),
+        openDraft: openProjectDraft,
+        moved: (task, { source: { host }, project }) => {
+          if (host && remoteWorkspace) {
+            void remoteWorkspace.catalogs.selection.select({
+              hostId: host.id, identity: host.identity, projectId: project.id, sessionId: task.id,
+            }).catch(() => {})
+          }
+          setTaskToast(({ version }) => ({ message: 'Moved to ' + project.name, version: version + 1, archive: false }))
+        },
+      }}>
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
         editorScope: panelCwd && (!remoteSelected || panelIdentity) ? {
@@ -7720,6 +7809,7 @@ function DesktopWorkspace() {
         )}
       </SurfaceActions.Provider>
       </PlanApprovalContext.Provider>
+      </ProjectMenuContext.Provider>
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}

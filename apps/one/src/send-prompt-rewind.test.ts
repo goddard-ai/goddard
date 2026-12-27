@@ -40,6 +40,11 @@ function fixture(
       }
       if (command.type === 'loadTaskState')
         return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
+      if (command.type === 'closeSession') return { type: 'ack' }
+      if (command.type === 'getSettings') return { type: 'settings', settings: {} }
+      if (command.type === 'probeProvider')
+        return { type: 'providerProbe', probe: { installed: true, path: '/bin/provider' } }
+      if (command.type === 'start') return { type: 'started' }
       if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
       if (command.type === 'workspace') return { type: 'workspace', result: { type: 'ack' } }
       if (command.type === 'rewindReplacementPrompt' || command.type === 'promptWithConfiguration')
@@ -225,4 +230,22 @@ test('replacement send stops if its task ownership changes during preflight', as
     ),
   ).rejects.toThrow('selected task changed')
   expect(item.calls).not.toContain('rewindReplacementPrompt')
+})
+
+test('a project switch restarts in the destination and consumes only the delivered notice', async () => {
+  for (const movedAgain of [false, true]) {
+    const item = fixture(movedAgain ? 2 : null, (task) => ({
+      ...task, workspace_move: { from: '/other', to: '/repo', projectSwitch: true },
+    }))
+    item.selected.workspace = { kind: 'local' }
+    item.selected.workspace_move = { from: '/old', to: '/repo', projectSwitch: true }
+    await sendPrompt(item.client, item.selected, 'Continue', async () => {})
+    expect(item.calls).toContain('closeSession')
+    expect(item.requests.find((row) => row.type === 'start')).toMatchObject({ options: { cwd: '/repo' } })
+    expect(item.requests.find((row) => row.type === 'promptWithConfiguration')).toMatchObject({
+      prompt: expect.stringContaining('your working directory is now /repo'),
+      presentation: { content: 'Continue', displayContent: 'Continue' },
+    })
+    expect(item.calls.includes('saveTaskState')).toBe(!movedAgain)
+  }
 })

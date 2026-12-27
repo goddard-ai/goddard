@@ -1,3 +1,4 @@
+import { ComposerProject } from './composer-project'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
 import { workspaceDefaults, type WorkspacePickerTarget } from './workspace-picker'
@@ -434,6 +435,12 @@ function EditableComposer({
         : state.status === 'disabled'
           ? 'Draft synchronization is disabled.'
           : null)
+  const disableTemporary = draftProjectId && onSetIncognito ? () => {
+    if (!store.drafts[draftTarget.id]) store.edit(draftTarget, '')
+    const current = store.drafts[draftTarget.id]
+    if (current) void changeTemporary(current.version, current.draft.text ?? '', false)
+  } : undefined
+
   async function changeTemporary(version: number, prompt: string | null, sendAfter: boolean) {
     if (!draftProjectId || !onSetIncognito || !client || transitioningRef.current) return
     const initial = task
@@ -976,11 +983,7 @@ function EditableComposer({
           {task.incognito && (
             <IncognitoChip
               disabled={!editable || sending || sendBlocked}
-              disable={draftProjectId && onSetIncognito ? () => {
-                  if (!store.drafts[draftTarget.id]) store.edit(draftTarget, '')
-                  const current = store.drafts[draftTarget.id]
-                  if (current) void changeTemporary(current.version, current.draft.text ?? '', false)
-                } : undefined}
+              disable={disableTemporary}
             />
           )}
           <SavedDraftControl
@@ -1091,6 +1094,24 @@ function EditableComposer({
       </div>
       {usageLive !== undefined && (
         <div className={footer.footer}>
+          {client?.connected && (
+            <ComposerProject
+              key={JSON.stringify([task.id, task.project_id])}
+              client={client}
+              task={task}
+              store={store}
+              draft={!!draftProjectId}
+              label={draftDirectory.name}
+              disableTemporary={disableTemporary}
+              blocked={escapeBlocked || !!goalEditor || !!disclosure || sending || !!uncertain || sendBlocked}
+              current={() => mounted.current && currentClient.current === client && client.connected &&
+                taskRef.current.id === task.id && taskRef.current.project_id === task.project_id &&
+                !!taskRef.current.incognito === !!task.incognito &&
+                JSON.stringify(taskRef.current.workspace) === JSON.stringify(task.workspace)}
+              restoreFocus={() => input.current?.focus()}
+              onError={setSendError}
+            />
+          )}
           {workspaceTarget && client?.connected && (
             <ComposerWorkspace
               key={JSON.stringify([task.id, workspaceTarget.path])}

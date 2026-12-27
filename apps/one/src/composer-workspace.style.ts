@@ -19,6 +19,7 @@ export default {
     paddingInline: '7px',
     borderRadius: '8px',
     maxWidth: '180px',
+    '&[data-project=true]': { maxWidth: '190px' },
     '&[data-branch=true]': { maxWidth: '210px' },
     border: 0,
     cursor: 'default',

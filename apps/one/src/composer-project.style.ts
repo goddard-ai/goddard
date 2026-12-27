@@ -1,0 +1,43 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  panel: css({
+    width: '420px',
+    maxHeight: '420px',
+    display: 'flex',
+    flexDirection: 'column',
+    borderRadius: '16px',
+    overflow: 'hidden',
+    background: 'var(--raised)',
+    border: '1px solid var(--hairline)',
+    boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+    color: 'var(--text)',
+    paddingBottom: '4px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+  }),
+
+  item: css({
+    display: 'flex',
+    alignItems: 'center',
+    height: '26px',
+    paddingRight: '6px',
+    '&[data-active=true]': { background: 'var(--hairline)' },
+    borderRadius: '8px',
+  }),
+  name: css({ minWidth: 0, flex: 1, truncate: true }),
+  hint: css({ color: 'var(--text-tertiary)', maxWidth: '45%', truncate: true }),
+  star: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '20px',
+    height: '20px',
+    flexShrink: 0,
+    borderRadius: '6px',
+    border: 0,
+    background: 'transparent',
+    color: 'var(--text-ghost)',
+    '&[aria-pressed=true]': { color: 'var(--warning)' },
+    _hover: { background: 'var(--selected)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+}

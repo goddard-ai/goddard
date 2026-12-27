@@ -271,6 +271,7 @@ export function createDesktopWorkspaceCatalogs(
     startRemoteDraft(hostId: string, identity: object, projectId: string, options?: {
       source?: { sessionId: string; path: string }
       incognito?: boolean
+      privateId?: string
       linkedPrompt?: string
     }) {
       const source = options?.source
@@ -303,6 +304,7 @@ export function createDesktopWorkspaceCatalogs(
           ),
         worktree,
         options?.incognito,
+        options?.privateId,
       )
       if (opened && drafts && prompt) {
         const target = composerDraftTarget({ id: projectId }, projectId)

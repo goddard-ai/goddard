@@ -1,3 +1,4 @@
+import { moveNotice } from './project-switch'
 import { createDraftWorktree, type MaterializedWorktree, type MaterializedDraftWorktree } from './draft-workspace'
 import { startTaskRuntime } from './start-task-runtime'
 import { withWorkspaceUse } from './workspace-use'
@@ -220,16 +221,23 @@ async function submitPrompt(
   }
   const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
   const mentionCwd = selected.workspace?.kind === 'newWorktree' ? project.path : cwd
-  const moveFrom = task.workspace?.kind === 'worktree' && !task.workspace_move
-    ? task.workspace_moved_from : null
+  const move = task.workspace_move ?? (task.workspace?.kind === 'worktree' && task.workspace_moved_from
+    ? { from: task.workspace_moved_from, to: cwd, projectSwitch: false }
+    : null)
+  if (move && move.to !== cwd) throw new Error('The task moved again. Reopen it before sending.')
   const expanded = expandKnownComposerWorkItems(client, mentionCwd, prompt)
-  const providerPrompt = moveFrom
-    ? `The working directory for this session moved to ${cwd}. The checkout it ran in before, ${moveFrom}, still exists but is now a stale copy — absolute paths recorded earlier in this conversation point there. Read and write files only under the new directory.\n\n${expanded}`
-    : expanded
+  const providerPrompt = move ? moveNotice(move) + '\n\n' + expanded : expanded
   if (selected.workspace?.kind === 'newWorktree') copyComposerWorkItems(client, mentionCwd, cwd)
   const attached = await client.request({ type: 'attachSession' }, task.id)
   if (attached.type !== 'sessionRuntime') throw new Error('Could not attach to the task.')
   let runtimeId = attached.runtimeId
+  if (runtimeId && move?.projectSwitch) {
+    // A turn running during the move was allowed to settle in its old checkout.
+    assertConnection?.()
+    const closed = await client.request({ type: 'closeSession' }, task.id, runtimeId)
+    if (closed.type !== 'ack') throw new Error('Could not close the previous project runtime.')
+    runtimeId = null
+  }
   // Like the existing clients, checkpoint failure does not prevent a prompt.
   assertConnection?.()
   try {
@@ -329,7 +337,7 @@ async function submitPrompt(
       )
     throw new Error('The daemon did not acknowledge the message.')
   }
-  if (moveFrom) {
+  if (move) {
     // Keep the provider notice pending on uncertain delivery. Once acknowledged,
     // consume it through the same detail-save path as the Rust desktop.
     try {
@@ -338,13 +346,17 @@ async function submitPrompt(
       if (current?.id === task.id && current.project_id === task.project_id &&
           current.metadata_revision === task.metadata_revision &&
           current.history_generation === task.history_generation &&
-          current.workspace?.kind === 'worktree' && current.workspace.path === cwd &&
-          !current.workspace_move && current.workspace_moved_from === moveFrom) {
+          (current.workspace?.kind === 'worktree' ? current.workspace.path : project.path) === cwd &&
+          (task.workspace_move
+            ? current.workspace_move?.from === move.from && current.workspace_move.to === move.to &&
+              !!current.workspace_move.projectSwitch === !!move.projectSwitch &&
+              !!current.workspace_move.crossRepo === !!move.crossRepo
+            : !current.workspace_move && current.workspace_moved_from === move.from)) {
         await client.request({
           type: 'saveTaskState',
           projects: [],
           liveSessionIds: [task.id],
-          sessions: [{ ...current, workspace_moved_from: null }],
+          sessions: [{ ...current, workspace_move: null, workspace_moved_from: null }],
           sessionTails: [],
         })
       }
