@@ -12,7 +12,8 @@ import { StatusNotice } from './status-notice'
 import { noticeLayout } from './transcript-notice'
 import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
 import { foldLabel, turnFolds, visibleTranscript } from './transcript-folds'
-import { ActivityGroupHeader, ActivityHeader, TurnFoldHeader } from './activity-header'
+import type { BackgroundWork, WorkItem } from './background-work'
+import { ActivityGroupHeader, ActivityHeader, ActivityWorkBadge, TurnFoldHeader } from './activity-header'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
@@ -151,6 +152,8 @@ export function TranscriptView({
   revealLocalAttachments = false,
   onRunCodeBlock,
   onReviewTurn,
+  backgroundWork,
+  onWork,
   pendingCheckpointTurn,
   capturedCheckpoint,
   onLinkPress,
@@ -211,6 +214,8 @@ export function TranscriptView({
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
+  backgroundWork?: BackgroundWork | null
+  onWork?: (runtimeId: string, item: WorkItem) => void
   pendingCheckpointTurn?: string
   capturedCheckpoint?: CapturedTurnCheckpoint
   data: SavedTranscript
@@ -801,6 +806,9 @@ export function TranscriptView({
                             open={onLinkPress}
                           />
                         )}
+                        {activity.source_id && backgroundWork?.taskId === task.id && onWork && (
+                          <ActivityWorkBadge work={backgroundWork} sourceId={activity.source_id} open={onWork} />
+                        )}
                       </ActivityHeader>
                       {isOpen && (
                         <div>
@@ -1219,6 +1227,8 @@ export function TranscriptView({
       onLinkPress,
       onRunCodeBlock,
       onReviewTurn,
+      backgroundWork,
+      onWork,
       pendingCheckpointTurn,
       capturedCheckpoint,
       openLink,

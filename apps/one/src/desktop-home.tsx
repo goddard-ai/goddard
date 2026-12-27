@@ -7514,6 +7514,8 @@ function DesktopWorkspace() {
               setSearchLanding({ taskId: selectedTask.id, messageId, key: crypto.randomUUID() })
             }}
             onTurnTail={activeLanding ? () => returnToLatest(selectedTask.id) : undefined}
+            backgroundWork={live.taskId === selectedTaskId ? live.work : null}
+            onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
             onReviewTurn={openTaskReview}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}

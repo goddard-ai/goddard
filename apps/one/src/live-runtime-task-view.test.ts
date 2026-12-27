@@ -180,3 +180,87 @@ test('restored process output survives a newer transcript cursor exactly once an
     live.clear()
   }
 })
+
+test('reopening a task mid-command links the saved row and applies live command completion', async () => {
+  const { task, turnId } = prepareNewTask(newTask('project', 'amp'), 'start')
+  task.status = 'working'
+  let listener!: (event: SequencedEvent) => void
+  function emit(sequence: number, kind: string, payload: SequencedEvent['event']['payload']) {
+    listener({
+      sessionId: task.id,
+      runtimeId: 'runtime',
+      epoch: 'epoch',
+      sequence,
+      event: { kind, payload },
+    })
+  }
+  const command = {
+    id: 'row',
+    source_id: 'build',
+    kind: 'command',
+    title: 'Build',
+    display_target: 'bun run build',
+    detail: null,
+    complete: false,
+    failed: false,
+  }
+  const client = {
+    connected: true,
+    taskViewsAvailable: true,
+    transcriptWindowsAvailable: true,
+    runtimeEventsEnabled: true,
+    subscribe(_task: string, _runtime: string, next: typeof listener) {
+      listener = next
+      return () => {}
+    },
+    async request(request: { type: string; detail?: boolean }) {
+      if (request.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      if (request.type === 'setTaskView') {
+        if (request.detail) emit(1, 'taskViewSnapshot', { detail: true })
+        return { type: 'ack' }
+      }
+      if (request.type !== 'readTranscriptWindow') throw new Error(request.type)
+      return {
+        type: 'transcriptWindow',
+        window: {
+          sessionId: task.id,
+          revision: 1,
+          messageBase: 0,
+          messageCount: 0,
+          entryCount: 1,
+          entries: [
+            {
+              seq: 1,
+              afterMessage: 0,
+              turnId,
+              data: { kind: 'activity', activity: command, payloads: [] },
+            },
+          ],
+          turns: task.turns,
+          sessionHeader: task,
+          queuedMessages: [],
+          eventCursor: { runtime_id: 'runtime', epoch: 'epoch', sequence: 1 },
+        },
+      }
+    },
+  } as unknown as WakuClient
+  const live = createLiveRuntimeStore(() => {})
+  try {
+    await live.open(client, task)
+    expect(live.error).toBeNull()
+    expect(live.work?.forActivity('build')).toMatchObject({
+      command: 'bun run build',
+      status: 'running',
+    })
+    emit(2, 'richActivity', { ...command, id: 'update', complete: true })
+    expect(live.work?.forActivity('build')).toBeUndefined()
+    emit(3, 'activity', { kind: 'command', id: 'another', title: 'Test', complete: false })
+    expect(live.work?.forActivity('another')?.title).toBe('Test')
+    emit(4, 'turnFinished', { success: true })
+    expect(live.work?.getSnapshot()).toHaveLength(0)
+    emit(5, 'activity', { kind: 'command', id: 'late', title: 'Late', complete: false })
+    expect(live.work?.getSnapshot()).toHaveLength(0)
+  } finally {
+    live.clear()
+  }
+})

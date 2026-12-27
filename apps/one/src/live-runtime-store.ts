@@ -583,6 +583,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       let invalidated = false
       let snapshotCursor: RuntimeEventCursor | null = null
       let snapshotWaiting = false
+      let installed = false
       function invalidateSnapshot(reason: string) {
         if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
         invalidated = true
@@ -647,6 +648,8 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
           if (kind === 'permission' && !result.permission && !result.daemonRequest) return 'defer'
           if (kind === 'userInputRequested' && !result.userInput) return 'defer'
           state$.live = ref(transcript)
+          if (installed && result.activity)
+            state$.work?.observeCommand(transcript.session.provider, result.activity)
           if (result.permission !== undefined) {
             state$.permissionRevision++
             receivePermission(result.permission)
@@ -695,6 +698,9 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             continue
           }
           if (!invalidated) {
+            // Replay may have already finished commands present in the saved window.
+            installed = true
+            if (state$.live) state$.work?.restoreCommands(state$.live.session)
             if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
             stabilityTimer = setTimeout(() => {
               stabilityTimer = undefined

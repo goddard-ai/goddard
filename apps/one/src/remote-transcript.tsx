@@ -568,6 +568,8 @@ export function RemoteTranscript({
             {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
             referencePath={git?.target.cwd ?? null}
+            backgroundWork={runtime.taskId === task.id ? runtime.work : null}
+            onWork={onWork}
             onReviewTurn={git ? (request) => {
               if (git.current()) onReview(request)
             } : undefined}

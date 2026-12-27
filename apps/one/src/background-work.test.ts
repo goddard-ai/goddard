@@ -216,3 +216,51 @@ test('a stale Stop cannot cancel a replacement runtime or use controls from anot
     )
   expect(calls).toEqual(['attachSession', 'attachSession', 'attachSession'])
 })
+
+test('activity links use the provider origin and survive partial refreshes and process exit', () => {
+  const { work, up } = fixture()
+  const row = item('job', { originActivityId: 'source', command: 'build' })
+  up(row)
+  expect(work.forActivity('job')).toBeUndefined()
+  expect(work.forActivity('source')?.status).toBe('running')
+  up(item('job', { originActivityId: null, status: 'completed' }))
+  expect(work.forActivity('source')).toMatchObject({ command: 'build', status: 'completed' })
+  up(item('job', { originActivityId: 'replacement' }))
+  expect(work.forActivity('source')).toBeUndefined()
+  expect(work.forActivity('replacement')?.title).toBe('run job')
+})
+
+test('command activity supplies foreground work only for providers without native command tracking', () => {
+  const { work, up } = fixture()
+  const activity = {
+    id: 'row',
+    source_id: 'source',
+    kind: 'command',
+    title: 'Build',
+    display_target: 'build',
+    complete: false,
+    failed: false,
+    detail: null,
+    output: 'progress',
+  } as import('@waku/client').ActivityItem
+  work.observeCommand('codex', activity)
+  work.observeCommand('claude', activity)
+  work.observeCommand('amp', { ...activity, kind: 'tool' })
+  expect(work.getSnapshot()).toHaveLength(0)
+  work.observeCommand('amp', activity)
+  expect(work.forActivity('source')).toMatchObject({
+    command: 'build',
+    status: 'running',
+    canStop: false,
+    output: 'progress',
+  })
+  work.observeCommand('amp', { ...activity, complete: true })
+  expect(work.forActivity('source')).toBeUndefined()
+  work.observeCommand('amp', { ...activity, source_id: null })
+  expect(work.getSnapshot()[0]?.key.providerId).toBe('row')
+  work.settle('completed')
+  expect(work.getSnapshot()).toHaveLength(0)
+  up(item('source', { originActivityId: 'source' }))
+  work.observeCommand('amp', { ...activity, complete: true })
+  expect(work.forActivity('source')?.background).toBe(true)
+})

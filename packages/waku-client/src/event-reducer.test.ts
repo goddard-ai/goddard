@@ -658,3 +658,15 @@ test('transcript activities hide compaction lifecycle notices without changing s
   expect(block.content.data).toHaveLength(4)
   expect(activitiesForBlock({ ...block, content: { kind: 'activities', data: notices } })).toEqual([])
 })
+
+test('activity observers see the stable command row only when the turn accepts output', () => {
+  const command = { id: 'call', kind: 'command', title: 'build', complete: false }
+  const started = reduceRuntimeEvent(runningSession(), event('activity', command), clock)
+  expect(started.activity?.source_id).toBe('call')
+  const completed = reduceRuntimeEvent(started.session, event('richActivity', {
+    ...started.activity, id: 'replacement', complete: true, output: 'done',
+  }), clock)
+  expect(completed.activity).toMatchObject({ id: started.activity!.id, complete: true, output: 'done' })
+  const stopped = apply(started.session, 'turnCancelled', null)
+  expect(reduceRuntimeEvent(stopped, event('activity', command), clock).activity).toBeUndefined()
+})

@@ -5,8 +5,41 @@ import {
   type ActivityItem,
 } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
-import type { ReactNode } from 'react'
+import { useContext, useSyncExternalStore, type ReactNode } from 'react'
+import type { BackgroundWork, WorkItem } from './background-work'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import styles from './activity-header.style'
+
+const WorkButton = createButton(() => styles.work)
+
+export function ActivityWorkBadge({
+  work,
+  sourceId,
+  open,
+}: {
+  work: BackgroundWork
+  sourceId: string
+  open(runtimeId: string, item: WorkItem): void
+}) {
+  const locale = useContext(DesktopLanguage)
+  const item = useSyncExternalStore(work.subscribe, () => work.forActivity(sourceId))
+  if (!item) return null
+  const label = desktopText(locale, `background.status.${item.status}`)
+  return (
+    <WorkButton
+      type="button"
+      data-status={item.status}
+      aria-label={item.title + ' · ' + label}
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation()
+        if (work.forActivity(sourceId) === item) open(work.runtimeId, item)
+      }}
+    >
+      {label}
+    </WorkButton>
+  )
+}
 
 const FoldButton = createButton(() => styles.foldButton)
 const GroupButton = createButton(() => styles.group)

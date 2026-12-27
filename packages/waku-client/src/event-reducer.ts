@@ -71,6 +71,8 @@ export const AGENT_ARCHIVE_REQUEST_PREFIX = 'agent-archive-'
 export const PLAN_FINALIZE_REQUEST_PREFIX = 'plan-finalize-'
 
 export interface RuntimeEventResult {
+  /** The accepted activity with its stable row ID and merged provider fields. */
+  activity?: ActivityItem
   session: AgentSession
   permission?: PendingPermission | null
   /** Daemon-owned request — a rename or an archive proposal: set on
@@ -294,7 +296,7 @@ export function reduceRuntimeEvent(
     case 'activity': {
       const value = asRecord(payload)
       if (!acceptsTurnOutput(session) || !value || typeof value.title !== 'string') break
-      upsertActivity(
+      result.activity = upsertActivity(
         session,
         {
           id: clock.randomUUID(),
@@ -318,7 +320,7 @@ export function reduceRuntimeEvent(
     }
     case 'richActivity':
       if (acceptsTurnOutput(session) && asRecord(payload)) {
-        upsertActivity(session, payload as ActivityItem, clock)
+        result.activity = upsertActivity(session, payload as ActivityItem, clock)
       }
       break
     case 'permission': {
@@ -656,9 +658,10 @@ function upsertActivity(
       display_description: incoming.display_description ?? matching.display_description,
       reasoning: incoming.reasoning ?? matching.reasoning,
     })
-    return
+    return matching
   }
   pushActivity(session, incoming)
+  return incoming
 }
 
 function pushActivity(session: AgentSession, activity: ActivityItem) {

@@ -20,6 +20,20 @@ const button = {
 } as const
 
 export default {
+  work: css({
+    ...button,
+    height: '20px',
+    padding: '0 6px',
+    flexShrink: 0,
+    borderRadius: '5px',
+    border: '1px solid var(--hairline)',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    color: 'var(--accent)',
+    '&[data-status=completed]': { color: 'var(--diff-add)' },
+    '&[data-status=failed], &[data-status=lost]': { color: 'var(--danger)' },
+    '&[data-status=stopping], &[data-status=stopped]': { color: 'var(--text-tertiary)' },
+    _hover: { background: 'var(--selected)' },
+  }),
   fold: css({ ...row, height: '24px', gap: '10px' }),
   divider: css({ height: '1px', flex: 1, background: 'var(--hairline)' }),
   foldButton: css({

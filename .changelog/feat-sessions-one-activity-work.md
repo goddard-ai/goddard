@@ -1,0 +1,1 @@
+- In the One desktop preview, open a linked process or subagent from its transcript status badge and follow foreground commands in task info.

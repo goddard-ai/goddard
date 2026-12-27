@@ -1,4 +1,4 @@
-import type { WakuClient, WireTranslation } from '@waku/client'
+import type { ActivityItem, AgentSession, WakuClient, WireTranslation } from '@waku/client'
 import { utf8Length } from './utf8'
 
 const statuses = [
@@ -21,6 +21,7 @@ export type WorkItem = {
   background: boolean
   canStop: boolean
   controlId?: string | null
+  originActivityId?: string | null
   command?: string | null
   cwd?: string | null
   role?: string | null
@@ -63,7 +64,7 @@ function valid(item: unknown): item is WorkItem {
     typeof item.canStop === 'boolean' &&
     Number.isFinite(item.startedAtMs) &&
     Number.isFinite(item.updatedAtMs) &&
-    ['command', 'controlId', 'detail', 'role', 'model', 'cwd', 'output'].every(
+    ['command', 'controlId', 'originActivityId', 'detail', 'role', 'model', 'cwd', 'output'].every(
       (key) => item[key] == null || typeof item[key] === 'string',
     )
   )
@@ -127,6 +128,7 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
   const listeners = new Set<() => void>()
   let snapshot: readonly WorkItem[] = []
   let summary: readonly WorkItem[] = []
+  const byActivity = new Map<string, WorkItem>()
   let timer: ReturnType<typeof setTimeout> | undefined
   let retired = false
   function publish(outputOnly = false) {
@@ -141,7 +143,13 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
       ...latest.filter((item) => items.has(workId(item.key)) && exited(item)).slice(0, 5),
     ]
     // Streaming text must not invalidate the task header or its menu.
-    if (!outputOnly) summary = snapshot
+    if (!outputOnly) {
+      summary = snapshot
+      byActivity.clear()
+      for (const item of items.values()) {
+        if (item.originActivityId) byActivity.set(item.originActivityId, item)
+      }
+    }
     for (const listener of listeners) listener()
   }
   function remove(id: string) {
@@ -180,7 +188,15 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
         next.title = previous.title
         next.titleI18n = previous.titleI18n
       }
-      for (const field of ['controlId', 'command', 'detail', 'cwd', 'role', 'model'] as const)
+      for (const field of [
+        'controlId',
+        'originActivityId',
+        'command',
+        'detail',
+        'cwd',
+        'role',
+        'model',
+      ] as const)
         next[field] ??= previous[field]
       next.durationMs ??= previous.durationMs
       next.exitCode ??= previous.exitCode
@@ -196,6 +212,45 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
     }
     if (incoming.output != null) output(next, incoming.output, utf8Length(incoming.output))
     items.set(id, next)
+  }
+  function mergeCommand(provider: AgentSession['provider'], activity: ActivityItem) {
+    // Codex and Claude supply their own process registry, including stop controls.
+    if (retired || provider === 'codex' || provider === 'claude' || activity.kind !== 'command')
+      return
+    const providerId = activity.source_id ?? activity.id
+    const key = { kind: 'process' as const, providerId }
+    const previous = items.get(workId(key))
+    if (previous?.background || previous?.controlId) return
+    const now = Date.now()
+    upsert({
+      key,
+      originActivityId: providerId,
+      title: activity.title,
+      titleI18n: activity.title_i18n ?? undefined,
+      detail: activity.detail,
+      command: activity.display_target,
+      output: activity.output,
+      outputTruncated: !!activity.output_truncated,
+      background: false,
+      canStop: false,
+      startedAtMs: now,
+      updatedAtMs: now,
+      status: !activity.complete ? 'running' : activity.failed ? 'failed' : 'completed',
+    })
+    return true
+  }
+  function restoreCommands(session: AgentSession) {
+    const turn = session.turns.at(-1)
+    if (turn?.status !== 'running' || session.provider === 'codex' || session.provider === 'claude')
+      return
+    let changed = false
+    for (const block of session.transcript_blocks) {
+      if (block.turn_id !== turn.id || block.content.kind !== 'activities') continue
+      for (const activity of block.content.data) {
+        if (!activity.complete && mergeCommand(session.provider, activity)) changed = true
+      }
+    }
+    if (changed) publish()
   }
   function finish(id: string, item: WorkItem, status: Status) {
     items.set(id, { ...item, status, canStop: false, updatedAtMs: Date.now() })
@@ -295,6 +350,11 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
     runtimeId,
     receive,
     settle,
+    observeCommand(provider: AgentSession['provider'], activity: ActivityItem) {
+      if (mergeCommand(provider, activity)) publish()
+    },
+    restoreCommands,
+    forActivity: (sourceId: string) => byActivity.get(sourceId),
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => {
