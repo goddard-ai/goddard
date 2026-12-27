@@ -403,7 +403,7 @@ fn session_date_group(timestamp: u64, dates: SidebarDateContext) -> SessionDateG
 fn session_group_header(theme: &Theme, height: f32) -> Div {
     div()
         .h(px(height))
-        .px(px(SIDEBAR_GROUP_HEADER_INSET))
+        .px(px(SIDEBAR_ROW_PADDING))
         .flex()
         .items_center()
         .ui_text(TextRole::Section)
@@ -781,20 +781,17 @@ const SIDEBAR_DELIVERABLE_RECENT_SECS: u64 = 24 * 60 * 60;
 /// tighter cap than a project group's since the section is a jump rail, not
 /// a list to browse. Pinned rows lead and count toward the cap.
 const SIDEBAR_DELIVERABLE_DEFAULT_VISIBLE: usize = 5;
-const SIDEBAR_HISTORY_GUTTER: f32 = 8.0;
-// Task highlights extend past the other history rows by this amount per side.
-const SIDEBAR_TASK_HIGHLIGHT_OUTSET: f32 = 2.0;
-const SIDEBAR_TASK_RIGHT_PADDING: f32 = 8.0 + SIDEBAR_TASK_HIGHLIGHT_OUTSET;
-const SIDEBAR_GROUP_HEADER_INSET: f32 = 8.0;
-const SIDEBAR_FLAT_TASK_INSET: f32 = 8.0;
-pub(super) const BOSS_SIDEBAR_ROW_INSET: f32 = 8.0;
+const SIDEBAR_ROW_GUTTER: f32 = 8.0;
+// Move the row edges outward while keeping their contents in the same columns.
+pub(super) const SIDEBAR_ROW_HIGHLIGHT_OUTSET: f32 = 2.0;
+pub(super) const SIDEBAR_ROW_PADDING: f32 = 8.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET;
 const BOSS_SIDEBAR_ROW_GAP: f32 = NavigationRow::AVATAR_GAP;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
 /// A grouped row indents just far enough to align its title's first glyph
 /// with the group label's: header inset + icon width + icon-to-label gap.
 pub(super) const SIDEBAR_GROUP_CHILD_PADDING: f32 =
-    SIDEBAR_GROUP_HEADER_INSET + SIDEBAR_GROUP_ICON_WIDTH + SIDEBAR_GROUP_ICON_GAP;
+    SIDEBAR_ROW_PADDING + SIDEBAR_GROUP_ICON_WIDTH + SIDEBAR_GROUP_ICON_GAP;
 /// How long a new employee's row waits for its avatar raster before
 /// showing anyway — long enough to cover a queued render, short enough
 /// that a failed or starved job cannot hide the row for long.
@@ -2646,7 +2643,7 @@ impl Waku {
             .w_full()
             .h(px(SIDEBAR_ACTION_ROW_HEIGHT))
             .flex_none()
-            .px(px(4.0))
+            .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
             .rounded(px(9.0))
             .flex()
             .items_center()
@@ -2701,7 +2698,7 @@ impl Waku {
             .h(px(SIDEBAR_ACTION_ROW_HEIGHT))
             .flex_none()
             .mb(px(SIDEBAR_ACTION_ROW_GAP))
-            .px(px(4.0))
+            .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
             .rounded(px(9.0))
             .bg(theme.accent)
             .flex()
@@ -4088,7 +4085,7 @@ impl Waku {
             .child(
                 div()
                     .flex_none()
-                    .px(px(10.0))
+                    .px(px(SIDEBAR_ROW_GUTTER))
                     .when_some(
                         self.focused_project_id().and_then(|project_id| {
                             self.state
@@ -4211,8 +4208,8 @@ impl Waku {
         canvas(
             move |bounds, window, cx| {
                 let viewport = Bounds::from_corners(
-                    bounds.origin + point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
-                    bounds.bottom_right() - point(px(SIDEBAR_HISTORY_GUTTER), Pixels::ZERO),
+                    bounds.origin + point(px(SIDEBAR_ROW_GUTTER), Pixels::ZERO),
+                    bounds.bottom_right() - point(px(SIDEBAR_ROW_GUTTER), Pixels::ZERO),
                 );
                 let mut list = list(list_state.clone(), {
                     let rows = rows.clone();
@@ -6047,15 +6044,6 @@ impl Waku {
                 }))
                 .into_any_element(),
         };
-        let element = if matches!(row, SidebarRow::Session(_)) {
-            element
-        } else {
-            div()
-                .w_full()
-                .px(px(SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-                .child(element)
-                .into_any_element()
-        };
         // While a mouse activation is live, any row outside the armed group ends it
         // on entry — the arm survives only inside the group's own header and
         // member rows. A keyboard engagement ignores the pointer entirely.
@@ -6637,7 +6625,7 @@ impl Waku {
         })
         .when(action_row, |element| {
             element
-                .px(px(4.0))
+                .px(px(4.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET))
                 .rounded(px(9.0))
                 .ui_text(TextRole::Action)
         })
@@ -6645,7 +6633,7 @@ impl Waku {
             employee_group || group == SidebarGroup::Deliverables,
             |element| {
                 element
-                    .pr(px(BOSS_SIDEBAR_ROW_INSET))
+                    .pr(px(SIDEBAR_ROW_PADDING))
                     .gap(px(BOSS_SIDEBAR_ROW_GAP))
             },
         )
@@ -7314,7 +7302,7 @@ impl Waku {
         self.render_sidebar_fold_button(
             group,
             content,
-            SIDEBAR_FLAT_TASK_INSET,
+            SIDEBAR_ROW_PADDING,
             cx,
             move |this, window, cx| {
                 this.expand_sidebar_older_tasks(group, cx);
@@ -7752,7 +7740,7 @@ impl Waku {
         let left_padding = if grouped_by_project {
             SIDEBAR_GROUP_CHILD_PADDING
         } else {
-            SIDEBAR_FLAT_TASK_INSET
+            SIDEBAR_ROW_PADDING
         };
         let renaming = self.session_rename == Some(session_id);
         let waku = cx.entity().downgrade();
@@ -7776,8 +7764,8 @@ impl Waku {
             }))
             .w_full()
             .min_w_0()
-            .pl(px(left_padding + SIDEBAR_TASK_HIGHLIGHT_OUTSET))
-            .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
+            .pl(px(left_padding))
+            .pr(px(SIDEBAR_ROW_PADDING))
             .h(self.sidebar_session_height(session_id))
             .py(px(NavigationRow::STANDARD.inset))
             .rounded(px(9.0))
@@ -8222,7 +8210,7 @@ impl Waku {
                         .child(
                             div()
                                 .h_full()
-                                .pr(px(SIDEBAR_TASK_RIGHT_PADDING))
+                                .pr(px(SIDEBAR_ROW_PADDING))
                                 .rounded_tr(px(9.0))
                                 .rounded_br(px(9.0))
                                 .bg(fade)
