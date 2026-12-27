@@ -11692,7 +11692,9 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn git_panel_pages_only_after_scrolling(cx: &mut gpui::TestAppContext) {
+    fn git_panel_prefetches_nearby_previews_and_pages_only_after_scrolling(
+        cx: &mut gpui::TestAppContext,
+    ) {
         use waku_client::git::CommitEntry;
         use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
 
@@ -11711,6 +11713,17 @@ mod live_employee_approvals {
             let Command::Workspace { operation } = command else {
                 return None;
             };
+            let entry = |index: usize| CommitEntry {
+                sha: format!("{index:040x}"),
+                short_sha: format!("{index:07x}"),
+                subject: format!("Commit {index}"),
+                body: String::new(),
+                author: "Author".into(),
+                author_email: String::new(),
+                authored_at: 0,
+                additions: 0,
+                deletions: 0,
+            };
             let result = match operation {
                 WorkspaceOperation::InspectGitPanel { .. } => WorkspaceResult::GitPanel {
                     snapshot: Some(Default::default()),
@@ -11723,21 +11736,15 @@ mod live_employee_approvals {
                 } => {
                     let count = if *skip == 0 { *limit } else { 1 };
                     WorkspaceResult::Commits {
-                        entries: (*skip..*skip + count)
-                            .map(|index| CommitEntry {
-                                sha: format!("{index:040x}"),
-                                short_sha: format!("{index:07x}"),
-                                subject: format!("Commit {index}"),
-                                body: String::new(),
-                                author: "Author".into(),
-                                author_email: String::new(),
-                                authored_at: 0,
-                                additions: 0,
-                                deletions: 0,
-                            })
-                            .collect(),
+                        entries: (*skip..*skip + count).map(|index| entry(index)).collect(),
                     }
                 }
+                WorkspaceOperation::CommitEntry { sha, .. } => WorkspaceResult::CommitEntry {
+                    entry: CommitEntry {
+                        additions: 42,
+                        ..entry(usize::from_str_radix(sha, 16).unwrap())
+                    },
+                },
                 _ => return None,
             };
             Some(ResponseOutcome::Ok {
@@ -11767,6 +11774,40 @@ mod live_employee_approvals {
             vcx.run_until_parked();
             vcx.update(|window, cx| window.simulate_next_frame(cx));
         }
+        let requests = || {
+            daemon
+                .commands
+                .lock()
+                .iter()
+                .filter_map(|record| match &record.command {
+                    Command::Workspace {
+                        operation: WorkspaceOperation::CommitEntry { sha, .. },
+                    } => Some(usize::from_str_radix(sha, 16).unwrap()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let row = vcx.debug_bounds("git-panel-commit-2").unwrap();
+        vcx.simulate_mouse_move(row.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(requests().is_empty());
+        cx.executor().advance_clock(Duration::from_millis(400));
+        wait_for(vcx, &view, |_| requests().len() >= 5);
+        assert_eq!(requests(), [2, 1, 3, 0, 4]);
+
+        // Move down one row without advancing the hover timer. Only the new
+        // edge of the window should require another lookup.
+        let next = vcx.debug_bounds("git-panel-commit-3").unwrap();
+        vcx.simulate_mouse_move(next.center(), None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(read_app(vcx, &view, |waku| {
+            waku.git_panel_commit_hover
+                .as_ref()
+                .is_some_and(|hover| hover.open && hover.sha == format!("{:040x}", 3))
+        }));
+        wait_for(vcx, &view, |_| requests().len() >= 6);
+        assert_eq!(requests(), [2, 1, 3, 0, 4, 5]);
+
         let first_page = update_app(vcx, &view, |waku, _, cx| {
             let panel = waku.git_panel.as_ref().unwrap();
             assert!(!panel.commits_loading && !panel.commits_exhausted);

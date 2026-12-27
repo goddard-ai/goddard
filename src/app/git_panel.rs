@@ -117,6 +117,8 @@ pub fn init(cx: &mut App) {
 /// `git log` page size for the commits section; more arrive as the list
 /// scrolls to its end.
 const GIT_PANEL_COMMIT_PAGE: usize = 100;
+/// Resolve the open card first, then alternate between the closest rows.
+const PREVIEW_OFFSETS: [isize; 5] = [0, -1, 1, -2, 2];
 const GIT_PANEL_FILE_ROW_HEIGHT: f32 = 26.0;
 const GIT_PANEL_COMMIT_ROW_HEIGHT: f32 = 26.0;
 /// How far a file row's diff preview crosses the panel's left edge — the
@@ -420,6 +422,9 @@ impl GitPanelDiffHover {
 /// History rows have the message immediately. Opening the card resolves its line counts.
 pub(super) struct GitPanelCommitHover {
     pub sha: String,
+    history_index: Option<usize>,
+    pending: VecDeque<String>,
+    loading: Option<String>,
     row_hovered: bool,
     card_hovered: bool,
     pub open: bool,
@@ -3306,7 +3311,13 @@ impl Waku {
         .detach();
     }
 
-    fn git_panel_commit_row_hovered(&mut self, sha: String, hovered: bool, cx: &mut Context<Self>) {
+    fn git_panel_commit_row_hovered(
+        &mut self,
+        sha: String,
+        history_index: Option<usize>,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(hover) = self
             .git_panel_commit_hover
             .as_mut()
@@ -3314,12 +3325,29 @@ impl Waku {
         {
             hover.row_hovered = hovered;
         } else if hovered {
+            let previous = self.git_panel_commit_hover.take();
+            let open = previous
+                .as_ref()
+                .filter(|hover| hover.open)
+                .and_then(|hover| hover.history_index)
+                .zip(history_index)
+                .is_some_and(|(old, new)| {
+                    PREVIEW_OFFSETS
+                        .iter()
+                        .any(|&offset| old.checked_add_signed(offset) == Some(new))
+                });
             self.git_panel_commit_hover = Some(GitPanelCommitHover {
                 sha,
+                history_index,
+                pending: VecDeque::new(),
+                loading: previous.and_then(|hover| hover.loading),
                 row_hovered: true,
                 card_hovered: false,
-                open: false,
+                open,
             });
+            if open {
+                self.prefetch_git_commit_previews(cx);
+            }
             cx.notify();
         } else {
             return;
@@ -3357,8 +3385,7 @@ impl Waku {
                 if show {
                     if let Some(hover) = this.git_panel_commit_hover.as_mut() {
                         hover.open = true;
-                        let sha = hover.sha.clone();
-                        this.load_git_commit_preview(sha, cx);
+                        this.prefetch_git_commit_previews(cx);
                     }
                 } else {
                     this.git_panel_commit_hover = None;
@@ -3369,37 +3396,87 @@ impl Waku {
         .detach();
     }
 
-    fn load_git_commit_preview(&mut self, sha: String, cx: &mut Context<Self>) {
-        let Some(panel) = self.git_panel.as_ref() else {
+    fn prefetch_git_commit_previews(&mut self, cx: &mut Context<Self>) {
+        let (Some(panel), Some(hover)) = (&self.git_panel, &mut self.git_panel_commit_hover) else {
             return;
         };
-        if panel.commit_search.active()
-            || panel.commit_previews.contains_key(&sha)
-            || !panel.commits.iter().any(|entry| entry.sha == sha)
+        // Search and upstream rows already include their counts.
+        let Some(index) = hover.history_index else {
+            return;
+        };
+        if panel
+            .commits
+            .get(index)
+            .is_none_or(|entry| entry.sha != hover.sha)
         {
             return;
         }
+        // Moving the pointer replaces queued work. Only the current lookup
+        // may finish outside the new window, even during a fast sweep.
+        hover.pending = PREVIEW_OFFSETS
+            .iter()
+            .filter_map(|&offset| panel.commits.get(index.checked_add_signed(offset)?))
+            .filter(|entry| {
+                !panel.commit_previews.contains_key(&entry.sha)
+                    && hover.loading.as_ref() != Some(&entry.sha)
+            })
+            .map(|entry| entry.sha.clone())
+            .collect();
+        self.load_next_git_commit_preview(cx);
+    }
+
+    fn load_next_git_commit_preview(&mut self, cx: &mut Context<Self>) {
+        let (Some(panel), Some(hover)) = (&self.git_panel, &mut self.git_panel_commit_hover) else {
+            return;
+        };
+        if !hover.open || hover.loading.is_some() {
+            return;
+        }
+        let Some(sha) = hover.pending.pop_front() else {
+            return;
+        };
         let panel_id = panel.id;
         let cwd = panel.workspace.clone();
+        hover.loading = Some(sha.clone());
         let Some(client) = self.workspace_client_for_path(&cwd) else {
+            if let Some(hover) = &mut self.git_panel_commit_hover {
+                hover.loading = None;
+            }
             return;
         };
         cx.spawn(async move |this, cx| {
+            let request_sha = sha.clone();
             let result = cx
                 .background_executor()
-                .spawn(async move { client.request(WorkspaceOperation::CommitEntry { cwd, sha }) })
+                .spawn(async move {
+                    client.request(WorkspaceOperation::CommitEntry {
+                        cwd,
+                        sha: request_sha,
+                    })
+                })
                 .await;
-            // A failed lookup leaves the message visible and retries on the next hover.
-            if let Ok(WorkspaceResult::CommitEntry { entry }) = result {
-                let _ = this.update(cx, |this, cx| {
-                    if let Some(panel) =
-                        this.git_panel.as_mut().filter(|panel| panel.id == panel_id)
+            let _ = this.update(cx, |this, cx| {
+                let Some(panel) = this.git_panel.as_mut().filter(|panel| panel.id == panel_id)
+                else {
+                    return;
+                };
+                if let Ok(WorkspaceResult::CommitEntry { entry }) = result {
+                    panel.commit_previews.insert(entry.sha.clone(), entry);
+                    if this
+                        .git_panel_commit_hover
+                        .as_ref()
+                        .is_some_and(|hover| hover.open && hover.sha == sha)
                     {
-                        panel.commit_previews.insert(entry.sha.clone(), entry);
                         cx.notify();
                     }
-                });
-            }
+                }
+                if let Some(hover) = &mut this.git_panel_commit_hover
+                    && hover.loading.as_ref() == Some(&sha)
+                {
+                    hover.loading = None;
+                    this.load_next_git_commit_preview(cx);
+                }
+            });
         })
         .detach();
     }
@@ -6366,7 +6443,7 @@ impl Waku {
                 }
             })
             .on_hover(cx.listener(move |this, hovered, _, cx| {
-                this.git_panel_commit_row_hovered(sha.clone(), *hovered, cx);
+                this.git_panel_commit_row_hovered(sha.clone(), lane.map(|_| index), *hovered, cx);
             }))
             .on_activation(cx, move |this, window, cx| {
                 this.open_git_panel_commit_diff(&entry_for_click, window, cx);
