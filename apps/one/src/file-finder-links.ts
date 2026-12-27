@@ -1,5 +1,5 @@
 import { readEarlierTranscriptPage } from './transcript-data'
-import { atomVisibleText, type AgentSession, type ReferenceContext, type TranscriptWindow, type WakuClient } from '@waku/client'
+import { atomVisibleText, type ActivityItem, type AgentSession, type ReferenceContext, type TranscriptWindow, type WakuClient } from '@waku/client'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
@@ -45,6 +45,21 @@ function relativePath(root: string, raw: string): string | null {
   if (!compare(path).startsWith(compare(prefix))) return null
   const relative = path.slice(prefix.length)
   return relative && relative !== '.' ? relative : null
+}
+
+/** The detail link opens the default app. The adjacent edit icon uses the
+ * transcript viewer instead. Only a single named target can be a link. */
+export function activityDetailPath(
+  root: string | null | undefined,
+  activity: Pick<ActivityItem, 'kind' | 'display_target' | 'file_changes'>,
+) {
+  if (!root) return null
+  const path = activity.kind === 'fileRead' || activity.kind === 'fileList'
+    ? activity.display_target?.trim()
+    : activity.kind === 'fileChange' && activity.file_changes?.length === 1
+      ? activity.file_changes[0]!.path
+      : undefined
+  return path ? relativePath(root, path) : null
 }
 
 /** Activity paths are literal filenames, even when they contain URL or line syntax. */

@@ -1,9 +1,8 @@
 import { reviewLanguages } from './git-attributes'
 import { DiffCodeRow } from './diff-code-row'
-import { createButton } from 'onyxia/pandacss'
+import { ReviewFileLink } from './git-review-links'
 import { DiffBreak } from './activity-diff'
 import { hiddenDiffNote } from './diff-presentation'
-import { activityFileTarget } from './file-finder-links'
 import { previewLayout, previewRowLimit, quietDelay } from './git-preview-layout'
 import type { WakuClient } from '@waku/client'
 import { VirtualList } from 'one/ui'
@@ -14,8 +13,6 @@ import { collapseReviewContext, type ReviewRow } from './git-review-context'
 import { parseGitReviewDiff } from './git-review-diff'
 import { readSelectedFileReview } from './workspace-review-data'
 import styles from './git-file-hover.style'
-
-const PathButton = createButton(() => styles.pathButton)
 
 type PreviewItem = ReviewRow | { kind: 'note'; key: string; text: string }
 
@@ -42,7 +39,6 @@ export function GitFileHover({
   deletions,
   revision,
   loadDiff,
-  openFile,
   lastScroll,
   children,
 }: {
@@ -55,13 +51,14 @@ export function GitFileHover({
   revision?: number
   loadDiff?: (path: string) => Promise<{ patch: string; completeContext: boolean }>
   lastScroll?: { current: number }
-  openFile?: (target: string) => void
   children: ReactNode
 }) {
   const row = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const opened = useRef(false)
+  const menuOpen = useRef(false)
+  const hovered = useRef(false)
   const [active, setActive] = useState(false)
   const [layout, setLayout] = useState<ReturnType<typeof previewLayout> | null>(null)
   const position = layout?.position
@@ -83,10 +80,12 @@ export function GitFileHover({
   function close() {
     cancelTimer()
     opened.current = false
+    menuOpen.current = false
     setActive(false)
     setLayout(null)
   }
   function enter() {
+    hovered.current = true
     cancelTimer()
     setActive(true)
     if (opened.current) return
@@ -111,6 +110,8 @@ export function GitFileHover({
     }, 350)
   }
   function leave() {
+    hovered.current = false
+    if (menuOpen.current) return
     cancelTimer()
     if (!opened.current) {
       setActive(false)
@@ -193,7 +194,6 @@ export function GitFileHover({
     result.loadDiff === loadDiff
       ? result
       : null
-  const target = openFile && activityFileTarget(cwd, path)
   const items: PreviewItem[] = shown?.rows ?? []
   const note = loadDiff ? hiddenDiffNote(items.length - previewRowLimit) : null
   const visible: PreviewItem[] = note
@@ -231,16 +231,15 @@ export function GitFileHover({
           ) : (
             <FileTypeIcon name={path.split('/').at(-1) ?? path} size={13} />
           )}
-          {target && openFile ? (
-            <PathButton
-              type="button"
-              onClick={() => {
-                close()
-                openFile(target)
+          {loadDiff ? (
+            <ReviewFileLink
+              file={{ path, label: path }}
+              onMenuChange={(open) => {
+                menuOpen.current = open
+                if (open) cancelTimer()
+                else if (!hovered.current) leave()
               }}
-            >
-              {path}
-            </PathButton>
+            />
           ) : (
             <span className={styles.path}>{path}</span>
           )}

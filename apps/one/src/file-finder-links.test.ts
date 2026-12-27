@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, TranscriptWindow, WakuClient } from '@waku/client'
-import { earlierTranscriptReference, markdownPreviewWorkspaceFile, resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
+import { activityDetailPath, earlierTranscriptReference, markdownPreviewWorkspaceFile, resolveTranscriptReference, transcriptReferencePath, transcriptFilePath, transcriptFinderLinks, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 
 test('Markdown preview links resolve relative to the displayed file inside its workspace', () => {
   const resolve = (link: string) => markdownPreviewWorkspaceFile('/repo', 'docs/guide.md', link)
@@ -171,4 +171,27 @@ test('reads earlier bounded pages for the original prompt without crossing into 
   expect(first.entries).toHaveLength(1)
   expect(await earlierTranscriptReference(client, first, 'turn', () => false)).toBeUndefined()
   expect(reads).toBe(2)
+})
+
+test('activity detail links keep literal paths and name only one workspace target', () => {
+  expect(activityDetailPath('/repo', { kind: 'fileRead', display_target: ' /repo/a b#L7 ' }))
+    .toBe('a b#L7')
+  expect(activityDetailPath('/repo', { kind: 'fileList', display_target: './src/lib' }))
+    .toBe('src/lib')
+  expect(activityDetailPath('/repo', { kind: 'fileChange', file_changes: [{ path: 'src/a%20.ts' }] }))
+    .toBe('src/a%20.ts')
+  expect(activityDetailPath('/repo', {
+    kind: 'fileChange', file_changes: [{ path: 'one' }, { path: 'two' }],
+  })).toBeNull()
+  expect(activityDetailPath('/repo', { kind: 'command', display_target: 'build' })).toBeNull()
+})
+
+test('activity details never resolve against another checkout', () => {
+  for (const path of ['../elsewhere', '/repo-other/file', 'a/../../escape', 'a\0b', '  ']) {
+    expect(activityDetailPath('/repo', { kind: 'fileRead', display_target: path })).toBeNull()
+  }
+  expect(activityDetailPath(null, { kind: 'fileList', display_target: 'files' })).toBeNull()
+  expect(activityDetailPath('C:\\repo', {
+    kind: 'fileChange', file_changes: [{ path: 'C:\\repo\\src\\main.ts' }],
+  })).toBe('src/main.ts')
 })

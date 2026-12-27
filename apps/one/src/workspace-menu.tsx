@@ -12,21 +12,27 @@ import {
 import styles from './workspace-menu.style'
 
 type MenuEntry = Pick<WorkingTreeEntry, 'absolutePath' | 'relativePath' | 'isDir' | 'name'>
-export function useWorkspaceMenu(client: WakuClient, root: string, local: boolean) {
+export function useWorkspaceMenu(
+  client: WakuClient,
+  root: string,
+  local: boolean,
+  deferApps = false,
+) {
   const [actionMessage, setActionMessage] = useState<string | null>(null)
   const [openApps, setOpenApps] = useState<{
     apps: WorkspaceOpenApp[]
     preferred?: WorkspaceOpenApp
   }>({ apps: [] })
   const actionGeneration = useRef(0)
+  const [requestedApps, setRequestedApps] = useState(!deferApps)
   useEffect(() => {
-    if (!local) return
+    if (!local || !requestedApps) return
     try {
       setOpenApps(detectWorkspaceOpenApps())
     } catch {
       setOpenApps({ apps: [] })
     }
-  }, [local])
+  }, [local, requestedApps])
   useLayoutEffect(() => {
     const unsubscribe = client.subscribeConnectionState((state) => {
       if (state !== 'connected') actionGeneration.current++
@@ -58,10 +64,20 @@ export function useWorkspaceMenu(client: WakuClient, root: string, local: boolea
     }
   }
 
-  function menu(entry: MenuEntry, row: ReactElement, disabled = false) {
+  function menu(
+    entry: MenuEntry,
+    row: ReactElement,
+    disabled = false,
+    onOpenChange?: (open: boolean) => void,
+  ) {
     if (!local) return row
     return (
-      <ContextMenu.Root>
+      <ContextMenu.Root
+        onOpenChange={(open) => {
+          if (open) setRequestedApps(true)
+          onOpenChange?.(open)
+        }}
+      >
         <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
           {openApps.preferred && (

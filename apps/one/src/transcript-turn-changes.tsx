@@ -46,7 +46,6 @@ export function TranscriptTurnChanges({
   turnId,
   turnCount,
   open,
-  openFile,
   lastScroll,
 }: {
   checkpoint: CapturedTurnCheckpoint['checkpoint']
@@ -57,7 +56,6 @@ export function TranscriptTurnChanges({
   turnCount: number
   open: (path?: string) => void
   lastScroll: { current: number }
-  openFile?: (target: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const { files, additions, deletions } = checkpoint
@@ -133,7 +131,6 @@ export function TranscriptTurnChanges({
             additions={file.additions}
             deletions={file.deletions}
             loadDiff={loadDiff}
-            openFile={openFile}
             lastScroll={lastScroll}
           >
             <Row type="button" onClick={() => open(file.path)}>

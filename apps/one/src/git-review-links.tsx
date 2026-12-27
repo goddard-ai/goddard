@@ -58,14 +58,16 @@ export function CheckoutLinks({
   client,
   root,
   local,
+  deferApps,
   children,
 }: {
   client: WakuClient
   root: string | null
   local: boolean
+  deferApps?: boolean
   children: ReactNode
 }) {
-  const actions = useWorkspaceMenu(client, root ?? '', local)
+  const actions = useWorkspaceMenu(client, root ?? '', local, deferApps)
   return (
     <Context.Provider value={{ local, root, actions }}>
       {actions.actionMessage && <p role="status">{actions.actionMessage}</p>}
@@ -77,21 +79,24 @@ export function CheckoutLinks({
 export function ReviewFileLink({
   file,
   status,
+  onMenuChange,
 }: {
   file: Pick<DiffFile, 'path' | 'label'>
   status?: string
+  onMenuChange?: (open: boolean) => void
 }) {
   const context = useContext(Context)
-  const entry = reviewMenuEntry(context?.root ?? null, file.path)
+  const entry = reviewMenuEntry(context?.local ? context.root : null, file.path)
   const path = entry?.absolutePath
-  const [existing, setExisting] = useState<string | null>(null)
+  const [existing, setExisting] = useState<{ path: string; isDir: boolean } | null>(null)
   useEffect(() => {
     if (!path || status !== undefined) return
-    setExisting(FileManager.default.fileExistsAtPath(path) ? path : null)
-  }, [path, file, status])
+    const info = FileManager.default.fileExistsAtPathIsDirectory(path)
+    setExisting(info.$ret ? { path, isDir: info.$out.isDirectory } : null)
+  }, [path, status])
   if (!context || !file.path) return <span className={styles.path}>{file.label}</span>
   // Archive previews already include Git status. Avoid a filesystem probe for every row.
-  const available = status === undefined ? existing === path : !status.includes('D')
+  const available = status === undefined ? existing?.path === path : !status.includes('D')
   const { actions, local } = context
   const link = (
     <Link
@@ -110,5 +115,16 @@ export function ReviewFileLink({
       {file.label}
     </Link>
   )
-  return <div className={styles.path}>{entry && available ? actions.menu(entry, link) : link}</div>
+  return (
+    <div className={styles.path}>
+      {entry && available
+        ? actions.menu(
+            { ...entry, isDir: status === undefined && !!existing?.isDir },
+            link,
+            false,
+            onMenuChange,
+          )
+        : link}
+    </div>
+  )
 }

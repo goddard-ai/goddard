@@ -1,8 +1,11 @@
-import { earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
+import { CheckoutLinks, ReviewFileLink } from './git-review-links'
+import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
 import styles from './transcript-view.style'
 import { outputFindRanges, type OutputFind } from './transcript-output-find'
 import {
+  activityActionLabel,
+  activityRowDetail,
   activityDisclosureSections,
   activityDisplayTitle,
   activityHeaderTitle,
@@ -630,11 +633,12 @@ export function TranscriptView({
                 {row.items.map(({ activity, payloads }) => {
                   const itemKey = `item-${activity.id}`
                   const isOpen = expanded.has(itemKey)
+                  const detailPath = client && activityDetailPath(referencePath ?? workspacePath, activity)
                   const sections = activityDisclosureSections(activity)
                   const reasoningPayload = payloads.find((item) => item.field === 'reasoning')
                   return (
                     <div key={activity.id}>
-                      <div className={activity.kind === 'fileChange' ? styles.fileChangeRow : undefined}>
+                      <div className={detailPath || activity.kind === 'fileChange' ? styles.fileChangeRow : undefined}>
                         <button
                           type="button"
                           className="activity-toggle"
@@ -659,8 +663,13 @@ export function TranscriptView({
                             })
                           }}
                         >
-                          {activityDisplayTitle(activity)}
+                          {detailPath ? activityActionLabel(activity) : activityDisplayTitle(activity)}
                         </button>
+                        {detailPath && (
+                          <ReviewFileLink
+                            file={{ path: detailPath, label: activityRowDetail(activity) || detailPath }}
+                          />
+                        )}
                         {activity.kind === 'fileChange' && (
                           <ActivityFileActions
                             activity={activity}
@@ -1010,7 +1019,7 @@ export function TranscriptView({
             checkpoint?.status === 'ready' && checkpoint.files.length > 0 &&
             lastAssistantInTurn.get(rewindTurn.id) === row.message.id && (
               <TranscriptTurnChanges checkpoint={checkpoint} client={client} cwd={reviewCwd}
-                openFile={onLinkPress} lastScroll={lastTranscriptScroll}
+                lastScroll={lastTranscriptScroll}
                 taskId={task.id} turnId={rewindTurn.id} turnCount={rewindTurn.turn_count} open={(path) => {
                 onReviewTurn({
                   id: crypto.randomUUID(), client, cwd: reviewCwd, path,
@@ -1078,7 +1087,7 @@ export function TranscriptView({
     ],
   )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
-  return (
+  const transcript = (
     <div
       ref={surface}
       className="transcript-surface"
@@ -1209,6 +1218,16 @@ export function TranscriptView({
       />
     </div>
   )
+  return client ? (
+    <CheckoutLinks
+      client={client}
+      root={referencePath ?? workspacePath ?? null}
+      local={revealLocalAttachments}
+      deferApps
+    >
+      {transcript}
+    </CheckoutLinks>
+  ) : transcript
 }
 
 

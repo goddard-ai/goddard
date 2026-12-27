@@ -38,16 +38,6 @@ export default {
     '& > span': { fontSize: '12.5px' },
   }),
   path: css(path),
-  pathButton: css({
-    ...path,
-    background: 'transparent',
-    color: 'inherit',
-    border: 0,
-    padding: 0,
-    textAlign: 'left',
-    _hover: { textDecoration: 'underline' },
-    _focusVisible: { outline: '2px solid var(--accent)' },
-  }),
   additions: css({ color: 'var(--diff-add)', fontSize: '11px' }),
   deletions: css({ color: 'var(--diff-remove)', fontSize: '11px' }),
   status: css({
