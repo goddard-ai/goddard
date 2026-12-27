@@ -49,7 +49,7 @@ import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPos
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
 import { readGitTop, writeGitTop } from './git-panel-height'
-import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
+import { fileEditorLayout, filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import {
   readDesktopSidebarLayout, writeDesktopSidebarLayout, sidebarWidthLimit,
@@ -134,6 +134,7 @@ import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
 import { stopOwnedTask } from './stop-recovering-task'
 import { daemonTreeScope, desktopPreferencesIdentity, externalDaemonConfig } from './daemon-config'
+import { workspaceTreeState } from './workspace-tree-state'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useForkRecovery } from './use-fork-recovery'
 import { restoreDormantWorkspace } from './restore-dormant-workspace'
@@ -1623,6 +1624,8 @@ function DesktopWorkspace() {
   const workspaceElement = useRef<HTMLElement | null>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
   const [desktopFilesWidth, setDesktopFilesWidth] = useState<number | null>(null)
+  const [loadedPanelScope, setLoadedPanelScope] = useState<string | null>(null)
+  const editorLayout = useMemo(() => fileEditorLayout(setDesktopFilesWidth), [selectionScope])
   const [gitTopHeight, setGitTopHeight] = useState(280)
   const [desktopGitWidth, setDesktopGitWidth] = useState<number | null>(null)
   const [sidebarLayout, setSidebarLayout] = useState<DesktopSidebarLayout | null>(null)
@@ -1651,6 +1654,7 @@ function DesktopWorkspace() {
     setDesktopFilesWidth(readDesktopPanelWidth(localStorage, selectionScope, 'files', legacy))
     setGitTopHeight(readGitTop(localStorage, selectionScope, legacyState))
     setDesktopGitWidth(readDesktopPanelWidth(localStorage, selectionScope, 'git', legacy))
+    setLoadedPanelScope(selectionScope)
   }, [selectionScope])
   useEffect(() => {
     if (!selectionScope || !sidebarLayout) return
@@ -1661,7 +1665,7 @@ function DesktopWorkspace() {
     }
   }, [selectionScope, sidebarLayout])
   useEffect(() => {
-    if (!selectionScope) return
+    if (!selectionScope || loadedPanelScope !== selectionScope) return
     try {
       if (desktopFilesWidth !== null)
         writeDesktopPanelWidth(localStorage, selectionScope, 'files', desktopFilesWidth)
@@ -1670,7 +1674,7 @@ function DesktopWorkspace() {
     } catch {
       setWorkspaceError('Could not save the panel width.')
     }
-  }, [selectionScope, desktopFilesWidth, desktopGitWidth])
+  }, [selectionScope, loadedPanelScope, desktopFilesWidth, desktopGitWidth])
   function toggleSidebar() {
     setSidebarLayout((layout) => ({
       visible: !(layout?.visible ?? true),
@@ -2358,16 +2362,20 @@ function DesktopWorkspace() {
       identity: activeRemoteDraft.identity,
     })
     if (!owner) return
+    const standalone = !!standaloneRoot || !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined
+    const cwd = standaloneRoot ?? remoteTaskFileScope.cwd
+    if (standalone && target.source === 'worktree')
+      workspaceTreeState(remoteFinderEditorOwner(owner.identity), owner.sessionId, cwd).setVisible(false)
     setRemoteFileRequest({
       id: crypto.randomUUID(),
       hostId: owner.hostId,
       sessionId: owner.sessionId,
       identity: owner.identity,
       client: remoteFinderClient,
-      cwd: standaloneRoot ?? remoteTaskFileScope.cwd,
+      cwd,
       scope: remoteTaskFileScope.key,
       planned: remoteTaskFileScope.baseRef !== undefined,
-      standalone: !!standaloneRoot || !!activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined,
+      standalone,
       draftProjectId: activeRemoteDraft?.projectId,
       privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
       target,
@@ -6179,7 +6187,8 @@ function DesktopWorkspace() {
         showSideTerminal,
         terminalWidth,
         setRemoteDockVisible,
-        setWidth: setDesktopFilesWidth,
+        openEditor: loadedPanelScope === selectionScope ? editorLayout.open : undefined,
+        setWidth: editorLayout.resize,
       }}>
       {sidebarVisible && <SidebarOptionProvider>
         <aside className="sidebar" aria-label="Workspace" style={{ flexBasis: sidebarWidth }}>
@@ -7227,6 +7236,7 @@ function DesktopWorkspace() {
               const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
                 transcriptStandaloneFile(target, !resolvedReference)
               if (document) {
+                workspaceTreeState(daemonIdentity, selectedTask.id, document.root).setVisible(false)
                 setFileToOpen({
                   id: crypto.randomUUID(),
                   taskId: selectedTask.id,
@@ -8264,8 +8274,11 @@ function DesktopWorkspace() {
               ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
               ...Object.values(terminalHistoryOwners.current.draftTasks),
             ])
+            const projectId = 'terminal:' + terminalRoot.pane
+            const owner = terminalHost ? standaloneScope(terminalHost) : daemonIdentity
+            workspaceTreeState(owner, projectId, terminalRoot.path).setVisible(false)
             setProjectFile({
-              id: crypto.randomUUID(), projectId: 'terminal:' + terminalRoot.pane, cwd: terminalRoot.path, target,
+              id: crypto.randomUUID(), projectId, cwd: terminalRoot.path, target,
               terminal: { anchor: selectedTerminalId, pane: terminalRoot.pane, client: terminalFinderClient, privateTask, remote: terminalHost },
             })
             setFileFinderOpen(false)
@@ -8295,6 +8308,7 @@ function DesktopWorkspace() {
             )
               return
             if (finderProject) {
+              workspaceTreeState(finderProject.scope, 'project:' + finderProject.id, finderCwd).setVisible(false)
               setProjectFile({ id: crypto.randomUUID(), projectId: finderProject.id, cwd: finderCwd, target })
               setFileFinderOpen(false)
               return

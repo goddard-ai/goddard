@@ -1,0 +1,1 @@
+- The One desktop Files panel widens for the first editor, keeps the tree alongside files selected from it, and hides it for direct links and finder results.

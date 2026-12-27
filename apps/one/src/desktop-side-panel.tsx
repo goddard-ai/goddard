@@ -1,11 +1,12 @@
 import type { TerminalTab } from './panel-tabs'
 import { createContext, useContext, useState } from 'react'
 import type { JSX } from 'one/jsx-runtime'
-import { FILES_MIN_WIDTH, reviewPanelWidth } from './desktop-files-layout'
+import { FILES_MIN_WIDTH, reviewPanelWidth, type fileEditorLayout } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import styles from './desktop-side-panel.style'
 
 export const DesktopSidePanelLayout = createContext<{
+  openEditor?: ReturnType<typeof fileEditorLayout>['open']
   browserVisible?: boolean
   remoteTerminalSide: boolean
   hideSideTerminal: () => void

@@ -18,13 +18,13 @@ test('workspace tree state survives restart and is scoped by host, task and root
   const { values, storage } = memoryStorage()
   const tree = createWorkspaceTreeState()
   const stop = persistWorkspaceTree(tree, storage, 'host-a', 'task', '/repo', false)
-  tree.setVisible(true)
+  tree.setVisible(false)
   tree.setWidth(280)
   tree.toggle('/repo/src')
   stop()
   const fresh = createWorkspaceTreeState()
   const disconnect = persistWorkspaceTree(fresh, storage, 'host-a', 'task', '/repo', false)
-  expect(fresh.getSnapshot()).toEqual({ visible: true, width: 280, expanded: ['/repo/src'] })
+  expect(fresh.getSnapshot()).toEqual({ visible: false, width: 280, expanded: ['/repo/src'] })
   disconnect()
   for (const [scope, task, root] of [
     ['host-b', 'task', '/repo'],
@@ -33,7 +33,7 @@ test('workspace tree state survives restart and is scoped by host, task and root
   ]) {
     const other = createWorkspaceTreeState()
     persistWorkspaceTree(other, storage, scope!, task!, root!, false)()
-    expect(other.getSnapshot()).toEqual({ visible: false, width: 184, expanded: [] })
+    expect(other.getSnapshot()).toEqual({ visible: true, width: 184, expanded: [] })
   }
   expect(values.size).toBe(1)
 })

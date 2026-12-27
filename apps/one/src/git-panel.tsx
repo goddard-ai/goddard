@@ -373,6 +373,8 @@ function ReadyGitPanel({
     }
     revealRequest.current++
     if (!initialFiles) setFiles(null)
+    if (openFile.target.source === 'worktree')
+      workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
     setReviewOpen(null)
     if (initialFiles && !fileTab && surfaces)
       surfaces.openDocument(fileOwner, openFile.target, !!openFile.finder)
@@ -1360,7 +1362,10 @@ function ReadyGitPanel({
                         dismissPreview={dismissPreview}
                         onReview={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
                         onStage={() => void changeStage(file.path, staged)}
-                        onOpen={(source) => setFileTarget({ path: file.path, source })}
+                        onOpen={(source) => {
+                          workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
+                          setFileTarget({ path: file.path, source })
+                        }}
                         onDiscard={() => void requestDiscard(file.path)}
                         onIgnore={() => void ignoreFile(file.path)}
                         onReveal={daemon === 'local' ? () => void revealFile(file.path) : undefined}

@@ -1,3 +1,4 @@
+import { DesktopSidePanelLayout } from './desktop-side-panel'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { GitHubLink } from './github-link'
 import { watchGithubFile } from './git-file-link'
@@ -115,6 +116,10 @@ export function GitFilePreview({
   const owner = treeOwner ?? treeScope ?? daemon
   const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
   useWorkspaceTreePersistence(tree, treeScope ?? null, taskId, cwd, privateTask)
+  const openEditor = useContext(DesktopSidePanelLayout)?.openEditor
+  useEffect(() => {
+    openEditor?.(tree, !!treeScope || privateTask)
+  }, [openEditor, tree, treeScope, privateTask])
   const { visible: treeOpen } = useSyncExternalStore(
     tree.subscribe,
     tree.getSnapshot,
