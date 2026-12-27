@@ -317,3 +317,22 @@ test('save and project scripts use the desktop profile across workspace and term
     expect(custom.match(cmd('s'), terminal)).toBe('save')
   }
 })
+
+test('copy working directory follows the workspace profile in the composer and docked PTY', () => {
+  const chord = { ...cmd('C'), shiftKey: true }
+  const defaults = terminalShortcutMatcher(profile())
+  const custom = terminalShortcutMatcher(profile({
+    command_id: 'workspace.copy_workdir',
+    operation: 'replace',
+    context: 'Workspace',
+    sequence: [['ctrl', 'g']],
+  }))
+  for (const terminal of [false, true]) {
+    expect(defaults.match(chord, terminal)).toBe('copy-directory')
+    expect(defaults.match(chord, terminal, 'palette')).toBeNull()
+    expect(defaults.match(cmd('c'), terminal)).toBeNull()
+    expect(defaults.match({ ...chord, isComposing: true }, terminal)).toBeNull()
+    expect(custom.match(chord, terminal)).toBeNull()
+    expect(custom.match({ ...cmd('g'), metaKey: false, ctrlKey: true }, terminal)).toBe('copy-directory')
+  }
+})

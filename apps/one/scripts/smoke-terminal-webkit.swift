@@ -226,7 +226,8 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     );
                     if (press('i', 'KeyI', {}) || press('i', 'KeyI', {repeat: true}))
                         return 'The command shortcut reached the shell.';
-                    if (press('∂', 'KeyD', { altKey: true }) ||
+                    if (press('C', 'KeyC', { shiftKey: true }) ||
+                        press('∂', 'KeyD', { altKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true, repeat: true }))
                         return 'Terminal shortcut reached the shell.';
@@ -315,7 +316,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal mouse reports: \(smoke.mouse)\n".utf8))
         exit(1)
     }
-    guard smoke.commandRequests == 1, smoke.shortcuts == ["split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }

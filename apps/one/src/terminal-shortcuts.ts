@@ -1,7 +1,7 @@
 import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-export type WorkspaceShortcut = 'save' | 'run-script' | 'sidebar' | 'right' | 'git'
+export type WorkspaceShortcut = 'save' | 'run-script' | 'sidebar' | 'right' | 'git' | 'copy-directory'
 
 export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
   return (
@@ -9,6 +9,7 @@ export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcu
     action === 'run-script' ||
     action === 'sidebar' ||
     action === 'right' ||
+    action === 'copy-directory' ||
     action === 'git'
   )
 }
@@ -39,6 +40,7 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   add('sidebar', 'app.toggle_sidebar', ['secondary', 'b'])
   add('right', 'app.toggle_right_panel', ['secondary', 'alt', 'b'])
   add('git', 'app.toggle_git_panel', ['secondary', 'alt', 'g'])
+  add('copy-directory', 'workspace.copy_workdir', ['secondary', 'shift', 'c'], 'Workspace')
   add('new', 'terminal.new', ['secondary', 't'])
   add('cycle', 'workspace.toggle_terminals', ['secondary', 'shift', 't'])
   add('focus', 'workspace.focus_terminal', ['secondary', 'j'], '!BossChat')

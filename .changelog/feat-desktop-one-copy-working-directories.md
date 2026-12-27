@@ -1,0 +1,1 @@
+- In One, press Command-Shift-C to copy the current task’s working directory. With multiple tasks selected, the shortcut and sidebar menu copy one directory per line.

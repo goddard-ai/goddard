@@ -299,7 +299,7 @@ import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
-import { taskShortcutTarget } from './task-shortcut-target'
+import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
@@ -3628,9 +3628,7 @@ function DesktopWorkspace() {
     return true
   }
 
-  function copyTaskDirectory(task: AgentSession) {
-    const project = projectsById.get(task.project_id)
-    const path = task.workspace?.kind === 'worktree' ? task.workspace.path : project?.path
+  function copyTaskDirectories(path: string | null) {
     if (!path) {
       setWorkspaceError('The task working directory is unavailable.')
       return
@@ -4134,7 +4132,7 @@ function DesktopWorkspace() {
     setMode(undefined)
   }
 
-  function runTaskShortcut(action: TaskAction) {
+  function runTaskShortcut(action: TaskAction | 'copy-directory') {
     if (phase !== 'connected' || !connectedClient?.connected || connectedClientRef.current !== connectedClient)
       return false
     if (action === 'previous-turn' || action === 'next-turn') {
@@ -4147,12 +4145,24 @@ function DesktopWorkspace() {
     }
     const remote = !!remoteSelected && !selectedTerminalId
     const destination = taskShortcutTarget(
-      action, batch.ids.size, batchTasks, viewedTask, remote,
+      action, batch.ids.size, batchTasks,
+      action === 'copy-directory' && !selectedTerminalId ? draftTask ?? viewedTask : viewedTask,
+      remote,
       remote ? !!remoteTerminalFocused.current : !!focusedTerminalId,
     )
     if (!destination) return false
     if (destination === 'next' || destination === 'park') {
       goToNextUnread(destination === 'park')
+      return true
+    }
+    if (action === 'copy-directory') {
+      if (destination !== 'remote') {
+        copyTaskDirectories(taskDirectoryText(destination, projectsById))
+      } else if (activeRemoteDraft?.current()) {
+        copyTaskDirectories(activeRemoteDraft.scope.cwd)
+      } else if (remoteRow && remoteWorkspace) {
+        copyTaskDirectories(remoteWorkspace.catalogs.remoteTaskDirectory(remoteRow.target))
+      } else return false
       return true
     }
     if (destination === 'remote') {
@@ -4351,7 +4361,7 @@ function DesktopWorkspace() {
         relatedAbove={connected(tasks[index - 1])}
         relatedBelow={connected(tasks[index + 1])}
         onRename={(title) => renameTask(task, title)}
-        onCopyDirectory={() => copyTaskDirectory(task)}
+        onCopyDirectory={() => copyTaskDirectories(taskDirectoryText(targets, projectsById))}
         moveCount={targets.filter((item) => canMoveTaskToWorktree(item) && moveProjectFor(item)).length}
         onMoveToWorktree={!movingWorktree && connectedClient?.connected
           ? () => void moveTasksToWorktrees(targets) : undefined}
@@ -6061,6 +6071,10 @@ function DesktopWorkspace() {
     if (fileFinderOpen || remoteFinderOpen) return
     if (action === 'run-script') return openProjectScripts(terminalId)
     if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
+    if (action === 'copy-directory') {
+      runTaskShortcut(action)
+      return
+    }
     if (action === 'save') {
       return routeSaveShortcut(() => {
         syncPreviousFocus.current = captureShortcutFocus(terminalId)
