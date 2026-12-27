@@ -1224,6 +1224,10 @@ func checkCandidateComputerPermissionsDisabled(t *testing.T, ws *websocket.Conn)
 }
 
 func TestCandidateParentShutdown(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testParentShutdown(t, false) })
+	t.Run("idle", func(t *testing.T) { testParentShutdown(t, true) })
+}
+func testParentShutdown(t *testing.T, idle bool) {
 	t.Setenv("GODDARD_DEV_DATA_DIR", t.TempDir())
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("GODDARD_DAEMON_TOKEN", "parent-test")
@@ -1251,18 +1255,35 @@ func TestCandidateParentShutdown(t *testing.T) {
 	defer ws.Close()
 	deadline, _ := ctx.Deadline()
 	_ = ws.SetReadDeadline(deadline)
-	send := func(message map[string]any, expected string) {
+	send := func(message map[string]any, expected string) map[string]any {
 		t.Helper()
 		if err := ws.WriteJSON(message); err != nil {
 			t.Fatal(err)
 		}
-		var reply struct{ Type string }
-		if err := ws.ReadJSON(&reply); err != nil || reply.Type != expected {
-			t.Fatalf("wanted %s, got %s: %v", expected, reply.Type, err)
+		var reply map[string]any
+		if err := ws.ReadJSON(&reply); err != nil || reply["type"] != expected {
+			t.Fatalf("wanted %s, got %s: %v", expected, reply["type"], err)
 		}
+		return reply
 	}
 	send(map[string]any{"type": "hello", "clientId": "20000000-0000-4000-8000-000000000012", "protocolVersion": ready.ProtocolVersion, "token": "parent-test"}, "hello")
-	send(map[string]any{"type": "shutdown"}, "shuttingDown")
+	if idle {
+		const id = "20000000-0000-4000-8000-000000000013"
+		lease := send(map[string]any{"type": "prepareIdleShutdown", "requestId": id}, "idleShutdown")
+		if lease["fence"] == nil || lease["committed"] != false {
+			t.Fatal(lease)
+		}
+		reply := send(map[string]any{"type": "request", "requestId": id, "sessionId": id, "runtimeId": id, "command": map[string]any{"type": "getSettings"}}, "response")
+		if !strings.Contains(fmt.Sprint(reply["outcome"]), "admission fenced") {
+			t.Fatal(reply)
+		}
+		commit := send(map[string]any{"type": "commitIdleShutdown", "requestId": id, "fence": lease["fence"]}, "idleShutdown")
+		if commit["committed"] != true || commit["fence"] != lease["fence"] {
+			t.Fatal(commit)
+		}
+	} else {
+		send(map[string]any{"type": "shutdown"}, "shuttingDown")
+	}
 	select {
 	case err := <-done:
 		if err != nil || ctx.Err() != nil {

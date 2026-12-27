@@ -14,6 +14,7 @@ import (
 // AutomationReads serves desktop definitions and history and applies edits
 // to the existing automation document.
 type AutomationReads struct {
+	IdleGate  *transport.IdleShutdownGate
 	worker    *automationDispatchWorker
 	Path      string
 	Publish   func(json.RawMessage)

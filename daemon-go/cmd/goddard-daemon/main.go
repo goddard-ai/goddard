@@ -417,6 +417,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	runtime.Fallback = stats
 	cleanShutdown := false
 	defer func() { stopStats(cleanShutdown) }()
+	if parentSet {
+		runtime.IdleGate = &transport.IdleShutdownGate{Idle: func() bool {
+			return runtime.ReplacementIdle(runtimeCtx, state.DB, automations, terminalCount)
+		}}
+		automations.IdleGate = runtime.IdleGate
+	}
 	bossEnabled := *enableBoss
 	if !bossEnabled {
 		raw, err := readSettings()
@@ -459,7 +465,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				case <-runtimeCtx.Done():
 					return
 				case now := <-ticker.C:
-					err := errors.Join(automations.ReconcileRuns(runtimeCtx, state.DB), automations.DispatchDue(runtimeCtx, now))
+					leave, err := automations.IdleGate.Enter()
+					if err != nil {
+						continue
+					}
+					err = errors.Join(automations.ReconcileRuns(runtimeCtx, state.DB), automations.DispatchDue(runtimeCtx, now))
+					leave()
 					if err != nil && runtimeCtx.Err() == nil {
 						fmt.Fprintf(stderr, "automation runs: %v\n", err)
 					}
@@ -475,6 +486,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
 	if parentSet {
 		connection.Shutdown = cancel
+		connection.IdleGate = automations.IdleGate
 	}
 	handler := &transport.Server{
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,

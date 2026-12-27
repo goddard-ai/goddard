@@ -99,3 +99,6 @@ func (s *ScratchStore) retirePool(id, path string) error {
 	}
 	return os.Rename(path, filepath.Join(staging, "pool"))
 }
+
+// Sweeping reports whether a detached scratch cleanup is still running.
+func (s *ScratchStore) Sweeping() bool { return s != nil && s.sweepRunning.Load() }

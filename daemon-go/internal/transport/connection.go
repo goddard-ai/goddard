@@ -17,6 +17,7 @@ type ExperimentalConnection struct {
 	Runtime    *RuntimeQueues
 	// Shutdown is set only when the daemon has a supervising parent.
 	Shutdown context.CancelFunc
+	IdleGate *IdleShutdownGate
 }
 
 func runtimeCommand(kind string) bool {
@@ -45,6 +46,8 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 	if c.Dispatcher == nil || c.Dispatcher.Hub == nil || c.Runtime == nil {
 		return
 	}
+	owner := &shutdownOwner{c}
+	defer c.IdleGate.release(owner, "")
 	var sub *Subscription
 	if admission.ReceivesEvents() {
 		var err error
@@ -78,8 +81,8 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 				if conn.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
 					return
 				}
-				if _, stop := reply.(shutdownAck); stop {
-					if conn.WriteJSON(reply) == nil {
+				if ack, stop := reply.(shutdownAck); stop {
+					if conn.WriteJSON(ack.body) == nil && !ack.committed {
 						c.Shutdown()
 					}
 					return
@@ -114,14 +117,17 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 		}
 		request, err := DecodeRequestEnvelope(payload)
 		if err != nil {
-			if reply, handled := c.shutdownControl(payload, admission); handled {
+			if reply, handled := c.shutdownControl(payload, admission, owner); handled {
 				if reply != nil {
 					deliver(reply)
 				}
-				if _, stop := reply.(shutdownAck); stop {
+				if ack, stop := reply.(shutdownAck); stop {
 					// The single socket writer must flush the acknowledgement
 					// before cancellation closes the listener.
 					<-writerDone
+					if ack.committed {
+						c.Shutdown()
+					}
 					return
 				}
 				continue
@@ -145,10 +151,19 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 			}
 			continue
 		}
+		release, err := c.IdleGate.Enter()
+		if err != nil {
+			<-inflight
+			if request.RequestID != nilRequestID {
+				deliver(errorReply(request.RequestID, err.Error()))
+			}
+			continue
+		}
 		workCtx := withSubscription(context.WithoutCancel(ctx), sub)
 		if runtimeCommand(command.Type) {
 			result, err := c.Runtime.Submit(workCtx, request, admission, len(payload))
 			if err != nil {
+				release()
 				<-inflight
 				if request.RequestID != nilRequestID {
 					deliver(errorReply(request.RequestID, err.Error()))
@@ -158,6 +173,7 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 			go func(id string) {
 				defer func() { <-inflight }()
 				response := <-result
+				release()
 				if response.Err != nil {
 					if id != nilRequestID {
 						deliver(errorReply(id, response.Err.Error()))
@@ -172,6 +188,7 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 			go func(request Request) {
 				defer func() { <-inflight }()
 				response, err := c.Dispatcher.Dispatch(workCtx, request, admission)
+				release()
 				if err != nil {
 					if request.RequestID != nilRequestID {
 						deliver(errorReply(request.RequestID, err.Error()))

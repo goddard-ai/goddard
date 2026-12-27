@@ -59,13 +59,20 @@ func (b AutomationReads) enqueueRun(ctx context.Context, id, trigger, webhookKey
 		<-w.slots
 		w.active.Done()
 	}
+	leave, err := b.IdleGate.Enter()
+	if err != nil {
+		release()
+		return empty, err
+	}
 	run, err := b.acceptRun(id, time.Now(), trigger, webhookKey)
 	if err != nil || run.Status != "pending" {
+		leave()
 		release()
 		return run.StoredAutomationRun, err
 	}
 	go func() {
 		defer release()
+		defer leave()
 		if err := b.dispatchRun(w.ctx, run); err != nil && w.report != nil {
 			w.report(err)
 		}

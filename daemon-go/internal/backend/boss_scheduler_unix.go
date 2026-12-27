@@ -38,10 +38,15 @@ type BossSchedulerConfig struct {
 // managed task lifecycle, and stable provider acceptance.
 func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, cfg BossSchedulerConfig) (*boss.QueueWorker, error) {
 	if b == nil || b.Sessions == nil || b.Start == nil || cfg.DB == nil || cfg.Gate == nil || cfg.Broker == nil ||
-		cfg.Select == nil || cfg.Validate == nil || cfg.Settle == nil || cfg.Reconcile == nil || cfg.Report == nil {
+		cfg.Select == nil || cfg.Validate == nil || cfg.Settle == nil || cfg.Reconcile == nil || cfg.Finish == nil || cfg.Report == nil {
 		return nil, errors.New("Boss dispatch scheduler is unavailable")
 	}
 	return boss.StartQueueWorker(ctx, func(ctx context.Context) error {
+		leave, err := b.IdleGate.Enter()
+		if err != nil {
+			return nil
+		}
+		defer leave()
 		if err := cfg.Reconcile(ctx); err != nil {
 			return err
 		}
@@ -50,6 +55,11 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 		}
 		return nil
 	}, func(ctx context.Context) (bool, error) {
+		leave, err := b.IdleGate.Enter()
+		if err != nil {
+			return false, nil
+		}
+		defer leave()
 		raw, _, err := boss.ReadSnapshot(ctx, cfg.DB)
 		if err != nil || len(raw) == 0 {
 			return false, err
@@ -59,7 +69,14 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 			return false, err
 		}
 		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, b.prepareBossCandidate(cfg))
-	}, cfg.Finish, cfg.NextCheck, cfg.Report)
+	}, func(ctx context.Context) error {
+		leave, err := b.IdleGate.Enter()
+		if err != nil {
+			return nil
+		}
+		defer leave()
+		return cfg.Finish(ctx)
+	}, cfg.NextCheck, cfg.Report)
 }
 
 func (b *StableRuntimeBackend) prepareBossCandidate(cfg BossSchedulerConfig) func(context.Context, boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {

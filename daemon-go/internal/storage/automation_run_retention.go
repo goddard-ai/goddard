@@ -44,3 +44,6 @@ func terminalAutomationRun(status string) bool {
 		return false
 	}
 }
+
+// Terminal reports whether the run can no longer dispatch work.
+func (r StoredAutomationRun) Terminal() bool { return terminalAutomationRun(r.Status) }
