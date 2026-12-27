@@ -7,6 +7,7 @@ import {
   loadCommitRecovery,
   loadCommitReview,
   resumeCommitReview,
+  resumePanelCommitReview,
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
@@ -657,4 +658,67 @@ test('a changed destination, HEAD, selection or pending operation blocks resumed
     )
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
   }
+})
+
+test('panel confirmation keeps the receipt through interrupted or stale checkout reads', async () => {
+  const f = fixture()
+  const baseline = await loadCommitReview(f.context)
+  const key = 'goddard.one.pending-commit:remote'
+  const receipt = 'pending:original'
+  f.values.set(key, receipt)
+  const confirm = () => resumePanelCommitReview(f.context, baseline, f.storage, receipt)
+  const pending = confirm()
+  f.reconnect()
+  await expect(pending).rejects.toThrow('changed')
+  expect(f.values.get(key)).toBe(receipt)
+  for (const change of [{ head: 'new' }, { branch: 'other' }, { origin_url: 'other' }]) {
+    f.state.next = { ...baseline.reviewed, ...change }
+    await expect(confirm()).rejects.toThrow('changed')
+    expect(f.values.get(key)).toBe(receipt)
+  }
+  f.state.next = baseline.reviewed
+  const replaced = confirm()
+  f.values.set(key, 'pending:new')
+  await expect(replaced).rejects.toThrow('changed')
+  expect(f.values.get(key)).toBe('pending:new')
+  expect(f.calls.every(op => op.type.startsWith('inspect'))).toBeTrue()
+})
+
+test('panel confirmation verifies clean legacy history before clearing its own receipt', async () => {
+  const f = fixture()
+  f.state.next = { ...f.state.next, staged: [], can_push: false, head: undefined }
+  const key = 'goddard.one.pending-commit:remote'
+  const receipt = 'pending:legacy'
+  f.values.set(key, receipt)
+  const baseline = { reviewed: f.state.next, historyHead: 'abc', stagedPatch: null }
+  const confirm = () => resumePanelCommitReview(f.context, baseline, f.storage, receipt)
+  f.state.afterHead = () => { throw new Error('History unavailable') }
+  await expect(confirm()).rejects.toThrow('changed')
+  expect(f.values.get(key)).toBe(receipt)
+  f.state.afterHead = () => {}
+  expect((await confirm()).historyHead).toBe('abc')
+  expect(f.values.has(key)).toBeFalse()
+  expect(f.calls.map(op => op.type)).toEqual([
+    'inspectGitPanel', 'listCommits', 'inspectGitPanel', 'listCommits',
+  ])
+})
+
+test('only confirmed empty history permits acknowledging an uncertain first commit', async () => {
+  const f = fixture()
+  f.state.next = { ...f.state.next, head: undefined }
+  f.state.unborn = true
+  const key = 'goddard.one.pending-commit:remote'
+  const receipt = 'pending:first'
+  f.values.set(key, receipt)
+  f.state.afterHead = () => { throw new Error('History unavailable') }
+  const unknown = await loadCommitRecovery(f.context, receipt, f.storage)
+  await expect(resumeCommitReview(f.context, unknown, f.storage, receipt))
+    .rejects.toThrow('verify commit history')
+  expect(f.values.get(key)).toBe(receipt)
+  f.state.afterHead = () => {}
+  const first = await loadCommitReview(f.context)
+  expect(first.historyHead).toBeNull()
+  const resumed = await resumePanelCommitReview(f.context, first, f.storage, receipt)
+  expect(resumed.historyHead).toBeNull()
+  expect(f.values.has(key)).toBeFalse()
 })

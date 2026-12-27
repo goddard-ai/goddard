@@ -15,6 +15,7 @@ export async function captureCommitBaseline(
   client: WakuClient,
   cwd: string,
   reviewed: GitPanelSnapshot,
+  requireHistory = false,
 ): Promise<CommitBaseline> {
   const [stagedPatch, historyHead] = await Promise.all([
     reviewed.staged.length && !reviewed.staged_revision
@@ -23,7 +24,7 @@ export async function captureCommitBaseline(
           () => null,
         )
       : null,
-    !reviewed.head && (reviewed.can_push || reviewed.staged.length || reviewed.unstaged.length)
+    !reviewed.head && (requireHistory || reviewed.can_push || reviewed.staged.length || reviewed.unstaged.length)
       ? readCommitHead(client, cwd)
       : undefined,
   ])

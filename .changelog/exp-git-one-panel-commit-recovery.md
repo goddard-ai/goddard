@@ -1,0 +1,1 @@
+- In the One desktop preview, the Git panel keeps a pending commit available for review if the connection drops or the branch changes while you confirm its history.

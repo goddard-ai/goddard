@@ -68,7 +68,7 @@ export async function loadCommitRecovery(context: CommitContext, receipt: string
   }
 }
 
-export async function loadCommitReview(context: CommitContext) {
+export async function loadCommitReview(context: CommitContext, requireHistory = false) {
   const [reviewed, result] = await Promise.all([
     panel(context),
     context.client.request({
@@ -90,7 +90,7 @@ export async function loadCommitReview(context: CommitContext) {
   // patch in this dialog only. A failed read must still allow staged-only
   // commits and standalone pushes.
   // Both diff sources run git write-tree. Serialize them to avoid index lock contention.
-  const baseline = await captureCommitBaseline(context.client, context.cwd, reviewed)
+  const baseline = await captureCommitBaseline(context.client, context.cwd, reviewed, requireHistory)
   const workingPatch = reviewed.unstaged.length && context.current()
     ? await readWorkspaceReview(context.client, context.cwd, 'unstaged').then(
         data => ({ data }),
@@ -110,30 +110,55 @@ export async function resumeCommitReview(
   storage: Storage,
   receipt: string,
 ) {
+  const { review, head } = await refreshCommitReview(
+    context, recovery, storage, receipt, scope => loadCommitReview(scope, true),
+  )
+  return { review, ...recoverCommitDraft(recovery.intent, context.task, head) }
+}
+
+// The panel already shows the checkout and does not need the dialog's
+// counts or working-copy patch. Refresh only the baseline it will use.
+export async function resumePanelCommitReview(
+  context: CommitContext,
+  baseline: CommitBaseline,
+  storage: Storage,
+  receipt: string,
+) {
+  const head = baseline.reviewed.head ?? baseline.historyHead
+  const { review } = await refreshCommitReview(
+    context, { target: baseline.reviewed, head }, storage, receipt,
+    async scope => captureCommitBaseline(scope.client, scope.cwd, await panel(scope), true),
+  )
+  return review
+}
+
+async function refreshCommitReview<T extends CommitBaseline>(
+  context: CommitContext,
+  recovery: { target: Recovery['target']; head: CommitBaseline['historyHead'] },
+  storage: Storage,
+  receipt: string,
+  load: (context: CommitContext) => Promise<T>,
+) {
+  if (recovery.head === undefined) throw new Error('Refresh the checkout to verify commit history.')
   const { client, checkout } = context
   const visit = watchGitCheckout(client, () =>
     client.connected && context.current() && !pendingGitOperation(checkout) &&
     storage.getItem('goddard.one.pending-commit:' + checkout) === receipt &&
     storage.getItem('goddard.one.pending-sync:' + checkout) === null,
   )
-  const changed = 'The checkout changed during recovery. Reopen the dialog to review it.'
+  const changed = 'The checkout changed during recovery. Review the latest history before continuing.'
   try {
     if (!visit.current()) throw new Error(changed)
-    const review = await loadCommitReview({ ...context, current: visit.current })
-    let head = review.reviewed.head ?? review.historyHead
-    // A clean legacy checkout skips the baseline history read. Confirm its
-    // tip too before consuming a receipt that showed a known parent.
-    if (head === undefined && recovery.head !== undefined && visit.current() &&
-        !review.reviewed.can_push && !review.reviewed.staged.length && !review.reviewed.unstaged.length)
-      head = await readCommitHead(client, context.cwd)
+    const review = await load({ ...context, current: visit.current })
+    const head = review.reviewed.head ?? review.historyHead
     if (!visit.current() || !samePushTarget(recovery.target, review.reviewed) ||
         head !== recovery.head)
       throw new Error(changed)
     // Keep the original receipt blocking other mutations until all reads succeed.
-    // A disconnect or a closed dialog must leave the draft available on reopen.
+    // A disconnect or a closed review must leave the draft available on reopen.
     const result = acknowledgeCommit(checkout, receipt, visit.current, storage)
     if (result.error) throw new Error(result.error)
-    return { review, ...recoverCommitDraft(recovery.intent, context.task, head) }
+    return { review, head }
   } finally {
     visit.stop()
   }

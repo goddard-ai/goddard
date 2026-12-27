@@ -14,7 +14,7 @@ import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
-import { generateSubject } from './git-dialog-actions'
+import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -36,7 +36,6 @@ import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import {
-  acknowledgeCommit,
   clearCommitIntent,
   readPendingCommit,
   recoverCommitDraft,
@@ -706,7 +705,7 @@ function ReadyGitPanel({
         if (response.type !== 'workspace' || response.result.type !== 'gitPanel')
           throw new Error('Could not load Git status.')
         const next = response.result.snapshot
-        const captured = next && await captureCommitBaseline(client, cwd, next)
+        const captured = next && await captureCommitBaseline(client, cwd, next, uncertain)
         if (!active) return
         setBaseline(captured)
         setLoading(false)
@@ -721,7 +720,7 @@ function ReadyGitPanel({
     return () => {
       active = false
     }
-  }, [enabled, client, cwd, base, revision])
+  }, [enabled, client, cwd, base, revision, uncertain])
 
   useEffect(() => {
     if (!enabled) return
@@ -741,6 +740,39 @@ function ReadyGitPanel({
       document.removeEventListener('visibilitychange', refreshOnFocus)
     }
   }, [enabled])
+
+  async function confirmCommitHistory() {
+    if (busy.current || loading || landingBusy || !activeCheckout()) return
+    if (!baseline || typeof pendingCommit !== 'string') {
+      setPendingCommit(readPendingCommit(commitKey))
+      setActionError('Check the latest Git history before continuing.')
+      setRevision(value => value + 1)
+      return
+    }
+    busy.current = true
+    setPending(true)
+    setActionError(null)
+    try {
+      const refreshed = await resumePanelCommitReview({
+        client, cwd, base, task, checkout,
+        current: () => activeCheckout() && incognito.current === Boolean(task.incognito),
+      }, baseline, localStorage, pendingCommit)
+      if (!activeCheckout()) return
+      setBaseline(refreshed)
+      setMessage(previous => typeof previous === 'string' ? previous : commitIntent)
+    } catch (cause) {
+      if (activeCheckout())
+        setActionError(cause instanceof Error ? cause.message : 'Could not confirm commit history.')
+    } finally {
+      busy.current = false
+      if (mounted.current) {
+        setPending(false)
+        setPendingCommit(readPendingCommit(commitKey))
+        setSyncState(readSyncState())
+        setRevision(value => value + 1)
+      }
+    }
+  }
 
   async function changeStage(path: string, staged: boolean) {
     if (!activeCheckout()) return
@@ -1241,16 +1273,8 @@ function ReadyGitPanel({
             )}
             <button
               type="button"
-              onClick={() => {
-                const result = acknowledgeCommit(checkout, pendingCommit, activeCheckout)
-                setPendingCommit(result.receipt)
-                setActionError(result.error)
-                if (!result.error) {
-                  setMessage((previous) => typeof previous === 'string' ? previous : commitIntent)
-                  setLoading(true)
-                  setRevision((value) => value + 1)
-                }
-              }}
+              disabled={pending || loading || landingBusy}
+              onClick={() => void confirmCommitHistory()}
             >
               I checked the history
             </button>

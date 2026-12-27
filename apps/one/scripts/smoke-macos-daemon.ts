@@ -21,7 +21,7 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { gitPanelPrimary } from '../src/git-panel-primary'
-import { loadCommitRecovery, loadCommitReview, resumeCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
+import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
@@ -383,6 +383,11 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   )
   const receipt = storage.getItem('goddard.one.pending-commit:' + context.checkout)
   if (!receipt) throw new Error('An unconfirmed commit did not leave a review record.')
+  // The open panel still shows the pre-commit HEAD. Its acknowledgement
+  // must leave the record available for a fresh review from either surface.
+  await rejects(resumePanelCommitReview(owner, fresh, storage, receipt), /checkout changed/)
+  if (storage.getItem('goddard.one.pending-commit:' + context.checkout) !== receipt)
+    throw new Error('Stale Git panel consumed an unconfirmed commit.')
   const recovery = await loadCommitRecovery(owner, receipt, storage)
   if (!remote && recovery.intent?.headBefore !== movedHead.trim())
     throw new Error('The receipt lost the reviewed parent after a missing history reply.')
