@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { readGithubOverrides, saveGithubOverride } from './github-experiments'
+import { gitPanelEnabled, readGitOverrides, saveGitOverride } from './git-experiments'
 import type { WakuClient } from '@waku/client'
 import {
   buildLabel,
@@ -122,7 +122,7 @@ test('the composer drafts switch preserves unrelated settings and skips redundan
 test('GitHub switches respect the experiments warning, group and individual search terms', () => {
   expect(gitExperiments('GitHub', false)).toEqual([])
   expect(gitExperiments('Git & review', true)).toEqual([
-    'githubReferences', 'sidebarPullRequests', 'githubInbox',
+    'gitPanel', 'githubReferences', 'sidebarPullRequests', 'githubInbox',
   ])
   expect(gitExperiments('GitHub inbox', true)).toEqual(['githubInbox'])
   expect(gitExperiments('review comments', true)).toEqual(['sidebarPullRequests'])
@@ -135,12 +135,26 @@ test('GitHub overrides follow the desktop profile and only replace explicit pref
     setItem(key: string, value: string) { values.set(key, value) },
     getItem(key: string) { return values.get(key) ?? null },
   }
-  saveGithubOverride('local', 'githubReferences', false, storage)
-  saveGithubOverride('local', 'githubInbox', true, storage)
-  saveGithubOverride('other', 'sidebarPullRequests', false, storage)
-  expect(readGithubOverrides('other', storage)).toEqual({ sidebarPullRequests: false })
+  saveGitOverride('local', 'githubReferences', false, storage)
+  saveGitOverride('local', 'githubInbox', true, storage)
+  saveGitOverride('other', 'sidebarPullRequests', false, storage)
+  expect(readGitOverrides('other', storage)).toEqual({ sidebarPullRequests: false })
   const legacy = { githubReferences: true, sidebarPullRequests: true, githubInbox: false }
-  expect({ ...legacy, ...readGithubOverrides('local', storage) }).toEqual({
+  expect({ ...legacy, ...readGitOverrides('local', storage) }).toEqual({
     githubReferences: false, sidebarPullRequests: true, githubInbox: true,
   })
+})
+
+test('Git panel follows the GPUI build default until explicitly changed for the profile', () => {
+  expect(gitPanelEnabled(undefined, false)).toBe(false)
+  expect(gitPanelEnabled(undefined, true)).toBe(true)
+  expect(gitPanelEnabled(false, true)).toBe(false)
+  expect(gitPanelEnabled(true, false)).toBe(true)
+  expect(gitExperiments('commit graph', false)).toEqual([])
+  expect(gitExperiments('commit graph', true)).toEqual(['gitPanel'])
+  const values = new Map<string, string>()
+  saveGitOverride('local', 'gitPanel', false, { setItem: (key, value) => values.set(key, value) })
+  const storage = { getItem: (key: string) => values.get(key) ?? null }
+  expect(readGitOverrides('local', storage)).toEqual({ gitPanel: false })
+  expect(readGitOverrides('other', storage)).toEqual({})
 })

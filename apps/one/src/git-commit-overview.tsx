@@ -1,3 +1,4 @@
+import { GitPanelEnabled } from './git-panel-toggle'
 import { Tooltip } from 'one/ui'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { commitIssueParts } from './git-commit-links'
@@ -102,6 +103,10 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
 
 export function TaskOrCommit({ children, hidden = false }: { children: ReactNode; hidden?: boolean }) {
   const { view, dispatch } = useCommitOverview()
+  const enabled = useContext(GitPanelEnabled)
+  useEffect(() => {
+    if (!enabled && view) dispatch({ type: 'close', request: view.request })
+  }, [enabled, view, dispatch])
   const pane = useRef<HTMLElement>(null)
   useEffect(() => {
     if (view && !hidden) pane.current?.focus()

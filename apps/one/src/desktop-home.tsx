@@ -144,7 +144,7 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
-import { readGithubOverrides, saveGithubOverride, type GithubExperiment } from './github-experiments'
+import { readGitOverrides, saveGitOverride, type GitExperiment } from './git-experiments'
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
@@ -191,7 +191,7 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { GitPanelToggle } from './git-panel-toggle'
+import { GitPanelEnabled, GitPanelToggle } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -356,6 +356,7 @@ function DesktopWorkspace() {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
+    gitPanel: false,
     githubInbox: false,
     githubReferences: false,
     dormantAfterDays: 7 as number | null,
@@ -835,7 +836,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
     try {
-      Object.assign(preferences, readGithubOverrides(desktopPreferencesOwner, localStorage))
+      Object.assign(preferences, readGitOverrides(desktopPreferencesOwner, localStorage))
     } catch {
       // Retain the imported desktop preferences if local storage is unavailable.
     }
@@ -2412,7 +2413,7 @@ function DesktopWorkspace() {
             ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null),
         notify, (conflict) => {
           refreshWorkspace.current?.()
-          if (conflict) setGitPanelOpen(true)
+          if (conflict && desktopPreferences.gitPanel) setGitPanelOpen(true)
         }, () => {
           if (!viewedTask) return
           setComposerFocus((current) => ({
@@ -2443,7 +2444,7 @@ function DesktopWorkspace() {
             catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
       },
       notify, (conflict) => {
-        if (conflict) setGitPanelOpen(true)
+        if (conflict && desktopPreferences.gitPanel) setGitPanelOpen(true)
         void remotes.connect(hostId).catch(() => {})
       }, () => remoteFocus.current?.())
   }
@@ -4774,7 +4775,7 @@ function DesktopWorkspace() {
         return
       }
       if (event.altKey) {
-        if (!event.shiftKey && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) {
+        if (desktopPreferences.gitPanel && !event.shiftKey && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) {
           if (selectedTerminalId || inboxOpen || daemonSettings || fileFinderOpen || remoteFinderOpen ||
               document.querySelector('[role="dialog"], [role="menu"]')) return
           const available = remoteSelected ? paletteRemoteTarget
@@ -4870,9 +4871,9 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
-  function changeGithubExperiment(field: GithubExperiment, enabled: boolean) {
+  function changeGitExperiment(field: GitExperiment, enabled: boolean) {
     try {
-      saveGithubOverride(desktopPreferencesOwner, field, enabled, localStorage)
+      saveGitOverride(desktopPreferencesOwner, field, enabled, localStorage)
     } catch {
       return false
     }
@@ -5013,6 +5014,7 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
+    <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
         width: desktopFilesWidth,
@@ -6580,12 +6582,13 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen && (
+      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen &&
+        !remoteFileRequest?.standalone && (
         <RemoteGitPanel
           workspace={remoteWorkspace}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
-          openFile={remoteFileRequest?.standalone ? null : remoteFileRequest}
+          openFile={remoteFileRequest}
           onFileOpenConsumed={(id) =>
             setRemoteFileRequest((current) => current?.id === id ? null : current)
           }
@@ -6924,8 +6927,8 @@ function DesktopWorkspace() {
       )}
       {daemonSettings && workspaceCatalogs.current && (
         <DaemonSettingsPage
-          github={desktopPreferences}
-          changeGithub={changeGithubExperiment}
+          gitPreferences={desktopPreferences}
+          changeGitExperimentSetting={changeGitExperiment}
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
@@ -7202,6 +7205,7 @@ function DesktopWorkspace() {
       )}
       </DesktopSidePanelLayout.Provider>
     </main>
+    </GitPanelEnabled.Provider>
     </GithubInboxProvider>
   )
 }

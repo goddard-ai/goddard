@@ -1,3 +1,4 @@
+import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { FileManager, ProcessInfo } from 'one/macos/Foundation'
 import { terminalFont } from './terminal-font'
@@ -31,6 +32,7 @@ export function readMacDesktopPreferences(): {
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
+  gitPanel: boolean
   githubInbox: boolean
   githubReferences: boolean
   dormantAfterDays: number | null
@@ -63,6 +65,7 @@ export function readMacDesktopPreferences(): {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
+    gitPanel: development,
     githubInbox: false,
     githubReferences: development,
     dormantAfterDays: 7 as number | null,
@@ -104,6 +107,7 @@ export function readMacDesktopPreferences(): {
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
       github_task_pull_requests_enabled?: unknown
+      git_panel_enabled?: unknown
       github_enabled?: unknown
       github_inbox_enabled?: unknown
       github_references_enabled?: unknown
@@ -158,6 +162,7 @@ export function readMacDesktopPreferences(): {
         typeof value.github_task_pull_requests_enabled === 'boolean'
           ? value.github_task_pull_requests_enabled
           : value.github_enabled === true,
+      gitPanel: gitPanelEnabled(value.git_panel_enabled, development),
       githubInbox:
         typeof value.github_inbox_enabled === 'boolean'
           ? value.github_inbox_enabled

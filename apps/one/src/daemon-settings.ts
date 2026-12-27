@@ -1,4 +1,4 @@
-import { githubCards, githubFields } from './github-experiments'
+import { gitCardsByField, gitFields } from './git-experiments'
 import type { WakuClient } from '@waku/client'
 
 export const switchCards = {
@@ -35,7 +35,7 @@ export function sessionExperiments(query: string, acknowledged: boolean) {
 
 export function gitExperiments(query: string, acknowledged: boolean) {
   if (!acknowledged) return []
-  return githubFields.filter((field) => matchesExperiment(query, 'Git & review', githubCards[field]))
+  return gitFields.filter((field) => matchesExperiment(query, 'Git & review', gitCardsByField[field]))
 }
 
 export async function daemonSwitch(

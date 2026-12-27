@@ -1,8 +1,9 @@
+import { GitPanelEnabled } from './git-panel-toggle'
 import type { CommitEntry, CustomCommand, ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
 import { One } from 'one'
 import { Tooltip } from 'one/ui'
 import { Markdown } from 'one/markdown'
-import { useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useMemo, useState } from 'react'
 import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
 import { transcriptCodeBlocks } from './transcript-code-blocks'
 import { readTranscriptCommit, transcriptCommitCandidates, transcriptCommitCheckout, transcriptCommitLinks, transcriptCommitScheme } from './transcript-commit-reference'
@@ -19,14 +20,15 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
   commitTurnId?: string
   onCommit?: (cwd: string, entry: CommitEntry) => void
 }) {
+  const enabled = useContext(GitPanelEnabled)
   const lookup = useMemo(() => {
-    if (!commitClient || !commitCwd) return null
+    if (!enabled || !commitClient || !commitCwd) return null
     const candidates = transcriptCommitCandidates(source)
     return candidates.length ? {
       client: commitClient, cwd: commitCwd, context: commitContext,
       window: commitWindow, turnId: commitTurnId, candidates,
     } : null
-  }, [source, commitClient, commitCwd, commitContext, commitWindow, commitTurnId])
+  }, [enabled, source, commitClient, commitCwd, commitContext, commitWindow, commitTurnId])
   const [resolved, setResolved] = useState<{
     lookup: NonNullable<typeof lookup>; cwd: string; entries: Map<string, CommitEntry>
   } | null>(null)

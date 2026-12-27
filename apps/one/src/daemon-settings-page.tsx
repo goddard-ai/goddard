@@ -9,7 +9,7 @@ import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
-import { githubCards, githubIcon, type GithubExperiment, type GithubPreferences } from './github-experiments'
+import { gitCardsByField, githubIcon, type GitExperiment, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
 
@@ -149,8 +149,8 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
 }
 
 export function DaemonSettingsPage({
-  github,
-  changeGithub,
+  gitPreferences,
+  changeGitExperimentSetting,
   initialExperiments,
   catalogs,
   client,
@@ -160,8 +160,8 @@ export function DaemonSettingsPage({
   onCustomCommands,
   close,
 }: {
-  github: GithubPreferences
-  changeGithub(field: GithubExperiment, enabled: boolean): boolean
+  gitPreferences: GitPreferences
+  changeGitExperimentSetting(field: GitExperiment, enabled: boolean): boolean
   initialExperiments: boolean
   catalogs: WorkspaceCatalogs
   client: WakuClient | null
@@ -213,7 +213,7 @@ export function DaemonSettingsPage({
   const switches = useDaemonSwitches(client)
   const sessionCards = sessionExperiments(query, acknowledged)
   const gitCards = gitExperiments(query, acknowledged)
-  const [failedGithub, setFailedGithub] = useState<GithubExperiment | null>(null)
+  const [failedGitExperiment, setFailedGitExperiment] = useState<GitExperiment | null>(null)
   const experimentsVisible = !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const showExperimentsPage = experimentsVisible && (experiments || !visible)
   return (
@@ -327,15 +327,17 @@ export function DaemonSettingsPage({
                       <h2 className={styles.groupTitle}>Git &amp; review</h2>
                       <div className={styles.cards}>
                         {gitCards.map((field) => {
-                          const toggle = () => setFailedGithub(changeGithub(field, !github[field]) ? null : field)
+                          const toggle = () => setFailedGitExperiment(changeGitExperimentSetting(field, !gitPreferences[field]) ? null : field)
                           return (
                             <SwitchCard
                               key={field}
-                              {...githubCards[field]}
-                              icon={githubIcon}
-                              enabled={github[field]}
+                              {...gitCardsByField[field]}
+                              icon={field === 'gitPanel'
+                                ? 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v18'
+                                : githubIcon}
+                              enabled={gitPreferences[field]}
                               toggle={toggle}
-                              retry={failedGithub === field ? toggle : undefined}
+                              retry={failedGitExperiment === field ? toggle : undefined}
                               error="Could not save this setting. Retry"
                             />
                           )

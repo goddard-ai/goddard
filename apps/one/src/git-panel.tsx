@@ -1,3 +1,4 @@
+import { GitPanelEnabled } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
@@ -7,7 +8,7 @@ import { replaceSyncRecord, runGitSync, syncDetails, syncResolutionPrompt } from
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { registerGitPanel, beginGitOperation, pendingGitOperation, watchGitCheckout } from './git-operation'
 import { pushReviewedBranch, samePushTarget } from './git-push'
@@ -63,6 +64,7 @@ type GitPanelProps = {
 
 // Only a newly opened panel waits. The initiating panel keeps its draft and progress UI.
 export function GitPanel(props: GitPanelProps) {
+  const enabled = useContext(GitPanelEnabled)
   const checkout = JSON.stringify([props.daemon, props.cwd])
   const [waiting, setWaiting] = useState(() => pendingGitOperation(checkout))
   useEffect(() => {
@@ -75,7 +77,8 @@ export function GitPanel(props: GitPanelProps) {
       active = false
     }
   }, [waiting, checkout])
-  if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} />
+  if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} enabled={enabled} />
+  if (!enabled) return null
   return (
     <DesktopSidePanel surface="git" aria-label="Git" tabIndex={-1} className={styles.panel}>
       <div className={styles.header}>
@@ -96,6 +99,7 @@ export function GitPanel(props: GitPanelProps) {
 }
 
 function ReadyGitPanel({
+  enabled,
   checkout,
   checkoutCurrent,
   client,
@@ -115,7 +119,7 @@ function ReadyGitPanel({
   onResolveConflict,
   onAnnotateFile,
   onClose,
-}: GitPanelProps & { checkout: string }) {
+}: GitPanelProps & { checkout: string; enabled: boolean }) {
   const { view, dispatch } = useCommitOverview()
   const overview = view?.request.client === client && view.request.cwd === cwd ? view : null
   const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
@@ -182,7 +186,7 @@ function ReadyGitPanel({
   const uncertain = pendingCommit !== null
   useEffect(
     () =>
-      registerGitPanel(checkout, {
+      !enabled ? undefined : registerGitPanel(checkout, {
         available: () => !busy.current && !landingBusy && !pending && !uncertain && !syncState,
         changing(value) {
           if (!mounted.current) return
@@ -196,7 +200,7 @@ function ReadyGitPanel({
           }
         },
       }),
-    [checkout, landingBusy, pending, uncertain, syncState],
+    [enabled, checkout, landingBusy, pending, uncertain, syncState],
   )
   const commitIntent = useMemo(
     () => (task.incognito ? null : parseCommitIntent(pendingCommit)),
@@ -589,6 +593,7 @@ function ReadyGitPanel({
   }
 
   useEffect(() => {
+    if (!enabled) return
     let active = true
     setLoading(true)
     setCounts(null)
@@ -630,9 +635,10 @@ function ReadyGitPanel({
     return () => {
       active = false
     }
-  }, [client, cwd, base, revision])
+  }, [enabled, client, cwd, base, revision])
 
   useEffect(() => {
+    if (!enabled) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const refreshOnFocus = () => {
       if (document.visibilityState !== 'visible' || busy.current) return
@@ -648,7 +654,7 @@ function ReadyGitPanel({
       window.removeEventListener('focus', refreshOnFocus)
       document.removeEventListener('visibilitychange', refreshOnFocus)
     }
-  }, [])
+  }, [enabled])
 
   async function changeStage(path: string, staged: boolean) {
     if (!activeCheckout()) return
@@ -758,6 +764,12 @@ function ReadyGitPanel({
     if (fileTarget || reviewOpen) revealRequest.current++
   }, [fileTarget, reviewOpen])
 
+  // File links and turn reviews share the panel slot even without Git history.
+  // Let their requests mount first, then release the slot when the preview closes.
+  useEffect(() => {
+    if (!enabled && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
+  }, [enabled, fileTarget, reviewOpen, turnReview, openFile, onClose])
+
   if (reviewOpen)
     return (
       <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
@@ -807,6 +819,8 @@ function ReadyGitPanel({
         />
       </DesktopSidePanel>
     )
+
+  if (!enabled) return null
 
   if (files)
     return (
