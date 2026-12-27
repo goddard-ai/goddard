@@ -1,6 +1,13 @@
+import { routingDefaults, routingMode } from './routing-defaults'
+import {
+  importDesktopComposerPreferences,
+  readComposerPreferences,
+  rememberComposerSession,
+  rememberedModelTraits,
+} from '@waku/client'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { routeDraft, routingEnabled, routingReady } from './auto-route'
+import { routeDraft, routingReady } from './auto-route'
 import { type Settings } from './model-discovery'
 import { newTask, prepareNewTask } from './new-task'
 
@@ -55,11 +62,11 @@ function daemon(decide: () => unknown, settings: unknown = ready) {
   return { client, requests }
 }
 test('routing mode and BYOK readiness respect legacy opt-outs, provider and account', () => {
-  expect(routingEnabled({ model_router_enabled: false })).toBe(false)
+  expect(routingMode({ model_router_enabled: false })).toBe('disabled')
   expect(
-    routingEnabled({ model_router_enabled: false, auto_model_routing: 'show_in_model_picker' }),
-  ).toBe(true)
-  expect(routingEnabled({ auto_model_routing: 'disabled' })).toBe(false)
+    routingMode({ model_router_enabled: false, auto_model_routing: 'show_in_model_picker' }),
+  ).toBe('show_in_model_picker')
+  expect(routingMode({ auto_model_routing: 'disabled' })).toBe('disabled')
   expect(routingReady(ready as unknown as Settings)).toBe(true)
   for (const [provider, account_id, expected] of [
     ['cloudflare', ' ', false],
@@ -172,4 +179,132 @@ test('navigation during a route stops registration instead of falling back', asy
       if (stale) throw new Error('changed')
     }),
   ).rejects.toThrow('changed')
+})
+
+function memory() {
+  const values = new Map<string, string>()
+  return {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+  }
+}
+
+test('Auto defaults honor the mode, imported selection and later One picks across restarts', () => {
+  const store = memory()
+  const defaults = routingDefaults('local')
+  defaults.restore(store, { last_auto_route: true })
+  expect(defaults.pending('show_in_model_picker')).toBe(true)
+  expect(defaults.pending('disabled')).toBe(false)
+  defaults.remember(store, 'local', { ...task, auto_route: false })
+  const restarted = routingDefaults('local')
+  restarted.restore(store, { last_auto_route: true })
+  expect(restarted.pending('show_in_model_picker')).toBe(false)
+  expect(
+    restarted.pending(
+      routingMode({ auto_model_routing: 'default_model', model_router_enabled: false }),
+    ),
+  ).toBe(true)
+  restarted.remember(store, 'remote', task)
+  const another = routingDefaults('local')
+  another.restore(store, { last_auto_route: false })
+  expect(another.pending('show_in_model_picker')).toBe(true)
+  const isolated = routingDefaults('other')
+  isolated.restore(store)
+  expect(isolated.pending('show_in_model_picker')).toBe(false)
+})
+
+test('a routed result keeps Auto selected with the actual model as a host-specific hint', () => {
+  const store = memory()
+  const defaults = routingDefaults('desktop')
+  const target = { provider: 'claude', model: 'beta' } as const
+  defaults.remember(store, 'remote', {
+    ...task,
+    ...target,
+    auto_route: false,
+    route_decision: { target, reason: 'class-map' },
+  })
+  expect(defaults.pending('show_in_model_picker')).toBe(true)
+  expect(readComposerPreferences(store, 'remote')).toMatchObject({
+    lastProvider: 'claude',
+    lastModel: 'beta',
+  })
+  expect(readComposerPreferences(store, 'local').lastModel).toBeNull()
+  defaults.remember(store, 'remote', { ...task, incognito: true, auto_route: false })
+  expect(defaults.pending('show_in_model_picker')).toBe(true)
+  expect(readComposerPreferences(store, 'remote').lastModel).toBe('beta')
+  defaults.remember(store, 'remote', { ...task, model: null, auto_route: false })
+  expect(readComposerPreferences(store, 'remote').lastModel).toBeNull()
+  expect(defaults.pending('show_in_model_picker')).toBe(false)
+})
+
+test('route effort takes precedence over remembered model traits on a provider change', async () => {
+  const prefs = rememberComposerSession(readComposerPreferences(null, 'local'), {
+    ...task,
+    provider: 'deepSeek',
+    model: 'beta',
+    reasoning_effort: 'medium',
+  })
+  for (const effort of [null, 'high']) {
+    const { client } = daemon(() => ({
+      type: 'routeDecision',
+      decision: { target: { provider: 'deepSeek', model: 'beta', effort }, reason: 'class-map' },
+    }))
+    expect(await routeDraft(client, task, 'text', 'Demo', check, prefs)).toMatchObject({
+      reasoning_effort: effort ?? 'medium',
+      service_tier: 'fast',
+      context_window: 'large',
+    })
+  }
+})
+
+test('storage failure never turns a confirmed route into a failed submission', () => {
+  const defaults = routingDefaults('desktop')
+  const broken = () => {
+    throw new Error('storage unavailable')
+  }
+  const store = { getItem: broken, setItem: broken }
+  defaults.restore(store, { last_auto_route: false })
+  defaults.remember(store, 'remote', task)
+  expect(defaults.pending('show_in_model_picker')).toBe(true)
+})
+
+test('desktop import pairs the last Auto pick with its original provider and per-model hints only once', () => {
+  const store = memory()
+  const legacy = {
+    last_provider: 'goose',
+    last_auto_route: true,
+    last_model: 'alpha',
+    last_reasoning_effort: 'medium',
+    last_service_tier: 'fast',
+    last_context_window: 'large',
+    remembered_model_traits: [
+      { provider: 'claude', model: 'beta', reasoning_effort: 'high', service_tier: 'fast' },
+      { provider: 'bogus', model: 'oops' },
+      null,
+    ],
+  }
+  const defaults = routingDefaults('local')
+  defaults.restore(store, legacy)
+  importDesktopComposerPreferences(store, 'local', legacy)
+  expect(defaults.pending('show_in_model_picker')).toBe(true)
+  const prefs = readComposerPreferences(store, 'local')
+  expect(prefs).toMatchObject({
+    lastProvider: 'goose',
+    lastModel: 'alpha',
+    lastReasoningEffort: 'medium',
+    lastServiceTier: 'fast',
+    lastContextWindow: 'large',
+  })
+  expect(Object.keys(prefs.modelTraits)).toHaveLength(1)
+  expect(rememberedModelTraits(prefs, 'claude', 'beta')).toEqual({
+    reasoningEffort: 'high',
+    serviceTier: 'fast',
+    contextWindow: null,
+  })
+  defaults.remember(store, 'local', { ...task, model: 'changed', auto_route: false })
+  importDesktopComposerPreferences(store, 'local', legacy)
+  expect(readComposerPreferences(store, 'local').lastModel).toBe('changed')
+  expect(readComposerPreferences(store, 'remote').lastModel).toBeNull()
 })

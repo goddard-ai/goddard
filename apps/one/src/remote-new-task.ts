@@ -1,5 +1,5 @@
 import { routeDraft } from './auto-route'
-import type { AgentSession, MessageAttachment, WakuClient } from '@waku/client'
+import type { AgentSession, ComposerPreferences, MessageAttachment, WakuClient } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { activateNewTask, prepareNewTask } from './new-task'
@@ -18,6 +18,7 @@ export async function startRemoteTask(
   claimed: (ids: { taskId: string; messageId: string; turnId: string }) => void,
   worktreeCreated?: (path: string) => void,
   worktreeOptions?: import('./draft-workspace').WorktreeOptions,
+  preferences?: ComposerPreferences,
 ) {
   function check() {
     if (!client.connected || !current()) throw new Error('The remote draft changed.')
@@ -49,7 +50,7 @@ export async function startRemoteTask(
     await checkProject()
   }
   check()
-  const routed = await routeDraft(client, draft, text, projectName, check)
+  const routed = await routeDraft(client, draft, text, projectName, check, preferences)
   if (draft.auto_route) await checkProject()
   check()
   const prepared = prepareNewTask(routed, text, attachments, annotations)
@@ -68,4 +69,5 @@ export async function startRemoteTask(
     check,
     { ...prepared, expectedProjectPath: path, worktreeCreated, worktreeOptions },
   )
+  return prepared.task
 }

@@ -1,4 +1,4 @@
-import { routingEnabled } from './auto-route'
+import { routingMode, type RoutingMode } from './routing-defaults'
 import { favoriteSlots, type FavoriteSlot } from './model-favorites'
 import { landSuggestionsEnabled } from './land-suggestion'
 import { gitPanelEnabled } from './git-experiments'
@@ -11,7 +11,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
-  routing: boolean
+  routing: RoutingMode
   favorites: FavoriteSlot[]
   suggestLand: boolean
   autoFetchRemotes: boolean
@@ -56,7 +56,7 @@ export function readMacDesktopPreferences(): {
   const preferred = NSLocale.preferredLanguages[0]
   const defaults = {
     locale: desktopLocale('system', preferred),
-    routing: true,
+    routing: 'show_in_model_picker' as const,
     favorites: [] as FavoriteSlot[],
     suggestLand: true,
     autoFetchRemotes: true,
@@ -174,7 +174,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
-      routing: routingEnabled(settings),
+      routing: routingMode(settings),
       favorites: favoriteSlots(settings, Infinity),
       suggestLand: landSuggestionsEnabled(value),
       autoFetchRemotes: value.auto_fetch_remotes !== false,

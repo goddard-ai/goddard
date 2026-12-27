@@ -1,0 +1,1 @@
+- In One, new drafts respect the desktop Auto routing preference and remember the model used for the previous route.

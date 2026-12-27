@@ -91,6 +91,45 @@ export function writeComposerPreferences(
   }
 }
 
+/** Seed a new desktop profile without replacing choices already made in One. */
+export function importDesktopComposerPreferences(
+  storage: StorageLike | null,
+  owner: string,
+  state: unknown,
+) {
+  if (!storage || !isRecord(state)) return
+  const provider = currentProvider(state.last_provider)
+  if (!provider) return
+  try {
+    const saved: unknown = JSON.parse(storage.getItem(STORAGE_KEY) ?? '{}')
+    if (!isRecord(saved) || Object.hasOwn(saved, owner)) return
+  } catch {
+    // Do not overwrite storage we could not read.
+    return
+  }
+  const modelTraits: ComposerPreferences['modelTraits'] = {}
+  if (Array.isArray(state.remembered_model_traits)) {
+    for (const row of state.remembered_model_traits) {
+      if (!isRecord(row)) continue
+      const kind = currentProvider(row.provider)
+      if (!kind || typeof row.model !== 'string' || !row.model.trim()) continue
+      modelTraits[modelKey(kind, row.model)] = {
+        reasoningEffort: nullableString(row.reasoning_effort) ?? null,
+        serviceTier: nullableString(row.service_tier) ?? null,
+        contextWindow: nullableString(row.context_window) ?? null,
+      }
+    }
+  }
+  writeComposerPreferences(storage, owner, {
+    lastProvider: provider,
+    lastModel: nullableString(state.last_model) ?? null,
+    lastReasoningEffort: nullableString(state.last_reasoning_effort) ?? null,
+    lastServiceTier: nullableString(state.last_service_tier) ?? null,
+    lastContextWindow: nullableString(state.last_context_window) ?? null,
+    modelTraits,
+  })
+}
+
 export function rememberComposerSession(
   preferences: ComposerPreferences,
   session: Pick<

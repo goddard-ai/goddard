@@ -216,7 +216,7 @@ export function ModelOptions({
     void update({ [field]: value }, field)
   }
   const { slots, windows, recent, routing } = useContext(DesktopFavorites)
-  const allowAuto = draft && routing === true
+  const allowAuto = draft && routing !== undefined && routing !== 'disabled'
   const providerLocked = !!target && !target.draft && sessionProviderLocked(task)
   const [catalogs, setCatalogs] = useState<{
     client: WakuClient

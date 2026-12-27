@@ -1,3 +1,4 @@
+import { rememberedModelTraits, type ComposerPreferences } from '@waku/client'
 import type {
   AgentSession,
   ProviderAgentPreset,
@@ -9,13 +10,6 @@ import { discoverPickerModels, type Settings } from './model-discovery'
 import { supportsRouteEnvironment } from './execution-environment'
 import { providers } from './sidebar-model-detail'
 import { agentPresetForSession } from './agent-presets'
-
-export function routingEnabled(settings: unknown) {
-  const value = settings as { auto_model_routing?: unknown; model_router_enabled?: unknown }
-  return value?.auto_model_routing == null
-    ? value?.model_router_enabled !== false
-    : value.auto_model_routing !== 'disabled'
-}
 
 export function routingReady(settings: Settings) {
   const provider = settings.eval?.provider
@@ -56,6 +50,7 @@ export async function routeDraft(
   prompt: string,
   project: string,
   check: () => void,
+  preferences?: ComposerPreferences,
 ): Promise<AgentSession> {
   if (
     !draft.auto_route ||
@@ -103,14 +98,17 @@ export async function routeDraft(
   const selected =
     model ?? (entry.models.find((item) => item.is_default) ?? entry.models[0])?.id ?? null
   const same = provider === draft.provider && selected === draft.model
-  const reasoning = effort ?? (same ? draft.reasoning_effort : null)
+  const remembered =
+    preferences && selected ? rememberedModelTraits(preferences, provider, selected) : undefined
+  const reasoning =
+    effort ?? (same ? draft.reasoning_effort : (remembered?.reasoningEffort ?? null))
   const next = {
     ...draft,
     provider,
     model: selected,
     reasoning_effort: reasoning,
-    service_tier: same ? draft.service_tier : null,
-    context_window: same ? draft.context_window : null,
+    service_tier: same ? draft.service_tier : (remembered?.serviceTier ?? null),
+    context_window: same ? draft.context_window : (remembered?.contextWindow ?? null),
     agent_preset: provider === draft.provider ? draft.agent_preset : null,
     auto_route: false,
     route_decision: { ...decision, target: { provider, model: selected, effort: reasoning } },

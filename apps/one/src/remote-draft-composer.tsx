@@ -86,13 +86,14 @@ export function RemoteDraftComposer({
     return workspaceBaseMemory(scope, { project_id: projectId, incognito: !!incognitoId })
       .initial(workspacePreferences, !projectless)
   }
-  const { routing } = useContext(DesktopFavorites)
+  const { routing = 'disabled', defaults, record: recordRecent } = useContext(DesktopFavorites)
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
       const transport = workspace.remotes.knownTerminalScope(hostId, identity)
       return {
         ...newTask(projectId, prefs.lastProvider),
+        auto_route: defaults?.pending(routing) ?? false,
         runtime_mode: accessPreferences(transport ? JSON.stringify(['remote', transport]) : null).initial(projectId),
         workspace: freshWorkspace(),
         ...(incognitoId ? { id: incognitoId, incognito: true } : {}),
@@ -234,7 +235,10 @@ export function RemoteDraftComposer({
             onChange={async (patch) => {
               if (!current() || operation.current || submissionBusy.current || latestDraft.current.id !== draft.id)
                 throw new Error('The draft has changed.')
-              setDraft((previous) => previous.id === draft.id ? { ...previous, ...patch } : previous)
+              const next = { ...latestDraft.current, ...patch }
+              setDraft(next)
+              if (patch.auto_route !== undefined || patch.model !== undefined)
+                defaults?.remember(browserComposerPreferenceStorage(), owner, next)
             }}
         >
         <Composer
@@ -350,7 +354,7 @@ export function RemoteDraftComposer({
                 !sameSessionRuntimeOptions(latestDraft.current, task) ||
                 JSON.stringify(latestDraft.current.workspace) !== JSON.stringify(task.workspace))
               throw new Error('The remote draft or its workspace changed.')
-            if (task.auto_route && !routing)
+            if (task.auto_route && routing === 'disabled')
               throw new Error('Automatic routing is disabled. Choose a model before sending.')
             const recovery = journal()
             const version = store.drafts[composerDraftTarget(task, projectId).id]?.version
@@ -361,7 +365,7 @@ export function RemoteDraftComposer({
             operation.current = 'submit'
             try {
               const resolved = await resolveDraftEnvironment(client, task, remoteScope)
-              await startRemoteTask(
+              const started = await startRemoteTask(
                 client,
                 () => current() && !!latestDraft.current.auto_route === !!task.auto_route &&
                   sameSessionRuntimeOptions(latestDraft.current, task),
@@ -376,11 +380,22 @@ export function RemoteDraftComposer({
                 },
                 (checkout) => recovery.recordWorktree(record!, checkout),
                 workspacePreferences,
+                task.auto_route ? readComposerPreferences(browserComposerPreferenceStorage(), owner) : undefined,
               )
               acknowledged = true
+              if (!started.incognito) {
+                defaults?.remember(browserComposerPreferenceStorage(), owner, started)
+                if (started.route_decision) recordRecent?.(client, started)
+              }
               await recovery.finish(record!, 'confirmed', version)
               setPending(null)
-              setDraft((previous) => ({ ...previous, id: crypto.randomUUID(), workspace: freshWorkspace() }))
+              setDraft((previous) => ({
+                ...previous, id: crypto.randomUUID(), workspace: freshWorkspace(),
+                auto_route: defaults?.pending(routing) ?? false,
+                provider: started.provider, model: started.model, agent_preset: started.agent_preset,
+                reasoning_effort: started.reasoning_effort, service_tier: started.service_tier,
+                context_window: started.context_window,
+              }))
             } catch (error) {
               if (record) {
                 setNotice(

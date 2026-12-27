@@ -1,3 +1,4 @@
+import type { routingDefaults, RoutingMode } from './routing-defaults'
 import { createContext } from 'react'
 import {
   sameSessionRuntimeOptions,
@@ -21,7 +22,8 @@ export type ModelFavorite = {
 
 export type FavoriteSlot = ModelFavorite | 'auto' | null
 export const DesktopFavorites = createContext<{
-  routing?: boolean
+  routing?: RoutingMode
+  defaults?: ReturnType<typeof routingDefaults>
   recent: ModelFavorite[]
   record?: (client: WakuClient, task: AgentSession) => void
   saveSlots?: (slots: FavoriteSlot[]) => void

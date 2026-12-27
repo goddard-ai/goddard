@@ -1,3 +1,4 @@
+import { routingDefaults, type RoutingMode } from './routing-defaults'
 import { routeDraft } from './auto-route'
 import { readPickerFavorites } from './model-picker'
 import { importEnvironment, resolveDraftEnvironment } from './execution-environment'
@@ -124,9 +125,8 @@ import {
   atomPayloadContent,
   sameSessionRuntimeOptions,
   browserComposerPreferenceStorage,
+  importDesktopComposerPreferences,
   readComposerPreferences,
-  rememberComposerSession,
-  writeComposerPreferences,
   type AgentSession,
   type PendingPermission,
   type PendingUserInput,
@@ -459,7 +459,7 @@ function DesktopWorkspace() {
   }, [recentKey])
   const [modelWindows, setModelWindows] = useState(() => new Map<string, string | null>())
   const [desktopPreferences, setDesktopPreferences] = useState({
-    routing: true,
+    routing: 'show_in_model_picker' as RoutingMode,
     favorites: [] as FavoriteSlot[],
     workspace: workspaceDefaults,
     locale: 'en' as DesktopLocale,
@@ -496,10 +496,12 @@ function DesktopWorkspace() {
     githubReferences: false,
     dormantAfterDays: 7 as number | null,
   })
+  const [defaults] = useState(() => routingDefaults(desktopPreferencesOwner))
   const favoriteKey = 'one.modelFavorites.' + desktopPreferencesOwner
   const favorites = useMemo(
     () => ({
       routing: desktopPreferences.routing,
+      defaults,
       slots: desktopPreferences.favorites,
       saveSlots(slots: FavoriteSlot[]) {
         localStorage.setItem(favoriteKey, JSON.stringify(slots))
@@ -523,7 +525,7 @@ function DesktopWorkspace() {
         })
       },
     }),
-    [desktopPreferences.routing, desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
+    [defaults, desktopPreferences.routing, desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
   )
   const githubInboxDelivery = useMemo(
     () => createMacGithubInboxDelivery(daemonIdentity),
@@ -1164,6 +1166,7 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    defaults.restore(browserComposerPreferenceStorage())
     Object.assign(terminalPreferences, preferences.terminal)
     try {
       preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
@@ -1673,6 +1676,8 @@ function DesktopWorkspace() {
       try {
         legacy = readMacDesktopState()
         importAccessDefaults(desktopPreferencesOwner, legacy)
+        defaults.restore(browserComposerPreferenceStorage(), legacy)
+        importDesktopComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner, legacy)
         importEnvironment(desktopPreferencesOwner, legacy)
         setModelWindows(rememberedWindows(legacy))
         const imported = (legacy as { recent_model_uses?: unknown } | null)?.recent_model_uses
@@ -2546,12 +2551,7 @@ function DesktopWorkspace() {
       await saveModelSettings(client, next)
       refreshWorkspace.current?.()
     }
-    const storage = browserComposerPreferenceStorage()
-    writeComposerPreferences(
-      storage,
-      desktopPreferencesOwner,
-      rememberComposerSession(readComposerPreferences(storage, desktopPreferencesOwner), next),
-    )
+    defaults.remember(browserComposerPreferenceStorage(), desktopPreferencesOwner, next)
   }
   const [promptTemplateBody, setPromptTemplateBody] = useState<string | null>(null)
   const [recentPrompts, setRecentPrompts] = useState<ComposerDraft[]>([])
@@ -3153,6 +3153,7 @@ function DesktopWorkspace() {
     const project = catalog?.projects.find((row) => row.id === projectId)
     const draftBase = existing ?? preset ?? {
       ...newTask(projectId, preferences!.lastProvider),
+      auto_route: defaults.pending(desktopPreferences.routing),
       runtime_mode: accessPreferences(selectionScope).initial(projectId),
       workspace: workspaceBaseMemory(
         selectionScope, { project_id: projectId, incognito }, importedWorkspaceBases.current,
@@ -8257,9 +8258,12 @@ function DesktopWorkspace() {
                   if (!project) throw new Error('The task project is unavailable.')
                   const resolved = await resolveDraftEnvironment(connectedClient, task, selectionScope)
                   checkDraft()
-                  if (resolved.auto_route && !desktopPreferences.routing)
+                  if (resolved.auto_route && desktopPreferences.routing === 'disabled')
                     throw new Error('Automatic routing is disabled. Choose a model before sending.')
-                  const routed = await routeDraft(connectedClient, resolved, text, project.name, checkDraft)
+                  const routed = await routeDraft(
+                    connectedClient, resolved, text, project.name, checkDraft,
+                    resolved.auto_route ? readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner) : undefined,
+                  )
                   checkDraft()
                   prepared = {
                     ...prepareNewTask(routed, text, attachments, annotations),
@@ -8312,6 +8316,10 @@ function DesktopWorkspace() {
                 }
                 setDraftTask((current) => (current?.id === task.id ? null : current))
                 preparedDrafts.current.delete(task.id)
+                if (prepared.task.route_decision && !task.incognito) {
+                  defaults.remember(browserComposerPreferenceStorage(), desktopPreferencesOwner, prepared.task)
+                  favorites.record(connectedClient, prepared.task)
+                }
                 refreshWorkspace.current?.()
                 return task.incognito ? undefined : prepared.messageId
               }
