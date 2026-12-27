@@ -1,0 +1,275 @@
+package backend
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/gorilla/websocket"
+)
+
+func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, string) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("PI_CODING_AGENT_DIR", root)
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(root, "sessions"))
+	t.Setenv("HOME", root)
+	t.Setenv("KIMI_CODE_HOME", filepath.Join(root, "kimi-home"))
+	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
+	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
+	overrides := map[string]string{}
+	for _, provider := range []string{"pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+		bin := provider
+		if provider == "cursor" {
+			bin = "cursor-agent"
+		}
+		if provider == "ohMyPi" {
+			bin = "omp"
+		}
+		path := filepath.Join(root, bin)
+		if err := os.WriteFile(path, []byte(nativeAgentFixture), 0700); err != nil {
+			t.Fatal(err)
+		}
+		overrides[provider] = path
+	}
+	settings, _ := json.Marshal(map[string]any{"provider_binary_overrides": overrides})
+	b := &FixtureProviderProbeBackend{ReadSettings: func() ([]byte, error) { return settings, nil }}
+	path := filepath.Join(root, "sessions", "project", "history.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"type":"session","id":"session-1","cwd":%q,"timestamp":"2024-01-02T03:04:05Z"}
+{"type":"message","id":"one","message":{"role":"user","content":"before reset","timestamp":1704164646000}}
+{"type":"reset_boundary","id":"reset","parentId":"one"}
+{"type":"message","id":"discard","parentId":"reset","message":{"role":"user","content":"abandoned branch"}}
+{"type":"message","id":"two","parentId":"reset","message":{"role":"user","content":"current request","timestamp":1704164647000}}
+{"type":"message","id":"three","parentId":"two","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"part A"}],"timestamp":1704164648000}}
+{"type":"message","id":"four","parentId":"three","message":{"role":"assistant","content":"part B","stopReason":"error","timestamp":1704164649000}}
+`, filepath.Join(root, "missing", "child"))
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return b, path, root
+}
+
+func TestPiNativeImport(t *testing.T) {
+	b, path, root := nativeSessionFixture(t)
+	for _, provider := range []string{"pi", "ohMyPi"} {
+		raw, _ := json.Marshal(map[string]any{"type": "loadProviderSession", "cwd": filepath.Join(root, "missing"), "cursor": map[string]string{"provider": provider, "sessionId": "session-1", "sessionFile": path}})
+		req := transport.Request{Command: raw}
+		if _, err := b.Handle(t.Context(), req, fixtureID); err == nil {
+			t.Fatal("agent could read native history")
+		}
+		got, err := b.Handle(t.Context(), req, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var reply struct {
+			Payload struct {
+				History     nativeHistory
+				ResolvedCwd string
+			}
+		}
+		if err := json.Unmarshal(got, &reply); err != nil {
+			t.Fatal(err)
+		}
+		h := reply.Payload.History
+		count := 2
+		if provider == "ohMyPi" {
+			count = 1
+		}
+		if reply.Payload.ResolvedCwd != root || len(h.Turns) != count || len(h.Messages) != count+1 || h.Turns[count-1].Status != "failed" || h.Messages[count].Content != "part A\n\npart B" || h.Messages[count].TurnID != h.Turns[count-1].ID || strings.Contains(string(got), "abandoned") {
+			t.Fatalf("invalid history %s", got)
+		}
+		req.Command = []byte(strings.Replace(string(raw), "session-1", "other", 1))
+		if _, err := b.Handle(t.Context(), req, ""); err == nil {
+			t.Fatal("cursor drift accepted")
+		}
+	}
+	var s piFile
+	for i := range 101 {
+		s.chain = append(s.chain, &piEntry{Type: "message", Role: "user", Text: fmt.Sprint(i)})
+	}
+	h, err := s.history()
+	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[100].Number != 101 {
+		t.Fatal("lost native turn numbering")
+	}
+}
+
+func TestACPReplayAndCatalogVisibility(t *testing.T) {
+	b, _, root := nativeSessionFixture(t)
+	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
+	defer db.Close()
+	live, err := storage.LoadLiveSessions(t.Context(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, err := live.Hydrate(t.Context(), fixtureID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row["provider_cursor"] = json.RawMessage(`{"provider":"fx","sessionId":"native"}`)
+	if err := live.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	b.Sessions = live
+	call := func(cmd map[string]any) json.RawMessage {
+		t.Helper()
+		raw, _ := json.Marshal(cmd)
+		data, err := b.Handle(t.Context(), transport.Request{Command: raw}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	list := call(map[string]any{"type": "listProviderSessions", "provider": "fx", "limit": 10})
+	var catalog struct {
+		Payload struct{ Sessions []nativeSessionSummary }
+	}
+	if json.Unmarshal(list, &catalog) != nil || len(catalog.Payload.Sessions) != 1 || catalog.Payload.Sessions[0].Cursor["sessionId"] != "other" {
+		t.Fatal("catalog omitted next page or repeated imported session")
+	}
+	data := call(map[string]any{"type": "loadProviderSession", "cursor": map[string]string{"provider": "fx", "sessionId": "native"}, "cwd": root, "updatedAt": 42})
+	var reply struct {
+		Payload struct{ History nativeHistory }
+	}
+	if err := json.Unmarshal(data, &reply); err != nil {
+		t.Fatal(err)
+	}
+	h := reply.Payload.History
+	if len(h.Turns) != 2 || len(h.Messages) != 3 || h.Messages[0].Content != "hello there" || h.Messages[1].Content != "reply" || h.Turns[0].Start != 42 || h.Turns[0].End == nil || *h.Turns[0].End != 1704164645 {
+		t.Fatal("ACP chunk visibility, boundaries or timestamps diverged")
+	}
+}
+
+func TestNativeSessionsMatchRust(t *testing.T) {
+	b, path, root := nativeSessionFixture(t)
+	goClient, rustClient := worktreeOracleClientsWithBackend(t, b)
+	request := func(client *websocket.Conn, index int, command map[string]any) map[string]any {
+		t.Helper()
+		id := fmt.Sprintf("00000000-0000-4000-8000-%012d", index)
+		if err := client.WriteJSON(map[string]any{"type": "request", "requestId": id, "sessionId": fixtureID, "runtimeId": fixtureID, "command": command}); err != nil {
+			t.Fatal(err)
+		}
+		for {
+			var msg map[string]any
+			if err := client.ReadJSON(&msg); err != nil {
+				t.Fatal(err)
+			}
+			if msg["requestId"] != id {
+				continue
+			}
+			out := msg["outcome"].(map[string]any)
+			if out["status"] != "ok" {
+				t.Fatalf("native request failed: %v", out)
+			}
+			p := out["payload"].(map[string]any)
+			if history, ok := p["history"].(map[string]any); ok {
+				ids := map[any]int{}
+				for i, raw := range history["turns"].([]any) {
+					turn := raw.(map[string]any)
+					ids[turn["id"]] = i + 1
+					delete(turn, "id")
+				}
+				for _, raw := range history["messages"].([]any) {
+					m := raw.(map[string]any)
+					delete(m, "id")
+					m["turn_id"] = ids[m["turn_id"]]
+				}
+			}
+			return p
+		}
+	}
+	for i, provider := range []string{"pi", "ohMyPi"} {
+		for j, cmd := range []map[string]any{
+			{"type": "listProviderSessions", "provider": provider, "limit": 5},
+			{"type": "loadProviderSession", "cursor": map[string]string{"provider": provider, "sessionId": "session-1", "sessionFile": path}, "cwd": filepath.Join(root, "missing", "child")},
+		} {
+			id := 3500 + 2*i + j
+			got, want := request(goClient, id, cmd), request(rustClient, id, cmd)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
+			}
+		}
+	}
+
+	for i, provider := range []string{"grok", "kimi"} {
+		folder := filepath.Join(root, provider+"-home", "sessions", "workspace")
+		file := "state.json"
+		if provider == "grok" {
+			file = "summary.json"
+		}
+		for _, hidden := range []bool{true, false} {
+			dir := filepath.Join(folder, fmt.Sprint(hidden))
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			id := fmt.Sprintf("10000000-0000-4000-8000-%012d", i)
+			body := map[string]any{"id": id, "cwd": root, "archived": hidden, "lastPrompt": "first line\nsecond", "createdAt": 1704164646000, "updatedAt": 1704164649000}
+			if provider == "grok" {
+				body = map[string]any{"info": map[string]string{"id": id, "cwd": root}, "hidden": hidden, "generated_title": "generated", "title": "fallback", "created_at": "2024-01-02T03:04:05Z", "last_active_at": "2024-01-03T01:02:03Z"}
+			}
+			raw, _ := json.Marshal(body)
+			if err := os.WriteFile(filepath.Join(dir, file), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := map[string]any{"type": "listProviderSessions", "provider": provider, "limit": 50}
+		got, want := request(goClient, 3600+i, cmd), request(rustClient, 3600+i, cmd)
+		if !reflect.DeepEqual(got, want) || len(got["sessions"].([]any)) != 1 {
+			t.Fatalf("%s catalog Go=%v Rust=%v", provider, got, want)
+		}
+	}
+
+	for i, provider := range []string{"devin", "cursor", "droid", "goose", "fx", "kimi", "grok"} {
+		for j, cmd := range []map[string]any{
+			{"type": "listProviderSessions", "provider": provider, "limit": 10},
+			{"type": "loadProviderSession", "cursor": map[string]string{"provider": provider, "sessionId": "native"}, "cwd": root, "updatedAt": 42},
+		} {
+			if j == 0 && (provider == "kimi" || provider == "grok") {
+				continue
+			}
+			id := 3700 + 2*i + j
+			got, want := request(goClient, id, cmd), request(rustClient, id, cmd)
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
+			}
+		}
+	}
+}
+
+const nativeAgentFixture = `#!/usr/bin/env python3
+import json,sys,os
+agent=os.path.basename(sys.argv[0])
+args={"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
+assert sys.argv[1:]==args
+def send(**obj):
+    print(json.dumps(dict(jsonrpc="2.0",**obj)),flush=True)
+for line in sys.stdin:
+    req=json.loads(line)
+    method=req["method"]
+    params=req["params"]
+    if method=="initialize":
+        result={"protocolVersion":1,"agentCapabilities":{"loadSession":True,"sessionCapabilities":{"list":{}}}}
+    elif method=="session/list":
+        first=not params.get("cursor")
+        summary={"sessionId":"native","cwd":"/","updatedAt":"2024-01-02T03:04:05Z","_meta":{"cognition.ai/createdAt":"2024-01-01T01:02:03Z"}}
+        result={"sessions":[summary] if first else [summary,{"sessionId":"other","cwd":"/","title":" Another "}],"nextCursor":"page2"}
+    elif method=="session/load":
+        assert params["sessionId"]=="native" and os.path.realpath(params["cwd"])==os.getcwd()
+        for kind,text in [("user_message_chunk","hello "),("user_message_chunk","there"),("agent_thought_chunk","private"),("agent_message_chunk","[context] hidden"),("agent_message_chunk","reply"),("user_message_chunk","follow up")]:
+            update={"sessionUpdate":kind,"content":{"type":"text","text":text}}
+            if text=="reply":
+                update["_meta"]={"timestamp":"2024-01-02T03:04:05Z"}
+            send(method="session/update",params={"sessionId":"native","update":update})
+        result={}
+    else:
+        raise AssertionError(method)
+    send(id=req["id"],result=result)
+`

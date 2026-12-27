@@ -105,3 +105,26 @@ func normalizeProviderCursors(detail map[string]json.RawMessage) (map[string]jso
 	}
 	return result, nil
 }
+
+// ImportedProviderIDs reads only resident cursors. Opening the native session
+// picker must not hydrate every stored transcript.
+func (s *LiveSessions) ImportedProviderIDs(provider string) map[string]bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := map[string]bool{}
+	for _, row := range s.sessions {
+		var cursor struct{ Provider, SessionID, ThreadID, ConversationID string }
+		if json.Unmarshal(row["provider_cursor"], &cursor) != nil || cursor.Provider != provider {
+			continue
+		}
+		switch provider {
+		case "amp", "codex":
+			ids[cursor.ThreadID] = true
+		case "antigravity":
+			ids[cursor.ConversationID] = true
+		default:
+			ids[cursor.SessionID] = true
+		}
+	}
+	return ids
+}

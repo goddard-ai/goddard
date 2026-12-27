@@ -8,15 +8,18 @@ import (
 	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 // FixtureProviderProbeBackend exposes cached and version probes and the live
 // model discovery paths implemented by the experimental daemon.
 type FixtureProviderProbeBackend struct {
-	Config   providers.FastProbeConfig
-	Shell    *ProviderShellOwner
-	Fallback transport.RequestBackend
+	Sessions     *storage.LiveSessions
+	ReadSettings func() ([]byte, error)
+	Config       providers.FastProbeConfig
+	Shell        *ProviderShellOwner
+	Fallback     transport.RequestBackend
 }
 
 func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -27,6 +30,12 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	var kind string
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if (kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
+		if agent != "" {
+			return nil, errors.New("native session import requires user authority")
+		}
+		return b.providerSessions(ctx, kind, request.Command)
 	}
 	if kind != "probeProvider" {
 		if b.Fallback == nil {

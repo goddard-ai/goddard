@@ -41,6 +41,7 @@ func testCandidate(t *testing.T, host string) {
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(home, "pi-sessions"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("SHELL", "/bin/sh")
@@ -80,7 +81,7 @@ func testCandidate(t *testing.T, host string) {
 		}
 		settings, _ := json.Marshal(map[string]any{
 			"agent_tools_enabled": true, "integrations_proxy_token": "fixture-proxy-token", "boss_experiment_enabled": true,
-			"provider_binary_overrides": map[string]string{"codex": provider},
+			"provider_binary_overrides": map[string]string{"codex": provider, "pi": provider},
 		})
 		if err := os.WriteFile(filepath.Join(home, ".goddard", "settings.json"), settings, 0600); err != nil {
 			t.Fatal(err)
@@ -310,6 +311,28 @@ func testCandidate(t *testing.T, host string) {
 		history := send("20000000-0000-4000-8000-000000000820", map[string]any{"type": "agentHistorySearch", "query": "first prompt"})
 		if !strings.Contains(string(history), `"taskId":"`+task+`"`) {
 			t.Fatal("agent history lost saved task")
+		}
+		nativeDir := filepath.Join(home, "pi-sessions")
+		if err := os.Mkdir(nativeDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		nativeFile := filepath.Join(nativeDir, "fixture.jsonl")
+		header, _ := json.Marshal(map[string]string{"type": "session", "id": "native-test", "cwd": projectDir})
+		if err := os.WriteFile(nativeFile, append(header, []byte(`
+{"type":"message","id":"first","message":{"role":"user","content":"native prompt"}}
+`)...), 0600); err != nil {
+			t.Fatal(err)
+		}
+		native := send("20000000-0000-4000-8000-000000000823", map[string]any{"type": "listProviderSessions", "provider": "pi", "limit": 5})
+		var catalog struct {
+			Sessions []struct{ Cursor json.RawMessage }
+		}
+		if json.Unmarshal(native, &catalog) != nil || len(catalog.Sessions) != 1 {
+			t.Fatal("Pi session discovery failed")
+		}
+		imported := send("20000000-0000-4000-8000-000000000824", map[string]any{"type": "loadProviderSession", "cursor": catalog.Sessions[0].Cursor, "cwd": projectDir})
+		if !strings.Contains(string(imported), "native prompt") {
+			t.Fatal("native session history missing")
 		}
 		skillDir := filepath.Join(home, ".agents", "skills", "fixture")
 		if err := os.MkdirAll(skillDir, 0700); err != nil {
