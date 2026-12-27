@@ -889,6 +889,7 @@ pub(super) struct CommandPaletteUi {
     message_matches: HashMap<Uuid, crate::persistence::SessionMessageMatch>,
     message_search_pending: bool,
     explicit_history: bool,
+    commands_query: String,
     message_search_error: Option<String>,
     provider_sessions: Vec<(waku_client::DaemonKey, ProviderSessionSummary)>,
     resume_provider: ProviderKind,
@@ -982,6 +983,7 @@ impl CommandPaletteUi {
             message_matches: HashMap::new(),
             message_search_pending: false,
             explicit_history: false,
+            commands_query: String::new(),
             message_search_error: None,
             provider_sessions: Vec::new(),
             resume_provider: ProviderKind::default(),
@@ -1208,7 +1210,6 @@ impl Waku {
         self.command_palette.open = true;
         self.command_palette.explicit_history = false;
         self.command_palette.opened_at = Some(Instant::now());
-        self.command_palette.view = CommandPaletteView::Commands;
         self.command_palette.focus_generation =
             self.command_palette.focus_generation.wrapping_add(1);
         self.command_palette.message_searches.clear();
@@ -1257,9 +1258,8 @@ impl Waku {
             .employee_search_generation
             .wrapping_add(1);
         let focus_generation = self.command_palette.focus_generation;
-        self.command_palette
-            .search
-            .update(cx, |input, cx| input.clear(cx));
+        self.command_palette.commands_query.clear();
+        self.show_palette_commands(cx);
         // The Prompts section draws from the composer's command index —
         // kick discovery now so a cold open doesn't show an empty library.
         self.refresh_composer_sources(cx);
@@ -1342,7 +1342,6 @@ impl Waku {
     }
 
     fn leave_command_palette_resume_view(&mut self, cx: &mut Context<Self>) {
-        self.command_palette.view = CommandPaletteView::Commands;
         self.command_palette.provider_sessions.clear();
         self.command_palette.provider_sessions_pending = false;
         self.command_palette.provider_session_import = None;
@@ -1351,11 +1350,8 @@ impl Waku {
             .command_palette
             .provider_session_generation
             .wrapping_add(1);
-        self.command_palette.search.update(cx, |input, cx| {
-            input.set_placeholder(tr!("command_palette.placeholder"), cx);
-            input.clear(cx);
-        });
-        self.refresh_command_palette_results("", false, cx);
+        let query = self.show_palette_commands(cx);
+        self.refresh_command_palette_results(&query, false, cx);
         cx.notify();
     }
 
@@ -1736,14 +1732,10 @@ impl Waku {
     /// Esc on a drill-in's entry step lands on the regular palette,
     /// matching the resume picker's drill-out.
     fn leave_command_palette_drill_in_view(&mut self, cx: &mut Context<Self>) {
-        self.command_palette.view = CommandPaletteView::Commands;
         self.command_palette.code_block_run = None;
         self.command_palette.code_block_candidates.clear();
-        self.command_palette.search.update(cx, |input, cx| {
-            input.set_placeholder(tr!("command_palette.placeholder"), cx);
-            input.clear(cx);
-        });
-        self.refresh_command_palette_results("", false, cx);
+        let query = self.show_palette_commands(cx);
+        self.refresh_command_palette_results(&query, false, cx);
         cx.notify();
     }
 
@@ -2377,17 +2369,13 @@ impl Waku {
     /// Esc on the directory step lands on the regular palette, matching the
     /// run-script drill-out.
     fn leave_command_palette_new_task_view(&mut self, cx: &mut Context<Self>) {
-        self.command_palette.view = CommandPaletteView::Commands;
         self.command_palette.new_task_directories_pending = false;
         self.command_palette.new_task_directories_generation = self
             .command_palette
             .new_task_directories_generation
             .wrapping_add(1);
-        self.command_palette.search.update(cx, |input, cx| {
-            input.set_placeholder(tr!("command_palette.placeholder"), cx);
-            input.clear(cx);
-        });
-        self.refresh_command_palette_results("", false, cx);
+        let query = self.show_palette_commands(cx);
+        self.refresh_command_palette_results(&query, false, cx);
         cx.notify();
     }
 
@@ -2628,8 +2616,23 @@ impl Waku {
         }
     }
 
-    pub(super) fn refresh_command_palette_localized_text(&mut self, cx: &mut Context<Self>) {
-        let placeholder = match self.command_palette.view {
+    fn show_palette_commands(&mut self, cx: &mut Context<Self>) -> String {
+        self.command_palette.view = CommandPaletteView::Commands;
+        let placeholder = self.command_palette_placeholder();
+        let query = std::mem::take(&mut self.command_palette.commands_query);
+        self.command_palette.search.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, cx);
+            if query.is_empty() {
+                input.clear(cx);
+            } else {
+                input.set_content(query.clone(), cx);
+            }
+        });
+        query
+    }
+
+    fn command_palette_placeholder(&self) -> String {
+        match self.command_palette.view {
             CommandPaletteView::WorktreeProjects
             | CommandPaletteView::WorktreeSearch
             | CommandPaletteView::WorktreeTasks => self.worktree_search_placeholder(),
@@ -2701,7 +2704,11 @@ impl Waku {
             CommandPaletteView::EmployeeChats => {
                 tr!("command_palette.employee_search_placeholder")
             }
-        };
+        }
+    }
+
+    pub(super) fn refresh_command_palette_localized_text(&mut self, cx: &mut Context<Self>) {
+        let placeholder = self.command_palette_placeholder();
         self.command_palette.search.update(cx, |input, cx| {
             input.set_accessibility_label(tr!("a11y.command_palette"), cx);
             input.set_placeholder(placeholder, cx);
@@ -6619,6 +6626,11 @@ impl Waku {
         else {
             return;
         };
+
+        if self.command_palette.view == CommandPaletteView::Commands {
+            self.command_palette.commands_query =
+                self.command_palette.search.read(cx).content().to_owned();
+        }
 
         match action {
             PaletteAction::SearchHistory => {

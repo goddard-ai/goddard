@@ -1,0 +1,1 @@
+- Reopening the command palette with ⌘K now restores the default search hint. Pressing Escape from an action’s picker restores your previous command search.
