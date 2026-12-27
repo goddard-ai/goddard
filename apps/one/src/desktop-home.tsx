@@ -2665,7 +2665,13 @@ function DesktopWorkspace() {
       if (!client || !cwd || catalogs.identityFor(hostId) !== identity) return null
       const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
       return {
-        client, task, cwd, notify, draft: false,
+        client, task, cwd, notify, draft: false, remote: true,
+        providerSwitched: (session) => {
+          if (catalogs.identityFor(hostId) !== identity || catalogs.clientFor(hostId) !== client) return
+          defaults.remember(browserComposerPreferenceStorage(), JSON.stringify(['remote', hostId]), session)
+          if (visiting()) void catalogs.selection.live.open(client, session).catch(() => {})
+          void remoteWorkspace.remotes.connect(hostId).catch(() => {})
+        },
         saveModelOptions: async (next) => {
           await saveModelSettings(client, next)
           if (catalogs.identityFor(hostId) === identity && catalogs.clientFor(hostId) === client)
@@ -2684,6 +2690,12 @@ function DesktopWorkspace() {
     if (!cwd) return null
     return {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
+      providerSwitched: (session) => {
+        if (connectedClientRef.current !== client) return
+        defaults.remember(browserComposerPreferenceStorage(), desktopPreferencesOwner, session)
+        if (selectedTaskRef.current?.id === session.id) void live$.open(client, session).catch(() => {})
+        refreshWorkspace.current?.()
+      },
       goalChanged: followUps$.observeGoal,
       draftGoal: task.id === draftTask?.id ? {
         resolveEnvironment: () => resolveDraftEnvironment(client, task, selectionScope),

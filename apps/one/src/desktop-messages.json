@@ -889,6 +889,51 @@
     "ja": "フルアクセスを有効にする",
     "zh-CN": "启用完全访问"
   },
+  "provider_switch.title": {
+    "en": "Switch to %{provider}?",
+    "ja": "%{provider} に切り替えますか？",
+    "zh-CN": "切换到 %{provider}？"
+  },
+  "provider_switch.description_new": {
+    "en": "A new %{provider} session receives your messages plus a compact per-turn index of the transcript, and pulls any turn's full text on demand — much cheaper than ingesting it whole. The %{from} session stays resumable; switching back restores it.",
+    "ja": "新しい %{provider} セッションはメッセージとコンパクトなターン単位のトランスクリプト索引を受け取り、必要に応じて任意のターンの全文を取得します — 全体を取り込むよりはるかに低コストです。%{from} のセッションは再開可能なまま残り、切り替えを戻すと復元されます。",
+    "zh-CN": "新的 %{provider} 会话会收到你的消息和一份紧凑的逐回合转录索引，并可按需拉取任意回合的完整文本 — 比整体摄入便宜得多。%{from} 会话保持可恢复状态，切回时会恢复。"
+  },
+  "provider_switch.description_return": {
+    "en": "Jev will compact the work %{provider} missed and resume your earlier %{provider} session with it — one ingestion at %{provider}'s input rates, which can be expensive on a long task.",
+    "ja": "Jev が %{provider} が見逃した作業を圧縮し、以前の %{provider} セッションをその内容で再開します。%{provider} の入力レートで一度だけ取り込みます — 長いタスクでは費用がかかることがあります。",
+    "zh-CN": "Jev 将压缩 %{provider} 错过的工作，并用其恢复你之前的 %{provider} 会话 — 按 %{provider} 的输入费率一次性摄入，长任务可能开销较大。"
+  },
+  "provider_switch.estimate": {
+    "en": "About %{turns} turns of transcript.",
+    "ja": "約 %{turns} ターンのトランスクリプト。",
+    "zh-CN": "约 %{turns} 个回合的对话记录。"
+  },
+  "provider_switch.confirm": {
+    "en": "Switch to %{provider}",
+    "ja": "%{provider} に切り替える",
+    "zh-CN": "切换到 %{provider}"
+  },
+  "provider_switch.working": {
+    "en": "Preparing history for %{provider}…",
+    "ja": "%{provider} 用に履歴を圧縮しています…",
+    "zh-CN": "正在为 %{provider} 压缩历史记录…"
+  },
+  "provider_switch.failed": {
+    "en": "Provider switch failed — %{error}",
+    "ja": "プロバイダーの切り替えに失敗しました — %{error}",
+    "zh-CN": "切换 provider 失败 — %{error}"
+  },
+  "provider_switch.needs_eval_backend": {
+    "en": "No Jev provider is configured — %{provider} will start with a bare transcript pointer instead of a reviewed index. Configure one under Inference providers in Settings → Providers.",
+    "ja": "Jev プロバイダーが構成されていません — %{provider} はレビュー済み索引ではなく、素のトランスクリプトポインタで起動します。設定 → プロバイダーの「推論プロバイダー」で構成してください。",
+    "zh-CN": "未配置 Jev 服务商 — %{provider} 将以裸转录指针启动，而不是经过审阅的索引。可在设置 → 服务商的“推理服务商”下配置。"
+  },
+  "provider_switch.needs_eval_backend_remote": {
+    "en": "No Jev provider is configured on the remote host — %{provider} will start with a bare transcript pointer instead of a reviewed index.",
+    "ja": "リモートホストに Jev プロバイダーが構成されていません — %{provider} はレビュー済み索引ではなく、素のトランスクリプトポインタで起動します。",
+    "zh-CN": "远程主机上未配置 Jev 服务商 — %{provider} 将以裸转录指针启动，而不是经过审阅的索引。"
+  },
   "sandbox.environment": {
     "en": "Environment",
     "ja": "環境",

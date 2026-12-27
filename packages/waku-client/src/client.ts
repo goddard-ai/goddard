@@ -179,6 +179,7 @@ export class WakuClient {
   private supportsCheckedResponseFork = false;
   private supportsResponseForkReceipts = false;
   private supportsTaskViews = false;
+  private supportsAgentCli = false;
   private landingListeners = new Set<(queueId: string, revision: number) => void>();
   private daemonCommit: string | null = null;
 
@@ -225,6 +226,7 @@ export class WakuClient {
   get responseForkReceiptsAvailable(): boolean { return this.supportsResponseForkReceipts; }
 
   get taskViewsAvailable(): boolean { return this.supportsTaskViews; }
+  get agentCliAvailable(): boolean { return this.supportsAgentCli; }
 
   get runtimeEventsEnabled(): boolean { return this.receiveRuntimeEvents; }
 
@@ -270,6 +272,7 @@ export class WakuClient {
     this.supportsCheckedResponseFork = false;
     this.supportsResponseForkReceipts = false;
     this.supportsTaskViews = false;
+    this.supportsAgentCli = false;
     const generation = ++this.connectionGeneration;
     let socket: WebSocketLike;
     try {
@@ -353,6 +356,7 @@ export class WakuClient {
             this.supportsCheckedResponseFork = message.checkedResponseForkAvailable ?? false;
             this.supportsResponseForkReceipts = message.responseForkReceiptsAvailable ?? false;
             this.supportsTaskViews = message.taskViewsAvailable ?? false;
+            this.supportsAgentCli = message.agentCliAvailable ?? false;
             this.replayUnfilteredFromStart = false;
             this.daemonCommit = message.daemonCommit;
             handshakeSettled = true;

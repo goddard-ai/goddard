@@ -1,3 +1,6 @@
+import { ProviderSwitchDialog } from './provider-switch-dialog'
+import { proposeSwitch, switchProvider, type SwitchProposal } from './provider-switch'
+import { providers } from './sidebar-model-detail'
 import { autoCatalog } from './auto-route'
 import { ModelPickerControl } from './model-picker-control'
 import { modelTraits } from './model-traits'
@@ -13,7 +16,7 @@ import { AgentPresetMenu } from './agent-preset-menu'
 import { agentPresetMenu } from './agent-presets'
 import { AccessPicker } from './access-picker'
 import { changeAccess } from './access-mode'
-import { DesktopLanguage } from './desktop-language'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { KeyboardChoicePicker } from './workspace-keyboard-picker'
 import { effortOptions } from './workspace-keyboard'
 import { favoriteCycleOptions } from './favorite-cycle'
@@ -217,7 +220,33 @@ export function ModelOptions({
   }
   const { slots, windows, recent, routing } = useContext(DesktopFavorites)
   const allowAuto = draft && routing !== undefined && routing !== 'disabled'
-  const providerLocked = !!target && !target.draft && sessionProviderLocked(task)
+  const canSwitch =
+    !!target?.providerSwitched &&
+    !draft &&
+    !task.boss_managed &&
+    (task.detail_loaded !== false || !!transcriptReady)
+  const providerLocked = !canSwitch && !!target && !target.draft && sessionProviderLocked(task)
+  const [proposal, setProposal] = useState<SwitchProposal | null>(null)
+  useEffect(() => {
+    setProposal(null)
+  }, [task.id, client, task.provider, locked, disabled])
+  function respond(confirm: boolean) {
+    setProposal(null)
+    if (!confirm || !proposal || locked || disabled || saving || !proposal.owner.current()) return
+    setSaving(true)
+    proposal.owner.notify(
+      desktopText(locale, 'provider_switch.working', {
+        provider: providers[proposal.destination.provider].name,
+      }),
+    )
+    void switchProvider(proposal)
+      .then((session) => proposal.owner.providerSwitched?.(session))
+      .catch((cause) => {
+        if (proposal.owner.current())
+          setError(desktopText(locale, 'provider_switch.failed', { error: String(cause) }))
+      })
+      .finally(() => setSaving(false))
+  }
   const [catalogs, setCatalogs] = useState<{
     client: WakuClient
     hints: Map<number, string>
@@ -310,7 +339,12 @@ export function ModelOptions({
               if (!allowAuto || task.auto_route) return
               const catalog = await autoCatalog(client, task, current)
               if (!catalog.size) throw new Error('No installed providers can run this task.')
-              return { latest: task, patch: { auto_route: true, route_decision: null } }
+              return {
+                latest: task,
+                patch: { auto_route: true, route_decision: null },
+                switching: false,
+                missing: false,
+              }
             })()
           : resolveFavorite(
               client,
@@ -320,11 +354,17 @@ export function ModelOptions({
               windows,
               current,
               fillDefault,
+              canSwitch,
             )
       void selection
         .then(async (result) => {
           if (!result || !current() || !client?.connected) return
           const { latest: session, patch } = result
+          if (result.switching) {
+            if (owner?.providerSwitched)
+              setProposal(proposeSwitch(owner, session, { ...session, ...patch }, result.missing))
+            return
+          }
           if (session.model)
             windows.set(modelKey(session.provider, session.model), session.context_window ?? null)
           if (owner?.saveModelOptions) await owner.saveModelOptions({ ...session, ...patch })
@@ -356,6 +396,7 @@ export function ModelOptions({
   }, [
     slots,
     allowAuto,
+    canSwitch,
     pickerEnabled,
     windows,
     client,
@@ -496,6 +537,7 @@ export function ModelOptions({
   )
   return (
     <>
+      {proposal && <ProviderSwitchDialog proposal={proposal} respond={respond} />}
       {client && picker}
       {error && (
         <div className={styles.root}>

@@ -1,3 +1,4 @@
+import { routingReady } from './auto-route'
 import type { routingDefaults, RoutingMode } from './routing-defaults'
 import { createContext } from 'react'
 import {
@@ -165,6 +166,7 @@ export async function resolveFavorite(
   windows: ReadonlyMap<string, string | null>,
   current: () => boolean,
   fillDefault = true,
+  allowSwitch = false,
 ) {
   const valid = () => client.connected && current()
   if (!valid() || effortLocked(task.status)) return
@@ -201,10 +203,11 @@ export async function resolveFavorite(
     latest = session
   }
   const locked = !draft && sessionProviderLocked(latest)
-  if (locked && latest.provider !== provider)
+  const switching = locked && latest.provider !== provider
+  if (switching && !allowSwitch)
     throw new Error('Switching providers on a started task requires conversation compaction.')
-  if (!locked && (disabled || !response.probe.installed)) return
+  if ((!locked || switching) && (disabled || !response.probe.installed)) return
   const patch = favoritePatch(latest, favorite, response.probe.models, windows, fillDefault)
   if (sameSessionRuntimeOptions(latest, { ...latest, ...patch }) && !latest.auto_route) return
-  return { latest, patch }
+  return { latest, patch, switching, missing: !routingReady(settings.settings) }
 }
