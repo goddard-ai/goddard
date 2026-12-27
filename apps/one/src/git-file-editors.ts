@@ -1,3 +1,4 @@
+import { insideWorkspace } from './archive-cleanup'
 import type { WakuClient } from '@waku/client'
 import type { GitFileTarget } from './git-file-content'
 import { createGitFileEditor } from './git-file-editor-store'
@@ -33,6 +34,7 @@ export function editorKey(
 // or subscribe the entire strip to every keystroke.
 export function createFileEditors() {
   const editors = new Map<string, Editor>()
+  const roots = new WeakMap<Editor, string[]>()
   const markers = new Map<string, Set<() => void>>()
 
   function release(key: string, editor: Editor) {
@@ -56,6 +58,7 @@ export function createFileEditors() {
       for (const notify of markers.get(key) ?? []) notify()
       if (!pending && !editor.hasSubscribers()) queueMicrotask(() => release(key, editor))
     })
+    roots.set(editor, target.root ? [scope.cwd, target.root] : [scope.cwd])
     editors.set(key, editor)
     return editor
   }
@@ -74,6 +77,16 @@ export function createFileEditors() {
     acquire,
     release,
     watch,
+    inUse(path: string) {
+      for (const editor of editors.values()) {
+        if (
+          roots.get(editor)?.some((root) => insideWorkspace(root, path)) &&
+          (editor.hasSubscribers() || editor.hasPendingChanges())
+        )
+          return true
+      }
+      return false
+    },
     pending: (key: string) => editors.get(key)?.hasPendingChanges() ?? false,
   }
 }

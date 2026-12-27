@@ -105,7 +105,9 @@ import { readMacDraftHosts } from './remote-hosts.macos'
 import { importLegacySavedDrafts } from './legacy-saved-drafts'
 import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-state.macos'
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
-import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
+import { cleanupDraftCheckout } from './draft-worktree-cleanup'
+import { insideWorkspace } from './archive-cleanup'
+import { readTerminalLayout, savedTerminalLayoutUses, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
@@ -701,6 +703,8 @@ function DesktopWorkspace() {
     remote?: { hostId: string; scope: string }
   } | null>(null)
   const [draftTasks, setDraftTasks] = useState<Record<string, AgentSession>>({})
+  const draftTerminalGuard = useRef({ terminals, terminalStorage })
+  draftTerminalGuard.current = { terminals, terminalStorage }
   const terminalHistoryOwners = useRef({ taskState, draftTasks })
   terminalHistoryOwners.current = { taskState, draftTasks }
   const draftTask = selectedTaskId ? (draftTasks[selectedTaskId] ?? null) : null
@@ -3186,6 +3190,36 @@ function DesktopWorkspace() {
         const previous = rows[task.id]
         return previous ? { ...rows, [task.id]: { ...previous, workspace } } : rows
       })
+      if (
+        task.workspace?.kind === 'worktree' &&
+        (workspace.kind !== 'worktree' || workspace.path !== task.workspace.path)
+      ) {
+        void cleanupDraftCheckout(client, task, {
+          projectPath,
+          git: {
+            daemon: daemonIdentity,
+            storage: terminalStorage ?? null,
+            rewindScope: terminalCloseScope,
+          },
+          current: () =>
+            connectedClientRef.current === client && !preparedDrafts.current.has(task.id),
+          drafts: () => Object.values(localCatalog.current.draftTasks),
+          held: (ids, path) => {
+            const { terminals, terminalStorage } = draftTerminalGuard.current
+            return (
+              !terminalStorage ||
+              savedTerminalLayoutUses(terminalStorage, terminalCloseScope, ids, path) ||
+              terminals.some(
+                (item) =>
+                  !item.remote &&
+                  !item.exited &&
+                  (insideWorkspace(item.cwd, path) ||
+                    insideWorkspace(item.shell.workingDirectory, path)),
+              )
+            )
+          },
+        })
+      }
     } finally {
       movingDraft.current = null
     }

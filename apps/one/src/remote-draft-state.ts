@@ -29,3 +29,7 @@ export function forgetRemoteProjectDrafts(identity: object, projectId: string) {
     if (draft.project_id === projectId) drafts.delete(key)
   }
 }
+
+export function remoteDraftsForHost(identity: object): Iterable<AgentSession> {
+  return hosts.get(identity)?.values() ?? []
+}

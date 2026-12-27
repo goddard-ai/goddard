@@ -1,7 +1,8 @@
 import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-shell-state'
 import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
 import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
-import { listExistingWorktrees } from '../src/workspace-picker'
+import { cleanupDraftCheckout } from '../src/draft-worktree-cleanup'
+import { chooseDraftWorkspace, workspaceDefaults, listExistingWorktrees } from '../src/workspace-picker'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { projectDisplayNames } from '../src/project-display-names'
 import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from '../src/palette-message-search'
@@ -189,6 +190,47 @@ function fixtureStorage(): Storage {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
+}
+
+async function checkDraftCheckoutCleanup(client: WakuClient) {
+  const repo = join(data, 'draft-cleanup')
+  await createRepository(repo)
+  const project = await addProject(client, repo)
+  const guard = {
+    projectPath: project.path,
+    current: () => client.connected,
+    held: () => false,
+    drafts: () => [],
+    git: { daemon: 'local', storage: fixtureStorage(), rewindScope: 'local' },
+  }
+  for (const name of ['clean', 'dirty', 'committed']) {
+    const draft = newTask(project.id)
+    const workspace = await chooseDraftWorkspace(
+      client,
+      draft,
+      project.path,
+      { kind: 'create', name, base: 'main' },
+      workspaceDefaults,
+      guard.current,
+    )
+    if (workspace.kind !== 'worktree' || !workspace.path.startsWith((await realpath(data)) + '/'))
+      throw new Error('Unexpected draft workspace location.')
+    const path = join(workspace.path, 'untracked.txt')
+    if (name === 'dirty') await writeFile(path, 'keep this change')
+    if (name === 'committed') {
+      git(workspace.path, 'commit', '--allow-empty', '-m', 'Keep detached work')
+    }
+    const removed = await cleanupDraftCheckout(client, { ...draft, workspace }, guard)
+    if (
+      removed !== (name === 'clean') ||
+      existsSync(workspace.path) === removed ||
+      (name === 'dirty' && !existsSync(path))
+    )
+      throw new Error('Draft checkout cleanup failed for ' + name)
+  }
+  console.log(
+    'Bundled daemon removed a clean draft checkout and kept untracked files and detached commits.',
+  )
 }
 
 async function checkProjectRelocation(client: WakuClient) {
@@ -2555,6 +2597,7 @@ async function runSmoke() {
     const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
     if (binary.source !== 'data:image/png;base64,AP+A')
       throw new Error('The binary workspace read did not preserve the original bytes.')
+    await checkDraftCheckoutCleanup(client)
     await checkProjectRelocation(client)
     await checkGithubFileLinks(client)
     await checkPagedHistory(client)

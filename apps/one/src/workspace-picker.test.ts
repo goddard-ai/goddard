@@ -163,6 +163,7 @@ test('creating from a base carries the name and sync preferences while moving co
       sync_default_branch: true,
       sync_branches: ['dev'],
     },
+    { type: 'listWorktrees', cwd: '/project', skip_status: true },
     { type: 'createWorktreeFromCheckout', project_path: '/project', name: 'test' },
   ])
 })

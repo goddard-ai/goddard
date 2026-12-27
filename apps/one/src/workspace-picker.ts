@@ -1,3 +1,5 @@
+import { trackDraftCheckout } from './draft-worktree-cleanup'
+import { pendingGitOperation } from './git-operation'
 import { changeComposerBranch, type BranchChoice } from './branch-choice'
 import type {
   AgentSession,
@@ -128,6 +130,8 @@ export async function chooseDraftWorkspace(
     const entry = existingWorktrees(entries, projectPath, '').find(
       (item) => item.path === choice.path,
     )
+    if (pendingGitOperation(JSON.stringify([daemon, choice.path])))
+      throw new Error('The worktree is busy. Select it again.')
     if (!entry || entry.branch !== choice.branch)
       throw new Error('The worktree changed. Select it again.')
     if (task.workspace?.kind === 'worktree' && task.workspace.path === entry.path)
@@ -154,5 +158,7 @@ export async function chooseDraftWorkspace(
     { ...preferences, name: choice.name },
   )
   if (created.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')
+  // Capture HEAD before the draft can open a terminal or editor in this checkout.
+  await trackDraftCheckout(client, task, projectPath, created.workspace)
   return created.workspace
 }

@@ -1,3 +1,5 @@
+import { cleanupDraftCheckout } from './draft-worktree-cleanup'
+import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
 import { workspaceBaseMemory } from './workspace-base-memory'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
@@ -22,7 +24,7 @@ import { newTask } from './new-task'
 import { startRemoteTask } from './remote-new-task'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
-import { remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
+import { remoteDraftsForHost, remoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import type { DraftWorktree } from './remote-task-selection'
 import { canMoveTaskToWorktree, copyCheckoutForWorktree } from './move-task-worktree'
 import { captureRemoteDraftFinder, type RemoteDraftFinder } from './remote-file-finder'
@@ -231,16 +233,52 @@ export function RemoteDraftComposer({
                   throw new Error('Check the remote checkout in the Git panel before switching branches.')
                 const bases = workspaceBaseMemory(remoteScope ?? null, draft)
                 const next = await chooseDraftWorkspace(
-                  client, draft, path, choice.kind === 'planned' ? { ...choice, base: bases.read() } : choice, preferences,
+                  client,
+                  draft,
+                  path,
+                  choice.kind === 'planned' ? { ...choice, base: bases.read() } : choice,
+                  preferences,
                   () => current() && (!branch || gitOwner.current()),
-                  checkout?.daemon, remoteScope ?? undefined,
+                  checkout?.daemon ?? JSON.stringify(['remote', hostId, projectId]),
+                  remoteScope ?? undefined,
                 )
                 if (!current()) {
-                  const location = next.kind === 'worktree' ? ' The checkout is at ' + next.path + '.' : ''
-                  throw new Error('The remote draft changed during the workspace switch.' + location)
+                  const location =
+                    next.kind === 'worktree' ? ' The checkout is at ' + next.path + '.' : ''
+                  throw new Error(
+                    'The remote draft changed during the workspace switch.' + location,
+                  )
                 }
                 bases.remember(next)
                 setDraft((previous) => ({ ...previous, workspace: next }))
+                if (
+                  draft.workspace?.kind === 'worktree' &&
+                  checkout &&
+                  remoteScope &&
+                  (next.kind !== 'worktree' || next.path !== draft.workspace.path)
+                ) {
+                  void workspace.remotes
+                    .terminalScopeFor(hostId, identity)
+                    .then((transport) => {
+                      if (!transport || JSON.stringify(['remote', transport]) !== remoteScope)
+                        return
+                      return cleanupDraftCheckout(client, draft, {
+                        projectPath: path,
+                        git: {
+                          daemon: checkout.daemon,
+                          storage: localStorage,
+                          rewindScope: remoteScope,
+                          remoteScope,
+                        },
+                        current: () => currentOwner() && gitOwner.current(),
+                        drafts: () => remoteDraftsForHost(identity),
+                        held: (ids, cwd) =>
+                          remoteTerminalUses(identity, ids, cwd) ||
+                          remoteSavedTerminalUses(localStorage, transport, ids, cwd),
+                      })
+                    })
+                    .catch(() => {})
+                }
               } finally {
                 operation.current = null
                 setMoving(false)

@@ -1,0 +1,1 @@
+- Switching away from a clean worktree created for an unsent draft now releases the checkout when One can confirm it is unused.
