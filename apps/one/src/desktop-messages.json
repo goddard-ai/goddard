@@ -19,6 +19,26 @@
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
   },
+  "sidebar.just_now": {
+    "en": "just now",
+    "ja": "たった今",
+    "zh-CN": "刚刚"
+  },
+  "sidebar.minutes_ago": {
+    "en": "%{count}m",
+    "ja": "%{count} 分前",
+    "zh-CN": "%{count} 分钟前"
+  },
+  "sidebar.hours_ago": {
+    "en": "%{count}h",
+    "ja": "%{count} 時間前",
+    "zh-CN": "%{count} 小时前"
+  },
+  "sidebar.days_ago": {
+    "en": "%{count}d",
+    "ja": "%{count} 日前",
+    "zh-CN": "%{count} 天前"
+  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",
@@ -433,6 +453,26 @@
     "en": "Up to date",
     "ja": "最新です",
     "zh-CN": "已是最新"
+  },
+  "git_panel.unpushed": {
+    "en": "Not pushed to upstream",
+    "ja": "上流にプッシュされていません",
+    "zh-CN": "尚未推送到上游"
+  },
+  "git_panel.copy_commit_hash": {
+    "en": "Copy commit hash",
+    "ja": "コミットハッシュをコピー",
+    "zh-CN": "复制提交哈希"
+  },
+  "git_panel.copy_commit_message": {
+    "en": "Copy commit message",
+    "ja": "コミットメッセージをコピー",
+    "zh-CN": "复制提交信息"
+  },
+  "git_panel.open_commit_diff": {
+    "en": "Open commit diff",
+    "ja": "コミットの差分を開く",
+    "zh-CN": "打开提交差异"
   },
   "git_panel.nothing_staged": {
     "en": "No staged changes",

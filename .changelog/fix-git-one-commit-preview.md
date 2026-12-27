@@ -1,0 +1,1 @@
+- Keep Git commit previews visible at the edges of One’s history pane and show commit ages and menu actions in the desktop language.

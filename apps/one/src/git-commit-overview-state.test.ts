@@ -1,6 +1,7 @@
 import { diffStack, prepareDiffFiles } from './git-diff-stack'
 import { expect, test } from 'bun:test'
-import { commitView, commitBody, type CommitRequest } from './git-commit-overview-state'
+import { commitBody } from './git-commit-text'
+import { commitView, type CommitRequest } from './git-commit-overview-state'
 
 function request(): CommitRequest {
   return {

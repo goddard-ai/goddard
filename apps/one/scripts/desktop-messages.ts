@@ -1,6 +1,14 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'sidebar.just_now',
+  'sidebar.minutes_ago',
+  'sidebar.hours_ago',
+  'sidebar.days_ago',
+  'git_panel.unpushed',
+  'git_panel.copy_commit_hash',
+  'git_panel.copy_commit_message',
+  'git_panel.open_commit_diff',
   'common.retry',
   'activity.loading',
   'sync.behind_one',

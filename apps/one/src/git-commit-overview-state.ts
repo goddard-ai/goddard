@@ -84,11 +84,3 @@ export function commitView(state: CommitView | null, action: Action): CommitView
         : state
   }
 }
-
-export function commitBody(body: string) {
-  return body
-    .replace(/\r\n/g, '\n')
-    .split('\n\n')
-    .map((paragraph) => paragraph.replace(/\n$/, '').replaceAll('\n', ' '))
-    .join('\n\n')
-}

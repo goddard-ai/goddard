@@ -39,3 +39,29 @@ export function previewLayout(
 export function quietDelay(lastScroll: number | undefined, now: number) {
   return lastScroll === undefined ? 0 : Math.max(0, Math.min(400, 400 - (now - lastScroll)))
 }
+
+// Rust measures a panel-wide floating surface with 8px horizontal padding.
+// Prefer below-left, flip to the roomier edge, then shift inside the window.
+export function commitCardPlacement(
+  row: Bounds,
+  panelWidth: number,
+  viewport: { width: number; height: number },
+  cardHeight: number,
+) {
+  const margin = 8
+  const gap = 4
+  const width = Math.min(panelWidth, Math.max(0, viewport.width - 2 * margin))
+  const other = row.left + row.width - width
+  const overflow = (x: number) =>
+    Math.max(0, margin - x) + Math.max(0, x + width + margin - viewport.width)
+  const x = overflow(row.left) <= overflow(other) ? row.left : other
+  const above = Math.max(0, row.top - gap - margin)
+  const below = Math.max(0, viewport.height - row.bottom - gap - margin)
+  const y = cardHeight > below && above > below ? row.top - gap - cardHeight : row.bottom + gap
+  const shift = (value: number, max: number) => Math.round(Math.max(margin, Math.min(value, max)))
+  return {
+    left: shift(x, viewport.width - margin - width) + 8,
+    width: Math.max(0, width - 16),
+    top: shift(y, viewport.height - margin - cardHeight),
+  }
+}

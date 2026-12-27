@@ -12,7 +12,8 @@ import {
   type ReactNode,
 } from 'react'
 import { createButton } from 'onyxia/pandacss'
-import { commitView, commitBody, type CommitView } from './git-commit-overview-state'
+import { commitBody } from './git-commit-text'
+import { commitView, type CommitView } from './git-commit-overview-state'
 import { readCommitReview, workspaceReviewFiles } from './workspace-review-data'
 import { CommitFiles } from './git-commit-files'
 import { prepareDiffFiles } from './git-diff-stack'
