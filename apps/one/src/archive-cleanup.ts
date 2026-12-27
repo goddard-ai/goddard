@@ -10,6 +10,7 @@ type Target = {
   versions: Array<[string, number, number | null, number | null, number]>
 }
 export type CleanupGuard = {
+  committedOnly?: boolean
   projectPath: string
   beforeRemoval?: (ids: readonly string[]) => void
   recovered?: (id: string) => boolean
@@ -150,6 +151,14 @@ async function cleanupRetiredWorkspace(
   }
   const target = await inspect()
   if (!target || target.project !== guard.projectPath) return false
+  if (
+    guard.committedOnly &&
+    (retirement !== 'archive' ||
+      target.kind !== 'worktree' ||
+      target.versions.length !== 1 ||
+      target.versions[0]?.[0] !== receipt.id)
+  )
+    return false
   const { path } = target
   const ids = target.versions.map(([id]) => id)
   const available = () => current() && !guard.held(ids, path) && !ids.some(workspaceInUse)
@@ -199,7 +208,11 @@ async function cleanupRetiredWorkspace(
       const git_ref = `refs/waku/session-${id}-archive`
       const capture = await client.request({
         type: 'workspace',
-        operation: { type: 'captureRef', cwd: path, git_ref },
+        operation: {
+          type: guard.committedOnly ? 'captureCommittedRef' : 'captureRef',
+          cwd: path,
+          git_ref,
+        },
       })
       if (capture.type !== 'workspace' || capture.result.type !== 'ack')
         throw new Error('Could not capture the archive snapshot.')

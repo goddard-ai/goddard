@@ -28,7 +28,7 @@ afterEach(() => {
 async function fixture(worktree = true) {
   const calls: string[] = []
   const errors: string[] = []
-  const failures = { remove: false }
+  const failures = { remove: false, capture: false }
   let task = {
     id: 'task',
     project_id: 'p',
@@ -76,8 +76,14 @@ async function fixture(worktree = true) {
             type: 'archivePreview',
             preview: { files: [{ path: 'dirty' }], unpushed_commits: [] },
           })
+        case 'setDesktopQueuedPrompt':
+          expect(command.message.content).toContain('goddard-agent archive task')
+          return { type: 'ack' }
         case 'hydrateSession':
-          return { type: 'session', session: { ...task, detail_loaded: true, turns: [] } }
+          return {
+            type: 'session',
+            session: { ...task, messages: [], detail_loaded: true, turns: [] },
+          }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: null }
         case 'listWorktrees':
@@ -88,6 +94,9 @@ async function fixture(worktree = true) {
           expect(command.operation.path).toBe('/branch')
           expect(command.operation.base_ref).toBe('refs/waku/session-task-archive')
           return reply({ type: 'worktreeEnsured', created: false })
+        case 'captureCommittedRef':
+          if (failures.capture) throw new Error('Could not preserve HEAD')
+          return reply({ type: 'ack' })
         case 'captureRef':
           return reply({ type: 'ack' })
         case 'removeWorktree':
@@ -147,7 +156,7 @@ async function fixture(worktree = true) {
       point(destination)
       await remotes.connect('host')
     },
-    archive: (confirm = async () => true) =>
+    archive: (confirm: import('./task-archive').ArchiveContext['confirm'] = async () => true) =>
       run(
         task,
         false,
@@ -481,6 +490,49 @@ test('a lost worktree removal acknowledgement is never retried', async () => {
     await f.catalogs.reconnectHost('host')
     await f.catalogs.archives.drain()
     expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
+test('a remote clean archive snapshots only committed work on the original host', async () => {
+  const f = await fixture()
+  try {
+    await f.archive(async (warning) => {
+      expect(warning.canClean).toBeTrue()
+      return 'clean'
+    })
+    await f.catalogs.archives.drain()
+    expect(f.calls).toContain('captureCommittedRef')
+    expect(f.calls).not.toContain('captureRef')
+    expect(f.calls).toContain('removeWorktree')
+  } finally {
+    await f.stop()
+  }
+})
+
+test('a failed remote clean does not retry a discard against later changes', async () => {
+  const f = await fixture()
+  try {
+    f.failures.capture = true
+    await f.archive(async () => 'clean')
+    await f.catalogs.archives.drain()
+    f.failures.capture = false
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'captureCommittedRef')).toHaveLength(1)
+    expect(f.calls).not.toContain('removeWorktree')
+  } finally {
+    await f.stop()
+  }
+})
+
+test('remote agent cleanup queues on the owning host without retiring the task', async () => {
+  const f = await fixture()
+  try {
+    expect(await f.archive(async () => 'agent')).toBeNull()
+    expect(f.calls.filter((op) => op === 'setDesktopQueuedPrompt')).toHaveLength(1)
+    expect(f.calls).not.toContain('applySidebarIntent')
+    expect(f.calls).not.toContain('removeWorktree')
   } finally {
     await f.stop()
   }

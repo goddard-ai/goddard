@@ -3610,6 +3610,7 @@ function DesktopWorkspace() {
     connectedClient,
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
+    () => followUps$,
     queueArchiveCleanup,
     (saved, undo, remote, sweep) => {
       if (remote) {

@@ -37,7 +37,7 @@ export function createRemoteFollowUps(
       recovery.journal,
     )
     let recoveryScope: string | null = null
-    let scopeLoading = false
+    let scopeLoading: Promise<void> | undefined
     let recoveryTimer: ReturnType<typeof setTimeout> | undefined
     function retryRecovery() {
       if (stopped || recoveryTimer !== undefined) return
@@ -148,11 +148,10 @@ export function createRemoteFollowUps(
       }
       if (!recoveryScope) {
         if (!scopeLoading) {
-          scopeLoading = true
-          void remotes
+          scopeLoading = remotes
             .terminalScopeFor(hostId, identity)
             .then((scope) => {
-              scopeLoading = false
+              scopeLoading = undefined
               if (stopped || !current()) return
               if (!scope) {
                 retryRecovery()
@@ -163,7 +162,7 @@ export function createRemoteFollowUps(
               sync()
             })
             .catch(() => {
-              scopeLoading = false
+              scopeLoading = undefined
               retryRecovery()
             })
         }
@@ -225,6 +224,7 @@ export function createRemoteFollowUps(
       checkpoints,
       queue,
       sync,
+      ready: () => scopeLoading,
       watch(id: string) {
         tracked.add(id)
         sync()
@@ -259,6 +259,12 @@ export function createRemoteFollowUps(
     checkpointsFor(hostId: string, identity: object) {
       const binding = bindings.get(hostId)
       return binding?.identity === identity ? binding.checkpoints : null
+    },
+    async watchReady(hostId: string, identity: object, taskId: string) {
+      const queue = this.watch(hostId, identity, taskId)
+      if (!queue) return null
+      await bindings.get(hostId)?.ready()
+      return remotes.identityFor(hostId) === identity ? queue : null
     },
     watch(hostId: string, identity: object, taskId: string) {
       if (remotes.identityFor(hostId) !== identity) return null

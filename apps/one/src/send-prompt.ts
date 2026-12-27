@@ -91,6 +91,12 @@ export function sendRemotePrompt(
   return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt)
 }
 
+export function canResumeCleanup(task: AgentSession) {
+  const turn = task.turns.at(-1)
+  return !turn || turn.status === 'failed' ||
+    (turn.status === 'interrupted' && turn.interruption === 'you')
+}
+
 async function submitPrompt(
   client: WakuClient,
   selected: AgentSession,
@@ -105,6 +111,7 @@ async function submitPrompt(
   assertConnection?: () => void,
   beforePrompt?: BeforeRemotePrompt,
   temporaryQueue = false,
+  explicitCleanup = false,
 ) {
   if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
     throw new Error('The replacement message identity is unavailable.')
@@ -160,7 +167,10 @@ async function submitPrompt(
     ((temporaryQueue
       ? !task.incognito || queued.durable
       : !task.queued_messages?.some((item) => item.id === queued.id && item.durable)) ||
-      task.turns.at(-1)?.status !== 'completed')
+      (explicitCleanup
+        ? !canResumeCleanup(task) || task.turns.at(-1)?.id !== selected.turns.at(-1)?.id ||
+          task.history_generation !== selected.history_generation || task.quarantined
+        : task.turns.at(-1)?.status !== 'completed'))
   )
     throw new Error('This follow-up is no longer ready to send.')
   const catalog = await client.request({ type: 'loadTaskState' })

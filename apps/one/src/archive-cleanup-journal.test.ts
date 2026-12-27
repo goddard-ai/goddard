@@ -151,3 +151,13 @@ test('a sibling sharing the workspace stays held through confirmation and releas
   journal.finishBatch()
   expect([...journal.pending.keys()]).toEqual(['a'])
 })
+
+test('reopening pending cleanup never replays permission to discard edits', () => {
+  const { journal, recover } = setup()
+  journal.stage({ receipt: task, projectPath: '/repo', committedOnly: true }, null)
+  journal.finishBatch()
+  expect(journal.pending.get(task.id)?.committedOnly).toBeTrue()
+  const replay = recover().pending.get(task.id)
+  expect(replay?.recovered).toBeTrue()
+  expect(replay?.committedOnly).toBeUndefined()
+})

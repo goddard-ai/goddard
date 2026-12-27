@@ -2,14 +2,22 @@ import type { RemoteArchive } from './remote-archive'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createArchiveBatch } from './archive-batch'
-import { archiveTask, sweepTask, undoTaskArchive, type ArchiveWarning } from './task-archive'
+import {
+  archiveTask,
+  sweepTask,
+  undoTaskArchive,
+  type ArchiveChoice,
+  type ArchiveWarning,
+  type ArchiveContext,
+} from './task-archive'
 
 export function useTaskArchive(
   client: WakuClient | null,
   clientId: string,
   generation: () => number,
+  queue: ArchiveContext['queue'],
   cleanup: {
-    record(task: AgentSession, undo: boolean): void
+    record(task: AgentSession, undo: boolean, committedOnly: boolean): void
     recordSweep(task: AgentSession): void
     finishBatch(): void
   },
@@ -25,7 +33,7 @@ export function useTaskArchive(
   const [warning, setWarning] = useState<ArchiveWarning | null>(null)
   const completed = useRef(finish)
   completed.current = finish
-  function respond(accepted: boolean) {
+  function respond(accepted: ArchiveChoice) {
     if (owner.current === batch && batch.respond(warning, accepted)) setWarning(null)
   }
   useEffect(() => {
@@ -67,6 +75,7 @@ export function useTaskArchive(
       for (const task of tasks) {
         if (!context.current() || !client.connected) break
         try {
+          let committedOnly = false
           const result = remote
             ? await remote(task, undo, context.confirm, context.current, (message) => {
                 if (context.current()) setFailure(message)
@@ -75,12 +84,21 @@ export function useTaskArchive(
               ? await undoTaskArchive(context, task)
               : sweepDays
                 ? await sweepTask(context, task, sweepDays.days)
-                : await archiveTask(context, task)
+                : await archiveTask(
+                    {
+                      ...context,
+                      queue,
+                      committedOnly: () => {
+                        committedOnly = true
+                      },
+                    },
+                    task,
+                  )
           if (result && context.current()) {
             saved.push(result)
             if (!remote) {
               if (sweepDays) cleanup.recordSweep(result)
-              else cleanup.record(result, undo)
+              else cleanup.record(result, undo, committedOnly)
             }
           }
         } catch (error) {

@@ -45,6 +45,9 @@ repository root. It starts the bundled daemon with temporary data, writes
 a test project, task, transcript, and draft, then verifies that they survive
 a daemon restart. It also checks staged-only commits in a disposable
 worktree, checkpoint rewind of a fixture turn, and terminal reconnect.
+It archives and restores two disposable worktrees. Ordinary archive must
+restore edited and untracked files. The clean option must restore only
+the committed files.
 During a landing, it reconnects the client, cancels a second queued
 landing, and checks that only the intended base advances. After restart,
 each linked task must show one landing notice and the canceled task must
@@ -63,7 +66,7 @@ GODDARD_ONE_SMOKE_SSH=1 bun apps/one/scripts/smoke-macos-preview.ts ./Goddard-On
 This starts a temporary loopback SSH server with fixture keys and data.
 It checks release installation, checksum rejection, bundled-daemon upload
 fallback, passphrase prompts, reconnect, and cleanup. It also repeats the
-landing and cancellation checks over the SSH connection.
+archive, landing, and cancellation checks over the SSH connection.
 
 To check daemon upgrade and rollback on fixture data, point the smoke test at an
 installed Rust desktop app:

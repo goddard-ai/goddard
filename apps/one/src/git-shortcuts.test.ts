@@ -128,3 +128,22 @@ test('an ambiguous or unbound Git confirmation never falls back to confirming on
     expect(gitModalKey(keys, enter, false, false)).not.toBe('confirmModal')
   }
 })
+
+test('archive confirms by default, preserves focused buttons and follows archive profile overrides', () => {
+  const keys = gitShortcuts(gitShortcutProfile('ArchiveDialog'))
+  expect(gitModalKey(keys, enter, false, false)).toBe('confirmArchive')
+  expect(gitModalKey(keys, enter, false, true)).toBeNull()
+  expect(gitModalKey(keys, escape, false, true)).toBe('dismissArchive')
+  const custom = gitShortcuts(
+    gitShortcutProfile(
+      'ArchiveDialog',
+      profile({
+        command_id: 'dialog.archive.confirm',
+        operation: 'replace',
+        sequence: [['cmd', 'j']],
+      }),
+    ),
+  )
+  expect(gitModalKey(custom, enter, false, false)).toBeNull()
+  expect(gitModalKey(custom, cmd('j'), false, false)).toBe('confirmArchive')
+})

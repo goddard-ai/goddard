@@ -15,6 +15,7 @@ function fixture(chat = false) {
     workspace: chat ? { kind: 'local' } : { kind: 'worktree', name: 'linked', path },
   } as AgentSession
   const state = {
+    committedOnly: false,
     checkpointFailed: false,
     recovered: false,
     hasCheckpoint: false,
@@ -61,6 +62,7 @@ function fixture(chat = false) {
       switch (op.type) {
         case 'listWorktrees':
           return reply({ type: 'repoWorktrees', entries: [{ path, isMain: state.main }] })
+        case 'captureCommittedRef':
         case 'captureRef':
           expect(op.cwd).toBe(path)
           expect(op.git_ref).toMatch(/^refs\/waku\/session-(task|second)-archive$/)
@@ -82,6 +84,7 @@ function fixture(chat = false) {
   } as unknown as WakuClient
   const cleanup = (sweep = false) =>
     (sweep ? cleanupSweptWorkspace : cleanupArchivedWorkspace)(client, task, {
+      committedOnly: state.committedOnly,
       projectPath,
       recovered: () => state.recovered,
       beforeRemoval: state.beforeRemoval,
@@ -266,4 +269,22 @@ test('restart requires a completed checkpoint and consumed journal before remova
   state.beforeRemoval = (ids) => calls.push('consume:' + ids.join(','))
   expect(await cleanup()).toBe(true)
   expect(calls.slice(-2)).toEqual(['consume:task', 'removeWorktree'])
+})
+
+test('clean archive requires a verified committed ref before removing an exclusive checkout', async () => {
+  for (const mode of ['verified', 'failed', 'shared', 'late-share']) {
+    const { cleanup, state, calls, task } = fixture()
+    state.committedOnly = true
+    state.verified = mode !== 'failed'
+    const share = () => {
+      state.sessions.push({ ...task, id: 'second' })
+    }
+    if (mode === 'shared') share()
+    if (mode === 'late-share') state.afterVerify = share
+    if (mode === 'failed') await expect(cleanup()).rejects.toThrow('verify')
+    else expect(await cleanup()).toBe(mode === 'verified')
+    expect(calls).not.toContain('captureRef')
+    expect(calls.includes('captureCommittedRef')).toBe(mode !== 'shared')
+    expect(calls.includes('removeWorktree')).toBe(mode === 'verified')
+  }
 })

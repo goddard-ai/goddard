@@ -177,6 +177,7 @@ export function createRemoteArchives(
               entry.receipt,
               {
                 projectPath: entry.projectPath,
+                committedOnly: entry.committedOnly,
                 current,
                 held,
                 // A remote task may have completed without ever being selected on this desktop.
@@ -188,8 +189,8 @@ export function createRemoteArchives(
               },
             )
           } catch {
-            // Removal consumes the journal before dispatch. If it is still
-            // pending, failure happened earlier and a later retry is safe.
+            // Never retry a failed discard against files edited after the warning.
+            if (entry.committedOnly && journal.pending.get(id) === entry) journal.forget(id)
             if (!disposed && remotes.identityFor(hostId) === identity)
               reports.get(identity)?.(
                 'Could not confirm remote workspace cleanup. Check the host before retrying.',
@@ -232,7 +233,18 @@ export function createRemoteArchives(
       // catalog cannot erase a retirement that this action just confirmed.
       const journal = await journalFor(hostId, identity)
       if (!current()) throw new Error('The remote connection changed.')
-      const context = { client, clientId, generation: () => ++generation, current, confirm }
+      let committedOnly = false
+      const context = {
+        client,
+        clientId,
+        generation: () => ++generation,
+        current,
+        confirm,
+        queue: () => followUps.watchReady(hostId, identity, sessionId),
+        committedOnly: () => {
+          committedOnly = true
+        },
+      }
       const result = undo
         ? await undoTaskArchive(context, task)
         : sweep
@@ -246,6 +258,7 @@ export function createRemoteArchives(
         journal.stage(
           {
             receipt: result,
+            committedOnly,
             projectPath: project.path,
             ...(sweep ? { retirement: 'sweep' as const } : {}),
           },

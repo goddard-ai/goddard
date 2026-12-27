@@ -1,3 +1,4 @@
+import { newTask } from './new-task'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createFollowUpStore } from './follow-up-store'
@@ -25,7 +26,11 @@ test('rewind exclusivity waits for an in-flight follow-up refresh and blocks mut
 })
 
 test('a fork holds the queue until completion and reports the active operation', async () => {
-  const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+  const store = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+  )
   const client = {} as WakuClient
   store.setClient(client)
   expect(store.beginExclusive('task', 'fork')).toBe(true)
@@ -56,7 +61,11 @@ test('editing holds the local queue until the draft and removal finish', async (
       throw new Error('Unexpected queue request')
     },
   } as unknown as WakuClient
-  const store = createFollowUpStore(() => {}, async () => {}, async () => {})
+  const store = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+  )
   store.setClient(client)
   const editing = store.edit('task', 'queued', async (remove) => {
     await waiting
@@ -74,4 +83,74 @@ test('editing holds the local queue until the draft and removal finish', async (
   release()
   await expect(editing).rejects.toThrow('connection changed')
   expect(calls.filter((type) => type === 'setDesktopQueuedPrompt')).toHaveLength(0)
+})
+
+test('archive cleanup queues behind running work and resumes only its own message after a user stop', async () => {
+  for (const mode of ['busy', 'stopped', 'provider', 'failed', 'idle']) {
+    const task = newTask('project')
+    task.workspace = { kind: 'worktree', path: '/checkout', name: 'topic' }
+    task.status = mode === 'busy' ? 'working' : mode === 'failed' ? 'failed' : 'idle'
+    const turn = {
+      id: 'first',
+      status:
+        mode === 'busy'
+          ? 'running'
+          : mode === 'idle'
+            ? 'completed'
+            : mode === 'failed'
+              ? 'failed'
+              : 'interrupted',
+      interruption: mode === 'stopped' ? 'you' : 'provider',
+    } as (typeof task.turns)[number]
+    task.turns = [turn]
+    task.queued_messages = []
+    const sent: string[] = []
+    const store = createFollowUpStore(
+      () => {},
+      async () => {},
+      async () => {},
+    )
+    store.setClient({
+      connected: true,
+      async request(command: any) {
+        switch (command.type) {
+          case 'setDesktopQueuedPrompt':
+            task.queued_messages!.push(command.message)
+            return { type: 'ack' }
+          case 'hydrateSession':
+            return { type: 'session', session: task }
+          case 'loadTaskState':
+            return {
+              type: 'taskState',
+              projects: [{ id: 'project', path: '/repo' }],
+              sessions: [task],
+            }
+          case 'attachSession':
+            return { type: 'sessionRuntime', runtimeId: 'runtime' }
+          case 'promptWithConfiguration':
+            sent.push(command.prompt)
+            return { type: 'ack' }
+          case 'workspace':
+            return { type: 'workspace', result: { type: 'ack' } }
+          default:
+            throw new Error(command.type)
+        }
+      },
+    } as unknown as WakuClient)
+    if (mode === 'stopped') await store.enqueue(task, 'Leave this paused')
+    const id = await store.enqueueArchiveCleanup(task)
+    await Bun.sleep(0)
+    expect(store.errors[task.id]).toBeUndefined()
+    const cleanup = task.queued_messages!.find((item) => item.id === id)!
+    expect(cleanup.content).toContain('goddard-agent archive ' + task.id)
+    expect(cleanup.content).toContain('do not discard changes or push without authorization')
+    if (mode === 'busy') {
+      expect(sent).toEqual([])
+      task.status = 'idle'
+      turn.status = 'completed'
+      await store.refresh(task.id)
+    }
+    expect(sent).toEqual(mode === 'provider' ? [] : [cleanup.content])
+    store.setClient(null)
+  }
 })

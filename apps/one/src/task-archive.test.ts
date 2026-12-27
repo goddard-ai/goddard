@@ -213,3 +213,63 @@ test('a fresh turn on the same runtime invalidates confirmation even at the same
   expect(calls).not.toContain('cancel')
   expect(calls).not.toContain('applySidebarIntent')
 })
+
+test('cleanup requires an exclusive managed worktree at both preview and confirmation', async () => {
+  for (const mode of ['owned', 'shared', 'became-shared', 'borrowed', 'commits', 'sweep']) {
+    const { context, state, calls } = fixture(true)
+    state.preview = {
+      files: mode === 'commits' ? [] : [{ path: 'dirty', status: 'M' }],
+      unpushed_commits: ['commit'],
+    }
+    if (mode === 'borrowed' && state.task.workspace?.kind === 'worktree')
+      state.task.workspace.borrowed = true
+    const share = () => {
+      state.children.push({ ...state.task, id: 'other' })
+    }
+    if (mode === 'shared') share()
+    let committedOnly = false
+    context.committedOnly = () => {
+      committedOnly = true
+    }
+    context.confirm = async (warning) => {
+      expect(!!warning.canClean).toBe(mode === 'owned' || mode === 'became-shared')
+      if (mode === 'became-shared') share()
+      return 'clean'
+    }
+    const operation =
+      mode === 'sweep' ? sweepTask(context, state.task, null) : archiveTask(context, state.task)
+    if (mode === 'owned') expect((await operation)?.archived_at).toBeGreaterThan(0)
+    else await expect(operation).rejects.toThrow('cleaned')
+    expect(committedOnly).toBe(mode === 'owned')
+    expect(calls.includes('applySidebarIntent')).toBe(mode === 'owned')
+  }
+})
+
+test('agent cleanup hydrates the original task and leaves its runtime and archive metadata alone', async () => {
+  for (const mode of ['busy', 'idle', 'changed', 'offline']) {
+    const { context, state, calls } = fixture(true)
+    if (mode === 'busy') state.task.status = 'working'
+    state.preview = { files: [], unpushed_commits: ['unpublished work'] }
+    const queued: string[] = []
+    context.queue = () => ({
+      allowsComposerSend: () => mode !== 'offline',
+      async enqueueArchiveCleanup(task) {
+        expect(task.turns.at(-1)?.id).toBe('turn')
+        queued.push(task.id)
+        return 'queued'
+      },
+    })
+    context.confirm = async (warning) => {
+      expect(warning.canAskAgent).toBeTrue()
+      if (mode === 'changed') state.task = { ...state.task, history_generation: 5 }
+      return 'agent'
+    }
+    const operation = archiveTask(context, state.task)
+    if (mode === 'changed' || mode === 'offline')
+      await expect(operation).rejects.toThrow('unavailable')
+    else expect(await operation).toBeNull()
+    expect(queued).toEqual(mode === 'busy' || mode === 'idle' ? ['a'] : [])
+    expect(calls).not.toContain('cancel')
+    expect(calls).not.toContain('applySidebarIntent')
+  }
+})

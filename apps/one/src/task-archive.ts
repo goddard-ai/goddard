@@ -1,3 +1,5 @@
+import { insideWorkspace } from './archive-cleanup'
+import type { RemoteQueue } from './remote-follow-ups'
 import { withWorkspaceUse } from './workspace-use'
 import {
   requireConnection,
@@ -7,14 +9,20 @@ import {
 import type { AgentSession, ArchivePreview } from '@waku/client'
 import { sidebarTaskDormant, sidebarTaskVisible } from './sidebar-tasks'
 
+export type ArchiveChoice = boolean | 'clean' | 'agent'
 export type ArchiveWarning = {
+  canClean?: boolean
+  canAskAgent?: boolean
   task: AgentSession
   busy: boolean
   preview: ArchivePreview
   sweep?: boolean
 }
+type CleanupQueue = Pick<RemoteQueue, 'allowsComposerSend' | 'enqueueArchiveCleanup'>
 export type ArchiveContext = WorkspaceContext & {
-  confirm: (warning: ArchiveWarning) => Promise<boolean>
+  confirm: (warning: ArchiveWarning) => Promise<ArchiveChoice>
+  queue?: () => CleanupQueue | Promise<CleanupQueue | null> | null
+  committedOnly?: () => void
 }
 
 export function archivableTask(task: AgentSession) {
@@ -93,13 +101,58 @@ async function runtime(context: ArchiveContext, task: AgentSession) {
   return { runtimeId: result.runtimeId, turnId }
 }
 
+function exclusiveWorktree(
+  task: AgentSession,
+  catalog: Awaited<ReturnType<typeof freshTask>>['catalog'],
+) {
+  const workspace = task.workspace
+  return (
+    workspace?.kind === 'worktree' &&
+    !workspace.borrowed &&
+    !workspace.adoptedBy &&
+    !catalog.projects.some((project) => insideWorkspace(project.path, workspace.path)) &&
+    !catalog.sessions.some(
+      (other) =>
+        other.id !== task.id &&
+        other.workspace?.kind === 'worktree' &&
+        insideWorkspace(other.workspace.path, workspace.path),
+    )
+  )
+}
+
+async function requestAgentCleanup(context: ArchiveContext, expected: AgentSession) {
+  const queue = await context.queue?.()
+  requireConnection(context)
+  const reply = await context.client.request({ type: 'hydrateSession', sessionId: expected.id })
+  requireConnection(context)
+  const task = reply.type === 'session' && reply.session
+  if (
+    !task ||
+    task.id !== expected.id ||
+    task.project_id !== expected.project_id ||
+    task.metadata_revision !== expected.metadata_revision ||
+    task.archived_at != null ||
+    task.quarantined ||
+    task.boss_managed ||
+    task.workspace?.kind !== 'worktree' ||
+    task.workspace.adoptedBy ||
+    JSON.stringify(task.workspace) !== JSON.stringify(expected.workspace) ||
+    (task.history_generation ?? 0) !== (expected.history_generation ?? 0) ||
+    !!task.incognito !== !!expected.incognito
+  )
+    throw new Error('The worktree task changed. Review it before asking for cleanup.')
+  if (!queue?.allowsComposerSend(task.id, context.client))
+    throw new Error('The task queue is unavailable.')
+  await queue.enqueueArchiveCleanup(task)
+}
+
 async function prepareRetirement(
   context: ArchiveContext,
   selected: AgentSession,
   sweep: boolean,
   days: number | null,
 ) {
-  let { task } = await freshTask(context, selected)
+  let { task, catalog } = await freshTask(context, selected)
   if (!archivableTask(task)) throw new Error('This task cannot be archived here.')
   if (sweep && sidebarTaskDormant(task, Math.floor(Date.now() / 1000), days))
     throw new Error('The task is already dormant.')
@@ -121,16 +174,42 @@ async function prepareRetirement(
     )
       throw new Error('Archive safety check failed.')
     preview = result.result.preview
-    task = (await freshTask(context, task)).task
+    const refreshed = await freshTask(context, task)
+    task = refreshed.task
+    catalog = refreshed.catalog
   }
   const active = busy(task) ? await runtime(context, task) : null
   requireConnection(context)
   if (active || preview.files.length || preview.unpushed_commits.length) {
-    if (
-      !(await context.confirm({ task, busy: !!active, preview, ...(sweep ? { sweep: true } : {}) }))
-    )
+    const canClean = !sweep && !!preview.files.length && exclusiveWorktree(task, catalog)
+    const canAskAgent =
+      !sweep &&
+      !!context.queue &&
+      !task.quarantined &&
+      task.workspace?.kind === 'worktree' &&
+      !task.workspace.adoptedBy &&
+      !!(preview.files.length || preview.unpushed_commits.length)
+    const choice = await context.confirm({
+      task,
+      busy: !!active,
+      preview,
+      ...(sweep ? { sweep: true } : {}),
+      ...(canClean ? { canClean } : {}),
+      ...(canAskAgent ? { canAskAgent } : {}),
+    })
+    if (!choice) return null
+    const { task: latest, catalog: fresh } = await freshTask(context, task)
+    if (choice === 'agent') {
+      if (!canAskAgent || (latest.history_generation ?? 0) !== (task.history_generation ?? 0))
+        throw new Error('The task is unavailable for cleanup.')
+      await requestAgentCleanup(context, latest)
       return null
-    const { task: latest } = await freshTask(context, task)
+    }
+    if (choice === 'clean') {
+      if (!canClean || !exclusiveWorktree(latest, fresh))
+        throw new Error('This worktree can no longer be cleaned.')
+      context.committedOnly?.()
+    }
     if (busy(latest)) {
       const running = await runtime(context, latest)
       if (

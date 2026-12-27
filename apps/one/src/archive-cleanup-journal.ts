@@ -6,6 +6,9 @@ export type CleanupEntry = {
   receipt: AgentSession
   projectPath: string
   retirement?: 'sweep'
+  // Only the current dialog authorizes discarding changes. After a restart
+  // the ordinary snapshot path preserves any subsequent edits.
+  committedOnly?: boolean
   recovered?: boolean
 }
 

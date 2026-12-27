@@ -19,7 +19,7 @@ export function useGitModalKeys(
   owner: unknown,
   dismiss: () => void,
   confirm: () => void,
-  surface: 'GitPanelModal' | 'PushBaseDialog' = 'GitPanelModal',
+  surface: 'GitPanelModal' | 'PushBaseDialog' | 'ArchiveDialog' = 'GitPanelModal',
 ) {
   const shortcuts = useGitShortcuts(surface, owner)
   return {
@@ -34,8 +34,10 @@ export function useGitModalKeys(
       if (!action) return
       event.preventDefault()
       event.stopPropagation()
-      if (action === 'dismissModal' || action === 'dismissPush') dismiss()
-      else if (action === 'confirmModal' || action === 'retryPush') confirm()
+      if (action === 'dismissModal' || action === 'dismissPush' || action === 'dismissArchive')
+        dismiss()
+      else if (action === 'confirmModal' || action === 'retryPush' || action === 'confirmArchive')
+        confirm()
     },
   }
 }

@@ -1,11 +1,11 @@
 import type { AgentSession } from '@waku/client'
-import type { ArchiveWarning } from './task-archive'
+import type { ArchiveChoice, ArchiveWarning } from './task-archive'
 
 // Each connection owns its own undo history and at most one open question.
 export function createArchiveBatch() {
   let receipts: AgentSession[] = []
-  let question: { prompt: ArchiveWarning; resolve: (accepted: boolean) => void } | null = null
-  function respond(prompt: ArchiveWarning | null, accepted: boolean) {
+  let question: { prompt: ArchiveWarning; resolve: (accepted: ArchiveChoice) => void } | null = null
+  function respond(prompt: ArchiveWarning | null, accepted: ArchiveChoice) {
     if (!question || question.prompt !== prompt) return false
     question.resolve(accepted)
     question = null
@@ -13,7 +13,7 @@ export function createArchiveBatch() {
   }
   return {
     confirm(prompt: ArchiveWarning) {
-      return new Promise<boolean>((resolve) => {
+      return new Promise<ArchiveChoice>((resolve) => {
         question = { prompt, resolve }
       })
     },

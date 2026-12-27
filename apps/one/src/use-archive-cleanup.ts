@@ -135,6 +135,7 @@ export function useArchiveCleanup(
               receipt,
               {
                 projectPath,
+                committedOnly: entry.committedOnly,
                 recovered: (id) => !!entry.recovered || !!pending.get(id)?.recovered,
                 beforeRemoval: (ids) => {
                   journal.consume(ids)
@@ -201,7 +202,7 @@ export function useArchiveCleanup(
         state.current.report('Could not save pending workspace cleanup.')
       }
     },
-    record(task: AgentSession, undo: boolean) {
+    record(task: AgentSession, undo: boolean, committedOnly: boolean) {
       const journal = journalRef.current
       const snapshot = state.current.catalog
       if (!journal || !snapshot) return
@@ -211,7 +212,8 @@ export function useArchiveCleanup(
           const projectPath = snapshot.projects.find(
             (project) => project.id === task.project_id,
           )?.path
-          if (projectPath) journal.stage({ receipt: task, projectPath }, snapshot.projectlessRoot)
+          if (projectPath)
+            journal.stage({ receipt: task, projectPath, committedOnly }, snapshot.projectlessRoot)
         }
       } catch {
         state.current.report('Could not save pending workspace cleanup.')

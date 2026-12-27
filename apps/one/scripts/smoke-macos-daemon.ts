@@ -29,6 +29,8 @@ import {
 } from '../src/git-landing-recovery'
 import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
+import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
+import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -586,6 +588,56 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
 
 }
 
+async function checkArchiveRestoration(client: WakuClient, project: Project, directory: string) {
+  for (const clean of [false, true]) {
+    const name = clean ? 'clean-archive' : 'snapshot-archive'
+    const path = join(await realpath(directory), name)
+    git(project.path, 'worktree', 'add', '-b', name, path, 'main')
+    const tracked = join(path, 'staged.txt')
+    const untracked = join(path, 'not-committed.txt')
+    await writeFile(tracked, 'committed work\n')
+    git(path, 'add', 'staged.txt')
+    git(path, 'commit', '-m', 'Keep this work')
+    await writeFile(tracked, 'edited work\n')
+    await writeFile(untracked, 'untracked work\n')
+    const { task } = prepareNewTask(newTask(project.id), name)
+    task.workspace = { kind: 'worktree', path, branch: name, name, baseBranch: 'main' }
+    task.status = 'idle'
+    task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+    const saved = await client.request({
+      type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+    })
+    if (saved.type !== 'taskStateSaved') throw new Error('Could not seed archive fixture.')
+    const catalog = await client.request({ type: 'loadTaskState' })
+    const selected = catalog.type === 'taskState' && catalog.sessions.find(row => row.id === task.id)
+    if (!selected) throw new Error('The archive fixture task is missing.')
+    let generation = 0
+    let committedOnly = false
+    const context: ArchiveContext = {
+      client, clientId: crypto.randomUUID(), generation: () => ++generation, current: () => client.connected,
+      committedOnly: () => { committedOnly = true },
+      async confirm(warning) {
+        if (!warning.canClean || !warning.preview.files.some(file => file.path === 'not-committed.txt'))
+          throw new Error('The archive preview missed uncommitted fixture work.')
+        return clean ? 'clean' : true
+      },
+    }
+    const receipt = await archiveTask(context, selected)
+    if (!receipt || committedOnly !== clean)
+      throw new Error('The archive action did not preserve the selected snapshot mode.')
+    const removed = await cleanupArchivedWorkspace(client, receipt, {
+      projectPath: project.path, committedOnly, current: context.current,
+      held: () => false, checkpoint: async () => {},
+    })
+    if (!removed || existsSync(path)) throw new Error('The fixture checkout was not archived.')
+    const restored = await undoTaskArchive(context, receipt)
+    if (restored.archived_at != null || existsSync(untracked) !== !clean ||
+        await readFile(tracked, 'utf8') !== (clean ? 'committed work\n' : 'edited work\n') ||
+        (!clean && await readFile(untracked, 'utf8') !== 'untracked work\n'))
+      throw new Error('Unarchiving did not restore the selected version of the worktree.')
+  }
+}
+
 async function checkBaseChange(
   client: WakuClient,
   repository: string,
@@ -594,6 +646,7 @@ async function checkBaseChange(
   reconnect: () => Promise<WakuClient>,
   directory: string,
 ) {
+  await checkArchiveRestoration(client, project, directory)
   const destination = 'smoke-new-base'
   const branch = 'smoke-base-change'
   const baseCheckout = join(directory, 'new-base')
@@ -1823,7 +1876,7 @@ try {
         await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, landing reconnect and cancellation, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   const checkLandingHistory = await checkBaseChange(
@@ -1910,7 +1963,7 @@ try {
     await rollback.stop()
     console.log('The GPUI daemon read the upgraded project, tasks, landing history, parked transcript, draft setting, edited task draft and untouched new-task draft.')
   }
-  console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, landing reconnect and cancellation, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, archive restoration with and without edits, landing reconnect and cancellation, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {

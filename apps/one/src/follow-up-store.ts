@@ -10,7 +10,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
+import { canResumeCleanup, PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
 import { expandKnownTaskWorkItems } from './composer-work-items'
 import { createSteerPreviewIndex } from './steer-preview-index'
 import { createSteerDeliveryLedger } from './steer-delivery-ledger'
@@ -42,6 +42,7 @@ type State = {
   observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
   annotationDraft(taskId: string, message: QueuedMessage): AnnotationSubmission['draft'] | null
+  enqueueArchiveCleanup(task: AgentSession): Promise<string>
   enqueue(
     task: AgentSession,
     text: string,
@@ -114,6 +115,7 @@ export function createFollowUpStore(
   const signatures = new Map<string, string>()
   const activeTurns = new Set<string>()
   const paused = new Set<string>()
+  const explicitCleanup = new Map<string, { messageId: string; turnId: string | undefined }>()
   const steeringTasks = new Map<string, string>()
   const steeringRequests = new Set<string>()
   const deferred = new Map<string, { taskId: string; turnId: string | null }>()
@@ -143,6 +145,15 @@ export function createFollowUpStore(
         ? JSON.parse(JSON.stringify(saved.draft))
         : null
     },
+    enqueueArchiveCleanup: (task) => mutate(task.id, async () => {
+      const prompt = "Prepare this task's worktree for archiving. Inspect uncommitted changes and unpushed commits, finish any necessary cleanup and verification, and commit useful work. Preserve unrelated work; do not discard changes or push without authorization. If cleanup is blocked, report the blocker and leave the task open. Once the worktree is ready, request archiving with `goddard-agent archive " +
+        task.id + " --reason 'Worktree cleanup complete'`."
+      const turn = task.turns.at(-1)
+      const messageId = await enqueue(task, prompt)
+      if (canResumeCleanup(task))
+        explicitCleanup.set(task.id, { messageId, turnId: turn?.id })
+      return messageId
+    }),
     enqueue: (task, text, attachments, annotations) =>
       mutate(task.id, () => enqueue(task, text, attachments, false, annotations)),
     enqueueSteer: (task, text, attachments, annotations) =>
@@ -209,6 +220,7 @@ export function createFollowUpStore(
     signatures.clear()
     activeTurns.clear()
     paused.clear()
+    explicitCleanup.clear()
     running.clear()
     pending.clear()
     steeringTasks.clear()
@@ -395,7 +407,13 @@ export function createFollowUpStore(
               'The steer could not be confirmed. Check the task before retrying.'
         })
       }
-      const next = queue[0]
+      // Explicit cleanup can resume a stopped task without releasing older paused prompts.
+      const requested = explicitCleanup.get(taskId)
+      const cleanup = requested && turn?.id === requested.turnId &&
+        canResumeCleanup(task)
+        ? queue.find(message => message.id === requested.messageId) : undefined
+      if (!cleanup) explicitCleanup.delete(taskId)
+      const next = cleanup ?? queue[0]
       if (next && temporaryUncertain.has(next.id))
         state$.errors[taskId] = 'This follow-up may have been sent. Check the task before continuing.'
       if (
@@ -411,8 +429,8 @@ export function createFollowUpStore(
         temporarySteers.has(next.id) ||
         temporaryInFlight.has(next.id) ||
         task.boss_managed ||
-        task.status !== 'idle' ||
-        task.turns.at(-1)?.status !== 'completed'
+        (cleanup ? !['idle', 'failed'].includes(task.status) :
+          task.status !== 'idle' || turn?.status !== 'completed')
       )
         return
       if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
@@ -435,6 +453,7 @@ export function createFollowUpStore(
           throw new Error('The daemon connection changed.')
         checkMutation(taskId)
       }
+      if (cleanup) explicitCleanup.delete(taskId)
       if (task.incognito) temporaryInFlight.add(next.id)
       try {
         await sendPrompt(
@@ -451,6 +470,7 @@ export function createFollowUpStore(
           assertConnection,
           undefined,
           !!task.incognito,
+          !!cleanup,
         )
       } catch (cause) {
         if (task.incognito && cause instanceof PromptDeliveryUncertainError)
