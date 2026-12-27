@@ -531,8 +531,8 @@ pub(super) fn session_awaits_continue(session: &AgentSession) -> bool {
 /// A stopped turn the provider never confirmed is still holding its prompt:
 /// Continue resends that prompt rather than nudging a provider session that
 /// has no context for it. The returned ids name the dead turn and its user
-/// message — the caller unwinds the turn so the retry takes its transcript
-/// slot and re-keys the message's sent annotations onto the resend.
+/// message. Full transcripts can reuse its slot. Paged transcripts retain the
+/// original turn so the daemon can validate the retry against saved history.
 pub(super) fn undelivered_turn_resend(
     session: &AgentSession,
 ) -> Option<(Uuid, Uuid, ComposerSubmission)> {

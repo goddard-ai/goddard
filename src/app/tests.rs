@@ -10085,6 +10085,80 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn cold_task_open_retries_an_unconfirmed_first_prompt(cx: &mut gpui::TestAppContext) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.model = Some("saved-model".into());
+        let session_id = session.id;
+        let turn_id = session.begin_turn("Original prompt");
+        session.status = SessionStatus::Idle;
+        let daemon = FakeDaemon::start_with_capabilities(
+            dir,
+            project,
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+            true,
+            true,
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::ReadTranscriptWindow { request } if request.session_id == session_id => {
+                Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::TranscriptWindow { window: task_window(&session) },
+                })
+            }
+            Command::CheckSubmission { last_turn_id, .. } => {
+                assert_eq!(*last_turn_id, Some(turn_id));
+                let mut settled = session.clone();
+                settled.finish_active_turn(TurnStatus::Interrupted);
+                Some(checked_submission(&settled, None, true))
+            }
+            Command::AttachSession => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: None,
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            Command::Start { .. } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Started {
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, _, cx| waku.select_session(session_id, cx));
+        wait_for(vcx, &view, |waku| {
+            waku.transcript_views.contains_key(&session_id)
+                && !waku.runtime_attach_pending.contains(&session_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.probes.insert(
+                waku_client::DaemonKey::Local,
+                vec![super::picker_probe(ProviderKind::Codex, "saved-model", &[], false)],
+            );
+            assert!(waku.session_awaits_continue(waku.selected_session().unwrap()));
+            waku.continue_interrupted_session(cx);
+            // A second click before the daemon responds must not queue a duplicate.
+            waku.continue_interrupted_session(cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(session_id).iter().any(|command| matches!(
+                command, Command::PromptWithConfiguration { prompt, .. } if prompt == "Original prompt"
+            ))
+        });
+        read_app(vcx, &view, |waku| {
+            let session = waku.selected_session().unwrap();
+            assert_eq!(session.turns.len(), 2);
+            assert_eq!(session.turns[0].status, TurnStatus::Interrupted);
+            assert!(session.queued_messages.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn cold_task_open_uses_a_page_with_saved_settings(cx: &mut gpui::TestAppContext) {
         check_paged_follow_up(cx, false);
     }

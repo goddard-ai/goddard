@@ -7516,15 +7516,22 @@ impl Waku {
                 .any(|message| !message.is_agent_owned());
         Some(match resend {
             Some((turn_id, message_id, mut submission)) => {
-                // The dead turn's annotations move to the resend so an
-                // "Annotation N" citation in its reply still resolves; the
-                // set keyed to the unwound message is dead weight.
+                // A page cannot replace daemon history. Keep the saved tail
+                // for CheckSubmission, even when it is the only turn. Removing
+                // it would turn the retry into an unvalidated draft send.
+                let paged = self.transcript_views.contains_key(&session_id);
+                if paged && self.runtime_submission_checks.contains_key(&session_id) {
+                    return None;
+                }
                 if let Some(sets) = self.sent_annotations.get_mut(&session_id) {
                     if let Some(position) = sets.iter().position(|(id, _)| *id == message_id) {
-                        submission.annotations = sets.remove(position).1.as_ref().clone();
+                        submission.annotations = sets[position].1.as_ref().clone();
+                        if !paged {
+                            sets.remove(position);
+                        }
                     }
                 }
-                if let Some(session) = self.state.session_mut(session_id) {
+                if !paged && let Some(session) = self.state.session_mut(session_id) {
                     session.unwind_unstarted_turn(turn_id);
                 }
                 submission
