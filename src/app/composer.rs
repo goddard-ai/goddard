@@ -2927,7 +2927,6 @@ impl Waku {
                 },
                 theme.text_tertiary,
             )
-            .icon_size(14.0)
             .label(selected_mode.label())
             .caret(false);
         if !controls.interactive {
