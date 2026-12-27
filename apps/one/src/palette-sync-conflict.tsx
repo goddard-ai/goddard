@@ -1,8 +1,5 @@
 import { DesktopLanguage } from './desktop-language'
 import { useContext, useRef, useState } from 'react'
-import { DesktopSidePanel } from './desktop-side-panel'
-import type { GitFileTarget } from './git-file-content'
-import { GitFilePreview } from './git-file-preview'
 import { GitSyncConflict } from './git-sync-conflict'
 import {
   pickerConflict,
@@ -10,8 +7,6 @@ import {
   syncCheckout,
   type PickerConflict,
 } from './palette-sync'
-import { remoteFinderEditorOwner } from './remote-file-finder'
-import styles from './git-panel.style'
 
 export function PickerConflictDialog({
   recovery,
@@ -26,7 +21,6 @@ export function PickerConflictDialog({
 }) {
   const locale = useContext(DesktopLanguage)
   const { scope, target, record, conflict, canMerge } = recovery
-  const [file, setFile] = useState<GitFileTarget | null>(null)
   const busy = useRef(false)
   const [retry, setRetry] = useState(0)
   function pending() {
@@ -56,34 +50,22 @@ export function PickerConflictDialog({
       busy.current = false
     }
   }
-  if (file && scope.current() && scope.client.connected)
-    return (
-      <DesktopSidePanel aria-label="Files" className={styles.panel}>
-        <GitFilePreview
-          client={scope.client}
-          daemon={scope.daemon === 'local' ? 'local' : remoteFinderEditorOwner(scope.client)}
-          cwd={target.cwd}
-          taskId={recovery.checkout}
-          workspaceRevision={0}
-          target={file}
-          onOpen={setFile}
-          onClose={() => setFile(null)}
-        />
-      </DesktopSidePanel>
-    )
   return (
     <GitSyncConflict
       key={retry}
       conflict={conflict}
       canMerge={canMerge}
       disabled={false}
-      onFile={(path) => {
-        if (pending()?.record !== record) {
+      checkout={{
+        client: scope.client,
+        cwd: target.cwd,
+        local: scope.daemon === 'local',
+        current: () => {
+          if (scope.current() && pending()?.record === record) return true
           change(null)
           notify('The selected sync conflict changed.')
-          return
-        }
-        setFile({ path, source: 'worktree' })
+          return false
+        },
       }}
       onAction={(action) => void act(action)}
       onDismiss={() => change(null)}

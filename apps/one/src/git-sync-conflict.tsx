@@ -4,11 +4,12 @@ import { useGitModalKeys } from './use-git-shortcuts'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useContext, useEffect, useRef, useState } from 'react'
+import { ReviewLinks, ReviewFileLink } from './git-review-links'
 import { validGitPath } from './git-reveal'
+import type { WakuClient } from '@waku/client'
 import panel from './git-panel.style'
 import styles from './git-sync-conflict.style'
 
-const FileLink = createButton(() => styles.file)
 const Secondary = createButton(() => panel.cancel)
 const Primary = createButton(() => panel.confirm)
 
@@ -19,7 +20,7 @@ export function GitSyncConflict({
   resolvingBase,
   canMerge,
   disabled,
-  onFile,
+  checkout,
   onAction,
   onDismiss,
 }: {
@@ -29,7 +30,7 @@ export function GitSyncConflict({
   resolvingBase?: boolean
   canMerge: boolean
   disabled: boolean
-  onFile: (path: string) => void
+  checkout: { client: WakuClient; cwd: string; local: boolean; current: () => boolean }
   onDismiss?: () => void
   onAction: (action: 'abort' | 'merge' | 'resolve') => void
 }) {
@@ -72,18 +73,19 @@ export function GitSyncConflict({
           <AlertDialog.Description className={panel.confirmText}>
             {resolvingBase ? retryBaseDraft[locale] : conflictDescription(locale, source)}
           </AlertDialog.Description>
-          {conflict.files.length > 0 && (
-            <div className={styles.files}>
-              {conflict.files.map((path) => (
-                <FileLink
-                  key={path}
-                  disabled={disabled || !validGitPath(path)}
-                  onClick={() => onFile(path)}
-                >
-                  {path}
-                </FileLink>
-              ))}
-            </div>
+          {open && conflict.files.length > 0 && (
+            <ReviewLinks {...checkout} current={() => !disabled && checkout.current()}>
+              <div className={styles.files}>
+                {conflict.files.map((path) => (
+                  <div className={styles.file} key={path}>
+                    <ReviewFileLink
+                      file={{ path, label: path }}
+                      disabled={disabled || !validGitPath(path)}
+                    />
+                  </div>
+                ))}
+              </div>
+            </ReviewLinks>
           )}
           <div className={panel.confirmActions}>
             {!resolvingBase && (

@@ -38,7 +38,6 @@ type Props = {
   onChanged: () => void
   onBusyChange: (busy: boolean) => void
   onResolveConflict: (prompt: string) => Promise<void>
-  onFile: (path: string) => void
   onDismiss?: () => void
   onWarning: (message: string) => void
   showDialog: boolean
@@ -161,7 +160,6 @@ function QueuedLanding({
   onChanged,
   onBusyChange,
   onResolveConflict,
-  onFile,
   onDismiss,
   onWarning,
   showDialog,
@@ -393,8 +391,9 @@ function QueuedLanding({
         landing={outcome.conflict.base}
         canMerge={!disabled && outcome.conflict.in_progress === 'rebase'}
         disabled={recovering}
-        onFile={(path) => {
-          if (current() && store.get(taskId, cwd).job?.id === jobId) onFile(path)
+        checkout={{
+          client, cwd, local: daemon === 'local',
+          current: () => current() && store.get(taskId, cwd).job?.id === jobId,
         }}
         onDismiss={onDismiss}
         onAction={(kind) => void recover(kind)}
@@ -488,7 +487,6 @@ function LegacyLanding({
   onChanged,
   onBusyChange,
   onResolveConflict,
-  onFile,
   onDismiss,
   onWarning,
   showDialog,
@@ -658,13 +656,17 @@ function LegacyLanding({
       landing={stopped.base}
       canMerge={!disabled && stopped.in_progress === 'rebase'}
       disabled={pending}
-      onFile={(path) => {
-        try {
-          if (current() && localStorage.getItem(key) === state) onFile(path)
-          else setError('The pending landing changed.')
-        } catch {
-          setError('Could not read landing state.')
-        }
+      checkout={{
+        client, cwd, local: daemon === 'local',
+        current: () => {
+          try {
+            if (current() && localStorage.getItem(key) === state) return true
+            setError('The pending landing changed.')
+          } catch {
+            setError('Could not read landing state.')
+          }
+          return false
+        },
       }}
       onDismiss={onDismiss}
       onAction={(action) => {

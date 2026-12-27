@@ -14,17 +14,39 @@ export type GitRowAction = {
 
 const Item = createButton(() => styles.keyboardItem)
 
-export function GitRowMenu({
-  children,
-  label,
-  actions,
-  onOpenChange,
-}: {
+type MenuProps = {
   children: ReactElement
   label: string
   actions: GitRowAction[]
   onOpenChange?: (visible: boolean) => void
-}) {
+}
+
+export function GitRowMenu({ children, label, actions, onOpenChange }: MenuProps) {
+  return (
+    <KeyboardRowMenu label={label} actions={actions} onOpenChange={onOpenChange}>
+      <ContextMenu.Root onOpenChange={onOpenChange}>
+        <ContextMenu.Trigger>{children}</ContextMenu.Trigger>
+        <ContextMenu.Popup className={styles.menu}>
+          {actions.map((action) => (
+            <Fragment key={action.label}>
+              {action.separatorBefore && <ContextMenu.Separator className={styles.separator} />}
+              <ContextMenu.Item
+                className={styles.item}
+                disabled={action.disabled}
+                onClick={action.run}
+              >
+                {action.icon}
+                {action.label}
+              </ContextMenu.Item>
+            </Fragment>
+          ))}
+        </ContextMenu.Popup>
+      </ContextMenu.Root>
+    </KeyboardRowMenu>
+  )
+}
+
+export function KeyboardRowMenu({ children, label, actions, onOpenChange }: MenuProps) {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const buttons = useRef<(HTMLButtonElement | null)[]>([])
   const first = rowMenuIndex(actions, -1, 'Home')
@@ -58,24 +80,7 @@ export function GitRowMenu({
           onOpenChange?.(true)
         }}
       >
-        <ContextMenu.Root onOpenChange={onOpenChange}>
-          <ContextMenu.Trigger>{children}</ContextMenu.Trigger>
-          <ContextMenu.Popup className={styles.menu}>
-            {actions.map((action) => (
-              <Fragment key={action.label}>
-                {action.separatorBefore && <ContextMenu.Separator className={styles.separator} />}
-                <ContextMenu.Item
-                  className={styles.item}
-                  disabled={action.disabled}
-                  onClick={action.run}
-                >
-                  {action.icon}
-                  {action.label}
-                </ContextMenu.Item>
-              </Fragment>
-            ))}
-          </ContextMenu.Popup>
-        </ContextMenu.Root>
+        {children}
       </div>
       {anchor && (
         <Popover.Root

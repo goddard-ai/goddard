@@ -1,5 +1,9 @@
+import { FileManagerIcon, GitActionIcon } from './git-action-icon'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { KeyboardRowMenu } from './git-row-menu'
+import { workspaceMenuActions } from './workspace-menu-actions'
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
-import { useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from 'react'
 import { One } from 'one'
 import { ContextMenu } from 'one/ui'
 import { readWorkspaceFileForCopy } from './workspace-tree-actions-core'
@@ -12,12 +16,42 @@ import {
 import styles from './workspace-menu.style'
 
 type MenuEntry = Pick<WorkingTreeEntry, 'absolutePath' | 'relativePath' | 'isDir' | 'name'>
+function WorkspaceActionIcon({ id }: { id: string }) {
+  if (id === 'reveal') return <FileManagerIcon className={styles.appIcon} />
+  return <GitActionIcon name={id === 'save' ? 'download' : 'copy'} size={14} />
+}
+
 export function useWorkspaceMenu(
   client: WakuClient,
   root: string,
   local: boolean,
   deferApps = false,
+  current?: () => boolean,
 ) {
+  const locale = useContext(DesktopLanguage)
+  const live = useRef<{
+    client: WakuClient
+    root: string
+    local: boolean
+    current?: () => boolean
+  } | null>(null)
+  useLayoutEffect(() => {
+    live.current = { client, root, local, current }
+    return () => {
+      live.current = null
+    }
+  }, [client, root, local, current])
+  function available() {
+    if (!current) return true
+    const owner = live.current
+    return (
+      client.connected &&
+      owner?.client === client &&
+      owner.root === root &&
+      owner.local === local &&
+      !!owner.current?.()
+    )
+  }
   const [actionMessage, setActionMessage] = useState<string | null>(null)
   const [openApps, setOpenApps] = useState<{
     apps: WorkspaceOpenApp[]
@@ -55,12 +89,19 @@ export function useWorkspaceMenu(
       const text = contents
         ? await readWorkspaceFileForCopy(client, root, entry.relativePath)
         : entry.absolutePath
-      if (generation !== actionGeneration.current) return
+      if (generation !== actionGeneration.current || !available()) return
       if (!(await One.Clipboard.setString(text))) throw new Error('Could not copy to clipboard.')
-      if (generation === actionGeneration.current) setActionMessage('Copied')
+      if (generation === actionGeneration.current)
+        setActionMessage(desktopText(locale, 'common.copied'))
     } catch (cause) {
       if (generation === actionGeneration.current)
-        setActionMessage(cause instanceof Error ? cause.message : 'Could not copy.')
+        setActionMessage(
+          contents
+            ? desktopText(locale, 'files.copy_contents_failed')
+            : cause instanceof Error
+              ? cause.message
+              : 'Could not copy.',
+        )
     }
   }
 
@@ -71,7 +112,36 @@ export function useWorkspaceMenu(
     onOpenChange?: (open: boolean) => void,
   ) {
     if (!local) return row
-    return (
+    const actions = workspaceMenuActions(locale, entry.isDir, openApps, available, {
+      open(app) {
+        void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
+          setActionMessage('Could not open the file.'),
+        )
+      },
+      save() {
+        const generation = actionGeneration.current
+        void saveWorkspacePathAs(entry.absolutePath, entry.name, available).catch((cause) => {
+          if (generation === actionGeneration.current)
+            setActionMessage(
+              desktopText(locale, 'files.save_as_failed', {
+                error: cause instanceof Error ? cause.message : String(cause),
+              }),
+            )
+        })
+      },
+      copy(contents) {
+        void copyEntry(entry, contents)
+      },
+      reveal() {
+        try {
+          revealWorkspacePath(entry.absolutePath)
+        } catch (cause) {
+          setActionMessage(cause instanceof Error ? cause.message : 'Could not reveal file.')
+        }
+      },
+    })
+    const { preferred, apps, files } = actions
+    const pointer = (
       <ContextMenu.Root
         onOpenChange={(open) => {
           if (open) setRequestedApps(true)
@@ -80,27 +150,22 @@ export function useWorkspaceMenu(
       >
         <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
-          {openApps.preferred && (
+          {preferred && (
             <ContextMenu.Item
               className={styles.menuItem}
-              label={`Open in ${openApps.preferred.label}`}
-              onClick={() => {
-                const app = openApps.preferred
-                if (app)
-                  void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
-                    setActionMessage('Could not open the file.'),
-                  )
-              }}
+              disabled={disabled}
+              label={preferred.label}
+              onClick={preferred.run}
             >
-              <img className={styles.appIcon} src={openApps.preferred.icon} alt="" />
-              Open in {openApps.preferred.label}
+              <img className={styles.appIcon} src={preferred.app.icon} alt="" />
+              {preferred.label}
             </ContextMenu.Item>
           )}
-          {openApps.apps.length > 0 && (
+          {apps.length > 0 && (
             <>
               <ContextMenu.SubmenuRoot>
                 <ContextMenu.SubmenuTrigger className={styles.menuItem}>
-                  Open With
+                  {desktopText(locale, 'files.open_with')}
                   <svg
                     className={styles.submenuArrow}
                     width="14"
@@ -117,16 +182,13 @@ export function useWorkspaceMenu(
                   </svg>
                 </ContextMenu.SubmenuTrigger>
                 <ContextMenu.Popup className={styles.menu}>
-                  {openApps.apps.map((app) => (
+                  {apps.map(({ app, run }) => (
                     <ContextMenu.Item
                       key={app.id}
                       label={app.label}
+                      disabled={disabled}
                       className={styles.menuItem}
-                      onClick={() =>
-                        void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
-                          setActionMessage('Could not open the file.'),
-                        )
-                      }
+                      onClick={run}
                     >
                       <img className={styles.appIcon} src={app.icon} alt="" />
                       {app.label}
@@ -137,71 +199,47 @@ export function useWorkspaceMenu(
               <ContextMenu.Separator className={styles.menuSeparator} />
             </>
           )}
-          {!entry.isDir && (
+          {files.map((action) => (
             <ContextMenu.Item
+              key={action.id}
               className={styles.menuItem}
               disabled={disabled}
-              onClick={() => {
-                const generation = actionGeneration.current
-                void saveWorkspacePathAs(entry.absolutePath, entry.name).catch((cause) => {
-                  if (generation === actionGeneration.current)
-                    setActionMessage(
-                      cause instanceof Error ? cause.message : 'Could not save the file.',
-                    )
-                })
-              }}
+              onClick={action.run}
             >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <path d="m7 10 5 5 5-5" />
-                <path d="M12 15V3" />
-              </svg>
-              Save As…
+              <WorkspaceActionIcon id={action.id} />
+              {action.label}
             </ContextMenu.Item>
-          )}
-          <ContextMenu.Item
-            className={styles.menuItem}
-            disabled={disabled}
-            onClick={() => void copyEntry(entry, false)}
-          >
-            Copy path
-          </ContextMenu.Item>
-          {!entry.isDir && (
-            <ContextMenu.Item
-              className={styles.menuItem}
-              disabled={disabled}
-              onClick={() => void copyEntry(entry, true)}
-            >
-              Copy file contents
-            </ContextMenu.Item>
-          )}
-          <ContextMenu.Item
-            className={styles.menuItem}
-            disabled={disabled}
-            onClick={() => {
-              try {
-                revealWorkspacePath(entry.absolutePath)
-              } catch (cause) {
-                setActionMessage(cause instanceof Error ? cause.message : 'Could not reveal file.')
-              }
-            }}
-          >
-            Reveal in Finder
-          </ContextMenu.Item>
+          ))}
         </ContextMenu.Popup>
       </ContextMenu.Root>
     )
+    if (!current) return pointer
+    const keyboardApps = preferred
+      ? [preferred, ...apps.filter((item) => item.app.id !== preferred.app.id)]
+      : apps
+    return (
+      <KeyboardRowMenu
+        label={entry.relativePath}
+        onOpenChange={onOpenChange}
+        actions={[
+          ...keyboardApps.map(({ app, label, run }) => ({
+            label,
+            run,
+            disabled,
+            icon: <img className={styles.appIcon} src={app.icon} alt="" />,
+          })),
+          ...files.map((action, index) => ({
+            ...action,
+            icon: <WorkspaceActionIcon id={action.id} />,
+            disabled,
+            separatorBefore: index === 0 && keyboardApps.length > 0,
+          })),
+        ]}
+      >
+        {pointer}
+      </KeyboardRowMenu>
+    )
   }
 
-  return { menu, actionMessage, setActionMessage }
+  return { menu, actionMessage, setActionMessage, available }
 }

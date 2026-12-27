@@ -1,0 +1,1 @@
+- Open local Git conflict files in the default app from One and use Shift+F10 for file actions without leaving the recovery dialog. Remote paths show the desktop host warning.

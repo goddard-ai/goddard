@@ -21,8 +21,7 @@ export default {
     fontSize: 'calc(12px * var(--ui-font-scale, 1))',
     fontFamily: 'var(--code-font-family, monospace)',
     color: 'var(--text-secondary)',
-    _hover: { background: 'var(--selected)' },
-    _focusVisible: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
+    _focusWithin: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
   }),
   spacer: css({ flex: 1 }),
 }

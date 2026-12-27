@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import type { WakuClient } from '@waku/client'
 import { FileManager } from 'one/macos/Foundation'
 import { createButton } from 'onyxia/pandacss'
@@ -19,11 +20,13 @@ export function ReviewLinks({
   client,
   cwd,
   local,
+  current,
   children,
 }: {
   client: WakuClient
   cwd: string
   local: boolean
+  current?: () => boolean
   children: ReactNode
 }) {
   const [checkout, setCheckout] = useState<{
@@ -48,7 +51,7 @@ export function ReviewLinks({
     }
   }, [client, cwd, local])
   return (
-    <CheckoutLinks client={client} root={root} local={local}>
+    <CheckoutLinks client={client} root={root} local={local} current={current}>
       {children}
     </CheckoutLinks>
   )
@@ -59,15 +62,17 @@ export function CheckoutLinks({
   root,
   local,
   deferApps,
+  current,
   children,
 }: {
   client: WakuClient
   root: string | null
   local: boolean
   deferApps?: boolean
+  current?: () => boolean
   children: ReactNode
 }) {
-  const actions = useWorkspaceMenu(client, root ?? '', local, deferApps)
+  const actions = useWorkspaceMenu(client, root ?? '', local, deferApps, current)
   return (
     <Context.Provider value={{ local, root, actions }}>
       {actions.actionMessage && <p role="status">{actions.actionMessage}</p>}
@@ -79,12 +84,15 @@ export function CheckoutLinks({
 export function ReviewFileLink({
   file,
   status,
+  disabled = false,
   onMenuChange,
 }: {
   file: Pick<DiffFile, 'path' | 'label'>
   status?: string
+  disabled?: boolean
   onMenuChange?: (open: boolean) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const context = useContext(Context)
   const entry = reviewMenuEntry(context?.local ? context.root : null, file.path)
   const path = entry?.absolutePath
@@ -101,11 +109,10 @@ export function ReviewFileLink({
   const link = (
     <Link
       type="button"
+      disabled={disabled}
       onClick={() => {
-        if (!local)
-          return actions.setActionMessage(
-            'This path belongs to the daemon host and cannot be opened by the desktop',
-          )
+        if (!actions.available()) return
+        if (!local) return actions.setActionMessage(desktopText(locale, 'errors.remote_host_path'))
         if (!path) return actions.setActionMessage('The file path is unavailable.')
         void openEditorFile(path, undefined).catch(() =>
           actions.setActionMessage('Could not open the file.'),
@@ -121,7 +128,7 @@ export function ReviewFileLink({
         ? actions.menu(
             { ...entry, isDir: status === undefined && !!existing?.isDir },
             link,
-            false,
+            disabled,
             onMenuChange,
           )
         : link}

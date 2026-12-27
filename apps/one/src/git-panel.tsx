@@ -993,7 +993,6 @@ function ReadyGitPanel({
       onDismiss={recoveryOnly === 'landing' ? onClose : undefined}
       onWarning={onBackgroundWarning}
       showDialog={recoveryOnly === 'landing' || (!overview && !syncState)}
-      onFile={(path) => setFileTarget({ path, source: 'worktree' })}
       onChanged={() => {
         setRevision((value) => value + 1)
         onWorkspaceChanged()
@@ -1011,13 +1010,14 @@ function ReadyGitPanel({
       disabled={pending || landingBusy}
       resolvingBase={conflict.resolvingBase}
       onDismiss={recoveryOnly === 'sync' ? onClose : undefined}
-      onFile={(path) => {
-        if (!activeCheckout() || readSyncState() !== syncState) {
+      checkout={{
+        client, cwd, local: daemon === 'local',
+        current: () => {
+          if (activeCheckout() && readSyncState() === syncState) return true
           setSyncState(readSyncState())
           setActionError('The pending sync changed. Check the checkout.')
-          return
-        }
-        setFileTarget({ source: 'worktree', path })
+          return false
+        },
       }}
       onAction={(action) => {
         const operation = action === 'resolve' ? resolveInChat() : sync(action)

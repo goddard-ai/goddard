@@ -11,7 +11,11 @@ export function revealWorkspacePath(path: string): void {
 }
 
 /** Copy the selected local file after the user chooses a destination. */
-export async function saveWorkspacePathAs(source: string, name: string): Promise<void> {
+export async function saveWorkspacePathAs(
+  source: string,
+  name: string,
+  current: () => boolean = () => true,
+): Promise<void> {
   const separator = source.lastIndexOf('/')
   if (separator < 0 || !source.startsWith('/')) throw new Error('The file path is unavailable.')
   const directory = separator === 0 ? '/' : source.slice(0, separator)
@@ -24,6 +28,7 @@ export async function saveWorkspacePathAs(source: string, name: string): Promise
   const selected = await panel.url
   const url = selected ? NSURL.initString(selected) : null
   if (!url?.isFileURL || !url.path) throw new Error('The selected destination is unavailable.')
+  if (!current()) return
   const scoped = url.startAccessingSecurityScopedResource()
   try {
     const child = Process.init()
