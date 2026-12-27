@@ -3,19 +3,6 @@ import { eligibleWorktree } from './git-base'
 import { pendingGitOperation, watchGitOperation } from './git-operation'
 import type { SavedTranscript } from './transcript-data'
 
-export function landSuggestionsEnabled(settings: {
-  action_predictions_enabled?: unknown
-  disabled_suggested_actions?: unknown
-}) {
-  return (
-    settings.action_predictions_enabled !== false &&
-    !(
-      Array.isArray(settings.disabled_suggested_actions) &&
-      settings.disabled_suggested_actions.includes('land')
-    )
-  )
-}
-
 export function landCandidate(
   task: AgentSession,
   live?: AgentSession,

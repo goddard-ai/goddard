@@ -1,6 +1,6 @@
 import { routingMode, type RoutingMode } from './routing-defaults'
 import { favoriteSlots, type FavoriteSlot } from './model-favorites'
-import { landSuggestionsEnabled } from './land-suggestion'
+import { importedSuggestions } from './suggestion-settings'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { desktopLocale, type DesktopLocale } from './desktop-language'
@@ -14,7 +14,7 @@ export function readMacDesktopPreferences(): {
   titleRewrites: boolean
   routing: RoutingMode
   favorites: FavoriteSlot[]
-  suggestLand: boolean
+  suggestions: ReturnType<typeof importedSuggestions>
   autoFetchRemotes: boolean
   autoCommitReminderOnLand: boolean
   autoResolveLandConflicts: boolean
@@ -60,7 +60,7 @@ export function readMacDesktopPreferences(): {
     titleRewrites: false,
     routing: 'show_in_model_picker' as const,
     favorites: [] as FavoriteSlot[],
-    suggestLand: true,
+    suggestions: importedSuggestions({}),
     autoFetchRemotes: true,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
@@ -180,7 +180,7 @@ export function readMacDesktopPreferences(): {
       titleRewrites: value.title_rewrites_enabled === true,
       routing: routingMode(settings),
       favorites: favoriteSlots(settings, Infinity),
-      suggestLand: landSuggestionsEnabled(value),
+      suggestions: importedSuggestions(value),
       autoFetchRemotes: value.auto_fetch_remotes !== false,
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,
       autoResolveLandConflicts: value.auto_resolve_land_conflicts === true,

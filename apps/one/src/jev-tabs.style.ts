@@ -1,0 +1,42 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  strip: css({
+    display: 'flex',
+    alignSelf: 'flex-start',
+    marginTop: '15px',
+    padding: '2px',
+    background: 'var(--inset)',
+    borderRadius: '6px',
+  }),
+  tab: css({
+    height: '20px',
+    padding: '0 10px',
+    borderRadius: '5px',
+    fontSize: '15px',
+    color: 'var(--text-secondary)',
+    _hover: { color: 'var(--text)' },
+    '&[aria-pressed=true]': { background: 'var(--raised)', color: 'var(--text)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  detail: css({ fontSize: '12px', color: 'var(--text-tertiary)' }),
+  value: css({ fontSize: '12.5px', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }),
+  row: css({
+    minHeight: '60px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    padding: '12px 20px',
+    '& + &': { borderTop: '1px solid var(--hairline)' },
+  }),
+  editor: css({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '10px',
+    padding: '16px 20px',
+    background: 'var(--raised)',
+    borderRadius: '16px',
+  }),
+  field: css({ display: 'flex', flexDirection: 'column', gap: '5px', fontSize: '13.5px' }),
+  multiline: css({ minHeight: '66px', width: '100%' }),
+  controls: css({ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }),
+}

@@ -3,6 +3,7 @@ import type { CodingTerminals } from './coding-terminal'
 import { CodingProvidersCard } from './coding-providers-card'
 import { codingValues, matchingCoding, saveCodingProvider, type CodingEdit, type CodingValues } from './coding-providers'
 import { inferenceDraft, inferenceValues, matchingInference, saveInference, type InferenceEdit, type InferenceValues } from './inference-settings'
+import { useJevUsage, jevSections } from './jev-tabs'
 import { JevSettingsPage } from './jev-settings-page'
 import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './jev-settings'
 import type { RoutingMode } from './routing-defaults'
@@ -91,7 +92,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
           if (current()) publish(refreshed.settings)
           return
         }
-        if ('backend' in field || 'tier' in field) {
+        if ('backend' in field || 'tier' in field || 'promptRule' in field) {
           const jev = await saveJev(client, values.jev, field, current)
           if (current()) setValues(previous => previous && { ...previous, jev })
           return generation.current === request
@@ -116,7 +117,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
       if (generation.current === request && typeof field === 'object' && 'draft' in field)
         setFailed('inference')
       else if (current())
-        setFailed(typeof field === 'object' ? ('coding' in field ? 'coding' : 'backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
+        setFailed(typeof field === 'object' ? ('coding' in field ? 'coding' : 'backend' in field || 'tier' in field || 'promptRule' in field ? 'jev' : 'computer') : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -261,6 +262,7 @@ function SwitchCard({
 }
 
 export function DaemonSettingsPage({
+  previewTaskId,
   resolveAlert,
   projects,
   friendsEnabled,
@@ -310,6 +312,7 @@ export function DaemonSettingsPage({
   openFriendChat(id: string): Promise<boolean>
   initialExperiments: boolean
   catalogs: WorkspaceCatalogs
+  previewTaskId?: string
   client: WakuClient | null
   external: boolean
   listener: ManagedListener | null
@@ -410,7 +413,9 @@ export function DaemonSettingsPage({
   }
   const codingRows = matchingCoding(locale, query, switches.values?.coding)
   const inferenceRows = matchingInference(locale, query)
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const stats = useJevUsage(page === 'jev' || !!query.trim() ? client : undefined)
+  const jevContent = jevSections(locale, query, stats, switches.values?.jev.prompts)
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const [visitedProviders, setVisitedProviders] = useState(false)
   useEffect(() => {
@@ -583,9 +588,9 @@ export function DaemonSettingsPage({
                     </button>
                   )}
                   {client && switches.values ? (
-                    <JevSettingsPage staged={staged} client={client} values={switches.values.jev}
-                      change={edit => void switches.update(edit)} pending={switches.pending}
-                      mode={routingMode} setMode={changeRoutingMode} searching={!!query.trim()}/>
+                    <JevSettingsPage previewTaskId={previewTaskId} staged={staged} client={client} values={switches.values.jev}
+                      change={edit => switches.update(edit)} pending={switches.pending}
+                      mode={routingMode} setMode={changeRoutingMode} query={query} sections={jevContent} stats={stats}/>
                   ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
                 </>
               )}

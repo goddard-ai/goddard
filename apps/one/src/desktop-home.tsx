@@ -1,3 +1,4 @@
+import { suggestions } from './suggestion-settings'
 import { titleReviews } from './title-quality'
 import { codingTerminals } from './coding-terminal'
 import { moveDisabledDefault, moveDisabledDrafts } from './coding-providers'
@@ -1175,6 +1176,7 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    suggestions.restore(desktopPreferencesOwner, preferences.suggestions, browserComposerPreferenceStorage())
     titleReviews.restore(desktopPreferencesOwner, preferences.titleRewrites, browserComposerPreferenceStorage())
     defaults.restore(browserComposerPreferenceStorage())
     preferences.routing = defaults.mode(browserComposerPreferenceStorage(), preferences.routing)
@@ -8920,6 +8922,7 @@ function DesktopWorkspace() {
       {daemonSettings && workspaceCatalogs.current && (
         <WatchActions.Provider value={{ targets: watching?.targets ?? [], open: openWatch }}>
         <DaemonSettingsPage
+          previewTaskId={remoteSelected ? undefined : viewedTask?.id}
           projects={projects}
           friendsEnabled={desktopPreferences.friendsEnabled}
           changeFriends={(enabled) => {

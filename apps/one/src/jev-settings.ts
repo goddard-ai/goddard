@@ -1,3 +1,4 @@
+import { updateRules, type PromptEdit } from './auto-prompt-rules'
 import { inferenceProviders, type InferenceDraft } from './inference-settings'
 import type {
   DaemonSettings,
@@ -20,7 +21,8 @@ export const backends = {
 export type Backend = keyof typeof backends
 export const classes = ['easy', 'medium', 'hard'] as const
 export type Rule = { tier: TaskClass; scope?: ProviderKind }
-export type JevEdit = { backend: Backend } | (Rule & { target: RouteClassTarget | null })
+export type JevEdit =
+  { promptRule: PromptEdit } | { backend: Backend } | (Rule & { target: RouteClassTarget | null })
 
 function evaluation(provider: Backend, draft?: InferenceDraft) {
   const entry = draft?.field(provider)
@@ -43,6 +45,7 @@ export function jevValues(settings: DaemonSettings) {
     backend,
     configured: !!settings.eval,
     ready: routingReady({ ...settings, eval: evaluation(backend) }),
+    prompts: settings.auto_prompts ?? [],
     global: settings.route_classes ?? {},
     local: settings.provider_route_classes ?? {},
   }
@@ -68,7 +71,9 @@ export async function saveJev(
     throw new Error('Daemon settings changed.')
   const settings = { ...result.settings }
   const latest = jevValues(settings)
-  if ('backend' in edit) {
+  if ('promptRule' in edit) {
+    settings.auto_prompts = updateRules(latest.prompts, edit.promptRule)
+  } else if ('backend' in edit) {
     if (latest.backend !== previous.backend || latest.configured !== previous.configured)
       throw new Error('The evaluation provider changed.')
     settings.eval = evaluation(edit.backend)

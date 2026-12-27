@@ -1,8 +1,14 @@
+import { actionEnabled, importedSuggestions } from './suggestion-settings'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { expect, test } from 'bun:test'
 import { beginGitOperation } from './git-operation'
-import { landCandidate, landSuggestionsEnabled, watchLandSuggestion } from './land-suggestion'
+import { landCandidate, watchLandSuggestion } from './land-suggestion'
 import type { SavedTranscript } from './transcript-data'
+
+function landSuggestionsEnabled(raw: Parameters<typeof importedSuggestions>[0]) {
+  const choices = importedSuggestions(raw)
+  return actionEnabled(choices, 'land')
+}
 
 const task = {
   id: 'task',
@@ -22,7 +28,7 @@ test('Land requires the latest completed checkpoint of the selected worktree', (
   const expected = {
     turn: 'last',
     operation: {
-      type: 'inspectTurnLand',
+      type: 'inspectTurnLand' as const,
       session_id: 'task',
       cwd: '/topic',
       base: 'main',

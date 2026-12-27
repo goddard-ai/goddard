@@ -1,5 +1,6 @@
 import { useSnapshot } from 'onyxia/valtio'
 import { browserComposerPreferenceStorage } from '@waku/client'
+import { JevTabs, type jevSections } from './jev-tabs'
 import { titleReviews } from './title-quality'
 import type { InferenceDraft } from './inference-settings'
 import menu from './access-picker.style'
@@ -18,6 +19,7 @@ import { discoverPickerModels } from './model-discovery'
 import type { PickerCatalog } from './model-picker'
 import type { RoutingMode } from './routing-defaults'
 import {
+  jevMatches,
   backends,
   classes,
   routeChoices,
@@ -89,7 +91,7 @@ function ClassPicker({
   rule: Rule
   values: JevValues
   catalog: PickerCatalog
-  change: (edit: JevEdit) => void
+  change: (edit: JevEdit) => Promise<boolean | undefined>
   disabled: boolean
   label: string
 }) {
@@ -129,20 +131,26 @@ export function JevSettingsPage({
   pending,
   mode,
   setMode,
-  searching,
+  query,
+  sections,
+  stats,
+  previewTaskId,
 }: {
   staged: InferenceDraft
   client: WakuClient
   values: JevValues
-  change: (edit: JevEdit) => void
+  change: (edit: JevEdit) => Promise<boolean | undefined>
   pending: boolean
   mode: RoutingMode
   setMode: (mode: RoutingMode) => boolean
-  searching: boolean
+  previewTaskId?: string
+  query: string
+  sections: ReturnType<typeof jevSections>
+  stats?: EvalUsageStats
 }) {
   const locale = useContext(DesktopLanguage)
   const [catalog, setCatalog] = useState(new Map<ProviderKind, ProviderModel[]>())
-  const [stats, setStats] = useState<EvalUsageStats>()
+  const searching = !!query.trim()
   const [probe, setProbe] = useState('')
   const [testing, setTesting] = useState(false)
   const { enabled: rewriteTitles } = useSnapshot(titleReviews.state)
@@ -152,19 +160,12 @@ export function JevSettingsPage({
   useEffect(() => {
     let live = true
     setCatalog(new Map())
-    setStats(undefined)
     void discoverPickerModels(
       client,
       undefined,
       () => live,
       (kind, models) => setCatalog((old) => new Map(old).set(kind, models)),
     ).catch(() => {})
-    void client
-      .request({ type: 'loadEvalUsage' })
-      .then((reply) => {
-        if (live && reply.type === 'evalUsage') setStats(reply.stats)
-      })
-      .catch(() => {})
     return () => {
       live = false
     }
@@ -246,112 +247,131 @@ export function JevSettingsPage({
   const routing = desktopText(locale, 'jev.auto_model_routing')
   return (
     <>
-      <div className={styles.card}>
-        <div className={styles.row}>
-          <AccessIcon icon="server" size={16} />
-          <div className={shared.info}>
-            <h2 className={shared.label}>{backend}</h2>
-            <div className={shared.description}>
-              {desktopText(locale, 'routing.backend_description')}
+      {jevMatches(locale, query) && (
+        <>
+          <div className={styles.card}>
+            <div className={styles.row}>
+              <AccessIcon icon="server" size={16} />
+              <div className={shared.info}>
+                <h2 className={shared.label}>{backend}</h2>
+                <div className={shared.description}>
+                  {desktopText(locale, 'routing.backend_description')}
+                </div>
+              </div>
+              <SettingMenu<Backend>
+                label={backend}
+                disabled={pending || testing}
+                value={values.backend}
+                options={backends}
+                change={(backend) => change({ backend })}
+              />
             </div>
-          </div>
-          <SettingMenu<Backend>
-            label={backend}
-            disabled={pending || testing}
-            value={values.backend}
-            options={backends}
-            change={(backend) => change({ backend })}
-          />
-        </div>
-        <div className={styles.row}>
-          <AccessIcon icon="key-round" size={16} />
-          <div className={shared.info}>
-            <h2 className={shared.label}>{desktopText(locale, 'routing.credential')}</h2>
-            <div className={shared.description}>
-              {desktopText(
-                locale,
-                values.ready ? 'routing.credential_configured' : 'routing.credential_missing_hint',
-              )}
+            <div className={styles.row}>
+              <AccessIcon icon="key-round" size={16} />
+              <div className={shared.info}>
+                <h2 className={shared.label}>{desktopText(locale, 'routing.credential')}</h2>
+                <div className={shared.description}>
+                  {desktopText(
+                    locale,
+                    values.ready
+                      ? 'routing.credential_configured'
+                      : 'routing.credential_missing_hint',
+                  )}
+                </div>
+              </div>
+              <span className={values.ready ? styles.ready : styles.warning}>
+                {desktopText(
+                  locale,
+                  values.ready ? 'routing.credential_ready' : 'routing.credential_needed',
+                )}
+              </span>
             </div>
-          </div>
-          <span className={values.ready ? styles.ready : styles.warning}>
-            {desktopText(
-              locale,
-              values.ready ? 'routing.credential_ready' : 'routing.credential_needed',
+            {!searching && (
+              <div className={styles.footer}>
+                <span role="status">{probe}</span>
+                <Button type="button" disabled={testing || pending} onClick={() => void test()}>
+                  {desktopText(locale, 'routing.test_connection')}
+                </Button>
+              </div>
             )}
-          </span>
-        </div>
-        {!searching && (
-          <div className={styles.footer}>
-            <span role="status">{probe}</span>
-            <Button type="button" disabled={testing || pending} onClick={() => void test()}>
-              {desktopText(locale, 'routing.test_connection')}
-            </Button>
           </div>
-        )}
-      </div>
-      <div className={styles.card}>
-        <div className={styles.row}>
-          <AccessIcon icon="fork" size={16} />
-          <div className={shared.info}>
-            <h2 className={shared.label}>{routing}</h2>
-            <div className={shared.description}>
-              {desktopText(locale, 'jev.auto_model_routing_description')}
+          <div className={styles.card}>
+            <div className={styles.row}>
+              <AccessIcon icon="fork" size={16} />
+              <div className={shared.info}>
+                <h2 className={shared.label}>{routing}</h2>
+                <div className={shared.description}>
+                  {desktopText(locale, 'jev.auto_model_routing_description')}
+                </div>
+                {modeError && <div role="alert">Could not save routing preferences.</div>}
+              </div>
+              <SettingMenu<RoutingMode>
+                label={routing}
+                value={mode}
+                options={{
+                  show_in_model_picker: desktopText(locale, 'jev.auto_routing_picker'),
+                  default_model: desktopText(locale, 'jev.auto_routing_default'),
+                  disabled: desktopText(locale, 'jev.auto_routing_disabled'),
+                }}
+                change={(next) => setModeError(!setMode(next))}
+              />
             </div>
-            {modeError && <div role="alert">Could not save routing preferences.</div>}
           </div>
-          <SettingMenu<RoutingMode>
-            label={routing}
-            value={mode}
-            options={{
-              show_in_model_picker: desktopText(locale, 'jev.auto_routing_picker'),
-              default_model: desktopText(locale, 'jev.auto_routing_default'),
-              disabled: desktopText(locale, 'jev.auto_routing_disabled'),
-            }}
-            change={(next) => setModeError(!setMode(next))}
-          />
-        </div>
-      </div>
-      <div className={styles.card}>
-        <div className={styles.row}>
-          <svg
-            aria-hidden="true"
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinejoin="round"
-            strokeLinecap="round"
-          >
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2" />
-          </svg>
-          <div className={shared.info}>
-            <h2 className={shared.label}>{desktopText(locale, 'jev.title_rewrites_title')}</h2>
-            <div className={shared.description}>
-              {desktopText(locale, 'jev.title_rewrites_description')}
+          <div className={styles.card}>
+            <div className={styles.row}>
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinejoin="round"
+                strokeLinecap="round"
+              >
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2" />
+              </svg>
+              <div className={shared.info}>
+                <h2 className={shared.label}>{desktopText(locale, 'jev.title_rewrites_title')}</h2>
+                <div className={shared.description}>
+                  {desktopText(locale, 'jev.title_rewrites_description')}
+                </div>
+                {titleError && <div role="alert">Could not save title preferences.</div>}
+              </div>
+              <Button
+                type="button"
+                aria-pressed={rewriteTitles}
+                onClick={() =>
+                  setTitleError(
+                    !titleReviews.set(!rewriteTitles, browserComposerPreferenceStorage()),
+                  )
+                }
+              >
+                {desktopText(
+                  locale,
+                  rewriteTitles ? 'auto_prompts.disable' : 'auto_prompts.enable',
+                )}
+              </Button>
             </div>
-            {titleError && <div role="alert">Could not save title preferences.</div>}
           </div>
-          <Button
-            type="button"
-            aria-pressed={rewriteTitles}
-            onClick={() =>
-              setTitleError(!titleReviews.set(!rewriteTitles, browserComposerPreferenceStorage()))
-            }
-          >
-            {desktopText(locale, rewriteTitles ? 'auto_prompts.disable' : 'auto_prompts.enable')}
-          </Button>
-        </div>
-      </div>
-      {classCard()}
-      {catalog.size > 0 && (
-        <h2 className={shared.groupTitle}>{desktopText(locale, 'routing.provider_classes')}</h2>
+          {classCard()}
+          {catalog.size > 0 && (
+            <h2 className={shared.groupTitle}>{desktopText(locale, 'routing.provider_classes')}</h2>
+          )}
+          {(Object.keys(providers) as ProviderKind[])
+            .filter((kind) => catalog.has(kind))
+            .map(classCard)}
+        </>
       )}
-      {(Object.keys(providers) as ProviderKind[])
-        .filter((kind) => catalog.has(kind))
-        .map(classCard)}
+      <JevTabs
+        previewTaskId={previewTaskId}
+        client={client}
+        sections={sections}
+        searching={searching}
+        pending={pending}
+        change={change}
+      />
     </>
   )
 }

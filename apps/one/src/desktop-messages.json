@@ -379,6 +379,26 @@
     "ja": "モデルを選択",
     "zh-CN": "选择模型"
   },
+  "routing.feature_title_quality": {
+    "en": "Task titles",
+    "ja": "タスクタイトル",
+    "zh-CN": "任务标题"
+  },
+  "routing.feature_title_quality_description": {
+    "en": "Checks whether an automatic task title is confusing or noisy.",
+    "ja": "自動生成されたタスクタイトルが分かりにくい、または冗長かどうかを確認します。",
+    "zh-CN": "检查自动生成的任务标题是否含混或冗杂。"
+  },
+  "routing.feature_project_map": {
+    "en": "Project map",
+    "ja": "プロジェクトマップ",
+    "zh-CN": "项目地图"
+  },
+  "routing.feature_project_map_description": {
+    "en": "Ranks indexed code candidates against an agent's source query.",
+    "ja": "エージェントのソースクエリに照らして、インデックス済みコードの候補を順位付けします。",
+    "zh-CN": "根据智能体的源查询，对已索引代码的候选项进行排序。"
+  },
   "status_markers.failed": {
     "en": "Failed",
     "ja": "失敗",
@@ -544,6 +564,236 @@
     "ja": "いつものプロバイダーとモデルを使います — タスクの分類は Jev が行います",
     "zh-CN": "沿用常用的服务商和模型 — Jev 仍会判断任务类型"
   },
+  "routing.usage_total": {
+    "en": "Token usage",
+    "ja": "トークン使用量",
+    "zh-CN": "令牌用量"
+  },
+  "routing.usage_total_description": {
+    "en": "Backend-reported input and output tokens across %{calls} evaluation calls.",
+    "ja": "%{calls} 回の評価呼び出しにおけるバックエンド報告の入出力トークンです。",
+    "zh-CN": "%{calls} 次评估调用的后端报告输入与输出令牌。"
+  },
+  "routing.usage_total_description_untracked": {
+    "en": "Backend-reported tokens across %{calls} evaluation calls — %{untracked} ran before usage tracking.",
+    "ja": "%{calls} 回の評価呼び出しにおけるバックエンド報告トークン — うち %{untracked} 回は使用量トラッキング導入前です。",
+    "zh-CN": "%{calls} 次评估调用的后端报告令牌 — 其中 %{untracked} 次早于用量跟踪。"
+  },
+  "routing.usage_feature_calls": {
+    "en": "%{calls} calls",
+    "ja": "%{calls} 回の呼び出し",
+    "zh-CN": "%{calls} 次调用"
+  },
+  "routing.usage_tokens": {
+    "en": "%{input} in · %{output} out",
+    "ja": "入力 %{input} · 出力 %{output}",
+    "zh-CN": "输入 %{input} · 输出 %{output}"
+  },
+  "routing.feature_evaluate": {
+    "en": "Evaluations",
+    "ja": "評価呼び出し",
+    "zh-CN": "评估调用"
+  },
+  "routing.feature_turn_status": {
+    "en": "Turn status markers",
+    "ja": "ターン状態マーカー",
+    "zh-CN": "回合状态标记"
+  },
+  "routing.feature_route": {
+    "en": "Task routing",
+    "ja": "タスク振り分け",
+    "zh-CN": "任务路由"
+  },
+  "routing.feature_route_effort": {
+    "en": "Effort adjustment",
+    "ja": "エフォート調整",
+    "zh-CN": "投入度调整"
+  },
+  "routing.feature_route_class_suggest": {
+    "en": "Class suggestions",
+    "ja": "クラス提案",
+    "zh-CN": "类别建议"
+  },
+  "routing.feature_route_phase": {
+    "en": "Phase boundaries",
+    "ja": "フェーズ判定",
+    "zh-CN": "阶段判定"
+  },
+  "routing.feature_provider_switch": {
+    "en": "Provider switching",
+    "ja": "プロバイダー切り替え",
+    "zh-CN": "服务商切换"
+  },
+  "routing.feature_memory_rank": {
+    "en": "Memory ranking",
+    "ja": "メモリ順位付け",
+    "zh-CN": "记忆排序"
+  },
+  "routing.feature_memory_triage": {
+    "en": "Memory triage",
+    "ja": "メモリトリアージ",
+    "zh-CN": "记忆分诊"
+  },
+  "routing.feature_permission_review": {
+    "en": "Permission review",
+    "ja": "権限レビュー",
+    "zh-CN": "权限审查"
+  },
+  "routing.feature_paste_classification": {
+    "en": "Paste classification",
+    "ja": "ペースト分類",
+    "zh-CN": "粘贴文本分类"
+  },
+  "routing.feature_evaluate_description": {
+    "en": "Calls logged without a feature tag",
+    "ja": "機能タグなしで記録された呼び出し",
+    "zh-CN": "未标记功能标签的调用"
+  },
+  "routing.feature_turn_status_description": {
+    "en": "Scores how each turn ended and flags issues such as unresolved errors or drift",
+    "ja": "各ターンの終了状態を評価し、未解決のエラーや脱線などを検出します",
+    "zh-CN": "评估每轮的结束状态，并标记未解决的错误或偏离任务等问题"
+  },
+  "routing.feature_route_description": {
+    "en": "Classifies a new task's first prompt into a routing class",
+    "ja": "新規タスクの最初のプロンプトをルーティングクラスに分類します",
+    "zh-CN": "将新任务的首条提示词分类到路由类别"
+  },
+  "routing.feature_route_effort_description": {
+    "en": "Picks a reasoning effort each turn while routing owns the session",
+    "ja": "ルーティングがセッションを管理している間、各ターンの推論エフォートを選びます",
+    "zh-CN": "在路由接管会话期间为每个轮次选择推理投入度"
+  },
+  "routing.feature_route_phase_description": {
+    "en": "Judges whether a phased session is still planning or stuck",
+    "ja": "フェーズ分けされたセッションがまだ計画中か停滞しているかを判定します",
+    "zh-CN": "判断分阶段会话是仍在规划还是已停滞"
+  },
+  "routing.feature_route_class_suggest_description": {
+    "en": "The Suggest button's proposed class-map defaults",
+    "ja": "提案ボタンがクラスマッピングに生成するデフォルト案",
+    "zh-CN": "建议按钮为类别映射生成的默认值"
+  },
+  "routing.feature_next_action_description": {
+    "en": "Predicts the action you'll likely take after a settled turn",
+    "ja": "確定したターンの後に取る可能性の高い次の行動を予測します",
+    "zh-CN": "在轮次结束后预测你可能采取的下一步操作"
+  },
+  "routing.feature_inbox_action": {
+    "en": "Inbox suggestions",
+    "ja": "受信トレイの提案",
+    "zh-CN": "收件箱建议"
+  },
+  "routing.feature_inbox_action_description": {
+    "en": "Judges whether a GitHub notification on a session's pull request warrants a follow-up suggestion",
+    "ja": "セッションのPRへのGitHub通知がフォローアップ提案に値するか判定します",
+    "zh-CN": "判断会话 PR 上的 GitHub 通知是否需要后续操作建议"
+  },
+  "routing.feature_paste_classification_description": {
+    "en": "Labels pasted composer text, e.g. bug report or code",
+    "ja": "入力欄にペーストされたテキストを分類します（バグ報告やコードなど）",
+    "zh-CN": "为粘贴到输入框的文本分类，如错误报告或代码"
+  },
+  "routing.feature_provider_switch_description": {
+    "en": "Decides which transcript items carry over verbatim to the new provider",
+    "ja": "プロバイダー切り替え後にどのトランスクリプト項目をそのまま引き継ぐか決めます",
+    "zh-CN": "决定切换服务商后哪些转录内容原样保留"
+  },
+  "routing.feature_memory_rank_description": {
+    "en": "Ranks transcript segments for the memory distiller",
+    "ja": "メモリ蒸留器のためにトランスクリプトの断片を順位付けします",
+    "zh-CN": "为记忆蒸馏器排序转录片段"
+  },
+  "routing.feature_memory_triage_description": {
+    "en": "Decides which transcript segments are worth distilling into memory",
+    "ja": "どのトランスクリプト断片をメモリ蒸留器に送る価値があるか判断します",
+    "zh-CN": "判断哪些转录片段值得送入记忆蒸馏器"
+  },
+  "routing.feature_permission_review_description": {
+    "en": "Pre-reviews auto-mode permission requests as clear or caution",
+    "ja": "自動モードの権限リクエストを事前審査し、クリアまたは要注意に分けます",
+    "zh-CN": "预先审查自动模式的权限请求，标记为明确或需谨慎"
+  },
+  "routing.feature_auto_prompt_description": {
+    "en": "Decides whether a completed turn sends an automatic follow-up",
+    "ja": "完了したターンが自動フォローアップを送信すべきか判断します",
+    "zh-CN": "判断已完成的轮次是否自动发送后续提示"
+  },
+  "routing.feature_auto_prompt_suggest_description": {
+    "en": "Suggests question weights and a threshold for the auto-prompt editor",
+    "ja": "自動プロンプトエディタの質問の重みとしきい値を提案します",
+    "zh-CN": "为自动提示编辑器建议问题权重和阈值"
+  },
+  "routing.feature_auto_prompt_preview_description": {
+    "en": "Test-runs an auto-prompt rule against this task",
+    "ja": "このタスクに対して自動プロンプトルールを試行します",
+    "zh-CN": "对当前任务试运行自动提示规则"
+  },
+  "routing.feature_managed_goal": {
+    "en": "Managed goal",
+    "ja": "管理対象の目標",
+    "zh-CN": "托管目标"
+  },
+  "routing.feature_managed_goal_description": {
+    "en": "Decides whether the active goal is complete, should continue, or needs your input",
+    "ja": "現在の目標が完了したか、続行すべきか、ユーザーの入力が必要かを判断します",
+    "zh-CN": "判断当前目标是否已完成、应继续进行，或需要你的输入"
+  },
+  "routing.feature_voice_briefing_gate": {
+    "en": "Voice briefing gate",
+    "ja": "音声ブリーフィングゲート",
+    "zh-CN": "语音简报门控"
+  },
+  "routing.feature_voice_briefing_gate_description": {
+    "en": "Whether a settled reply warrants a spoken briefing",
+    "ja": "完了した返信が音声ブリーフィングに値するかを判断します",
+    "zh-CN": "判断已完成的回复是否值得语音播报"
+  },
+  "routing.feature_boss_speech": {
+    "en": "Boss canned speech",
+    "ja": "Bossの定型スピーチ",
+    "zh-CN": "Boss 预录语音"
+  },
+  "routing.feature_boss_speech_description": {
+    "en": "Whether a saved voice clip already voices a fragment the boss wants to speak",
+    "ja": "保存済みの音声クリップがBossが話したい断片をすでに表しているかを判断します",
+    "zh-CN": "判断已保存的语音片段是否已经说出了 Boss 想表达的片段"
+  },
+  "routing.feature_boss_context_router": {
+    "en": "Boss context router",
+    "ja": "ボスコンテキストルーター",
+    "zh-CN": "老板上下文路由器"
+  },
+  "routing.feature_boss_context_router_description": {
+    "en": "Decides whether a boss message should carry the projects-and-tasks snapshot and tracks the conversation's focus",
+    "ja": "ボスへのメッセージにプロジェクトとタスクのスナップショットを添付するかを判断し、会話のフォーカスを追跡します",
+    "zh-CN": "判断发给老板的消息是否应附带项目和任务快照，并跟踪对话焦点"
+  },
+  "routing.feature_computer_use": {
+    "en": "Jev computer use",
+    "ja": "Jev コンピューター操作",
+    "zh-CN": "Jev 电脑操作"
+  },
+  "routing.feature_computer_use_description": {
+    "en": "Selects bounded actions in a task's isolated browser from semantic page state",
+    "ja": "タスク専用の分離ブラウザで、ページの意味情報を使って上限付きの操作を選びます",
+    "zh-CN": "根据语义页面状态，为任务隔离浏览器选择有界操作"
+  },
+  "jev.tab_suggestions": {
+    "en": "Suggestions",
+    "ja": "提案",
+    "zh-CN": "建议"
+  },
+  "jev.tab_automation": {
+    "en": "Automation",
+    "ja": "自動化",
+    "zh-CN": "自动化"
+  },
+  "jev.tab_usage": {
+    "en": "Usage",
+    "ja": "使用状況",
+    "zh-CN": "用量"
+  },
   "jev.auto_model_routing": {
     "en": "Auto model routing",
     "ja": "自動モデルルーティング",
@@ -579,6 +829,46 @@
     "ja": "ターンが完了すると、Jev が自動生成されたタスク名を確認し、必要に応じてわかりやすい名前への変更を依頼します。自分で付けた名前は変更されません。プロバイダーによる名前の更新は、この設定に関係なく行われます。",
     "zh-CN": "每个回合结束后，让 Jev 检查自动生成的任务标题，并在需要时请求使用更清楚的标题。自定义标题会保留。提供商的标题更新不受此设置影响。"
   },
+  "jev.suggested_actions_title": {
+    "en": "Suggested actions",
+    "ja": "提案アクション",
+    "zh-CN": "建议操作"
+  },
+  "jev.suggested_actions_description": {
+    "en": "When an assistant turn ends, the evaluation model predicts your next move — follow-up prompts, Git actions, session management — and offers it as a chip. Automatic runs stay opt-in per action.",
+    "ja": "アシスタントのターンが終わると、評価モデルが次の行動（フォローアッププロンプト、Git 操作、セッション管理）を予測し、チップとして提案します。自動実行はアクションごとのオプトインのままです。",
+    "zh-CN": "助手轮次结束后，评估模型会预测你的下一步（后续提示词、Git 操作、会话管理）并以标签形式给出建议。自动执行仍需逐项开启。"
+  },
+  "jev.group_prompts": {
+    "en": "Prompts",
+    "ja": "プロンプト",
+    "zh-CN": "提示词"
+  },
+  "jev.group_actions": {
+    "en": "Actions",
+    "ja": "アクション",
+    "zh-CN": "操作"
+  },
+  "auto_prompts.title": {
+    "en": "Auto prompts",
+    "ja": "自動プロンプト",
+    "zh-CN": "自动提示词"
+  },
+  "auto_prompts.description": {
+    "en": "Send a follow-up when Jev finds enough evidence in a completed task turn.",
+    "ja": "完了したタスクの内容が条件に合うと、Jev がフォローアップを送信します。",
+    "zh-CN": "当 Jev 判断已完成的任务回合符合条件时，自动发送后续提示词。"
+  },
+  "auto_prompts.add": {
+    "en": "Add auto prompt",
+    "ja": "自動プロンプトを追加",
+    "zh-CN": "添加自动提示词"
+  },
+  "auto_prompts.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
   "auto_prompts.enable": {
     "en": "Enable",
     "ja": "有効にする",
@@ -593,6 +883,206 @@
     "en": "Sent by auto prompt: %{name}",
     "ja": "自動プロンプトから送信: %{name}",
     "zh-CN": "由自动提示词发送：%{name}"
+  },
+  "auto_prompts.remove": {
+    "en": "Remove",
+    "ja": "削除",
+    "zh-CN": "删除"
+  },
+  "auto_prompts.name": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-CN": "名称"
+  },
+  "auto_prompts.name_description": {
+    "en": "Shown at the start of the automatically sent prompt.",
+    "ja": "自動送信されたプロンプトの先頭に表示されます。",
+    "zh-CN": "显示在自动发送的提示词开头。"
+  },
+  "auto_prompts.name_placeholder": {
+    "en": "Review finished work",
+    "ja": "完了した作業をレビュー",
+    "zh-CN": "检查已完成的工作"
+  },
+  "auto_prompts.prompt": {
+    "en": "Prompt",
+    "ja": "プロンプト",
+    "zh-CN": "提示词"
+  },
+  "auto_prompts.prompt_description": {
+    "en": "The follow-up to send to this task.",
+    "ja": "このタスクに送るフォローアップです。",
+    "zh-CN": "发送到此任务的后续提示词。"
+  },
+  "auto_prompts.prompt_placeholder": {
+    "en": "Review the changes and fix any issues you find.",
+    "ja": "変更をレビューし、問題があれば修正してください。",
+    "zh-CN": "检查更改，并修复发现的问题。"
+  },
+  "auto_prompts.question": {
+    "en": "Question %{number}",
+    "ja": "質問 %{number}",
+    "zh-CN": "问题 %{number}"
+  },
+  "auto_prompts.question_label": {
+    "en": "Trigger question",
+    "ja": "トリガーの質問",
+    "zh-CN": "触发问题"
+  },
+  "auto_prompts.question_description": {
+    "en": "Ask one yes or no question about the completed turn.",
+    "ja": "完了したターンについて、はい・いいえで答えられる質問を入力します。",
+    "zh-CN": "针对已完成的回合提出一个是或否的问题。"
+  },
+  "auto_prompts.question_placeholder": {
+    "en": "Does the response claim the work is complete?",
+    "ja": "応答は作業の完了を示していますか？",
+    "zh-CN": "回复是否声称工作已完成？"
+  },
+  "auto_prompts.weight": {
+    "en": "Question weight",
+    "ja": "質問の重み",
+    "zh-CN": "问题权重"
+  },
+  "auto_prompts.threshold": {
+    "en": "Trigger threshold",
+    "ja": "トリガーのしきい値",
+    "zh-CN": "触发阈值"
+  },
+  "auto_prompts.threshold_description": {
+    "en": "Send when the weighted average reaches this value from 0 to 1.",
+    "ja": "加重平均が 0〜1 のこの値に達すると送信します。",
+    "zh-CN": "加权平均值达到此 0 到 1 之间的数值时发送。"
+  },
+  "auto_prompts.sensitivity": {
+    "en": "Sensitivity",
+    "ja": "感度",
+    "zh-CN": "灵敏度"
+  },
+  "auto_prompts.sensitivity_description": {
+    "en": "Set how likely Jev must think a follow-up is needed before it sends.",
+    "ja": "フォローアップが必要だと Jev が判断する確率を設定します。",
+    "zh-CN": "设置 Jev 认为需要跟进时触发的可能性。"
+  },
+  "auto_prompts.more_often": {
+    "en": "More often",
+    "ja": "頻繁に",
+    "zh-CN": "更频繁"
+  },
+  "auto_prompts.less_often": {
+    "en": "Less often",
+    "ja": "控えめに",
+    "zh-CN": "更少"
+  },
+  "auto_prompts.add_question": {
+    "en": "Add question",
+    "ja": "質問を追加",
+    "zh-CN": "添加问题"
+  },
+  "auto_prompts.advanced": {
+    "en": "Advanced",
+    "ja": "詳細",
+    "zh-CN": "高级"
+  },
+  "auto_prompts.suggest": {
+    "en": "Suggest values",
+    "ja": "値を提案",
+    "zh-CN": "建议数值"
+  },
+  "auto_prompts.try_task": {
+    "en": "Try on this task",
+    "ja": "このタスクで試す",
+    "zh-CN": "在此任务中试用"
+  },
+  "auto_prompts.save": {
+    "en": "Save draft",
+    "ja": "下書きを保存",
+    "zh-CN": "保存草稿"
+  },
+  "auto_prompts.working": {
+    "en": "Working…",
+    "ja": "処理中…",
+    "zh-CN": "处理中…"
+  },
+  "auto_prompts.would_send": {
+    "en": "Would send",
+    "ja": "送信されます",
+    "zh-CN": "会发送"
+  },
+  "auto_prompts.would_skip": {
+    "en": "Would skip",
+    "ja": "送信されません",
+    "zh-CN": "不会发送"
+  },
+  "auto_prompts.saved_disabled": {
+    "en": "Saved off. Enable the rule when ready.",
+    "ja": "無効の状態で保存しました。準備ができたら有効にしてください。",
+    "zh-CN": "已保存为停用状态。准备好后再启用。"
+  },
+  "auto_prompts.no_editor": {
+    "en": "Open a rule to edit it.",
+    "ja": "編集するルールを開いてください。",
+    "zh-CN": "请打开要编辑的规则。"
+  },
+  "auto_prompts.need_prompt": {
+    "en": "Enter a name and prompt.",
+    "ja": "名前とプロンプトを入力してください。",
+    "zh-CN": "请输入名称和提示词。"
+  },
+  "auto_prompts.need_questions": {
+    "en": "Enter every question or remove empty rows.",
+    "ja": "すべての質問を入力するか、空の行を削除してください。",
+    "zh-CN": "请填写每个问题，或删除空白行。"
+  },
+  "auto_prompts.invalid_weight": {
+    "en": "Weights must be positive numbers.",
+    "ja": "重みには正の数を入力してください。",
+    "zh-CN": "权重必须是正数。"
+  },
+  "auto_prompts.invalid_threshold": {
+    "en": "The threshold must be between 0 and 1.",
+    "ja": "しきい値には 0〜1 の数を入力してください。",
+    "zh-CN": "阈值必须介于 0 和 1 之间。"
+  },
+  "auto_prompts.values_complete": {
+    "en": "Every value is already set.",
+    "ja": "すべての値が設定されています。",
+    "zh-CN": "所有数值均已设置。"
+  },
+  "auto_prompts.changed_during_suggestion": {
+    "en": "The rule changed. Suggest values again.",
+    "ja": "ルールが変更されました。もう一度値を提案してください。",
+    "zh-CN": "规则已更改。请重新获取建议数值。"
+  },
+  "auto_prompts.suggest_incomplete": {
+    "en": "Jev did not return a confident suggestion for every value.",
+    "ja": "Jev の提案に十分な確信がない値があります。",
+    "zh-CN": "Jev 对部分建议的把握不足。"
+  },
+  "auto_prompts.suggested": {
+    "en": "Suggested starting values are ready to review.",
+    "ja": "提案された初期値を確認できます。",
+    "zh-CN": "建议的初始数值已就绪，请检查。"
+  },
+  "auto_prompts.need_values": {
+    "en": "Set or suggest every weight and the threshold first.",
+    "ja": "先にすべての重みとしきい値を設定するか、提案を取得してください。",
+    "zh-CN": "请先设置或获取所有权重和阈值。"
+  },
+  "auto_prompts.need_task": {
+    "en": "Select a task to try this rule.",
+    "ja": "試すタスクを選択してください。",
+    "zh-CN": "请选择一个任务以试用此规则。"
+  },
+  "auto_prompts.need_completed_turn": {
+    "en": "This task has no completed turn to try.",
+    "ja": "このタスクには試せる完了済みターンがありません。",
+    "zh-CN": "此任务没有可供试用的已完成回合。"
+  },
+  "auto_prompts.preview_incomplete": {
+    "en": "Jev did not answer every question.",
+    "ja": "Jev がすべての質問に回答しませんでした。",
+    "zh-CN": "Jev 未回答所有问题。"
   },
   "daemon.phase_connecting": {
     "en": "Connecting",
@@ -1933,6 +2423,201 @@
     "en": "New worktree",
     "ja": "新しいワークツリー",
     "zh-CN": "新建工作树"
+  },
+  "suggestions.actions_description": {
+    "en": "Choose which next steps appear above the composer. Jev uses turn results and recent actions; Pull changes uses Git state. Suggestions wait for your click unless enabled under Automation. These switches also control status-based prompts.",
+    "ja": "コンポーザーの上に表示する次のアクションを選びます。Jev はターンの結果と最近の操作を使い、「変更を取得」は Git の状態を使います。「自動化」で有効にしない限り、提案はクリックするまで実行されません。これらのスイッチはステータスに基づくプロンプトにも適用されます。",
+    "zh-CN": "选择在输入框上方显示哪些后续操作。Jev 根据轮次结果和最近的操作给出建议；“拉取更改”则依据 Git 状态。除非在“自动化”中启用，否则建议会等待你点击后再执行。这些开关也控制基于状态的提示词。"
+  },
+  "suggestions.actions_enabled_count": {
+    "en": "%{enabled} of %{total} actions enabled",
+    "ja": "%{total}件中%{enabled}件のアクションが有効",
+    "zh-CN": "已启用 %{enabled} 项操作，共 %{total} 项"
+  },
+  "suggestions.action_on": {
+    "en": "On",
+    "ja": "オン",
+    "zh-CN": "开启"
+  },
+  "suggestions.action_off": {
+    "en": "Off",
+    "ja": "オフ",
+    "zh-CN": "关闭"
+  },
+  "suggestions.action_disabled": {
+    "en": "Off — not suggested. When enabled: %{description}",
+    "ja": "オフ — 提案されません。有効にした場合：%{description}",
+    "zh-CN": "已关闭 — 不会建议。启用后：%{description}"
+  },
+  "suggestions.action_run_tests": {
+    "en": "After files change, Jev considers whether to suggest tests. Also offered when a turn names a relevant check the assistant can run.",
+    "ja": "ファイルの変更後、Jev がテストを提案するか判断します。実行できる確認項目がターンで具体的に示された場合にも提案されます。",
+    "zh-CN": "文件更改后，Jev 会判断是否建议运行测试。当本轮明确指出助手可以运行的相关检查时，也会提供此建议。"
+  },
+  "suggestions.action_fix_errors": {
+    "en": "After a command or tool fails, Jev considers whether to suggest a fix. Also offered when the assistant can work on an unresolved error.",
+    "ja": "コマンドやツールの失敗後、Jev が修正を提案するか判断します。アシスタントが未解決のエラーに対応できる場合にも提案されます。",
+    "zh-CN": "命令或工具失败后，Jev 会判断是否建议修复。当助手可以处理未解决的错误时，也会提供此建议。"
+  },
+  "suggestions.action_fix_bug": {
+    "en": "When an enabled turn status marker identifies an unfixed bug, ask the assistant to fix it.",
+    "ja": "ターンのステータスマーカーが有効で、未修正のバグが特定されたときに、アシスタントに修正を依頼します。",
+    "zh-CN": "启用回合状态标记后，如果发现尚未修复的缺陷，可以让助手修复它。"
+  },
+  "suggestions.action_commit_changes": {
+    "en": "After files change, Jev considers whether to ask the agent to commit the work.",
+    "ja": "ファイルの変更後、Jev が作業のコミットをエージェントに依頼するか判断します。",
+    "zh-CN": "文件更改后，Jev 会判断是否请代理提交工作。"
+  },
+  "suggestions.action_add_tests": {
+    "en": "After files change, Jev considers whether the next step is to ask the agent for tests.",
+    "ja": "ファイルの変更後、Jev が次のステップとしてテストの追加をエージェントに依頼するか判断します。",
+    "zh-CN": "文件更改后，Jev 会判断下一步是否应请代理添加测试。"
+  },
+  "suggestions.action_review_changes": {
+    "en": "After files change, Jev considers whether to ask the agent to review the work.",
+    "ja": "ファイルの変更後、Jev が作業のレビューをエージェントに依頼するか判断します。",
+    "zh-CN": "文件更改后，Jev 会判断是否请代理审查工作。"
+  },
+  "suggestions.action_open_pr": {
+    "en": "After files change and a PR can be opened, Jev considers whether to ask the agent to push and open one.",
+    "ja": "ファイルが変更され PR を作成できる場合、Jev がプッシュと PR の作成をエージェントに依頼するか判断します。",
+    "zh-CN": "文件更改且可以创建 PR 时，Jev 会判断是否请代理推送并创建 PR。"
+  },
+  "suggestions.action_you_decide": {
+    "en": "Shown when Jev’s status verdict indicates a decision or input is needed. Asks the agent to choose how to proceed. Requires status markers to be enabled.",
+    "ja": "Jev のステータス判定が判断や入力の必要を示す場合に表示されます。進め方をエージェントに任せます。ステータスマーカーを有効にする必要があります。",
+    "zh-CN": "当 Jev 的状态判定表明需要决定或输入时显示。请代理决定如何继续。需要启用状态标记。"
+  },
+  "suggestions.action_implement_plan": {
+    "en": "In a planning phase, Jev considers whether the plan is ready for the agent to implement.",
+    "ja": "計画段階で、Jev がエージェントによる実装を開始できる状態か判断します。",
+    "zh-CN": "在规划阶段，Jev 会判断计划是否已准备好由代理实施。"
+  },
+  "suggestions.action_diagnose": {
+    "en": "Shown when Jev’s status verdict indicates failure or a blocker. Asks the agent to investigate the cause. Requires status markers to be enabled.",
+    "ja": "Jev のステータス判定が失敗や障害を示す場合に表示されます。エージェントに原因の調査を依頼します。ステータスマーカーを有効にする必要があります。",
+    "zh-CN": "当 Jev 的状态判定表明失败或受阻时显示。请代理调查原因。需要启用状态标记。"
+  },
+  "suggestions.action_whats_next": {
+    "en": "After a turn ends, Jev considers whether to ask the agent what to do next.",
+    "ja": "ターン終了後、Jev が次にすべきことをエージェントに尋ねるか判断します。",
+    "zh-CN": "轮次结束后，Jev 会判断是否询问代理下一步该做什么。"
+  },
+  "suggestions.action_address_review": {
+    "en": "When a PR notification arrives, Jev weighs the review state and your recent actions before suggesting a follow-up.",
+    "ja": "PR の通知が届くと、Jev がレビューの状態と最近の操作を考慮し、フォローアップを提案するか判断します。",
+    "zh-CN": "收到 PR 通知时，Jev 会结合评审状态和你最近的操作，判断是否建议跟进。"
+  },
+  "suggestions.action_fix_ci": {
+    "en": "When a PR check notification arrives, Jev weighs the check status and your recent actions before suggesting a fix.",
+    "ja": "PR のチェック通知が届くと、Jev がチェックの状態と最近の操作を考慮し、修正を提案するか判断します。",
+    "zh-CN": "收到 PR 检查通知时，Jev 会结合检查状态和你最近的操作，判断是否建议修复。"
+  },
+  "suggestions.action_commit": {
+    "en": "After files change, Jev considers whether opening the Git commit dialog is the likely next step.",
+    "ja": "ファイルの変更後、Jev が Git のコミットダイアログを開くことが次の操作として適切か判断します。",
+    "zh-CN": "文件更改后，Jev 会判断下一步是否可能需要打开 Git 提交对话框。"
+  },
+  "suggestions.action_push": {
+    "en": "After files change, Jev considers whether pushing the work to its remote is the likely next step.",
+    "ja": "ファイルの変更後、Jev がリモートへのプッシュが次の操作として適切か判断します。",
+    "zh-CN": "文件更改后，Jev 会判断下一步是否可能需要将工作推送到远程。"
+  },
+  "suggestions.action_sync": {
+    "en": "Offered for a clean branch strictly behind its last fetched upstream, with no Git operation running. Pulls with fast-forward only after you click; never runs automatically.",
+    "ja": "作業ツリーがクリーンで、最後に取得した上流より遅れているだけのブランチに、Git 操作が進行中でなければ表示されます。クリック後に fast-forward のみで取得し、自動実行はしません。",
+    "zh-CN": "当分支工作区干净、仅落后于上次获取的上游且没有正在进行的 Git 操作时提供。点击后仅以快进方式拉取，绝不自动运行。"
+  },
+  "suggestions.action_land": {
+    "en": "In a worktree task, Jev considers whether landing its commits onto the base branch is the likely next step.",
+    "ja": "ワークツリーのタスクで、Jev がコミットをベースブランチに取り込むことが次の操作として適切か判断します。",
+    "zh-CN": "在工作树任务中，Jev 会判断下一步是否可能需要将提交合入基准分支。"
+  },
+  "suggestions.run_tests": {
+    "en": "Run the tests",
+    "ja": "テストを実行",
+    "zh-CN": "运行测试"
+  },
+  "suggestions.fix_errors": {
+    "en": "Fix the remaining errors",
+    "ja": "残りのエラーを修正",
+    "zh-CN": "修复剩余错误"
+  },
+  "suggestions.fix_bug": {
+    "en": "Fix the bug",
+    "ja": "バグを修正",
+    "zh-CN": "修复此缺陷"
+  },
+  "suggestions.commit_changes": {
+    "en": "Commit these changes",
+    "ja": "変更をコミット",
+    "zh-CN": "提交这些更改"
+  },
+  "suggestions.add_tests": {
+    "en": "Add tests for this",
+    "ja": "テストを追加",
+    "zh-CN": "为此添加测试"
+  },
+  "suggestions.review_changes": {
+    "en": "Review these changes for issues",
+    "ja": "変更をレビュー",
+    "zh-CN": "审查这些更改的问题"
+  },
+  "suggestions.open_pr": {
+    "en": "Push and open a PR",
+    "ja": "プッシュしてPRを作成",
+    "zh-CN": "推送并创建 PR"
+  },
+  "suggestions.commit": {
+    "en": "Commit",
+    "ja": "コミット",
+    "zh-CN": "提交"
+  },
+  "suggestions.push": {
+    "en": "Push",
+    "ja": "プッシュ",
+    "zh-CN": "推送"
+  },
+  "suggestions.sync": {
+    "en": "Pull changes",
+    "ja": "同期",
+    "zh-CN": "同步"
+  },
+  "suggestions.land": {
+    "en": "Land",
+    "ja": "取り込む",
+    "zh-CN": "合入"
+  },
+  "suggestions.you_decide": {
+    "en": "You decide",
+    "ja": "あなたが決める",
+    "zh-CN": "由你决定"
+  },
+  "suggestions.implement_plan": {
+    "en": "Implement the plan",
+    "ja": "計画を実装",
+    "zh-CN": "实施计划"
+  },
+  "suggestions.diagnose": {
+    "en": "Diagnose",
+    "ja": "診断",
+    "zh-CN": "诊断"
+  },
+  "suggestions.whats_next": {
+    "en": "What next?",
+    "ja": "次は？",
+    "zh-CN": "下一步？"
+  },
+  "suggestions.address_review": {
+    "en": "Address review",
+    "ja": "レビューに対応",
+    "zh-CN": "处理评审"
+  },
+  "suggestions.fix_ci": {
+    "en": "Fix CI",
+    "ja": "CI を修正",
+    "zh-CN": "修复 CI"
   },
   "sync.behind_one": {
     "en": "1 commit behind %{upstream}",
@@ -3568,6 +4253,26 @@
     "en": "↑ ↓ Move · Enter Select · Esc Close",
     "ja": "↑ ↓ 移動 · Enter 選択 · Esc 閉じる",
     "zh-CN": "↑ ↓ 移动 · Enter 选择 · Esc 关闭"
+  },
+  "routing.feature_route_handoff": {
+    "en": "Model handoffs",
+    "ja": "モデル切り替え",
+    "zh-CN": "模型交接"
+  },
+  "routing.feature_route_handoff_description": {
+    "en": "Uses settled context and the next request to judge whether a Hard-started Auto task can use Medium or needs Hard again; batches the effort check",
+    "ja": "完了したターンと次のリクエストを基に、Hard で開始した Auto タスクが Medium を使えるか、再び Hard が必要かを判断し、エフォートも同時に評価します",
+    "zh-CN": "结合已结束轮次的上下文和下一次请求，判断以 Hard 启动的自动任务能否使用 Medium，或是否需要重新使用 Hard；同时评估推理投入度"
+  },
+  "boss.pinned_instructions": {
+    "en": "Pinned instructions",
+    "ja": "固定した指示",
+    "zh-CN": "置顶指令"
+  },
+  "boss.instruction_capture_description": {
+    "en": "Detect ongoing user obligations for review as temporary instruction pins.",
+    "ja": "継続的なユーザーの要件を検出し、一時的な固定指示の候補にします。",
+    "zh-CN": "检测持续有效的用户要求，供审核后作为临时置顶指令。"
   },
   "boss.trigger_employee": {
     "en": "Employee",

@@ -1,0 +1,215 @@
+import { useContext, useEffect, useState } from 'react'
+import { createButton } from 'onyxia/pandacss'
+import { useSnapshot } from 'onyxia/valtio'
+import {
+  browserComposerPreferenceStorage,
+  type AutoPromptRule,
+  type EvalUsageStats,
+  type WakuClient,
+} from '@waku/client'
+import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
+import { matchesJev, usageRows } from './jev-usage'
+import { suggestions, suggestionRows, actions } from './suggestion-settings'
+import { AutoPrompts, type PromptProps } from './auto-prompts'
+import { Zap } from './zap-icon'
+import styles from './jev-tabs.style'
+import shared from './daemon-settings-page.style'
+import page from './jev-settings-page.style'
+
+const Tab = createButton(() => styles.tab)
+const Button = createButton(() => page.button)
+const tabs = ['suggestions', 'automation', 'usage'] as const
+export function useJevUsage(client?: WakuClient | null) {
+  const [result, setResult] = useState<{ client: WakuClient; stats: EvalUsageStats }>()
+  useEffect(() => {
+    let live = true
+    setResult(undefined)
+    if (client)
+      void client
+        .request({ type: 'loadEvalUsage' })
+        .then((reply) => {
+          if (live && reply.type === 'evalUsage') setResult({ client, stats: reply.stats })
+        })
+        .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [client])
+  return result && result.client === client ? result.stats : undefined
+}
+export function jevSections(
+  locale: DesktopLocale,
+  query: string,
+  stats?: EvalUsageStats,
+  rules: AutoPromptRule[] = [],
+) {
+  const usage = usageRows(locale, stats, query)
+  const group = desktopText(locale, 'jev.group_actions')
+  const master = matchesJev(
+    query,
+    desktopText(locale, 'jev.suggested_actions_title'),
+    desktopText(locale, 'jev.suggested_actions_description'),
+  )
+  const ids = suggestionRows(locale, [])
+    .filter((row) =>
+      matchesJev(
+        query,
+        desktopText(locale, 'jev.tab_suggestions'),
+        group,
+        desktopText(locale, 'suggestions.actions_description'),
+        row.title,
+        row.description,
+      ),
+    )
+    .map((row) => row.id)
+  const matches = (name: string, prompt: string) =>
+    matchesJev(
+      query,
+      desktopText(locale, 'jev.tab_automation'),
+      desktopText(locale, 'jev.group_prompts'),
+      name,
+      prompt,
+    )
+  const prompts = rules.filter((rule) => matches(rule.name, rule.prompt))
+  const automation =
+    prompts.length > 0 ||
+    (!rules.length &&
+      matches(
+        desktopText(locale, 'auto_prompts.title'),
+        desktopText(locale, 'auto_prompts.description'),
+      ))
+  return {
+    usage,
+    master,
+    ids,
+    group,
+    prompts,
+    automation,
+    visible: master || !!ids.length || automation || !!usage.length,
+  }
+}
+export function JevTabs({
+  sections,
+  searching,
+  ...props
+}: PromptProps & { sections: ReturnType<typeof jevSections>; searching: boolean }) {
+  const locale = useContext(DesktopLanguage)
+  const [tab, setTab] = useState<(typeof tabs)[number]>('suggestions')
+  const choices = useSnapshot(suggestions.state)
+  const [failed, setFailed] = useState(false)
+  const toggle = (id?: (typeof actions)[number][0]) =>
+    setFailed(!suggestions.toggle(browserComposerPreferenceStorage(), id))
+  const count = ['do-that', ...actions.map(([id]) => id)]
+  const total = count.length
+  const enabled = count.filter((id) => !choices.disabled.includes(id)).length
+  return (
+    <>
+      {sections.master && (
+        <div className={page.card}>
+          <div className={page.row}>
+            <Zap />
+            <div className={shared.info}>
+              <h2 className={shared.label}>{desktopText(locale, 'jev.suggested_actions_title')}</h2>
+              <div className={shared.description}>
+                {desktopText(locale, 'jev.suggested_actions_description')}
+              </div>
+            </div>
+            <Button type="button" aria-pressed={choices.enabled} onClick={() => toggle()}>
+              {desktopText(
+                locale,
+                choices.enabled ? 'auto_prompts.disable' : 'auto_prompts.enable',
+              )}
+            </Button>
+          </div>
+        </div>
+      )}
+      {failed && <div role="alert">Could not save suggestion preferences.</div>}
+      {!searching && (
+        <div className={styles.strip}>
+          {tabs.map((id) => (
+            <Tab key={id} type="button" aria-pressed={tab === id} onClick={() => setTab(id)}>
+              {desktopText(locale, `jev.tab_${id}`)}
+            </Tab>
+          ))}
+        </div>
+      )}
+      {(searching || tab === 'suggestions') && sections.ids.length > 0 && (
+        <>
+          <h2 className={shared.groupTitle}>{sections.group}</h2>
+          <div className={page.card}>
+            <div className={page.row}>
+              <Zap />
+              <div className={shared.info}>
+                <h3 className={shared.label}>
+                  {desktopText(locale, 'suggestions.actions_enabled_count', { enabled, total })}
+                </h3>
+                <div className={shared.description}>
+                  {desktopText(locale, 'suggestions.actions_description')}
+                </div>
+              </div>
+            </div>
+            {suggestionRows(locale, choices.disabled)
+              .filter((row) => sections.ids.includes(row.id))
+              .map((row) => (
+                <div key={row.id} className={page.row}>
+                  <Zap />
+                  <div className={shared.info}>
+                    <h3 className={row.enabled ? shared.label : styles.value}>{row.title}</h3>
+                    <div className={shared.description}>{row.description}</div>
+                  </div>
+                  <span className={styles.value}>
+                    {desktopText(
+                      locale,
+                      row.enabled ? 'suggestions.action_on' : 'suggestions.action_off',
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-label={row.title}
+                    aria-checked={row.enabled}
+                    className={row.enabled ? shared.on : shared.off}
+                    onClick={() => toggle(row.id)}
+                  >
+                    <span className={shared.thumb} />
+                  </button>
+                </div>
+              ))}
+          </div>
+        </>
+      )}
+      <AutoPrompts
+        {...props}
+        visible={(searching || tab === 'automation') && sections.automation}
+        rules={sections.prompts}
+      />
+      {(searching || tab === 'usage') && !!sections.usage.length && (
+        <div className={page.card}>
+          {sections.usage.map((row) => (
+            <div key={row.key} className={styles.row}>
+              <svg
+                aria-hidden="true"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M3 3v18h18M9 17V9M13 17V5M17 17v-3" />
+              </svg>
+              <div className={shared.info}>
+                <h3 className={shared.label}>{row.title}</h3>
+                <div className={shared.description}>{row.description}</div>
+              </div>
+              {row.calls && <span className={styles.detail}>{row.calls}</span>}
+              <span className={styles.value}>{row.tokens}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  )
+}

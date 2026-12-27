@@ -1,3 +1,4 @@
+import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -172,11 +173,11 @@ function EditableComposer({
   const rewinding = state.sending[task.id] === 'rewind'
   const [sendError, setSendError] = useState<string | null>(null)
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
-  const [suggestLand, setSuggestLand] = useState(false)
+  const choices = useSnapshot(suggestions.state)
+  const suggestLand = actionEnabled(choices, 'land')
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
-    setSuggestLand(preferences.suggestLand)
     setPasteSubmitWords(preferences.pasteSubmitWords)
   }, [])
   const [stopping, setStopping] = useState(false)
