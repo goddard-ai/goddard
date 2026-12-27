@@ -3,6 +3,9 @@ import { One } from 'one'
 import { Markdown } from 'one/markdown'
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { DesktopSidePanel } from './desktop-side-panel'
+import { AnnotationOffer, annotationSelection } from './annotation-offer'
+import { planPassage, planSelection } from './plan-annotation'
+import type { AnnotationPassage } from './transcript-annotation'
 import { SurfaceStrip } from './surface-chooser'
 import {
   watchPlanDocument,
@@ -63,6 +66,12 @@ export function usePlanDocument(
     : null
 }
 
+type PlanAnnotations = {
+  session: string
+  commit: (passage: AnnotationPassage, comment: string) => Promise<void>
+  focus: () => void
+}
+
 type Navigation = {
   path: string
   location?: PlanLocation
@@ -76,6 +85,7 @@ export function PlanPanel({
   ...navigation
 }: Navigation & {
   document: PlanDocument | null
+  annotations?: PlanAnnotations
   displayed: { current: PlanDocument | null }
 }) {
   useEffect(() => {
@@ -106,7 +116,14 @@ function PlanReader({
   openTask,
   document,
   pinned,
-}: Navigation & { document: LinkedDocument | null; pinned?: boolean }) {
+  annotations,
+}: Navigation & {
+  document: LinkedDocument | null
+  pinned?: boolean
+  annotations?: PlanAnnotations
+}) {
+  const body = useRef<HTMLDivElement | null>(null)
+  const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [linkError, setLinkError] = useState(false)
   const text = document && 'content' in document ? document.content : null
   const landing = useMemo(() => (text ? planLanding(text, location) : null), [text, location])
@@ -143,17 +160,69 @@ function PlanReader({
           <span>{document.error}</span>
         </div>
       ) : (
-        <div tabIndex={0} aria-label={pinned ? 'Plan document' : path} className={styles.body}>
+        <div
+          ref={body}
+          tabIndex={0}
+          aria-label={pinned ? 'Plan document' : path}
+          className={styles.body}
+        >
+          {annotationError && <div role="alert">{annotationError}</div>}
           {linkError && <div role="status">Could not open the link.</div>}
-          {landing?.before && <Markdown source={landing.before} onLinkPress={openLink} />}
+          {landing?.before && (
+            <Markdown userSelect="text" source={landing.before} onLinkPress={openLink} />
+          )}
           {landing ? (
             <div ref={anchor}>
-              <Markdown source={landing.after} onLinkPress={openLink} />
+              <Markdown userSelect="text" source={landing.after} onLinkPress={openLink} />
             </div>
           ) : (
-            <Markdown source={document.content} onLinkPress={openLink} />
+            <Markdown userSelect="text" source={document.content} onLinkPress={openLink} />
           )}
         </div>
+      )}
+      {annotations && text && (
+        <AnnotationOffer
+          owner={body}
+          focus={annotations.focus}
+          read={(event) => {
+            const root = body.current
+            if (
+              !root ||
+              !root.contains(
+                event.type === 'keydown'
+                  ? globalThis.document.activeElement
+                  : (event.target as Node),
+              )
+            )
+              return null
+            const selected = planSelection(annotationSelection(), root)
+            if (!selected) return null
+            const passage = planPassage(
+              annotations.session,
+              path,
+              text,
+              selected.text,
+              selected.context,
+            )
+            if (!passage) {
+              if (event.type === 'keydown')
+                setAnnotationError('Select a longer passage to locate it in the plan.')
+              return null
+            }
+            setAnnotationError(null)
+            if (event.type === 'pointerup' && !root.contains(globalThis.document.activeElement))
+              root.focus()
+            return passage
+          }}
+          commit={(passage, comment) => {
+            setAnnotationError(null)
+            void annotations.commit(passage, comment).catch((error) => {
+              setAnnotationError(
+                error instanceof Error ? error.message : 'Could not add annotation.',
+              )
+            })
+          }}
+        />
       )}
     </DesktopSidePanel>
   )

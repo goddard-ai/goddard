@@ -10,6 +10,7 @@ type Endpoint = Element & { parentElement: Element | null }
 export type AnnotationPassage = {
   messageId: string
   text: string
+  blockIndex?: number
   file?: ComposerDraftFileAnnotation
 }
 
@@ -103,8 +104,12 @@ export function pinPassage(
     ...(passage.file ? { file: passage.file } : {}),
     spans: [
       {
-        row: passage.file ? 'file:' + passage.file.path : 'message-' + passage.messageId,
-        index: 0,
+        row: passage.file?.plan_session
+          ? 'plan-preview-' + passage.file.plan_session
+          : passage.file
+            ? 'file:' + passage.file.path
+            : 'message-' + passage.messageId,
+        index: (passage.blockIndex ?? 0) * 65536,
         start: 0,
         end: new TextEncoder().encode(passage.text).length,
         text: passage.text,
@@ -163,6 +168,8 @@ export function appendPassageToDraft(
   passage: AnnotationPassage,
   comment: string,
 ) {
+  if (passage.file?.plan_session && (passage.file.plan_session !== task.id || task.draftProjectId))
+    throw new Error('The planning task changed. Select the passage again.')
   const target = composerDraftTarget(task, task.draftProjectId)
   const existing = (store.drafts[target.id]?.draft.annotations ?? []).map((item) => ({
     ...item,

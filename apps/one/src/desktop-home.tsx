@@ -5,7 +5,7 @@ import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
 import { planHasContent } from './plan-document'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
-import { approvalPrompt } from './plan-approval'
+import { approvalPrompt, approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
@@ -5014,6 +5014,32 @@ function DesktopWorkspace() {
     },
     handoffPlan,
   )
+  const planSent = useMemo(() => planningTask && approvalSent(planningTask as AgentSession, approval.prompt),
+    [planningTask, approval.prompt])
+  const planAnnotations = planningTask && approval.client && !approval.pending && !approval.finalized && !planSent ? {
+      session: planningTask.id,
+      focus() {
+        if (planVisit !== navigationVersion.current) return
+        if (remoteSelected) remoteFocus.current?.()
+        else setComposerFocus(current => ({
+          taskId: planningTask.id, sequence: (current?.sequence ?? 0) + 1,
+        }))
+      },
+      async commit(passage: AnnotationPassage, comment: string) {
+        const target = remoteRow?.target
+        const current = target && remoteWorkspace
+          ? remoteFinderVisit?.() && remoteWorkspace.remotes.identityFor(target.hostId) === target.identity &&
+            remoteWorkspace.remotes.clientFor(target.hostId) === approval.client
+          : !remoteSelected && selectedTaskRef.current?.id === planningTask.id &&
+            connectedClientRef.current === approval.client
+        if (!current || planVisit !== navigationVersion.current || passage.file?.path !== planPath)
+          throw new Error('The planning task changed. Select the passage again.')
+        const store = target ? remoteDraftStore(target.identity) : drafts$
+        if (store.sending[planningTask.id] || store.uncertain[planningTask.id])
+          throw new Error('Wait for the current prompt to finish sending.')
+        await appendPassageToDraft(store, planningTask, passage, comment)
+      },
+    } : undefined
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
   useEffect(() => {
     if (panelTask && (planReady || pageTabs.some(tab => tab.kind === 'plan')))
@@ -7088,7 +7114,7 @@ function DesktopWorkspace() {
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
       {planVisible && activeTab.kind === 'plan' && activeTab.path === planPath && (
-        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed}
+        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed} annotations={planAnnotations}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
       {planVisible && activeTab.kind === 'planFile' && activeTab.plan === planPath && approval.client && (

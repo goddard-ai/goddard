@@ -11,7 +11,7 @@ import styles from './annotation-offer.style'
 const Offer = createButton(() => styles.offer)
 type Passage = AnnotationPassage
 type Anchor = { passage: Passage; left: number; top: number }
-function selection() {
+export function annotationSelection() {
   return (
     (window as unknown as { getSelection?: () => TranscriptSelection | null }).getSelection?.() ??
     null
@@ -40,7 +40,7 @@ export function AnnotationOffer({
     setEditor(anchor)
     setOffer(null)
     if (clear) clear()
-    else selection()?.removeAllRanges()
+    else annotationSelection()?.removeAllRanges()
   }
   useEffect(() => {
     if (editor) return
@@ -52,7 +52,7 @@ export function AnnotationOffer({
         const target = event.type === 'keydown' ? document.activeElement : event.target as Node
         if (!transcript.contains(target)) return setOffer(null)
       }
-      const passage = read ? read(event) : transcript && selectedPassage(selection(), transcript)
+      const passage: Passage | null = read ? read(event) : transcript && selectedPassage(annotationSelection(), transcript)
       if (!passage) return setOffer(null)
       if (event.type === 'pointerup' && transcript && !transcript.contains(document.activeElement))
         transcript.focus()
@@ -67,7 +67,7 @@ export function AnnotationOffer({
         Math.min(window.innerHeight - 60, (pointer.clientY ?? bounds.top + 60) - 38),
       )
       const anchor = { passage, left, top }
-      if (event.type === 'keydown') {
+      if (event.type === 'keydown' || (passage.file?.plan_session && pointer.altKey)) {
         event.preventDefault()
         event.stopPropagation()
         open(anchor)
