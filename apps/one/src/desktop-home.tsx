@@ -1,3 +1,4 @@
+import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
 import { trackStandaloneTerminals } from './remote-terminals'
 import { terminalFileRoot } from './terminal-file-finder'
@@ -320,6 +321,7 @@ export default function Home() {
 function DesktopWorkspace() {
   const remoteTerminalFocused = useRef('')
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
+  const turnHandle = useRef<TurnNavigation['handle']['current']>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
   const [inboxOpen, setInboxOpen] = useState(false)
   const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
@@ -3950,6 +3952,14 @@ function DesktopWorkspace() {
   function runTaskShortcut(action: TaskAction) {
     if (phase !== 'connected' || !connectedClient?.connected || connectedClientRef.current !== connectedClient)
       return false
+    if (action === 'previous-turn' || action === 'next-turn') {
+      const binding = turnHandle.current
+      if (!binding || binding.owner !== pageScope || selectedTerminalId || focusedTerminalId ||
+          remoteTerminalFocused.current || daemonSettings || inboxOpen || projectFile ||
+          customCommandsPage || showWatch) return false
+      binding.move(action)
+      return true
+    }
     const remote = !!remoteSelected && !selectedTerminalId
     const destination = taskShortcutTarget(
       action, batch.ids.size, batchTasks, viewedTask, remote,
@@ -6621,6 +6631,7 @@ function DesktopWorkspace() {
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            turnNavigation={{ owner: pageScope, handle: turnHandle }}
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
             onReviewTurn={openTurnReview}
             positionNamespace={selectionScope}
@@ -7057,6 +7068,13 @@ function DesktopWorkspace() {
         phase === 'connected' &&
         !error ? (
           <TranscriptView
+            turnNavigation={!remoteSelected && !selectedTerminalId ? { owner: pageScope, handle: turnHandle } : undefined}
+            onTurnPage={messageId => {
+              if (selectedTaskRef.current?.id !== selectedTask.id || connectedClientRef.current !== connectedClient) return
+              setLiveFindLanding(null)
+              setSearchLanding({ taskId: selectedTask.id, messageId, key: crypto.randomUUID() })
+            }}
+            onTurnTail={activeLanding ? () => returnToLatest(selectedTask.id) : undefined}
             onReviewTurn={openTurnReview}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
@@ -7888,6 +7906,7 @@ function DesktopWorkspace() {
         tasks={switchTasks}
         legacy={daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined}
         blocked={!!(imageViewerOpen || terminalToClose || projectPickerOpen)}
+        terminalFocused={() => !!(selectedTerminalId || focusedTerminalId || remoteTerminalFocused.current)}
         mode={commandPaletteOpen ? 'cycle' : fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
           ? 'sidebar' : 'workspace'}
         navigate={action => {

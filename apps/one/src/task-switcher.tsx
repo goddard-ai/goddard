@@ -33,6 +33,7 @@ type Props = {
   tasks: readonly AgentSession[]
   legacy?: () => unknown
   blocked: boolean
+  terminalFocused: () => boolean
   mode: Exclude<NavigationMode, 'switcher'>
   navigate: (action: NavigationAction) => boolean
   dormant: (task: AgentSession) => boolean
@@ -50,6 +51,7 @@ export function TaskSwitcher({
   tasks,
   legacy,
   blocked,
+  terminalFocused,
   mode,
   navigate,
   dormant,
@@ -117,7 +119,12 @@ export function TaskSwitcher({
       const e = raw as KeyboardEvent
       if (!scope || blocked) return
       const cursor = active.visit
-      const action = keys.current?.match(e, cursor ? 'switcher' : mode)
+      const surface = cursor
+        ? 'switcher'
+        : mode === 'workspace' && terminalFocused()
+          ? 'terminal'
+          : mode
+      const action = keys.current?.match(e, surface)
       if (e.defaultPrevented || e.isComposing || (!action && !cursor)) return
       if (
         !cursor &&

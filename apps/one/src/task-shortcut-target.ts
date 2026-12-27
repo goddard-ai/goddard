@@ -1,9 +1,10 @@
+import type { TurnDirection } from './transcript-turn-navigation'
 import type { AgentSession } from '@waku/client'
 import type { TaskAction } from './task-navigation-shortcuts'
 
 /** A batch can outlive its last visible row. Never redirect it to the open task. */
 export function taskShortcutTarget(
-  action: TaskAction,
+  action: Exclude<TaskAction, TurnDirection>,
   batchSize: number,
   batch: readonly AgentSession[],
   viewed: AgentSession | null,

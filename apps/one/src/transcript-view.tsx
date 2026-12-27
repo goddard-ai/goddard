@@ -1,3 +1,4 @@
+import { turnDestination, type TurnNavigation } from './transcript-turn-navigation'
 import { waitDeadline } from './compaction-wait'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
@@ -135,6 +136,9 @@ function CopyMessage({ content }: { content: string }) {
 
 export function TranscriptView({
   client,
+  turnNavigation,
+  onTurnPage,
+  onTurnTail,
   revealLocalAttachments = false,
   onRunCodeBlock,
   onReviewTurn,
@@ -190,6 +194,9 @@ export function TranscriptView({
   onRestoreRewind,
 }: {
   client: WakuClient | null
+  turnNavigation?: TurnNavigation
+  onTurnPage?: (messageId: string) => void
+  onTurnTail?: () => void
   revealLocalAttachments?: boolean
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
@@ -425,6 +432,38 @@ export function TranscriptView({
       savePosition.current(position.current)
     }, 250)
   }, [keys, revision, visibleRows])
+  useEffect(() => {
+    if (!turnNavigation) return
+    const { handle, owner } = turnNavigation
+    const binding: NonNullable<typeof handle.current> = {
+      owner,
+      move(direction) {
+        if (!list.current || refreshing || loadingEarlier || restore.current !== 'done') return
+        const { first, y } = scroll.current
+        const top = frames.current.get(keys[first] ?? '')
+        const target = turnDestination(direction, visibleRows, sourceRows, tailWindow,
+          first, top === undefined ? 0 : y - top)
+        if (!target) return
+        if (target.kind === 'around') {
+          onTurnPage?.(target.messageId)
+          return
+        }
+        if (target.kind === 'tail') {
+          if (onTurnTail) return onTurnTail()
+          position.current = { kind: 'tail' }
+          setFollowTail(true)
+          list.current.scrollToEnd({ animated: false })
+          return
+        }
+        setFollowTail(false)
+        list.current.scrollToIndex({ index: target.index, animated: false, viewOffset: 0 })
+      },
+    }
+    handle.current = binding
+    return () => {
+      if (handle.current === binding) handle.current = null
+    }
+  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, onTurnTail])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],

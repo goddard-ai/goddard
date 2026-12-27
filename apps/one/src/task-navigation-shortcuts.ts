@@ -1,11 +1,12 @@
+import type { TurnDirection } from './transcript-turn-navigation'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 
 export type TaskMovement = 'forward' | 'backward' | 'first' | 'last'
-export type TaskAction = 'latest-unseen' | 'park' | 'unread' | 'pin' | 'archive'
+export type TaskAction = TurnDirection | 'latest-unseen' | 'park' | 'unread' | 'pin' | 'archive'
 export type NavigationAction = 'back' | 'next' | `sidebar.${number}` | TaskAction
 type Action = NavigationAction | TaskMovement | 'confirm' | 'cancel'
-export type NavigationMode = 'workspace' | 'sidebar' | 'cycle' | 'switcher'
+export type NavigationMode = 'terminal' | 'workspace' | 'sidebar' | 'cycle' | 'switcher'
 
 export function taskNavigationProfile(bytes?: ArrayBuffer) {
   const resolve = shortcutResolver(bytes)
@@ -45,6 +46,16 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
   add(modal, 'cancel', 'switcher.task_cancel', 'TaskSwitcher', ['escape'])
   add(history, 'back', 'workspace.navigate_back', 'Workspace', ['secondary', '['])
   add(history, 'next', 'workspace.navigate_forward', 'Workspace', ['secondary', ']'])
+  add(tasks, 'previous-turn', 'workspace.previous_turn', 'Workspace && !Terminal', [
+    'secondary',
+    'alt',
+    'up',
+  ])
+  add(tasks, 'next-turn', 'workspace.next_turn', 'Workspace && !Terminal', [
+    'secondary',
+    'alt',
+    'down',
+  ])
   add(tasks, 'latest-unseen', 'workspace.latest_unseen', 'Workspace', ['secondary', 'd'])
   add(tasks, 'park', 'workspace.mark_unread_next', 'Workspace', ['secondary', 'shift', 'd'])
   add(tasks, 'unread', 'workspace.mark_unread', 'Workspace', ['secondary', 'alt', 'u'])
@@ -73,16 +84,22 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
       .filter((stroke) => !explicit.has(JSON.stringify(stroke)))
       .map((stroke) => ({ action, keys: [stroke] }))
   })
+  const workspace = [...cycle, ...sidebar, ...history, ...tasks]
   return {
     cycle,
     switcher: [...cycle, ...modal, ...held],
     sidebar: [...cycle, ...sidebar],
-    workspace: [...cycle, ...sidebar, ...history, ...tasks],
+    workspace,
+    terminal: workspace.filter(
+      ({ action }) => action !== 'previous-turn' && action !== 'next-turn' && action !== 'pin',
+    ),
   }
 }
 
 export function taskNavigationMatcher(profile: ReturnType<typeof taskNavigationProfile>) {
-  const sequence = shortcutSequence<Action>(new Set(['forward', 'backward']))
+  const sequence = shortcutSequence<Action>(
+    new Set(['forward', 'backward', 'previous-turn', 'next-turn']),
+  )
   return {
     reset: sequence.reset,
     match(
@@ -102,6 +119,8 @@ export function taskNavigationMatcher(profile: ReturnType<typeof taskNavigationP
 
 export function isTaskAction(action: Action | 'prefix'): action is TaskAction {
   return (
+    action === 'previous-turn' ||
+    action === 'next-turn' ||
     action === 'latest-unseen' ||
     action === 'park' ||
     action === 'unread' ||

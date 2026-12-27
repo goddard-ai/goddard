@@ -69,6 +69,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({
+  turnNavigation,
   workspaceTarget,
   workspace,
   readDelay,
@@ -92,6 +93,7 @@ export function RemoteTranscript({
   openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
+  turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
   workspaceTarget?: React.ComponentProps<typeof Composer>['workspaceTarget']
   workspace: RemoteWorkspace
   readDelay: number
@@ -493,6 +495,14 @@ export function RemoteTranscript({
           <div role="status">Loading…</div>
         ) : data && (searching || (positionsReady && !missing)) ? (
           <RemoteRewindTranscript
+            turnNavigation={turnNavigation}
+            onTurnPage={messageId => {
+              if (!current()) return
+              setLiveFindLanding(null)
+              setVisit(n => n + 1)
+              void search.open(client, sessionId, messageId)
+            }}
+            onTurnTail={searching ? returnToLatest : undefined}
             workspace={workspace}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
