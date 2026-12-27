@@ -954,6 +954,16 @@ impl Waku {
             return;
         };
 
+        // Reveal the original question when Find lands inside a resolved blocker.
+        let reader = &mut self.boss_ui.chat_reading;
+        if reader.settled_cards.contains(&target.message_id)
+            && reader.events.contains_key(&target.message_id)
+            && reader.expanded_cards.insert(target.message_id)
+        {
+            self.remeasure_transcript_rows(target.row_index..target.row_index + 1);
+            cx.notify();
+        }
+
         if self.transcript_search_match_bounds(&target).is_some() {
             self.reveal_transcript_search_geometry(target, 1, window, cx);
             return;

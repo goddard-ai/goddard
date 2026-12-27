@@ -8274,6 +8274,10 @@ boss.chat_urgent:
   en: Needs you · Urgent
 boss.chat_completed:
   en: Completed
+boss.completed_one_employee:
+  en: Completed · 1 employee
+boss.completed_employees:
+  en: "Completed · %{count} employees"
 boss.chat_file:
   en: Deliverable
 boss.chat_plan:

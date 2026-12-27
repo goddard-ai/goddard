@@ -15505,6 +15505,46 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_collapses_only_the_resolved_copy_of_a_repeated_question(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_protocol::boss_chat::{Event, EventContent};
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let previous = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        let question = "Choose a deployment target.";
+        let events = [previous, current].into_iter().map(|id| Event {
+            id,
+            request_id,
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Blocker { text: question.into(), urgent: true },
+        }).collect();
+        {
+            let mut state = daemon.boss.lock();
+            let employee = state.employees.iter_mut().find(|e| e.session_id == ids.second).unwrap();
+            employee.blocker = Some(question.into());
+            employee.blocker_event_id = Some(current);
+            state.chat_timeline.events.extend([previous, current]);
+        }
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        vcx.run_until_parked();
+        let control = format!("boss-disclosure-{previous}");
+        assert!(vcx.debug_bounds(selector(control.clone())).is_some());
+        assert!(vcx.debug_bounds(selector(format!("boss-disclosure-{current}"))).is_none());
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.transcript_control_focus(control, cx);
+            window.focus(&focus, cx);
+        });
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.expanded_cards.contains(&previous));
+    }
+
+    #[gpui::test]
     fn boss_chat_retries_viewport_and_resends_it_after_reconnect(cx: &mut gpui::TestAppContext) {
         use waku_client::boss::{BossOperation, BossResult};
         use waku_protocol::boss_chat::{Event, EventContent};
@@ -16035,14 +16075,14 @@ mod live_employee_approvals {
         }));
     }
 
-    #[gpui::test]
-    fn boss_chat_follow_up_opens_the_original_request_and_targets_its_own_prompt(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use waku_client::DaemonKey;
+    fn install_boss_chat_follow_up(
+        daemon: &FakeDaemon,
+        view: &Entity<Waku>,
+        vcx: &mut VisualTestContext,
+        ids: &TwoEmployees,
+    ) -> (Uuid, Uuid) {
         use waku_protocol::boss_chat::{Appearance, Prompt, Request, RequestStatus, Routing};
 
-        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         let mut chat = AgentSession::new(ids.project.id, ProviderKind::Codex);
         chat.id = ids.boss;
         chat.boss_managed = true;
@@ -16101,11 +16141,57 @@ mod live_employee_approvals {
             state.revision += 1;
         }
         *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat.clone();
-        update_app(vcx, &view, |waku, _, cx| {
+        update_app(vcx, view, |waku, _, cx| {
             *waku.state.session_mut(ids.boss).unwrap() = chat;
             waku.refresh_boss_states(cx);
         });
-        wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.request_turns.contains_key(&follow_up));
+        wait_for(vcx, view, |waku| waku.boss_ui.chat_reading.request_turns.contains_key(&follow_up));
+        (request, follow_up)
+    }
+
+    #[gpui::test]
+    fn boss_chat_completed_request_collapses_again_after_reopening(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::RequestStatus;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (_, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
+        let card = selector(format!("boss-request-{follow_up}"));
+        let disclosure = selector(format!("boss-disclosure-{follow_up}"));
+        let set_status = |vcx: &mut VisualTestContext, status| {
+            update_app(vcx, &view, |waku, _, cx| {
+                let mut snapshot = daemon.boss.lock();
+                snapshot.chat_requests.last_mut().unwrap().status = status;
+                snapshot.revision += 1;
+                waku.boss_tx.send((DaemonKey::Local, snapshot.clone())).unwrap();
+                drop(snapshot);
+                waku.drain_boss_events(cx);
+                cx.notify();
+            });
+            vcx.run_until_parked();
+        };
+        set_status(vcx, RequestStatus::Completed);
+        assert!(vcx.debug_bounds(card).is_none());
+        click(vcx, disclosure);
+        assert!(vcx.debug_bounds(card).is_some());
+        set_status(vcx, RequestStatus::Completed);
+        assert!(vcx.debug_bounds(card).is_some());
+        set_status(vcx, RequestStatus::Active);
+        assert!(vcx.debug_bounds(disclosure).is_none());
+        set_status(vcx, RequestStatus::Completed);
+        assert!(vcx.debug_bounds(card).is_none());
+        set_status(vcx, RequestStatus::Active);
+        assert!(vcx.debug_bounds(card).is_some());
+    }
+
+    #[gpui::test]
+    fn boss_chat_follow_up_opens_the_original_request_and_targets_its_own_prompt(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonKey;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (request, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
         let card = selector(format!("boss-request-{follow_up}"));
         vcx.run_until_parked();
         assert!(vcx.debug_bounds(card).is_some());

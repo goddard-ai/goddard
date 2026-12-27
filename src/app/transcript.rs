@@ -631,7 +631,8 @@ impl Waku {
             (matches!(event.content, EventContent::Outcome { .. })
                 && matches!(artifact.content, EventContent::Deliverable { .. })).then_some(parent)
         }).collect();
-        reader.replied = state.chat_prompts.iter().filter_map(|prompt| prompt.reply_to).collect();
+        reader.replies = state.chat_prompts.iter().enumerate()
+            .filter_map(|(index, prompt)| Some((prompt.reply_to?, index))).collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
         // Only admitted coordinator turns get a request link. Status checks,
@@ -640,6 +641,27 @@ impl Waku {
             .filter(|(_, request)| request.coordinator_session.is_some())
             .flat_map(|(index, request)| request.coordinator_turns.keys().map(move |&id| (id, index)))
             .collect();
+        // Preserve manual expansion across snapshots only while the card stays settled.
+        let employees: HashMap<_, _> = state.retired_employees.iter().chain(state.employees.iter())
+            .map(|employee| (employee.session_id, employee)).collect();
+        let previous = std::mem::take(&mut reader.settled_cards);
+        for event in &state.chat_events {
+            if let waku_protocol::boss_chat::EventContent::Blocker { text, .. } = &event.content
+                && let Some(employee) = event.task_id.and_then(|id| employees.get(&id))
+                && employee.blocker_event_id.map_or_else(
+                    || employee.blocker.as_ref() != Some(text),
+                    |current| current != event.id,
+                )
+            {
+                reader.settled_cards.insert(event.id);
+            }
+        }
+        for (&prompt, &index) in &reader.request_turns {
+            if state.chat_requests[index].status == RequestStatus::Completed {
+                reader.settled_cards.insert(prompt);
+            }
+        }
+        reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
         reader.started_outcomes = started_boss_chat_outcomes(state);
         reader.incoming = Self::boss_incoming_events(state);
         // Keep unread originals in service order. Scrolling removes the
@@ -651,11 +673,24 @@ impl Waku {
             .filter(|(_, row)| {
                 !row.repeated_context
                     && !self.state.boss_chat_seen_events.contains(&row.event_id)
-                    && !reader.replied.contains(&row.event_id)
+                    && !reader.replies.contains_key(&row.event_id)
                     && reader.incoming.contains(&row.event_id)
             })
             .map(|(index, row)| (index, row.event_id))
             .collect();
+
+        // Status can change the height without changing the row sequence.
+        let settled = &self.boss_ui.chat_reading.settled_cards;
+        if &previous != settled {
+            let rows = self.transcript_row_kinds.borrow();
+            for (index, kind) in rows.iter().enumerate() {
+                if let TranscriptRowKind::BossChatContext(id) = kind
+                    && previous.contains(id) != settled.contains(id)
+                {
+                    self.remeasure_transcript_rows(index..index + 1);
+                }
+            }
+        }
     }
 
     fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {

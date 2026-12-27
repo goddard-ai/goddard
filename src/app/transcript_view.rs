@@ -2526,9 +2526,6 @@ impl Waku {
         let response_turn_id = self
             .transcript_session()
             .and_then(|session| response_row_turn_id(session, kind));
-        let boss_header = self
-            .boss_chat_header(kind, &theme)
-            .map(|header| div().pb(px(BOSS_CHAT_GROUP_GAP)).child(header));
         let boss_message_id = match kind {
             TranscriptRowKind::Message(index) => self
                 .transcript_session()
@@ -2537,12 +2534,19 @@ impl Waku {
             TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         };
+        let reader = &self.boss_ui.chat_reading;
+        let settled = boss_message_id.filter(|id| reader.settled_cards.contains(id));
+        let collapsed = settled.is_some_and(|id| !reader.expanded_cards.contains(&id));
+        let hide_blocker = collapsed && settled.is_some_and(|id| reader.events.contains_key(&id));
+        let boss_header = self.boss_chat_header(kind, &theme, cx)
+            .map(|header| div().when(!hide_blocker, |row| row.pb(px(BOSS_CHAT_GROUP_GAP))).child(header));
         let boss_routing_notice =
-            boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, &theme, cx));
-        let started_boss_outcomes = boss_message_id
+            boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, kind, &theme, cx));
+        let started_boss_outcomes = boss_message_id.filter(|_| !collapsed)
             .map(|id| self.boss_chat_started_outcomes(id))
             .unwrap_or_default();
         let inner = match kind {
+            _ if hide_blocker => div().into_any_element(),
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
                 self.boss_quote(id, &theme, window, cx)
             }
@@ -5893,10 +5897,59 @@ impl Waku {
     }
 
     #[track_caller]
+    fn boss_card_disclosure(
+        &self,
+        id: Uuid,
+        kind: TranscriptRowKind,
+        label: String,
+        summary: &str,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let expanded = self.boss_ui.chat_reading.expanded_cards.contains(&id);
+        let control = format!("boss-disclosure-{id}");
+        let focus = self.transcript_control_focus(control.clone(), cx);
+        let arrow = if expanded { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" };
+        let summary = crate::model::truncate_chars(summary.trim(), 160).replace(['\r', '\n'], " ");
+        div()
+            .id(SharedString::from(control.clone()))
+            .debug_selector(move || control.clone())
+            .track_focus(&focus)
+            .tab_index(0)
+            .w_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .py(px(5.0))
+            .rounded(px(6.0))
+            .ui_text(TextRole::Compact)
+            .text_color(theme.text_secondary)
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .aria_label(format!("{label} · {summary}"))
+            .on_activation(cx, move |this, _, cx| {
+                this.pin_transcript_for_disclosure();
+                let cards = &mut this.boss_ui.chat_reading.expanded_cards;
+                if !cards.remove(&id) {
+                    cards.insert(id);
+                }
+                this.remeasure_transcript_row(kind);
+                cx.notify();
+            })
+            .child(icon(arrow, 14.0, theme.text_secondary))
+            .child(div().flex_none().child(label))
+            .child(div().min_w_0().truncate().child(summary))
+            .into_any_element()
+    }
+
+    #[track_caller]
     fn boss_request_notice(
         &self,
         key: waku_client::DaemonKey,
         prompt: &waku_protocol::boss_chat::Prompt,
+        kind: TranscriptRowKind,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -5966,6 +6019,20 @@ impl Waku {
             RequestStatus::Completed => tr!("background.status.completed"),
             RequestStatus::Failed => tr!("sidebar.status_failed"),
             RequestStatus::Cancelled => tr!("session.stopped"),
+        };
+        let header = if request.status == RequestStatus::Completed {
+            let label = match request.employees.len() {
+                0 => tr!("boss.chat_completed").to_string(),
+                1 => tr!("boss.completed_one_employee").to_string(),
+                count => tr!("boss.completed_employees", count = count).to_string(),
+            };
+            let disclosure = self.boss_card_disclosure(prompt.id, kind, label, &title, theme, cx);
+            if !reader.expanded_cards.contains(&prompt.id) {
+                return Some(div().pt(px(BOSS_CHAT_GROUP_GAP)).child(disclosure).into_any_element());
+            }
+            div().child(disclosure).child(header).into_any_element()
+        } else {
+            header
         };
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
@@ -6040,9 +6107,11 @@ impl Waku {
         )
     }
 
+    #[track_caller]
     fn boss_chat_routing_notice(
         &self,
         message_id: Uuid,
+        kind: TranscriptRowKind,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
@@ -6057,7 +6126,7 @@ impl Waku {
             Routing::Retry { message } => (message, true),
             Routing::Clarify { message } => (message, false),
             Routing::Classified { .. } | Routing::Routed { .. } => {
-                return self.boss_request_notice(key, prompt, theme, cx);
+                return self.boss_request_notice(key, prompt, kind, theme, cx);
             }
             _ => return None,
         };
@@ -6146,10 +6215,12 @@ impl Waku {
             .filter(|e| e.id == id)
     }
 
+    #[track_caller]
     fn boss_chat_header(
         &self,
         kind: TranscriptRowKind,
         theme: &Theme,
+        cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use waku_protocol::boss_chat::EventContent;
         let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
@@ -6182,18 +6253,16 @@ impl Waku {
                 tr!("boss.decision_card"),
                 theme.text_secondary,
             ),
-            EventContent::Blocker { urgent, text } => {
-                let employee = state
-                    .employees
-                    .iter()
-                    .find(|e| Some(e.session_id) == event.task_id);
-                if employee.is_some_and(|e| e.blocker.as_ref() != Some(text)) {
-                    (
-                        "icons/circle-check.svg",
-                        tr!("boss.chat_resolved"),
-                        theme.text_secondary,
-                    )
-                } else if reader.replied.contains(&event.id) {
+            EventContent::Blocker { text, .. } if reader.settled_cards.contains(&event.id) => {
+                let summary = reader.replies.get(&event.id)
+                    .and_then(|&index| state.chat_prompts.get(index))
+                    .map_or(text, |reply| &reply.text);
+                return Some(self.boss_card_disclosure(
+                    event.id, kind, tr!("boss.chat_resolved").to_string(), summary, theme, cx,
+                ));
+            }
+            EventContent::Blocker { urgent, .. } => {
+                if reader.replies.contains_key(&event.id) {
                     (
                         "icons/undo.svg",
                         tr!("boss.chat_replied"),
