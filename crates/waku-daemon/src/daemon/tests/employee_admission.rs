@@ -19,16 +19,17 @@ while IFS= read -r line; do
     case "$line" in
         *'"method":"thread/start"'*|*'"method":"thread/resume"'*)
             case "$line" in
-                *'"sandbox":"read-only"'*) kind=readOnly; policy=never ;;
-                *) kind=workspaceWrite; policy=on-request ;;
+                *'"sandbox":"read-only"'*) kind=readOnly; policy=never; reviewer=auto_review ;;
+                *'"sandbox":"danger-full-access"'*) kind=dangerFullAccess; policy=never; reviewer=user ;;
+                *) kind=workspaceWrite; policy=on-request; reviewer=auto_review ;;
             esac
-            reviewer=auto_review
-            if test -f "$(dirname "$0")/refuse"; then reviewer=user; fi
+            if test -f "$(dirname "$0")/refuse"; then policy=untrusted; fi
             printf '{"id":1,"result":{"thread":{"id":"fixture-%s"},"approvalPolicy":"%s","approvalsReviewer":"%s","sandbox":{"type":"%s"},"cwd":"%s","model":"gpt-5.5","reasoningEffort":"high"}}\n' "$$" "$policy" "$reviewer" "$kind" "$PWD"
             ;;
         *'"method":"turn/start"'*)
             case "$line" in
                 *'"sandboxPolicy":{"type":"readOnly"}'*'"threadId"'*|*'"threadId"'*'"sandboxPolicy":{"type":"readOnly"}'*) echo readOnly ;;
+                *'"approvalPolicy":"never"'*'"sandboxPolicy":{"type":"dangerFullAccess"}'*) echo dangerFullAccess ;;
                 *) echo other ;;
             esac >> "$(dirname "$0")/sent"
             ;;
@@ -109,6 +110,79 @@ fn launch(
         panic!("missing admission")
     };
     (session_id, state, admission)
+}
+
+#[test]
+fn boss_request_access_survives_retry_and_queued_restart() {
+    use waku_protocol::boss_chat::{Prompt, Routing};
+
+    for (selected, later, expected) in [
+        (RuntimeMode::FullAccess, RuntimeMode::Ask, "dangerFullAccess"),
+        (RuntimeMode::Ask, RuntimeMode::FullAccess, "readOnly"),
+    ] {
+        let (root, backend, boss, _) = fixture();
+        set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 0, 0);
+        let message = {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(boss).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            session.runtime_mode = selected;
+            session.messages.last().unwrap().clone()
+        };
+        let mut prompt = Prompt {
+            id: message.id,
+            text: message.content.clone(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            full_access_source: Some(Uuid::new_v4()),
+            routing: Routing::Pending,
+        };
+        assert!(backend.boss.accept_chat_submission(prompt.clone(), boss, message.clone()).is_err());
+        let full_access = selected == RuntimeMode::FullAccess;
+        prompt.full_access_source = full_access.then_some(boss);
+        backend.boss.accept_chat_submission(prompt.clone(), boss, message.clone()).unwrap();
+        {
+            let mut state = backend.task_state.lock();
+            state.session_mut(boss).unwrap().runtime_mode = later;
+            state.mark_session_dirty(boss);
+            backend.task_store.save(&mut state).unwrap();
+        }
+        prompt.full_access_source = (!full_access).then_some(boss);
+        backend.boss.accept_chat_submission(prompt.clone(), boss, message).unwrap();
+        assert_eq!(backend.boss.document().chat_prompts[0].full_access_source, full_access.then_some(boss));
+        backend.boss.route_chat_prompt(prompt.id, Routing::Routed { request_id: prompt.id }).unwrap();
+
+        let (id, status, _) = launch(&root, &backend, boss, EmployeeGoal::Assistant, "main");
+        assert_eq!(status, EmployeeLifecycle::Queued);
+        let employee = backend.boss.employee(id).unwrap();
+        assert_eq!(employee.assistant_full_access(), full_access);
+        assert!(!employee.boss_authority && !employee.permissions.summon_employees);
+        assert!(!employee.permissions.computer_use && employee.permissions.integration_ids.is_empty());
+        assert!(employee.permissions.bucket_ids.is_empty());
+        assert_eq!(backend.task_state.lock().session_mut(id).unwrap().runtime_mode, employee.verified_runtime_mode());
+        let provider = std::fs::read(root.join("provider-stub")).unwrap();
+        drop(backend);
+
+        let mut backend = reopen_backend(&root);
+        // Reopen installs a placeholder used by synthetic driver fixtures.
+        std::fs::write(root.join("provider-stub"), provider).unwrap();
+        use_synthetic_employee_driver(&backend, false);
+        backend.runtime_test_start = None;
+        *backend.broker_root.lock() = Some(root.join("broker"));
+        set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
+        backend.run_summon_scheduler();
+        let employee = backend.boss.employee(id).unwrap();
+        assert_eq!(employee.lifecycle(), EmployeeLifecycle::Working, "{:?}", employee.ticket);
+        assert_eq!(wait_for_prompts(&root, 1).trim(), expected);
+        let ticket = employee.ticket.unwrap();
+        let check = ticket.checks.last().unwrap();
+        assert_eq!(check.read_only, !full_access);
+        assert_eq!(check.verified.as_ref().unwrap().auto, !full_access);
+        drop(backend);
+        remove_tree(root);
+    }
 }
 
 #[test]

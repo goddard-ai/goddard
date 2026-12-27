@@ -1250,6 +1250,10 @@ pub struct SummonTicket {
     pub composer_receipts: Vec<EmployeeComposerReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_prompt: Option<Uuid>,
+    /// Fixed at admission from the originating human send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub assistant_full_access: Option<bool>,
     /// Prompts parked while the ticket waits — they join the dispatch
     /// envelope in submission order and survive restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1796,6 +1800,21 @@ impl From<EmployeeStatus> for EmployeeLifecycleWire {
 }
 
 impl BossEmployee {
+    pub fn assistant_full_access(&self) -> bool {
+        self.work_goal == EmployeeGoal::Assistant
+            && self.ticket.as_ref().is_some_and(|ticket| ticket.assistant_full_access == Some(true))
+    }
+
+    /// Restricted employees use Auto's verified launch path, including Assistants
+    /// whose separate read-only policy is displayed as Ask.
+    pub fn verified_runtime_mode(&self) -> RuntimeMode {
+        if self.assistant_full_access() {
+            RuntimeMode::FullAccess
+        } else {
+            RuntimeMode::Auto
+        }
+    }
+
     pub fn handle(&self) -> String {
         match self.number {
             Some(number) => format!("{}#{number}", self.identity.name),

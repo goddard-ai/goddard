@@ -50,7 +50,9 @@ impl BossService {
     }
 
     /// Record the prompt and reserve a request identity before evaluating it.
-    pub fn register_chat_prompt(&self, prompt: Prompt) -> anyhow::Result<()> {
+    pub fn register_chat_prompt(&self, mut prompt: Prompt) -> anyhow::Result<()> {
+        // Classification alone is not a human send.
+        prompt.full_access_source = None;
         self.register_chat_prompt_inner(prompt, None)
     }
 
@@ -119,6 +121,10 @@ impl BossService {
                 ensure!(
                     state.session_id == Some(source),
                     "Boss Chat session changed"
+                );
+                ensure!(
+                    existing.is_some() || prompt.full_access_source.is_none_or(|id| id == source),
+                    "The originating Boss Chat is unavailable. Open it and send a new request"
                 );
                 if prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL {
                     ensure!(
@@ -302,6 +308,7 @@ impl BossService {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Routed { request_id: id },
             });
             Ok(())
@@ -1660,6 +1667,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();
@@ -1760,6 +1768,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(target),
                 reply_appearance: Some(target),
+                full_access_source: None,
                 routing: Routing::Pending,
             }).unwrap();
             service.route_chat_prompt(id, Routing::Classified {
@@ -1887,6 +1896,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         }, boss).unwrap();
         let actor = Uuid::new_v4();
@@ -1926,6 +1936,7 @@ mod tests {
             project_id: Some(Uuid::new_v4()),
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         service
@@ -1960,6 +1971,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         service.seed_chat_request(origin.clone(), session).unwrap();
@@ -1971,6 +1983,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(target),
                 reply_appearance: Some(target),
+                full_access_source: None,
                 routing: Routing::Pending,
             };
             let mut message = Message::new(MessageRole::User, APPROVE_PROPOSAL);
@@ -2012,6 +2025,7 @@ mod tests {
                     project_id: Some(project),
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Pending,
                 },
                 session,
@@ -2027,6 +2041,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Pending,
                 },
                 session,
@@ -2077,6 +2092,7 @@ mod tests {
                     project_id: Some(project),
                     reply_to: Some(target.event_id),
                     reply_appearance: Some(target.appearance_id),
+                    full_access_source: None,
                     routing: Routing::Pending,
                 },
                 session,
@@ -2112,6 +2128,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
@@ -2207,6 +2224,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Pending,
             })
             .unwrap();
@@ -2257,6 +2275,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
         let event = |parent_id, content| Event {
@@ -2376,6 +2395,7 @@ mod tests {
                     project_id: None,
                     reply_to: reply_to.map(|pair| pair.0),
                     reply_appearance: reply_to.map(|pair| pair.1),
+                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();

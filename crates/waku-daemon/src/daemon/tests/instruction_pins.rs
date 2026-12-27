@@ -15,7 +15,7 @@ fn instruction_pins_preserve_human_provenance_and_survive_clear() {
     message.id = message_id;
     backend.boss.accept_chat_submission(waku_protocol::boss_chat::Prompt {
         id: message_id, text: human.into(), submitted_at: 1, project_id: None,
-        reply_to: None, reply_appearance: None, routing: waku_protocol::boss_chat::Routing::Pending,
+        reply_to: None, reply_appearance: None, full_access_source: None, routing: waku_protocol::boss_chat::Routing::Pending,
     }, old, message).unwrap();
     {
         let operation = backend.boss.operation_guard();
@@ -158,6 +158,7 @@ fn a_hinted_boss_prompt_creates_a_review_candidate_at_intake() {
         project_id: None,
         reply_to: None,
         reply_appearance: None,
+        full_access_source: None,
         routing: waku_protocol::boss_chat::Routing::Pending,
     };
     let _ = backend.submit_chat_prompt(prompt.clone(), None, Vec::new(), &EventSink::detached());
@@ -193,6 +194,7 @@ fn boss_chat_coordinator_can_pin_the_original_human_request_until_settlement() {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         }, source, message)
         .unwrap();

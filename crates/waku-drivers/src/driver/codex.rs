@@ -371,9 +371,12 @@ impl CodexDriver {
         still_authorized: Box<dyn Fn() -> bool + Send>,
     ) -> anyhow::Result<(Self, String)> {
         anyhow::ensure!(
-            options.mode == RuntimeMode::Auto && options.sandbox.is_none(),
-            "Employee requires local Auto"
+            options.sandbox.is_none()
+                && (options.mode == RuntimeMode::Auto
+                    || (options.mode == RuntimeMode::FullAccess && !read_only)),
+            "Employee requires verified local Codex access"
         );
+        let access = if options.mode == RuntimeMode::FullAccess { "Full access" } else { "Auto" };
         let (tx, rx) = bounded(1);
         let driver = Self::open(
             options,
@@ -386,7 +389,9 @@ impl CodexDriver {
         )?;
         let effort = rx
             .recv_timeout(Duration::from_secs(15))
-            .context("Cannot verify Auto. Reconnect Codex and retry. No employee prompt sent")??;
+            .with_context(|| format!(
+                "Cannot verify {access}. Reconnect Codex and retry. No employee prompt sent"
+            ))??;
         Ok((driver, effort))
     }
 
@@ -1266,7 +1271,7 @@ impl CodexDriver {
                                         && value.get("id").and_then(Value::as_u64) == Some(1)
                                         && let Some((tx, cwd, model, effort)) = check.take()
                                     {
-                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), read_only);
+                                        let result = verify_employee_thread(&value["result"], &cwd, model.as_deref(), effort.as_deref(), mode, read_only);
                                         let failed = result.is_err();
                                         if tx.send(result).is_err() || failed {
                                             let _ = reader_process_shutdown.try_send(());
@@ -1479,8 +1484,20 @@ fn verify_employee_thread(
     cwd: &Path,
     model: Option<&str>,
     effort: Option<&str>,
+    mode: RuntimeMode,
     read_only: bool,
 ) -> anyhow::Result<String> {
+    let (approval, _, reviewer) = if read_only {
+        ("never", "read-only", "auto_review")
+    } else {
+        codex_permissions(mode)
+    };
+    let sandbox_type = match (mode, read_only) {
+        (_, true) => "readOnly",
+        (RuntimeMode::FullAccess, false) => "dangerFullAccess",
+        _ => "workspaceWrite",
+    };
+    let access = if mode == RuntimeMode::FullAccess { "Full access" } else { "Auto" };
     let sandbox = &result["sandbox"];
     let actual_effort = result["reasoningEffort"].as_str();
     anyhow::ensure!(
@@ -1488,19 +1505,14 @@ fn verify_employee_thread(
             .pointer("/thread/id")
             .and_then(Value::as_str)
             .is_some_and(|id| !id.is_empty())
-            && result["approvalsReviewer"] == "auto_review"
-            && result["approvalPolicy"] == if read_only { "never" } else { "on-request" }
-            && sandbox["type"]
-                == if read_only {
-                    "readOnly"
-                } else {
-                    "workspaceWrite"
-                }
+            && result["approvalsReviewer"] == reviewer
+            && result["approvalPolicy"] == approval
+            && sandbox["type"] == sandbox_type
             && sandbox
                 .get("writableRoots")
                 .is_none_or(|roots| roots.as_array().is_some_and(Vec::is_empty))
             && (!read_only || sandbox.get("networkAccess").is_none_or(|v| v == false)),
-        "Cannot verify Auto and employee sandbox limits. Connect a compatible Codex runtime. No employee prompt sent"
+        "Cannot verify {access}. Codex did not confirm the assigned sandbox and approval policy. Connect a compatible Codex runtime and retry. No employee prompt sent"
     );
     anyhow::ensure!(
         result["cwd"].as_str().map(Path::new) == Some(cwd),
@@ -3784,6 +3796,7 @@ mod tests {
                 Path::new("/work"),
                 Some("m"),
                 Some("high"),
+                RuntimeMode::Auto,
                 read_only,
             )
         };

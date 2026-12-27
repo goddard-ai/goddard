@@ -1644,6 +1644,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: waku_protocol::boss_chat::Routing::Pending,
             },
             chat_id,

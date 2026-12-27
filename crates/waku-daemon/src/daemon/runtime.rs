@@ -212,7 +212,7 @@ impl WakuBackend {
             .find(|session| session.id == session_id)
             .map(|session| session.environment())
             .unwrap_or_default();
-        if employee_snapshot.is_some() && self.verify_employee_launches() {
+        if let Some(employee) = &employee_snapshot && self.verify_employee_launches() {
             anyhow::ensure!(
                 provider == ProviderKind::Codex
                     && !environment.is_cloud()
@@ -220,8 +220,8 @@ impl WakuBackend {
                 "Cannot verify Auto. Select a compatible local Codex provider"
             );
             anyhow::ensure!(
-                options.mode == crate::model::RuntimeMode::Auto,
-                "Employee access must be Auto. Resume through Boss"
+                options.mode == employee.verified_runtime_mode(),
+                "Employee access differs from the assignment. Resume through Boss"
             );
             options.allow_model_fallback = false;
         }

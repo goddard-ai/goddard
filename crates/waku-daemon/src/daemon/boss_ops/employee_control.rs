@@ -421,10 +421,19 @@ impl WakuBackend {
             .rev()
             .find(|m| !m.hidden && m.role == crate::model::MessageRole::Assistant)
             .map(|m| crate::model::truncate_chars(m.visible_content(), 600));
+        let access_mode = self.boss.employee_including_retired(id)
+            .filter(|employee| employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant)
+            .map_or(session.runtime_mode, |employee| {
+                if employee.assistant_full_access() {
+                    crate::model::RuntimeMode::FullAccess
+                } else {
+                    crate::model::RuntimeMode::Ask
+                }
+            });
         Ok(Some(waku_protocol::boss::EmployeeRuntimeSnapshot {
             status: session.status,
             updated_at: session.updated_at,
-            access_mode: session.runtime_mode,
+            access_mode,
             workspace: session.workspace,
             context_usage: session.context_usage,
             queued_prompts: session.queued_messages.len(),
@@ -448,16 +457,20 @@ impl WakuBackend {
             "only the Boss or a human can change employee access"
         );
         anyhow::ensure!(
-            !self.verify_employee_launches() || mode == crate::model::RuntimeMode::Auto,
-            "verified employees require Auto access"
-        );
-        anyhow::ensure!(
             self.chain_binding(id).is_none(),
             "chain employee access is fixed"
         );
         let lifecycle = self.runtime_lifecycles.session(id);
         let _owner = lifecycle.lock();
         let employee = self.boss.employee(id).context("employee unavailable")?;
+        anyhow::ensure!(
+            employee.work_goal != waku_protocol::boss::EmployeeGoal::Assistant,
+            "Assistant access is fixed by the original send. Send a new request to change it"
+        );
+        anyhow::ensure!(
+            !self.verify_employee_launches() || mode == crate::model::RuntimeMode::Auto,
+            "verified employees require Auto access"
+        );
         anyhow::ensure!(
             matches!(
                 employee.lifecycle(),

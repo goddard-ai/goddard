@@ -10560,6 +10560,7 @@ fn assert_queued_summon_launch_failure(routed: bool) {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: waku_protocol::boss_chat::Routing::Pending,
         }).unwrap();
         backend.boss.route_chat_prompt(id, waku_protocol::boss_chat::Routing::Routed { request_id: id }).unwrap();
@@ -18705,6 +18706,7 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Pending,
             },
         )
@@ -20795,7 +20797,9 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
         session.boss_managed = true;
         let owner = session.id;
         session.begin_turn("Find the earlier card design");
-        let question = session.messages.last().unwrap().id;
+        let message = session.messages.last().unwrap().clone();
+        let question = message.id;
+        let full_access = terminal == RequestStatus::Completed;
         {
             let mut tasks = backend.task_state.lock();
             tasks.push_session(session);
@@ -20803,7 +20807,7 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
         }
         backend
             .boss
-            .register_chat_prompt(
+            .accept_chat_submission(
                 Prompt {
                     id: question,
                     text: "Find the earlier card design".into(),
@@ -20811,8 +20815,11 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: full_access.then_some(boss),
                     routing: Routing::Pending,
                 },
+                boss,
+                message,
             )
             .unwrap();
         backend.boss.route_chat_prompt(question, waku_protocol::boss_chat::Routing::Routed { request_id: question }).unwrap();
@@ -20843,16 +20850,9 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
             else {
                 panic!("expected an Assistant")
             };
-            assert_eq!(
-                backend
-                    .boss
-                    .employee(session_id)
-                    .unwrap()
-                    .ticket
-                    .unwrap()
-                    .assistant_prompt,
-                Some(question)
-            );
+            let employee = backend.boss.employee(session_id).unwrap();
+            assert_eq!(employee.assistant_full_access(), full_access);
+            assert_eq!(employee.ticket.unwrap().assistant_prompt, Some(question));
             let turn = {
                 let mut tasks = backend.task_state.lock();
                 let session = tasks.session_mut(owner).unwrap();

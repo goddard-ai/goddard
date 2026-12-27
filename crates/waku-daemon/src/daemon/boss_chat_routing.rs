@@ -1772,6 +1772,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         let earlier = Prompt {
@@ -1859,6 +1860,7 @@ mod tests {
                 text: "Include the last release".into(),
                 reply_to: Some(earlier.id),
                 reply_appearance: Some(earlier.id),
+                full_access_source: None,
                 ..prompt
             }),
             BossResult::ChatRouting {
@@ -1873,6 +1875,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(id),
                 reply_appearance: Some(id),
+                full_access_source: None,
                 routing: Routing::Pending,
             }),
             BossResult::ChatRouting {
@@ -1911,6 +1914,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(id),
                 reply_appearance: Some(id),
+                full_access_source: None,
                 routing: Routing::Pending,
             };
             // Supply Jev's decision explicitly with evaluation disabled.
@@ -2022,6 +2026,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(origin.clone()).unwrap();
@@ -2056,6 +2061,7 @@ mod tests {
             text: "Use the default release profile.".into(),
             reply_to: Some(blocker),
             reply_appearance: Some(blocker),
+            full_access_source: None,
             ..origin.clone()
         };
         for _ in 0..2 {
@@ -2109,6 +2115,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
@@ -2182,6 +2189,7 @@ mod tests {
             text: "Also check the examples".into(),
             reply_to: Some(first.id),
             reply_appearance: Some(first.id),
+            full_access_source: None,
             ..first.clone()
         });
         assert!(backend.agent.has_queued(first_id));
@@ -2317,6 +2325,7 @@ mod tests {
                     project_id: (n == 2).then_some(project),
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();
@@ -2402,7 +2411,7 @@ mod tests {
         let register = |text: &str, project_id| {
             let prompt = Prompt {
                 id: Uuid::new_v4(), text: text.into(), submitted_at: 0, project_id,
-                reply_to: None, reply_appearance: None, routing: Routing::Pending,
+                reply_to: None, reply_appearance: None, full_access_source: None, routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
             prompt
@@ -2455,6 +2464,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(prompt.clone()).unwrap();
@@ -2515,6 +2525,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(original.clone()).unwrap();
@@ -2556,6 +2567,7 @@ mod tests {
             text: "Check the logs".into(),
             reply_to: Some(report),
             reply_appearance: Some(report),
+            full_access_source: None,
             ..original.clone()
         };
         assert_eq!(
@@ -2579,6 +2591,7 @@ mod tests {
             text: "cancel this request".into(),
             reply_to: Some(original.id),
             reply_appearance: Some(original.id),
+            full_access_source: None,
             ..original.clone()
         };
         backend.submit_chat_prompt(cancel.clone(), None, Vec::new(), &EventSink::detached()).unwrap();
@@ -2594,6 +2607,7 @@ mod tests {
             text: "What did you find before stopping?".into(),
             reply_to: Some(cancellation.id),
             reply_appearance: Some(cancellation.id),
+            full_access_source: None,
             ..original.clone()
         };
         let expected = Routing::Classified { request_id: reply.id, intent: Intent::Question };
@@ -2664,6 +2678,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(origin.clone()).unwrap();
@@ -2680,6 +2695,7 @@ mod tests {
             text: text.into(),
             reply_to: Some(origin.id),
             reply_appearance: Some(origin.id),
+            full_access_source: None,
             ..origin.clone()
         });
         for reply in &mut replies {
@@ -2841,6 +2857,7 @@ mod tests {
             project_id: None,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(original.clone()).unwrap();
@@ -2877,6 +2894,7 @@ mod tests {
                 text: text.into(),
                 reply_to: Some(report),
                 reply_appearance: Some(report),
+                full_access_source: None,
                 ..original.clone()
             };
             reply.routing = backend.classify_chat_prompt(reply.clone()).unwrap();
@@ -2989,6 +3007,7 @@ mod tests {
                     project_id: None,
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();
@@ -3048,6 +3067,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Pending,
             })
             .unwrap();
@@ -3081,6 +3101,7 @@ mod tests {
                 project_id: None,
                 reply_to: Some(cancelled),
                 reply_appearance: Some(cancelled),
+                full_access_source: None,
                 routing: Routing::Pending,
             })
             .unwrap();
@@ -3107,6 +3128,7 @@ mod tests {
             project_id: None,
             reply_to: Some(finished),
             reply_appearance: Some(finished),
+            full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
         backend.boss.route_chat_prompt(status, Routing::Classified {
@@ -3328,6 +3350,7 @@ mod tests {
             project_id: None,
             reply_to: Some(finished),
             reply_appearance: Some(finished),
+            full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
         reopened.boss.route_chat_prompt(hidden, Routing::Classified {

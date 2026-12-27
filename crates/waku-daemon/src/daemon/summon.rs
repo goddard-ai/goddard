@@ -1092,7 +1092,7 @@ impl WakuBackend {
                     );
                 }
                 if required {
-                    session.runtime_mode = crate::model::RuntimeMode::Auto;
+                    session.runtime_mode = employee.verified_runtime_mode();
                 }
                 if session.provider != ticket.provider
                     || session.model.as_ref() != Some(&ticket.model)
@@ -1227,7 +1227,7 @@ impl WakuBackend {
             self.task_store.hydrate(session)?;
             session.project_id = project_id;
             if required {
-                session.runtime_mode = crate::model::RuntimeMode::Auto;
+                session.runtime_mode = employee.verified_runtime_mode();
             }
             session.provider = ticket.provider;
             session.model = Some(ticket.model.clone());
@@ -1794,7 +1794,7 @@ impl WakuBackend {
         if assistant {
             anyhow::ensure!(
                 resolved.provider == ProviderKind::Codex && !resolved.sender_environment.is_cloud(),
-                "Assistants require a local Codex runtime with a read-only sandbox"
+                "Assistants require a local Codex runtime. Select local Codex and retry"
             );
         }
         // A ticket counts a concrete provider+model pair — never an
@@ -1839,6 +1839,11 @@ impl WakuBackend {
         } else {
             None
         };
+        let assistant_full_access = assistant_prompt.is_some_and(|id| {
+            self.boss.document().chat_prompts.iter().any(|prompt| {
+                prompt.id == id && prompt.full_access_source.is_some()
+            })
+        });
         let mut workspace = workspace;
         let mut base_branch = if assistant { None } else { base_branch };
         if assistant && base_branch.is_none()
@@ -1872,6 +1877,7 @@ impl WakuBackend {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt,
+            assistant_full_access: assistant_full_access.then_some(true),
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id,
@@ -2181,7 +2187,11 @@ impl WakuBackend {
         session.set_title(&employee.identity.name);
         session.agent_rename_allowed = false;
         session.boss_managed = true;
-        session.runtime_mode = if self.verify_employee_launches() {
+        session.runtime_mode = if employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
+            && ticket.assistant_full_access == Some(true)
+        {
+            crate::model::RuntimeMode::FullAccess
+        } else if self.verify_employee_launches() {
             crate::model::RuntimeMode::Auto
         } else {
             resolved.sender_mode
@@ -3022,6 +3032,7 @@ impl WakuBackend {
                 force_start: false,
                 composer_receipts: Vec::new(),
                 assistant_prompt: None,
+                assistant_full_access: None,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),
                 group_id: None,

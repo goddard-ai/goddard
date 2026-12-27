@@ -6398,6 +6398,7 @@ impl Waku {
             edit.clone(),
             ComposerSubmission {
                 boss_reply: None,
+                boss_chat_access: None,
                 configuration: None,
                 prompt: provider_prompt,
                 display_content,

@@ -565,6 +565,8 @@ enum RemoteImageState {
 #[derive(Clone, Debug)]
 struct ComposerSubmission {
     boss_reply: Option<waku_protocol::boss_chat::ReplyTarget>,
+    /// Armed Boss sends capture the destination's access before opening it asynchronously.
+    boss_chat_access: Option<(Uuid, bool)>,
     /// The provider/options selected when this prompt was admitted.
     configuration: Option<waku_client::PromptConfiguration>,
     prompt: String,
@@ -633,6 +635,7 @@ impl ComposerSubmission {
         Self {
             configuration: None,
             boss_reply: None,
+            boss_chat_access: None,
             prompt,
             display_content: None,
             human_content: None,
@@ -682,6 +685,7 @@ impl ComposerSubmission {
         Self {
             configuration: message.configuration,
             boss_reply: message.boss_reply,
+            boss_chat_access: None,
             prompt: message.content,
             display_content: message.display_content,
             human_content: None,

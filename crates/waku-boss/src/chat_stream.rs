@@ -297,6 +297,7 @@ mod tests {
             submitted_at: 10,
             reply_to: None,
             reply_appearance: None,
+            full_access_source: None,
             project_id: None,
             routing: Routing::Pending,
         };

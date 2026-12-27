@@ -19,7 +19,7 @@ pub(super) fn failure_reason(error: &anyhow::Error) -> String {
             "Managed worktree does not match", "Blocked before execution.",
             "Assistant grants exceed", "Runtime differs from",
             "Codex opened a different directory.", "Codex did not confirm",
-            "Employee settings or workspace changed", "Employee access must be Auto",
+            "Employee settings or workspace changed", "Employee access differs from", "Cannot verify Full access.",
         ];
         if text.starts_with("model ") || text.starts_with("reasoning effort is not supported") {
             return Some("Select a model and effort supported by this provider".to_owned());
@@ -53,8 +53,9 @@ pub(super) fn local_access_allowed(goal: EmployeeGoal, ticket: &SummonTicket) ->
 }
 
 fn read_only(employee: &BossEmployee) -> bool {
-    employee.work_goal == EmployeeGoal::Assistant
-        || employee.assignment_kind == waku_protocol::boss::PlanAssignmentKind::Research
+    !employee.assistant_full_access()
+        && (employee.work_goal == EmployeeGoal::Assistant
+            || employee.assignment_kind == waku_protocol::boss::PlanAssignmentKind::Research)
 }
 
 fn check_record(employee: &BossEmployee, ticket: &SummonTicket) -> EmployeeCheck {
@@ -219,6 +220,7 @@ impl WakuBackend {
             .context("Missing admission ticket. Requeue the employee")?;
         let (path, managed_id, revision) = self.check_employee_workspace(id, ticket)?;
         let provider = self.employee_provider(ticket.provider)?;
+        let mode = employee.verified_runtime_mode();
         if ticket.workspace == Some(AgentWorkspace::Local) {
             options.cwd = dunce::canonicalize(&options.cwd).context(ISOLATION)?;
         }
@@ -228,10 +230,10 @@ impl WakuBackend {
                 EmployeeLifecycle::Dispatching | EmployeeLifecycle::Working
             ) && options.binary == provider
                 && options.cwd == path
-                && options.mode == crate::model::RuntimeMode::Auto
+                && options.mode == mode
                 && options.model.as_ref() == Some(&ticket.model)
                 && options.reasoning_effort == ticket.reasoning_effort,
-            "Runtime differs from the employee ticket. Requeue with Auto and the requested model and effort"
+            "Runtime differs from the employee ticket. Requeue with the assigned access, model and effort"
         );
         let mut check = check_record(employee, ticket);
         let grants = &employee.permissions;
@@ -244,7 +246,7 @@ impl WakuBackend {
                     && !grants.computer_use
                     && grants.bucket_ids.is_empty()
                     && grants.integration_ids.is_empty()),
-            "Assistant grants exceed read-only access. Remove extra grants before retrying"
+            "Assistant grants exceed its assigned capabilities. Remove extra grants before retrying"
         );
         let source = if options.provider_cursor.is_some() {
             "Codex thread/resume"
@@ -279,6 +281,7 @@ impl WakuBackend {
                 !current.cancelled
                     && !current.workspace_transition
                     && current.work_goal == goal
+                    && current.verified_runtime_mode() == mode
                     && current.permissions == permissions
                     && (!local
                         || (Path::new(&ticket.project) == checkout
@@ -298,7 +301,7 @@ impl WakuBackend {
             let mut local_project = None;
             let matching_session = state.sessions.iter().any(|session| {
                 session.id == id
-                    && session.runtime_mode == crate::model::RuntimeMode::Auto
+                    && session.runtime_mode == mode
                     && session.provider == ProviderKind::Codex
                     && session.model.as_ref() == Some(&expected_model)
                     && session.reasoning_effort == expected_effort
@@ -375,6 +378,7 @@ impl WakuBackend {
                 && !current.cancelled
                 && !current.expired()
                 && current.permissions == *grants
+                && current.verified_runtime_mode() == mode
                 && current.assignment_kind == employee.assignment_kind
                 && self.employee_provider(ticket.provider)? == provider
                 && self.check_employee_workspace(id, ticket)?
@@ -388,7 +392,7 @@ impl WakuBackend {
             provider: ticket.provider,
             model: ticket.model.clone(),
             effort,
-            auto: true,
+            auto: mode == crate::model::RuntimeMode::Auto,
             workspace: path.display().to_string(),
             managed_id,
             revision,
@@ -466,7 +470,7 @@ impl WakuBackend {
                     verified.runtime_id == runtime
                         && self.task_state.lock().sessions.iter().any(|session| {
                             session.id == id
-                                && session.runtime_mode == crate::model::RuntimeMode::Auto
+                                && session.runtime_mode == employee.verified_runtime_mode()
                                 && session.provider == ticket.provider
                                 && session.model.as_ref() == Some(&ticket.model)
                                 && session.reasoning_effort == ticket.reasoning_effort

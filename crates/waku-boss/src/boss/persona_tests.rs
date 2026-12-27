@@ -754,6 +754,7 @@ fn summon_validates_the_role_selection() {
         force_start: false,
         composer_receipts: Vec::new(),
         assistant_prompt: None,
+        assistant_full_access: None,
         pending_prompts: Vec::new(),
         transferred_prompt_ids: Vec::new(),
         group_id: None,

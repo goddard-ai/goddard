@@ -3,9 +3,9 @@
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
 
-#[derive(PartialEq, Eq)]
 pub(super) struct ChatRetryPayload {
     session: Uuid,
+    full_access_source: Option<Uuid>,
     text: String,
     reply: Option<waku_protocol::boss_chat::ReplyTarget>,
     display: Option<String>,
@@ -17,6 +17,7 @@ impl ChatRetryPayload {
     pub(super) fn new(session: Uuid, submission: &ComposerSubmission) -> Self {
         Self {
             session,
+            full_access_source: None,
             text: submission.prompt.clone(),
             reply: submission.boss_reply,
             display: submission.display_content.clone(),
@@ -25,9 +26,22 @@ impl ChatRetryPayload {
         }
     }
 
+    fn take_retry(&self, retries: &mut Vec<(Uuid, Self)>, id: Option<Uuid>) -> Option<(Uuid, Self)> {
+        let index = retries.iter().position(|(retry_id, payload)| {
+            id.is_none_or(|id| id == *retry_id)
+                && payload.session == self.session
+                && payload.text == self.text
+                && payload.reply == self.reply
+                && payload.display == self.display
+                && payload.atoms == self.atoms
+                && payload.attachments == self.attachments
+        })?;
+        Some(retries.remove(index))
+    }
+
+    #[cfg(test)]
     pub(super) fn take_retry_id(&self, retries: &mut Vec<(Uuid, Self)>) -> Option<Uuid> {
-        let index = retries.iter().position(|(_, payload)| payload == self)?;
-        Some(retries.remove(index).0)
+        self.take_retry(retries, None).map(|(id, _)| id)
     }
 }
 
@@ -458,11 +472,18 @@ impl Waku {
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
-        let retry_payload = ChatRetryPayload::new(session, &submission);
-        let id = submission
-            .queued_id
-            .or_else(|| retry_payload.take_retry_id(self.boss_ui.chat_retry.get_mut(&key)?))
-            .unwrap_or_else(Uuid::new_v4);
+        let mut retry_payload = ChatRetryPayload::new(session, &submission);
+        let retry = self.boss_ui.chat_retry.get_mut(&key)
+            .and_then(|retries| retry_payload.take_retry(retries, submission.queued_id));
+        let id = if let Some((id, original)) = retry {
+            retry_payload = original;
+            id
+        } else {
+            let (source, full_access) = submission.boss_chat_access
+                .unwrap_or_else(|| (session, self.boss_chat_has_full_access(session)));
+            retry_payload.full_access_source = full_access.then_some(source);
+            submission.queued_id.unwrap_or_else(Uuid::new_v4)
+        };
         submission.queued_id = Some(id);
         if let Some(preview) = submission.transcript_preview() {
             self.show_employee_prompt_preview(session, preview, cx);
@@ -477,6 +498,7 @@ impl Waku {
             project_id: None,
             reply_to: submission.boss_reply.map(|target| target.event_id),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
+            full_access_source: retry_payload.full_access_source,
             routing: Routing::Pending,
         };
         let operation = BossOperation::SubmitChatPrompt {
@@ -615,10 +637,16 @@ impl Waku {
         cx.notify();
     }
 
+    fn boss_chat_has_full_access(&self, session: Uuid) -> bool {
+        self.state.sessions.iter().any(|chat| {
+            chat.id == session && chat.runtime_mode == crate::model::RuntimeMode::FullAccess
+        })
+    }
+
     pub(in crate::app) fn submit_boss_composer_command(
         &mut self,
         command: BossCommand,
-        submission: ComposerSubmission,
+        mut submission: ComposerSubmission,
         steer: bool,
         cx: &mut Context<Self>,
     ) {
@@ -640,6 +668,7 @@ impl Waku {
         let operation = boss_open_operation();
         let queue_background = self.live_deliverable_page().is_some();
         let old = command.session_id;
+        submission.boss_chat_access = Some((old, self.boss_chat_has_full_access(old)));
         let mut command = command;
         cx.spawn(async move |this, cx| {
             let (command, result) = cx

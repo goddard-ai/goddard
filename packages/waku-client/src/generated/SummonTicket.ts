@@ -75,6 +75,10 @@ forceStart: boolean,
  */
 composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null,
 /**
+ * Fixed at admission from the originating human send.
+ */
+assistantFullAccess?: boolean,
+/**
  * Prompts parked while the ticket waits — they join the dispatch
  * envelope in submission order and survive restart.
  */

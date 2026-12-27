@@ -15480,6 +15480,7 @@ mod live_employee_approvals {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Routed { request_id },
             });
             state.chat_appearances.insert(0, Appearance {
@@ -15936,6 +15937,7 @@ mod live_employee_approvals {
                 project_id: Some(ids.project.id),
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Routed { request_id: question },
             });
             // The service stores these edges when the first unread event is an inline answer.
@@ -16408,6 +16410,7 @@ mod live_employee_approvals {
                     project_id: Some(ids.project.id),
                     reply_to: None,
                     reply_appearance: None,
+                    full_access_source: None,
                     routing: Routing::Routed { request_id: request },
                 });
                 state.chat_appearances.push(Appearance {

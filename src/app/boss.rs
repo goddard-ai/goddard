@@ -293,18 +293,19 @@ fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedStr
             check.effort.as_deref().unwrap_or("default effort")
         ));
         if let Some(runtime) = &check.verified {
-            let limits = if check.read_only {
-                "Read only"
+            let (mode, limits) = if !runtime.auto {
+                ("Full access", "")
+            } else if check.read_only {
+                ("Auto", " · Read only")
             } else {
-                "Workspace writes"
+                ("Auto", " · Workspace writes")
             };
             lines.push(format!(
-                "Auto verified by {} · {} · {} · {} · {}",
+                "{mode} verified by {} · {} · {} · {}{limits}",
                 runtime.source,
                 runtime.provider.display_name(),
                 runtime.model,
-                runtime.effort,
-                limits
+                runtime.effort
             ));
             if runtime.managed_id.is_empty() {
                 lines.push(runtime.workspace.clone());
