@@ -66,7 +66,7 @@ import { fileTreeParents, workspaceEditorTarget } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
 import { invalidateCheckout, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
-import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
+import { matchesTaskReview, readWorkspaceReview, reviewTarget, type ReviewTarget, type TaskReviewRequest } from './workspace-review-data'
 
 const PrimaryButton = createButton(() => styles.primary)
 
@@ -86,8 +86,8 @@ type GitPanelProps = {
   rightPanel: boolean
   initialFiles?: boolean
   recoveryOnly?: GitRecoveryPanel
-  turnReview?: TurnReviewRequest | null
-  onTurnReviewConsumed?: (id: string) => void
+  reviewRequest?: TaskReviewRequest | null
+  onReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
   onBackgroundWarning: (message: string) => void
   onWorkspaceChanged: () => void
@@ -159,8 +159,8 @@ function ReadyGitPanel({
   rightPanel,
   initialFiles,
   recoveryOnly,
-  turnReview,
-  onTurnReviewConsumed,
+  reviewRequest,
+  onReviewConsumed,
   onFileOpenConsumed,
   onBackgroundWarning,
   onWorkspaceChanged,
@@ -402,20 +402,25 @@ function ReadyGitPanel({
     if (source === 'uncommitted' || source === 'staged' || source === 'unstaged')
       lastReview.current = reviewed
   }, [])
+  const requestedReview = reviewRequest && matchesTaskReview(reviewRequest, client, cwd, task.id)
+    ? reviewRequest : null
   const [reviewOpen, setReviewOpen] = useState<{
     target: ReviewTarget | null
-    turn?: TurnReviewRequest
-  } | null>(rightPanel && !initialFiles && !openFile && !turnReview ? { target: null } : null)
+    request?: TaskReviewRequest
+  } | null>(rightPanel && !initialFiles && !openFile && !requestedReview ? { target: null } : null)
   useEffect(() => {
-    if (!turnReview || turnReview.client !== client || turnReview.cwd !== cwd ||
-        turnReview.source.lastTurn.session_id !== task.id || !activeCheckout()) return
+    if (!reviewRequest) return
+    if (!requestedReview || !activeCheckout()) {
+      onReviewConsumed?.(reviewRequest.id)
+      return
+    }
     revealRequest.current++
     fileRequest.current++
     setFiles(null)
     setFileTarget(null)
-    setReviewOpen({ target: null, turn: turnReview })
-    onTurnReviewConsumed?.(turnReview.id)
-  }, [turnReview, client, cwd, task.id])
+    setReviewOpen({ target: null, request: reviewRequest })
+    onReviewConsumed?.(reviewRequest.id)
+  }, [reviewRequest, client, cwd, task.id])
   useEffect(() => {
     if (!openFile) {
       // A request invalidated by a checkout change must not strand an empty strip.
@@ -967,15 +972,15 @@ function ReadyGitPanel({
       onClose()
       return
     }
-    if (!enabled && !recoveryOnly && !files && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
-  }, [enabled, recoveryOnly, pending, ownsSync, conflict, files, fileTarget, reviewOpen, turnReview, openFile, onClose])
+    if (!enabled && !recoveryOnly && !files && !fileTarget && !reviewOpen && !reviewRequest && !openFile) onClose()
+  }, [enabled, recoveryOnly, pending, ownsSync, conflict, files, fileTarget, reviewOpen, reviewRequest, openFile, onClose])
 
   if (reviewOpen)
     return (
       <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
         {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
-          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.turn?.id])}
+          key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.request?.id])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
           navigation={reviewNavigation(treeOwner, task.id, cwd, !!task.incognito)}
           treeScope={treeScope}
@@ -985,7 +990,7 @@ function ReadyGitPanel({
           cwd={cwd}
           taskId={task.id}
           target={reviewOpen.target}
-          turn={reviewOpen.turn}
+          request={reviewOpen.request}
           initialSource={reviewTab?.reviewSource}
           onSource={reviewTab && surfaces ? (source) => surfaces.rememberSource(reviewTab.id, source) : undefined}
           onReviewed={rememberReview}

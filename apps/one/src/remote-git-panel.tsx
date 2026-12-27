@@ -1,6 +1,6 @@
 import type { GitRecoveryPanel } from './task-panel'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
-import type { TurnReviewRequest } from './workspace-review-data'
+import type { TaskReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
@@ -69,8 +69,8 @@ export function RemoteGitPanel({
   rightPanel,
   initialFiles,
   recoveryOnly,
-  turnReview,
-  onTurnReviewConsumed,
+  reviewRequest,
+  onReviewConsumed,
   onFileOpenConsumed,
 }: {
   workspace: RemoteWorkspace
@@ -82,8 +82,8 @@ export function RemoteGitPanel({
   rightPanel: boolean
   initialFiles?: boolean
   recoveryOnly?: GitRecoveryPanel
-  turnReview?: TurnReviewRequest | null
-  onTurnReviewConsumed?: (id: string) => void
+  reviewRequest?: TaskReviewRequest | null
+  onReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: (id: string) => void
 }) {
   const git = useRemoteGit(workspace)
@@ -145,8 +145,8 @@ export function RemoteGitPanel({
       rightPanel={rightPanel}
       initialFiles={initialFiles}
       recoveryOnly={recoveryOnly}
-      turnReview={turnReview}
-      onTurnReviewConsumed={onTurnReviewConsumed}
+      reviewRequest={reviewRequest}
+      onReviewConsumed={onReviewConsumed}
       openFile={
         openFile &&
         openFile.current() &&

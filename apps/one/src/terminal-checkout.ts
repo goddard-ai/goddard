@@ -86,10 +86,13 @@ export class TerminalCheckout {
     this.shell = { workingDirectory: cwd, running: false, lastExit: null }
   }
 
-  observe(event: Parameters<typeof applyTerminalShellEvent>[1]) {
+  // Detect completion here, before React batches a begin and end from the
+  // same PTY chunk. An unmatched shell startup prompt is not a command.
+  observe(event: Parameters<typeof applyTerminalShellEvent>[1]): boolean {
     const before = this.shell
     this.shell = applyTerminalShellEvent(before, event)
-    if (before.workingDirectory === this.shell.workingDirectory) return
+    if (before.workingDirectory === this.shell.workingDirectory)
+      return event.type === 'command-exit' || (event.type === 'end' && before.running && !this.shell.running)
     this.revision++
     if (
       this.pending?.destination === this.shell.workingDirectory &&
@@ -97,6 +100,7 @@ export class TerminalCheckout {
     )
       this.previous = this.pending.source
     this.pending = undefined
+    return false
   }
 
   invalidate() {

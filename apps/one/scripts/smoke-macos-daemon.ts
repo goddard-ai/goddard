@@ -77,6 +77,7 @@ import { missingShellHandler } from '../src/terminal-relaunch'
 import { TerminalSession } from '../src/terminal-session'
 import { findRetainedTranscript } from '../src/transcript-find-pages'
 import { createTranscriptStore } from '../src/transcript-store'
+import { readTaskChangeCounts, watchTaskChangeCounts } from '../src/task-change-counts'
 import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
 import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcript-commit-reference'
 
@@ -530,10 +531,17 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     current: () => client.connected,
   }
   const stagedPath = join(worktree, 'staged.txt')
+  if (await readTaskChangeCounts(client, worktree))
+    throw new Error('A clean task checkout showed a change count.')
   await checkEditorRefresh(client, worktree)
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   await mutateFile('stageFile', 'staged.txt')
   const panel = createGitPanelReader()
+  const header = await readTaskChangeCounts(client, worktree)
+  const uncommitted = await readWorkspaceReview(client, worktree, 'uncommitted')
+  if (header?.additions !== 2 || header.deletions !== 2 ||
+      !uncommitted.patch.includes('+reviewed change') || !uncommitted.patch.includes('+unreviewed change'))
+    throw new Error('The header counts or uncommitted review missed staged or working changes.')
   const stagedPanel = await panel.read(client, worktree, context.base, false)
   const stagedState = await loadCommitReview(context)
   if (
@@ -2094,9 +2102,19 @@ async function checkTerminal(
     const proof = join(worktree, 'command-bar-proof')
     if (bar.state.text !== 'printf generated > command-bar-proof' || !target.current() || existsSync(proof))
       throw new Error(bar.state.error || 'Terminal command was not held for review.')
-    bar.state.text = 'printf reviewed > command-bar-proof'
-    await bar.confirm(true)
-    await waitFor(() => existsSync(proof), 'Reviewed terminal command did not run.')
+    let additions: number | undefined
+    const header = watchTaskChangeCounts(client, id, worktree, counts => {
+      additions = counts?.additions ?? 0
+    })
+    try {
+      await waitFor(() => additions === 0, 'The clean terminal checkout showed pending edits.')
+      bar.state.text = 'printf reviewed > command-bar-proof'
+      await bar.confirm(true)
+      await waitFor(() => existsSync(proof), 'Reviewed terminal command did not run.')
+      await waitFor(() => additions === 1, 'Terminal completion did not refresh the task change count.')
+    } finally {
+      header.dispose()
+    }
     if (await readFile(proof, 'utf8') !== 'reviewed')
       throw new Error('The terminal ran the wrong version of the command.')
 

@@ -1,8 +1,10 @@
+import { TaskChangeButton } from './task-change-button'
+import home from './desktop-home.style'
 import { remoteTaskVisit } from './remote-palette'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { landCandidate } from './land-suggestion'
 import type { TaskPanel } from './task-panel'
-import type { TurnReviewRequest } from './workspace-review-data'
+import type { TaskReviewRequest } from './workspace-review-data'
 import { One } from 'one'
 import { transcriptFilePath } from './file-finder-links'
 import { transcriptTaskLink } from './transcript-task-link'
@@ -94,7 +96,7 @@ export function RemoteTranscript({
   resetFind,
   onFinderDraft,
   onWorkspaceFileLink,
-  onReviewTurn,
+  onReview,
   positionNamespace,
   capturePasteAdvance,
   openPastedTextPanel,
@@ -119,7 +121,7 @@ export function RemoteTranscript({
   resetFind: () => void
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
-  onReviewTurn: (request: TurnReviewRequest) => void
+  onReview: (request: TaskReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
   openPastedTextPanel?: OpenPastedTextPanel
@@ -416,7 +418,13 @@ export function RemoteTranscript({
   return (
     <>
       <header className="task-header">
-        {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+        <span className={home.taskTitle}>
+          {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+        </span>
+        {git && !task.boss_managed && (
+          <TaskChangeButton client={git.client} task={git.task} cwd={git.target.cwd}
+            onReview={request => { if (git.current()) onReview(request) }} />
+        )}
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
         {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (
@@ -545,7 +553,7 @@ export function RemoteTranscript({
             landingPath={git?.target.cwd ?? null}
             referencePath={git?.target.cwd ?? null}
             onReviewTurn={git ? (request) => {
-              if (git.current()) onReviewTurn(request)
+              if (git.current()) onReview(request)
             } : undefined}
             landingDaemon={gitOwner.state === 'ready' ? git?.target.daemon : undefined}
             landingCheckout={landingCheckout ?? undefined}

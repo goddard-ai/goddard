@@ -20,7 +20,6 @@ import { forgetRemoteProjectDrafts, peekRemoteDraftState, saveRemoteDraftState }
 import { TaskLoadingMark } from './task-loading-mark'
 import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
-import { invalidateCheckout } from './workspace-invalidation'
 import { branchBusy, changeComposerBranch } from './branch-choice'
 import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
@@ -51,7 +50,7 @@ import {
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
-import type { TurnReviewRequest } from './workspace-review-data'
+import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
@@ -180,6 +179,7 @@ import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
+import { TaskChangeButton } from './task-change-button'
 import { ProjectOpenIn } from './project-open-in'
 import { projectOpenPath } from './workspace-open-preference'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
@@ -362,15 +362,16 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
-  const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
-  const consumeTurnReview = useCallback((id: string) => {
-    setTurnReview((current) => current?.id === id ? null : current)
+  const [reviewRequest, setReviewRequest] = useState<TaskReviewRequest | null>(null)
+  const consumeReviewRequest = useCallback((id: string) => {
+    setReviewRequest((current) => current?.id === id ? null : current)
   }, [])
-  function openTurnReview(request: TurnReviewRequest) {
+  function openTaskReview(request: TaskReviewRequest) {
     setFileToOpen(null)
     setRemoteFileRequest(null)
-    setTurnReview(request)
-    setTaskPanel(requestedTaskPanel)
+    setReviewRequest(request)
+    if (request.source === 'uncommitted') setTaskPanel('right')
+    else setTaskPanel(requestedTaskPanel)
   }
   const [fileFinderOpen, setFileFinderOpen] = useState<false | 'workspace' | 'terminal'>(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
@@ -871,7 +872,7 @@ function DesktopWorkspace() {
     if ((taskPanel || planVisible) && panelShortcutFocus.current) taskPanelElement()?.focus()
     if (!taskPanel && !planVisible) panelShortcutFocus.current = null
   }, [taskPanel, planVisible])
-  useEffect(() => setTurnReview(null), [selectedTaskId, remoteSelected])
+  useEffect(() => setReviewRequest(null), [selectedTaskId, remoteSelected])
   useEffect(
     () =>
       mountMacRemoteWorkspace(
@@ -6000,7 +6001,7 @@ function DesktopWorkspace() {
     const panel = taskPanelElement()
     const focused = panel?.contains(document.activeElement)
     if (next === 'git') {
-      setTurnReview(null)
+      setReviewRequest(null)
       setFileToOpen(null)
       setRemoteFileRequest(null)
     }
@@ -6985,7 +6986,7 @@ function DesktopWorkspace() {
             projectName={projectName}
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
-            onReviewTurn={openTurnReview}
+            onReview={openTaskReview}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -7032,10 +7033,14 @@ function DesktopWorkspace() {
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
           {selectedTask && (
-            <span className={openProjectPath ? styles.taskTitle : undefined}>
+            <span className={styles.taskTitle}>
               {taskTitle(selectedTask.title, selectedTask.auto_title)}
             </span>
           )}
+          {gitCwd && connectedClient && selectedTask && !selectedTask.boss_managed &&
+            !selectedTerminalId && !remoteSelected && !inboxOpen && !projectFile && (
+              <TaskChangeButton client={connectedClient} task={selectedTask} cwd={gitCwd} onReview={openTaskReview} />
+            )}
           {openProjectPath && (
             <ProjectOpenIn key={openProjectPath} path={openProjectPath} onError={setWorkspaceError} />
           )}
@@ -7298,7 +7303,6 @@ function DesktopWorkspace() {
                   }
                   onShellEvent={(event) => {
                     if (event.type === 'command-exit' && terminal.backgroundCommand) {
-                      if (terminal.syncCommand) invalidateCheckout(client, terminal.cwd, terminal.owner)
                       const name = terminal.command?.name?.trim() || 'Command'
                       if (!remoteSelected && selectedTaskRef.current?.id === terminal.owner) {
                         setTaskToast(({ version }) => ({
@@ -7458,7 +7462,7 @@ function DesktopWorkspace() {
               setSearchLanding({ taskId: selectedTask.id, messageId, key: crypto.randomUUID() })
             }}
             onTurnTail={activeLanding ? () => returnToLatest(selectedTask.id) : undefined}
-            onReviewTurn={openTurnReview}
+            onReviewTurn={openTaskReview}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
             client={connectedClient}
@@ -8192,8 +8196,8 @@ function DesktopWorkspace() {
           rightPanel={rightPanelOpen(taskPanel)}
           initialFiles={taskPanel === 'files'}
           recoveryOnly={recoveryPanel(taskPanel)}
-          turnReview={turnReview}
-          onTurnReviewConsumed={consumeTurnReview}
+          reviewRequest={reviewRequest}
+          onReviewConsumed={consumeReviewRequest}
           openFile={allowFilePreview ? remoteFileRequest : null}
           onFileOpenConsumed={(id) =>
             setRemoteFileRequest((current) => current?.id === id ? null : current)
@@ -8264,8 +8268,8 @@ function DesktopWorkspace() {
           rightPanel={rightPanelOpen(taskPanel)}
           initialFiles={taskPanel === 'files'}
           recoveryOnly={recoveryPanel(taskPanel)}
-          turnReview={turnReview}
-          onTurnReviewConsumed={consumeTurnReview}
+          reviewRequest={reviewRequest}
+          onReviewConsumed={consumeReviewRequest}
           projectName={projectName(selectedTask.project_id)}
           client={connectedClient}
           cwd={gitCwd}

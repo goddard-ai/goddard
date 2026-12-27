@@ -163,6 +163,7 @@ const keys = [
   'diff.collapse_all_files',
   'git_panel.files',
   'git_panel.view_on_github',
+  'environment.changes',
   'open_in.open',
   'open_in.choose',
   'git_panel.open_file_in',

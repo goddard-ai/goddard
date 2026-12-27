@@ -1,3 +1,4 @@
+import { invalidateCheckout } from './workspace-invalidation'
 import type { CustomCommand, WakuClient } from '@waku/client'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
@@ -64,11 +65,12 @@ export class TerminalBridge {
     command?: CustomCommand,
   ) {
     this.checkout = new TerminalCheckout(client, cwd)
+    let completed = false
     const titles = new TerminalTitleParser((event) => {
       if (this.disposed) return
       if (event.type === 'title') this.events.title(event.title)
       else {
-        this.checkout.observe(event)
+        if (this.checkout.observe(event)) completed = true
         this.events.shellEvent?.(event)
       }
     })
@@ -80,6 +82,12 @@ export class TerminalBridge {
       {
         output: (bytes) => {
           titles.write(bytes)
+          // A replay chunk can contain many completions. Invalidate once
+          // using the original checkout, never a path from terminal output.
+          if (completed) {
+            completed = false
+            invalidateCheckout(client, cwd, owner)
+          }
           let binary = ''
           for (let index = 0; index < bytes.length; index += 32768)
             binary += String.fromCharCode(...bytes.subarray(index, index + 32768))

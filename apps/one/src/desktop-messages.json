@@ -809,6 +809,11 @@
     "ja": "プロジェクトを開くアプリを選択…",
     "zh-CN": "选择打开项目的应用…"
   },
+  "environment.changes": {
+    "en": "Changes",
+    "ja": "変更",
+    "zh-CN": "更改"
+  },
   "commit.message_placeholder": {
     "en": "Commit message (leave blank to generate)…",
     "ja": "コミットメッセージ（空欄の場合は自動生成）…",

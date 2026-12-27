@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { TerminalBridge } from './terminal-bridge'
@@ -518,3 +519,40 @@ for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost rep
     bridge.detach()
   })
 }
+
+test('shell completions refresh the task and checkout even when both markers arrive in one chunk', async () => {
+  let output!: (event: unknown) => void
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    request: async () => ({ type: 'ack' }),
+  } as unknown as WakuClient
+  const refreshed: string[] = []
+  const unwatch = [
+    subscribeWorkspaceInvalidation(client, 'task', () => refreshed.push('task'), '/root'),
+    subscribeWorkspaceInvalidation(client, 'other', () => refreshed.push('shared'), '/work'),
+    subscribeWorkspaceInvalidation(client, 'outside', () => refreshed.push('outside'), '/other'),
+  ]
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {}, title() {}, exit() {}, error() {},
+  })
+  function emit(...markers: string[]) {
+    const bytes = markers.map(value => '\x1b]2;goddard-' + value + '\x07').join('')
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(bytes) } } })
+  }
+  try {
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await Bun.sleep(0)
+    emit('shell:end:0')
+    expect(refreshed).toEqual([])
+    emit('shell:begin', 'shell:end:1', 'shell:end:0')
+    expect(refreshed).toEqual(['task', 'shared'])
+    emit('shell:begin', 'shell:end:0', 'command-exit:0')
+    expect(refreshed).toEqual(['task', 'shared', 'task', 'shared'])
+  } finally {
+    for (const stop of unwatch) stop()
+    await bridge.close()
+  }
+})

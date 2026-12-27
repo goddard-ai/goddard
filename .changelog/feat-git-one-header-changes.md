@@ -1,0 +1,1 @@
+- In the One desktop preview, select the change counts in a local or remote task header to review all uncommitted changes.
