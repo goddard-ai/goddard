@@ -1,0 +1,1 @@
+- Fixed Landing and Landed banners appearing above the last response in a task transcript.

@@ -1532,10 +1532,11 @@ impl Waku {
         let counsel = self
             .counsel_state_for_session(session_id)
             .map(|(_, state)| state);
+        let landing = self.transcript_landing_id(session_id);
         let visibility = self.transcript_tool_call_visibility();
         let fingerprint = transcript_rows_fingerprint(session, &self.expanded_turns, pending_turn)
             ^ transcript_activity_visibility_fingerprint(session, visibility).rotate_left(3)
-            ^ self.pending_prompt_fingerprint(session_id).rotate_left(1)
+            ^ self.pending_transcript_fingerprint(session_id).rotate_left(1)
             ^ counsel.map_or(0, |state| state.revision.rotate_left(2));
         let (kinds, refolded) = {
             let mut cache = self.big_picture.card_kinds.borrow_mut();
@@ -1548,6 +1549,7 @@ impl Waku {
                     &self.expanded_turns,
                     pending_turn,
                     visibility,
+                    landing,
                 );
                 if let Some(counsel) = counsel {
                     super::transcript::splice_counsel_rows(

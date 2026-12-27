@@ -5475,7 +5475,7 @@ fn tool_call_visibility_keeps_failures_and_show_all_restores_work() {
     }
     let current = HashSet::from([turn]);
     let blocks = |visibility| {
-        folded_transcript_rows_with_visibility(&session, &current, None, visibility)
+        folded_transcript_rows_with_visibility(&session, &current, None, visibility, None)
             .into_iter()
             .filter_map(|row| match row {
                 TurnBlock(index) => Some(index),
@@ -5508,14 +5508,14 @@ fn zen_keeps_replies_completed_before_a_steer_and_the_final_answer() {
     session.push_message(MessageRole::Assistant, "Final answer");
 
     let expanded = HashSet::from([turn]);
-    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen);
+    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen, None);
     assert!(rows.contains(&Message(2)));
     assert!(rows.contains(&Message(3)));
     assert!(!rows.contains(&Message(1)));
     assert!(!rows.contains(&Message(4)));
 
     session.finish_active_turn(TurnStatus::Completed);
-    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen);
+    let rows = folded_transcript_rows_with_visibility(&session, &expanded, None, Zen, None);
     assert!(rows.contains(&Message(2)));
     assert!(rows.contains(&Message(4)));
     assert!(!rows.contains(&Message(1)));
@@ -6447,6 +6447,55 @@ fn running_turn_keeps_its_ordered_work_visible() {
     assert_eq!(
         folded_transcript_row_kinds(&session, &HashSet::new(), None),
         vec![Message(0), TurnBlock(0), Message(1)]
+    );
+}
+
+#[test]
+fn landing_banner_follows_the_response_but_precedes_the_next_turn() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let turn = session.begin_turn("First");
+    let progress = crate::model::Message::new(MessageRole::System, "Landing");
+    let id = progress.id;
+    session.messages.push(progress);
+    session.push_message(MessageRole::Assistant, "Done");
+    session.finish_active_turn(TurnStatus::Completed);
+    session.begin_turn("Next");
+    let expected = [
+        Message(0),
+        Message(2),
+        ResponseFooter(turn, 2),
+        Message(1),
+        Message(3),
+    ];
+    let rows = folded_transcript_rows_with_visibility(
+        &session,
+        &HashSet::new(),
+        None,
+        waku_client::persistence::ToolCallVisibility::ShowAll,
+        Some(id),
+    );
+    assert_eq!(&rows[..5], &expected);
+
+    session.messages[1].notice = Some(TranscriptNotice::Landed {
+        base: "dev".into(),
+        commits: Vec::new(),
+        ahead: 1,
+    });
+    // A late history page can put the whole earlier turn after the receipt.
+    session.messages.swap(0, 1);
+    session.turns[0].started_at = 10;
+    session.messages[0].created_at = 20;
+    session.turns[1].started_at = 20;
+    let rows = folded_transcript_row_kinds(&session, &HashSet::new(), None);
+    assert_eq!(
+        &rows[..5],
+        &[
+            Message(1),
+            Message(2),
+            ResponseFooter(turn, 2),
+            Message(0),
+            Message(3)
+        ]
     );
 }
 

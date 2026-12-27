@@ -317,7 +317,7 @@ impl Waku {
             mix(
                 counsel,
                 self.transcript_session_id()
-                    .map_or(0, |id| self.pending_prompt_fingerprint(id)),
+                    .map_or(0, |id| self.pending_transcript_fingerprint(id)),
             ),
         )
     }
@@ -429,6 +429,7 @@ impl Waku {
             &self.expanded_turns,
             pending,
             visibility,
+            self.transcript_landing_id(session.id),
         );
         // Counsel's recommendations splice into the folded flow at their
         // originating positions — content and status stay live reads.
@@ -984,9 +985,24 @@ impl Waku {
             )
     }
 
-    pub(super) fn pending_prompt_fingerprint(&self, session_id: Uuid) -> u64 {
+    pub(super) fn transcript_landing_id(&self, session_id: Uuid) -> Option<Uuid> {
+        self.landing_operations
+            .values()
+            .map(|entry| &entry.operation)
+            .chain(self.git_panel_operation.iter())
+            .find(|op| {
+                op.pending == git_panel::GitPanelPending::Landing
+                    && op.transcript_session == Some(session_id)
+            })
+            .map(|op| op.id)
+    }
+
+    pub(super) fn pending_transcript_fingerprint(&self, session_id: Uuid) -> u64 {
         self.pending_transcript_prompts(session_id).fold(
-            u64::from(self.transcript_prompt_is_sending(session_id)),
+            mix_turn_id(
+                u64::from(self.transcript_prompt_is_sending(session_id)),
+                self.transcript_landing_id(session_id),
+            ),
             |fingerprint, message| mix(fingerprint, message.id.as_u128() as u64),
         )
     }
@@ -2633,6 +2649,14 @@ pub(super) fn transcript_rows_fingerprint(
         hash = mix(hash, message.role as u64);
         hash = mix(hash, message.hidden as u64);
         hash = mix(hash, message.notice.is_some() as u64);
+        if message.role == MessageRole::System && message.turn_id.is_none() {
+            hash = mix_uuid(hash, message.id);
+            hash = mix(hash, message.created_at);
+            hash = mix(
+                hash,
+                matches!(message.notice, Some(TranscriptNotice::Landed { .. })) as u64,
+            );
+        }
         // A report trigger arriving moves rows: the marker appears where the
         // hidden prompt sat.
         hash = mix(hash, message.report_trigger.is_some() as u64);
@@ -2662,6 +2686,7 @@ pub(super) fn transcript_rows_fingerprint(
     hash = mix(hash, session.turns.len() as u64);
     for turn in &session.turns {
         hash = mix_uuid(hash, turn.id);
+        hash = mix(hash, turn.started_at);
         hash = mix(hash, turn.status as u64);
         hash = mix(
             hash,
@@ -2800,6 +2825,7 @@ pub(super) fn folded_transcript_row_kinds(
         expanded_turns,
         pending_turn,
         ToolCallVisibility::ShowAll,
+        None,
     )
 }
 
@@ -2808,8 +2834,16 @@ pub(super) fn folded_transcript_rows_with_visibility(
     expanded_turns: &HashSet<Uuid>,
     pending_turn: Option<Uuid>,
     visibility: ToolCallVisibility,
+    landing: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    fold_transcript_rows(session, expanded_turns, pending_turn, visibility, false)
+    fold_transcript_rows(
+        session,
+        expanded_turns,
+        pending_turn,
+        visibility,
+        false,
+        landing,
+    )
 }
 
 /// A settled turn presents its answer — the trailing run of assistant text —
@@ -2830,6 +2864,7 @@ pub(super) fn fold_transcript_rows(
     pending_turn: Option<Uuid>,
     visibility: ToolCallVisibility,
     boss_chat: bool,
+    landing: Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
     let allowed = |item: &&ActivityItem| transcript_activity_allowed(item, boss_chat);
     let raw_rows = raw_transcript_row_kinds(session);
@@ -2916,7 +2951,49 @@ pub(super) fn fold_transcript_rows(
         .map(|queued| queued.id)
         .collect();
     let mut pending_steer_rows = Vec::new();
+    // Landing can race both the final response and a page containing the
+    // whole turn. Keep the receipt behind turns already underway, but never
+    // push it past a later prompt. Timestamps have second precision, so on
+    // ties preserve transcript order unless the turn has already appeared.
+    let mut previous_turn = None;
+    let mut receipts = std::collections::VecDeque::new();
+    let mut turn_starts = None;
     for row in raw_rows {
+        if let TranscriptRowKind::Message(index) = row {
+            let message = &session.messages[index];
+            if !message.hidden
+                && message.role == MessageRole::System
+                && message.turn_id.is_none()
+                && (Some(message.id) == landing
+                    || matches!(message.notice, Some(TranscriptNotice::Landed { .. })))
+            {
+                receipts.push_back((message.created_at, row));
+                continue;
+            }
+        }
+        let turn = row_turn_id(session, row);
+        if !receipts.is_empty() && (turn.is_none() || turn != previous_turn) {
+            let start = turn.and_then(|id| {
+                turn_starts
+                    .get_or_insert_with(|| {
+                        session
+                            .turns
+                            .iter()
+                            .map(|t| (t.id, t.started_at))
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .get(&id)
+                    .copied()
+            });
+            while let Some(&(created, receipt)) = receipts.front() {
+                if start.is_some_and(|time| time < created) {
+                    break;
+                }
+                rows.push(receipt);
+                receipts.pop_front();
+            }
+        }
+        previous_turn = turn;
         // A hidden prompt stays in `session.messages` so every client's
         // projection names the same ids — it just renders no row. An
         // employee report's hidden prompt is the exception: its trigger
@@ -2971,8 +3048,7 @@ pub(super) fn fold_transcript_rows(
         if let Some((turn_id, failures)) = fold_anchors.get(&row).copied() {
             rows.push(TranscriptRowKind::TurnFold(turn_id, failures));
         }
-        let expanded =
-            row_turn_id(session, row).is_some_and(|turn_id| expanded_turns.contains(&turn_id));
+        let expanded = turn.is_some_and(|turn_id| expanded_turns.contains(&turn_id));
         if expanded || !hidden_rows.contains(&row) {
             let visible = match row {
                 TranscriptRowKind::TurnBlock(index) => {
@@ -2998,6 +3074,7 @@ pub(super) fn fold_transcript_rows(
             }
         }
     }
+    rows.extend(receipts.into_iter().map(|(_, row)| row));
     // A busy session with a live turn closes with the working indicator. The
     // busy check matters on its own: a driver error can fail the session while
     // its turn is still marked running, and "Working" over a failure misleads.

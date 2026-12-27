@@ -7796,7 +7796,8 @@ impl Waku {
         let resolved_commits = self.transcript_selection.resolved_commits.clone();
         let mut pending_rows = Vec::new();
         self.append_pending_prompt_rows(session_id, &mut pending_rows);
-        let pending_fingerprint = self.pending_prompt_fingerprint(session_id);
+        let pending_fingerprint = self.pending_transcript_fingerprint(session_id);
+        let landing = self.transcript_landing_id(session_id);
         let visibility = self.transcript_tool_call_visibility();
         let view = self
             .side_chat_views
@@ -7830,6 +7831,7 @@ impl Waku {
                 &view.expanded_turns,
                 pending_turn,
                 visibility,
+                landing,
             );
             view.response_footers = folded
                 .iter()
