@@ -1,3 +1,4 @@
+import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
 import type { LandingOwner, OwnerDelivery } from './auto-resolve-landing'
 import { automaticResolution, startSyncResolution, type AutomaticConflict, type ResolutionTask } from './auto-resolve-sync'
@@ -170,7 +171,7 @@ import { addProject, discoverTaskDirectories } from './projects'
 import { ProjectScriptPicker } from './project-script-picker'
 import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
 import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
-import { canMoveTaskToWorktree, copyCheckoutForWorktree, moveTaskToWorktree } from './move-task-worktree'
+import { canMoveTaskToWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
@@ -2943,21 +2944,27 @@ function DesktopWorkspace() {
       !isProjectlessPath(project.path, catalog.projectlessRoot))
   }
 
-  async function moveDraftToWorktree(client: WakuClient, task: AgentSession, projectPath: string) {
+  async function changeDraftWorkspace(
+    client: WakuClient, task: AgentSession, projectPath: string,
+    choice: WorkspaceChoice, preferences: WorkspacePreferences,
+  ) {
+    if (movingDraft.current) throw new Error('Another draft is changing its workspace.')
     const current = () => {
       const draft = localCatalog.current.draftTasks[task.id]
       const project = localCatalog.current.taskState?.projects.find((row) => row.id === task.project_id)
       return connectedClientRef.current === client && client.connected &&
         draft?.project_id === task.project_id && !!draft.incognito === !!task.incognito &&
-        (!draft.workspace || draft.workspace.kind === 'local') &&
+        JSON.stringify(draft.workspace ?? null) === JSON.stringify(task.workspace ?? null) &&
         !preparedDrafts.current.has(task.id) && project?.path === projectPath
     }
     if (!current()) throw new Error('The draft or its checkout changed.')
     movingDraft.current = task.id
     try {
-      const { path, name } = await copyCheckoutForWorktree(client, projectPath)
-      if (!current()) throw new Error(`The worktree copy is at ${path}. The draft changed during the move.`)
-      const workspace = { kind: 'worktree' as const, path, name }
+      const workspace = await chooseDraftWorkspace(client, task, projectPath, choice, preferences, current)
+      if (!current()) {
+        const location = workspace.kind === 'worktree' ? ' The checkout is at ' + workspace.path + '.' : ''
+        throw new Error('The draft changed during the workspace switch.' + location)
+      }
       const draft = localCatalog.current.draftTasks[task.id]!
       // Fence submission immediately; the selected composer can still hold the
       // old draft object until React commits the next render.
@@ -2974,7 +2981,33 @@ function DesktopWorkspace() {
     }
   }
 
-  async function moveTasksToWorktrees(tasks: readonly AgentSession[], owner?: { hostId: string; identity: object }) {
+  function composerWorkspace(task: AgentSession, draft: boolean, owner?: { hostId: string; identity: object }): WorkspacePickerTarget | undefined {
+    const project = moveProjectFor(task, owner)
+    if (!project || task.planning || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)) return
+    return {
+      draft,
+      path: project.path,
+      disabled: movingWorktree || preparedDrafts.current.has(task.id),
+      choose: async (choice, preferences) => {
+        if (movingWorktree || preparedDrafts.current.has(task.id)) return
+        if (!draft) {
+          if (choice.kind === 'move') await moveTasksToWorktrees([task], owner, choice.name)
+          return
+        }
+        if (!connectedClient || owner || connectedClientRef.current !== connectedClient) return
+        setMovingWorktree(true)
+        try {
+          await changeDraftWorkspace(connectedClient, task, project.path, choice, preferences)
+        } catch (error) {
+          setWorkspaceError(error instanceof Error ? error.message : 'Could not change workspace.')
+        } finally {
+          setMovingWorktree(false)
+        }
+      },
+    }
+  }
+
+  async function moveTasksToWorktrees(tasks: readonly AgentSession[], owner?: { hostId: string; identity: object }, name: string | null = null) {
     if (movingWorktree) return
     const workspace = remoteWorkspace
     const client = owner ? workspace?.remotes.clientFor(owner.hostId) : connectedClient
@@ -2992,8 +3025,8 @@ function DesktopWorkspace() {
         if (!project || !canMoveTaskToWorktree(task)) continue
         try {
           if (!owner && localCatalog.current.draftTasks[task.id])
-            await moveDraftToWorktree(client, task, project.path)
-          else await moveTaskToWorktree(client, task, project.path, current)
+            await changeDraftWorkspace(client, task, project.path, { kind: 'move', name }, workspaceDefaults)
+          else await moveTaskToWorktree(client, task, project.path, current, name)
         } catch (cause) {
           failures.push(cause instanceof Error ? cause.message : 'Could not move the task to a worktree.')
         }
@@ -6426,6 +6459,7 @@ function DesktopWorkspace() {
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
             onReviewTurn={openTurnReview}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
@@ -7302,6 +7336,7 @@ function DesktopWorkspace() {
                 return (await openPaletteTask(id)) === true
               },
             }}
+            workspaceTarget={composerWorkspace(selectedTask, draftTask?.id === selectedTask.id)}
             allowAccountReset
             usageLive={activeLive}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}

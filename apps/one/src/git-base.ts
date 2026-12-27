@@ -14,6 +14,11 @@ export function hasTaskStarted(task: AgentSession) {
     task.provider_cursor != null
 }
 
+export function picksWorktreeBase(task: AgentSession) {
+  return task.workspace?.kind === 'worktree' && !task.workspace.borrowed &&
+    !task.workspace.adoptedBy && !hasTaskStarted(task)
+}
+
 export function eligibleWorktree(task: AgentSession, rebaseCurrent = false) {
   const workspace = task.workspace
   return workspace?.kind === 'worktree' &&

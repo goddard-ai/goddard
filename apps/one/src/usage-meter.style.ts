@@ -18,7 +18,7 @@ export default {
   }),
   loading: css({ display: 'flex', flexDirection: 'column', gap: '12px' }),
   placeholder: css({ height: '9px', borderRadius: '4.5px', background: 'var(--hairline)' }),
-  footer: css({ display: 'flex', justifyContent: 'flex-end', marginTop: '6px' }),
+  footer: css({ display: 'flex' }),
   trigger: css({
     display: 'flex',
     alignItems: 'center',

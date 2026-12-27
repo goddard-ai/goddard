@@ -62,27 +62,6 @@ export function NewTaskOptions({
           ))}
         </select>
       </label>
-      <label>
-        Workspace{' '}
-        <select
-          aria-label="Workspace"
-          value={draftTask.workspace?.kind ?? 'local'}
-          disabled={disabled}
-          onChange={(event) =>
-            setDraftTask({
-              ...draftTask,
-              workspace:
-                event.target.value === 'newWorktree' ? { kind: 'newWorktree' } : { kind: 'local' },
-            })
-          }
-        >
-          <option value="local">Local</option>
-          <option value="newWorktree">New worktree</option>
-          {draftTask.workspace?.kind === 'worktree' && (
-            <option value="worktree">{draftTask.workspace.name}</option>
-          )}
-        </select>
-      </label>
       {draftTask.workspace?.kind === 'newWorktree' && connectedClient && projectPath && (
         <WorktreeBasePicker
           key={draftTask.id}

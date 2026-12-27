@@ -1,5 +1,5 @@
 import type { AgentSession, WakuClient } from '@waku/client'
-import { hasTaskStarted } from './git-base'
+import { picksWorktreeBase } from './git-base'
 import { beginGitOperation } from './git-operation'
 import { Input } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
@@ -87,8 +87,8 @@ export function GitBranchPicker({
         workspace?.kind === 'worktree'
           ? workspace.path !== cwd ||
             !!workspace.adoptedBy ||
-            (reset ? hasTaskStarted(current) : !create && !hasTaskStarted(current))
-          : (workspace != null && workspace.kind !== 'local') ||
+            (reset ? !picksWorktreeBase(current) : !create && picksWorktreeBase(current))
+          : reset || (workspace != null && workspace.kind !== 'local') ||
             state.projects.find((project) => project.id === current.project_id)?.path !== cwd
       )
         throw new Error('The task workspace changed. Refresh and try again.')
@@ -148,7 +148,7 @@ export function GitBranchPicker({
     }
   }
 
-  const selectingBase = task.workspace?.kind === 'worktree' && !hasTaskStarted(task)
+  const selectingBase = picksWorktreeBase(task)
   const unavailable =
     disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
   const creationUnavailable =

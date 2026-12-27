@@ -1,3 +1,4 @@
+import { chooseDraftWorkspace } from './workspace-picker'
 import type { PendingSubmission } from './remote-submission'
 import { useEffect, useRef, useState } from 'react'
 import { useRemoteSubmission } from './remote-submission-recovery'
@@ -197,6 +198,26 @@ export function RemoteDraftComposer({
           promptHandle={promptHandle}
           onSubmittedPrompt={onSubmittedPrompt}
           task={draft}
+          usageLive={null}
+          workspaceTarget={client ? {
+            path, draft: true, disabled: busy || moving || !!pending,
+            choose: async (choice, preferences) => {
+              if (!current() || operation.current || submissionBusy.current) return
+              operation.current = 'move'
+              setMoving(true)
+              try {
+                const next = await chooseDraftWorkspace(client, draft, path, choice, preferences, current)
+                if (!current()) {
+                  const location = next.kind === 'worktree' ? ' The checkout is at ' + next.path + '.' : ''
+                  throw new Error('The remote draft changed during the workspace switch.' + location)
+                }
+                setDraft((previous) => ({ ...previous, workspace: next }))
+              } finally {
+                operation.current = null
+                setMoving(false)
+              }
+            },
+          } : undefined}
           openPastedText={client && openPastedTextPanel
             ? (attachment, restoreFocus) => openPastedTextPanel(client, attachment, current, restoreFocus)
             : undefined}
@@ -236,7 +257,8 @@ export function RemoteDraftComposer({
             pickMacAttachments,
           )}
           send={async (task, text, attachments, _steer, annotations) => {
-            if (!client || !current() || operation.current)
+            if (!client || !current() || operation.current ||
+                JSON.stringify(latestDraft.current.workspace) !== JSON.stringify(task.workspace))
               throw new Error('The remote draft or its workspace changed.')
             const recovery = journal()
             const version = store.drafts[composerDraftTarget(task, projectId).id]?.version

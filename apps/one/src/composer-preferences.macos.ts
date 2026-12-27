@@ -36,6 +36,7 @@ export function readMacDesktopPreferences(): {
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
   friendsEnabled: boolean
+  workspace: import('./workspace-picker').WorkspacePreferences
   gitPanel: boolean
   githubInbox: boolean
   githubReferences: boolean
@@ -73,6 +74,7 @@ export function readMacDesktopPreferences(): {
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
     friendsEnabled: development,
+    workspace: { accent: true, syncDefault: false, syncBranches: [] },
     gitPanel: development,
     githubInbox: false,
     githubReferences: development,
@@ -91,6 +93,9 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      local_workspace_accent?: unknown
+      new_worktree_sync_default_branch?: unknown
+      new_worktree_sync_branches?: unknown
       auto_commit_reminder_on_land?: unknown
       auto_resolve_land_conflicts?: unknown
       auto_resolve_in_chat?: unknown
@@ -178,6 +183,13 @@ export function readMacDesktopPreferences(): {
           ? value.github_task_pull_requests_enabled
           : value.github_enabled === true,
       friendsEnabled: typeof value.friends_enabled === 'boolean' ? value.friends_enabled : development,
+      workspace: {
+        accent: value.local_workspace_accent !== false,
+        syncDefault: value.new_worktree_sync_default_branch === true,
+        syncBranches: Array.isArray(value.new_worktree_sync_branches)
+          ? value.new_worktree_sync_branches.filter((item): item is string => typeof item === 'string')
+          : [],
+      },
       gitPanel: gitPanelEnabled(value.git_panel_enabled, development),
       githubInbox:
         typeof value.github_inbox_enabled === 'boolean'

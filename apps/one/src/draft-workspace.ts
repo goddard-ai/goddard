@@ -8,6 +8,7 @@ export async function createDraftWorktree(
   task: AgentSession,
   projectPath: string,
   assertConnection?: () => void,
+  options?: { name: string | null; syncDefault: boolean; syncBranches: string[] },
 ) {
   if (task.workspace?.kind === 'newWorktree') {
     const baseBranch = task.workspace.baseBranch ?? null
@@ -17,10 +18,10 @@ export async function createDraftWorktree(
       operation: {
         type: 'createWorktree',
         project_path: projectPath,
-        name: null,
+        name: options?.name ?? null,
         base_ref: baseBranch,
-        sync_default_branch: false,
-        sync_branches: [],
+        sync_default_branch: options?.syncDefault ?? false,
+        sync_branches: options?.syncBranches ?? [],
       },
     })
     if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')

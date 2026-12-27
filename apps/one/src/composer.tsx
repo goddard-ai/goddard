@@ -1,3 +1,6 @@
+import { ComposerWorkspace } from './composer-workspace'
+import footer from './composer-workspace.style'
+import { workspaceDefaults, type WorkspacePickerTarget } from './workspace-picker'
 import { UsageMeter } from './usage-meter'
 import type { LiveTranscript } from './live-transcript'
 import { SavedDraftControl } from './saved-draft-control'
@@ -80,6 +83,7 @@ function EditableComposer({
   store,
   compact,
   fileTarget,
+  workspaceTarget,
   allowAccountReset = false,
   usageLive,
   goalState,
@@ -110,6 +114,7 @@ function EditableComposer({
   store: Store
   compact: CompactTarget | null
   fileTarget?: FileMentionTarget | null
+  workspaceTarget?: WorkspacePickerTarget
   allowAccountReset?: boolean
   usageLive?: LiveTranscript | null
   goalState?: AgentSession['thread_goal']
@@ -147,10 +152,12 @@ function EditableComposer({
   const rewinding = state.sending[task.id] === 'rewind'
   const [sendError, setSendError] = useState<string | null>(null)
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
+  const [workspacePreferences, setWorkspacePreferences] = useState(workspaceDefaults)
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
     setPasteSubmitWords(preferences.pasteSubmitWords)
+    setWorkspacePreferences(preferences.workspace)
   }, [])
   const [stopping, setStopping] = useState(false)
   const [escapeArmed, setEscapeArmed] = useState(false)
@@ -1083,17 +1090,32 @@ function EditableComposer({
         )}
       </div>
       {usageLive !== undefined && (
-        <UsageMeter
-          key={task.id}
-          task={task}
-          client={client}
-          allowAccountReset={allowAccountReset}
-          live={usageLive}
-          target={client?.connected && compact?.client === client && compact.task.id === task.id ? compact : null}
-          blocked={escapeBlocked || !!goalEditor || !!disclosure}
-          restoreFocus={() => input.current?.focus()}
-          onError={setSendError}
-        />
+        <div className={footer.footer}>
+          {workspaceTarget && client?.connected && (
+            <ComposerWorkspace
+              key={JSON.stringify([task.id, workspaceTarget.path])}
+              client={client}
+              task={task}
+              target={workspaceTarget}
+              preferences={workspacePreferences}
+              blocked={escapeBlocked || !!goalEditor || !!disclosure || sending || !!uncertain || sendBlocked}
+              restoreFocus={() => input.current?.focus()}
+              onError={setSendError}
+            />
+          )}
+          <div className={footer.spacer} />
+          <UsageMeter
+            key={task.id}
+            task={task}
+            client={client}
+            allowAccountReset={allowAccountReset}
+            live={usageLive}
+            target={client?.connected && compact?.client === client && compact.task.id === task.id ? compact : null}
+            blocked={escapeBlocked || !!goalEditor || !!disclosure}
+            restoreFocus={() => input.current?.focus()}
+            onError={setSendError}
+          />
+        </div>
       )}
     </div>
   )

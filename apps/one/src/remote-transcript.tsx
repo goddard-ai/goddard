@@ -69,6 +69,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({
+  workspaceTarget,
   workspace,
   readDelay,
   panel,
@@ -91,6 +92,7 @@ export function RemoteTranscript({
   openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
+  workspaceTarget?: React.ComponentProps<typeof Composer>['workspaceTarget']
   workspace: RemoteWorkspace
   readDelay: number
   panel: TaskPanel | null
@@ -729,6 +731,7 @@ export function RemoteTranscript({
           path={project?.path ?? ''}
           draftOwner={JSON.stringify(['remote', hostId])}
           draftDirectory={directory}
+          workspaceTarget={workspaceTarget}
           usageLive={activeLive}
           goalState={composerGoal(
             task as AgentSession,
