@@ -557,19 +557,19 @@ impl Waku {
         // the reader is stranded mid-stream after a round trip up and back —
         // watching the reply grow past the bottom edge with no way but the
         // button to rejoin it.
+        let has_more_after = self
+            .transcript_session_id()
+            .and_then(|id| self.transcript_views.get(&id))
+            .is_some_and(|view| view.has_more_after);
         if self.transcript_tail_recheck.get()
             && let Some(rests_at_tail) =
                 transcript_rests_at_tail(viewport_bottom, tail_bottom, end_space)
         {
             self.transcript_tail_recheck.set(false);
-            if rests_at_tail {
+            if rests_at_tail && !has_more_after {
                 self.pin_transcript_to_tail();
             }
         }
-        let has_more_after = self
-            .transcript_session_id()
-            .and_then(|id| self.transcript_views.get(&id))
-            .is_some_and(|view| view.has_more_after);
         let scroll_to_bottom_visible = has_more_after
             || should_show_scroll_to_bottom(
                 self.transcript_is_scrolled.get(),
@@ -678,6 +678,13 @@ impl Waku {
             .relative()
             .key_context("Transcript")
             .track_focus(&transcript_focus)
+            .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, _| {
+                if let Some(id) = this.transcript_session_id()
+                    && let Some(view) = this.transcript_views.get_mut(&id)
+                {
+                    view.record_scroll(event.delta.pixel_delta(px(20.0)).y);
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {

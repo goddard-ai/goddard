@@ -80,6 +80,8 @@ pub(super) struct TranscriptViewState {
     pub entry_seq: HashMap<Uuid, i64>,
     /// Lazy activity/message payload state, keyed by entry id + field.
     pub payloads: HashMap<(Uuid, TranscriptPayloadField), LazyPayload>,
+    /// Signed travel expected over the next page read, from wheel input only.
+    scroll_projection: Option<(Instant, Pixels)>,
     /// In-flight page reads — one per edge at a time.
     pub loading_before: bool,
     pub loading_after: bool,
@@ -120,6 +122,7 @@ pub(super) fn materialize_session(
         next: window.next,
         entry_seq: HashMap::new(),
         payloads: HashMap::new(),
+        scroll_projection: None,
         loading_before: false,
         loading_after: false,
         before_error: None,
@@ -242,6 +245,7 @@ pub(super) fn splice_window(
         next: None,
         entry_seq: HashMap::new(),
         payloads: HashMap::new(),
+        scroll_projection: None,
         loading_before: false,
         loading_after: false,
         before_error: None,
@@ -570,35 +574,59 @@ pub(super) fn merge_turns(turns: &mut Vec<AgentTurn>, arriving: &[AgentTurn]) {
 use super::*;
 use crate::ui::ActivationExt;
 
-/// Keep one viewport ahead of the reader. At the live tail this also fills
-/// short initial windows to two screens, independent of collapsed row count.
-fn transcript_history_edge_is_near(rows: &ListState, future: bool) -> bool {
-    let height = rows.viewport_bounds().size.height;
-    if height <= Pixels::ZERO {
-        return false;
+impl TranscriptViewState {
+    pub(super) fn record_scroll(&mut self, delta: Pixels) {
+        if delta == Pixels::ZERO {
+            return;
+        }
+        let now = Instant::now();
+        let interval = self.scroll_projection.map_or(0.016, |(last, _)| {
+            now.duration_since(last).as_secs_f32().clamp(0.008, 0.05)
+        });
+        self.scroll_projection = Some((now, delta * (0.15 / interval)));
     }
-    // Unmeasured rows contribute no height. Require the content next to the
-    // sentinel to be measured before trusting that distance, or a viewport
-    // taller than the list's overdraw could drain the entire transcript.
-    let edge = if future {
-        rows.item_count().saturating_sub(2)
-    } else {
-        1.min(rows.item_count().saturating_sub(1))
-    };
-    if !rows
-        .measured_heights(edge..edge + 1)
-        .first()
-        .is_some_and(Option::is_some)
-    {
+
+    fn projected_scroll(&self) -> Pixels {
+        self.scroll_projection
+            .filter(|(at, _)| at.elapsed() < Duration::from_millis(150))
+            .map_or(Pixels::ZERO, |(_, travel)| travel)
+    }
+}
+
+fn transcript_history_edge_is_near(rows: &ListState, future: bool, travel: Pixels) -> bool {
+    let height = rows.viewport_bounds().size.height;
+    let count = rows.item_count();
+    if height <= Pixels::ZERO || count == 0 {
         return false;
     }
     let before = -rows.scroll_px_offset_for_scrollbar().y;
-    let distance = if future {
-        rows.max_offset_for_scrollbar().y - before
+    let (distance, toward_edge) = if future {
+        (rows.max_offset_for_scrollbar().y - before, -travel)
     } else {
-        before
+        (before, travel)
     };
-    distance <= height
+    let buffer = height * 4.0 + toward_edge.clamp(Pixels::ZERO, height * 4.0);
+    if distance > buffer {
+        return false;
+    }
+    // GPUI counts unmeasured rows as zero pixels. Estimate a bounded fringe
+    // outside overdraw without rendering it. Stop if the entire fringe is
+    // unknown. Exclude the persistent boundary row, which may still have
+    // a measurement from the previous page even when no new content does.
+    const SAMPLE: usize = 48;
+    let top = rows.logical_scroll_top().item_ix;
+    let range = if future {
+        let end = count - 1;
+        top.max(end.saturating_sub(SAMPLE))..end
+    } else {
+        1..top.min(SAMPLE + 1)
+    };
+    if range.is_empty() {
+        return true;
+    }
+    let heights = rows.measured_heights(range);
+    let unknown = heights.iter().filter(|h| h.is_none()).count();
+    unknown < heights.len() && distance + px(96.0) * unknown <= buffer
 }
 
 /// Merge the complete prompt index with current row positions and previews.
@@ -699,6 +727,15 @@ fn history_page_rows(
             .unwrap_or(HistoryPageRow::Other(*row))
         })
         .collect()
+}
+
+fn detach_history_tail(rows: &ListState, bottom_padding: Pixels) {
+    let height = rows.viewport_bounds().size.height;
+    if rows.logical_scroll_top().item_ix == rows.item_count() && height > bottom_padding {
+        // An implicit bottom starts just past the final row. Walk back by
+        // exactly the visible content height, excluding the composer gap.
+        rows.scroll_by(bottom_padding - height);
+    }
 }
 
 fn splice_history_page_rows(
@@ -907,11 +944,21 @@ impl Waku {
             return None;
         }
         self.sync_transcript_rows();
-        if self.transcript_is_scrolled.get() {
-            self.pin_transcript_for_disclosure();
-        }
         let session = self.transcript_session()?;
         let view = self.transcript_views.get(&session_id)?;
+        if view.has_more_after {
+            // A temporary bottom must never follow an arriving page.
+            detach_history_tail(
+                self.active_transcript_rows(),
+                self.transcript_anchor_end_space.get()
+                    + px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE),
+            );
+            self.transcript_is_scrolled.set(true);
+            self.transcript_anchor_following.set(false);
+            self.transcript_tail_recheck.set(false);
+        } else if self.transcript_is_scrolled.get() {
+            self.pin_transcript_for_disclosure();
+        }
         Some(history_page_rows(
             session,
             view.message_base,
@@ -965,7 +1012,11 @@ impl Waku {
         if !view.has_more_before || view.loading_before || view.before_error.is_some() {
             return;
         }
-        if transcript_history_edge_is_near(self.active_transcript_rows(), false) {
+        if transcript_history_edge_is_near(
+            self.active_transcript_rows(),
+            false,
+            view.projected_scroll(),
+        ) {
             self.load_transcript_history_before(session_id, cx);
         }
     }
@@ -978,7 +1029,11 @@ impl Waku {
         if !view.has_more_after || view.loading_after || view.after_error.is_some() {
             return;
         }
-        if transcript_history_edge_is_near(self.active_transcript_rows(), true) {
+        if transcript_history_edge_is_near(
+            self.active_transcript_rows(),
+            true,
+            view.projected_scroll(),
+        ) {
             self.load_transcript_history_after(session_id, cx);
         }
     }
@@ -1398,16 +1453,17 @@ mod tests {
                 list(self.rows.clone(), |_, _, _| {
                     div().w_full().h(px(100.0)).into_any_element()
                 })
-                .size_full(),
+                .size_full()
+                .pb(px(40.0)),
             )
         }
     }
 
     #[gpui::test]
-    fn history_prefetch_keeps_two_screens_and_tracks_the_viewport(cx: &mut gpui::TestAppContext) {
+    fn history_prefetch_tracks_viewport_and_scroll_direction(cx: &mut gpui::TestAppContext) {
         let rows = ListState::new(5, ListAlignment::Bottom, px(2048.0))
             .with_uniform_item_height(px(100.0));
-        assert!(!transcript_history_edge_is_near(&rows, false));
+        assert!(!transcript_history_edge_is_near(&rows, false, Pixels::ZERO));
         let (view, cx) = cx.add_window_view(move |_, _| HistoryViewportHarness {
             rows,
             height: px(300.0),
@@ -1415,22 +1471,26 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             // Five rows are less than two 300px screens, even while tail-pinned.
-            assert!(transcript_history_edge_is_near(&view.read(cx).rows, false));
+            assert!(transcript_history_edge_is_near(
+                &view.read(cx).rows,
+                false,
+                Pixels::ZERO
+            ));
         });
         view.update(cx, |view, cx| {
-            view.rows.reset(20);
+            view.rows.reset(32);
             view.rows.scroll_to_end();
             cx.notify();
         });
         cx.run_until_parked();
         cx.read(|cx| {
             let rows = &view.read(cx).rows;
-            assert!(!transcript_history_edge_is_near(rows, false));
-            assert!(transcript_history_edge_is_near(rows, true));
+            assert!(!transcript_history_edge_is_near(rows, false, Pixels::ZERO));
+            assert!(transcript_history_edge_is_near(rows, true, Pixels::ZERO));
         });
         view.update(cx, |view, cx| {
             view.rows.scroll_to(ListOffset {
-                item_ix: 4,
+                item_ix: 14,
                 offset_in_item: px(0.0),
             });
             cx.notify();
@@ -1438,8 +1498,11 @@ mod tests {
         cx.run_until_parked();
         cx.read(|cx| {
             let rows = &view.read(cx).rows;
-            assert!(!transcript_history_edge_is_near(rows, false));
-            assert!(!transcript_history_edge_is_near(rows, true));
+            assert!(!transcript_history_edge_is_near(rows, false, Pixels::ZERO));
+            assert!(!transcript_history_edge_is_near(rows, true, Pixels::ZERO));
+            assert!(transcript_history_edge_is_near(rows, true, px(-500.0)));
+            assert!(!transcript_history_edge_is_near(rows, false, px(-500.0)));
+            assert!(transcript_history_edge_is_near(rows, false, px(500.0)));
         });
         view.update(cx, |view, cx| {
             view.height = px(500.0);
@@ -1447,8 +1510,26 @@ mod tests {
         });
         cx.run_until_parked();
         cx.read(|cx| {
-            // Resizing makes the same 400px distance fall inside one screen.
-            assert!(transcript_history_edge_is_near(&view.read(cx).rows, false));
+            // Resizing brings the same 1400px distance inside four screens.
+            assert!(transcript_history_edge_is_near(
+                &view.read(cx).rows,
+                false,
+                Pixels::ZERO
+            ));
+        });
+        view.update(cx, |view, cx| {
+            view.height = px(800.0);
+            view.rows.reset(38);
+            view.rows.scroll_to_end();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            // The 3000px gap exceeds GPUI's 2048px overdraw. Waiting for
+            // the first message to be measured would start the read late.
+            let rows = &view.read(cx).rows;
+            assert_eq!(rows.measured_heights(1..2), vec![None]);
+            assert!(transcript_history_edge_is_near(rows, false, Pixels::ZERO));
         });
         view.update(cx, |view, cx| {
             view.height = px(3000.0);
@@ -1460,8 +1541,48 @@ mod tests {
         cx.read(|cx| {
             // A viewport taller than overdraw must not mistake unmeasured
             // history for an empty initial window and fetch indefinitely.
-            assert!(!transcript_history_edge_is_near(&view.read(cx).rows, false));
+            assert!(!transcript_history_edge_is_near(
+                &view.read(cx).rows,
+                false,
+                Pixels::ZERO
+            ));
         });
+    }
+
+    #[gpui::test]
+    fn appending_history_keeps_the_reader_at_the_old_boundary(cx: &mut gpui::TestAppContext) {
+        let page = |count: u128| {
+            (1..=count)
+                .map(|i| HistoryPageRow::Message(Uuid::from_u128(i)))
+                .chain([HistoryPageRow::Other(TranscriptRowKind::FutureBoundary)])
+                .collect::<Vec<_>>()
+        };
+        let mut previous = page(20);
+        let (view, cx) = cx.add_window_view(|_, _| HistoryViewportHarness {
+            rows: ListState::new(previous.len(), ListAlignment::Bottom, px(2048.0)),
+            height: px(375.0),
+        });
+        cx.run_until_parked();
+        for (count, reverse) in [(40, 0.0), (60, 0.0), (80, 65.0)] {
+            let next = page(count);
+            view.update(cx, |view, cx| {
+                // A reversal during the read must win over the request-time position.
+                view.rows.scroll_by(-px(reverse));
+                detach_history_tail(&view.rows, px(40.0));
+                splice_history_page_rows(&view.rows, &previous, &next, true);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.read(|cx| {
+                let rows = &view.read(cx).rows;
+                // The last message ends one boundary row and the composer gap above the bottom.
+                assert_eq!(
+                    rows.bounds_for_item(19).unwrap().bottom(),
+                    rows.viewport_bounds().bottom() - px(140.0) + px(reverse)
+                );
+            });
+            previous = next;
+        }
     }
 
     #[gpui::test]
@@ -1522,7 +1643,7 @@ mod tests {
             let anchor = previous[anchor_index];
             let before_y = cx.read(|cx| {
                 let rows = &view.read(cx).rows;
-                assert!(transcript_history_edge_is_near(rows, false));
+                assert!(transcript_history_edge_is_near(rows, false, Pixels::ZERO));
                 rows.bounds_for_item(anchor_index).unwrap().top()
             });
             let page = window(session.id, entries(20), 20, more_before, false);
@@ -1542,7 +1663,7 @@ mod tests {
                     "the same content must stay at the same screen position"
                 );
                 assert!(
-                    !transcript_history_edge_is_near(rows, false),
+                    !transcript_history_edge_is_near(rows, false, Pixels::ZERO),
                     "a prepended page must move the loading edge away from the reader"
                 );
             });
