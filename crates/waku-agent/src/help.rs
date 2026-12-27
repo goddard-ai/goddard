@@ -62,6 +62,12 @@ Bindings with direct-command counterparts:
   automation(#{type:TYPE,...}) — list/create/update/delete/pause/resume
   help() — runtime binding help
 
+Host reservations (Boss principal): op(#{type:"resourceStatus"}) lists host reservations.
+op(#{type:"clearResourceLock",reservationId:"UUID"}) cancels a granted host reservation.
+An attached runner stops its workload. Confirm any unsupervised work has stopped before
+clearing an unattached reservation. Live attached workloads and claimed resident devices
+retain capacity. Shut down owned resident devices through their owner to release device capacity.
+
 Operations without a direct CLI leaf appear in the operation cards below. Invoke an agent-callable operation through op(#{type:"OPERATION",...}) within boss script --text SOURCE or --file PATH. Human-review-only calls are performed in the client, and client-owned sidebar state prefers the client controls; scripting never elevates authority.
 
 Example (creates an outcome): goddard-agent boss script --text 'op(#{type:"createOutcome", outcome:"CLI discovery", successCriteria:"Complete local guide"})'

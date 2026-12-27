@@ -313,7 +313,10 @@ impl WakuBackend {
             operation,
             BossOperation::ResourceStatus | BossOperation::ClearResourceLock { .. }
         ) {
-            anyhow::ensure!(caller.is_none(), "only a human can manage host resources");
+            anyhow::ensure!(
+                caller.is_none_or(|id| self.boss.is_boss_principal(id)),
+                "only Boss or a human can manage host resources"
+            );
         }
         let was_active = self.boss.is_active();
         self.boss.activate()?;
