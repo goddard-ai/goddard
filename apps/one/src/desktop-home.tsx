@@ -6723,7 +6723,9 @@ function DesktopWorkspace() {
       }}>
       <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
-        editorScope: panelCwd && (!remoteSelected || panelIdentity) ? {
+        editorScope: panelCwd && panelTask && (!remoteSelected || panelIdentity) ? {
+          taskId: panelTask.id,
+          privateTask: !!panelTask.incognito,
           daemon: remoteSelected && panelIdentity ? remoteFinderEditorOwner(panelIdentity) : daemonIdentity,
           cwd: panelCwd,
         } : undefined,

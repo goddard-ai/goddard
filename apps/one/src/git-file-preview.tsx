@@ -72,8 +72,9 @@ export function GitFilePreview({
   fileAnnotations?: FileAnnotations
 }) {
   const locale = useContext(DesktopLanguage)
-  const key = editorKey(daemon, cwd, target)
-  const editor = useMemo(() => fileEditors.acquire(client, daemon, cwd, target), [key])
+  const editorScope = { daemon, cwd, taskId, privateTask }
+  const key = editorKey(editorScope, target)
+  const editor = useMemo(() => fileEditors.acquire(client, editorScope, target), [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
   const [markdownPreference, setMarkdownPreference] = useState({
     key: null as string | null, enabled: false,

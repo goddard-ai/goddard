@@ -4,10 +4,23 @@ import { createGitFileEditor } from './git-file-editor-store'
 
 type Editor = ReturnType<typeof createGitFileEditor>
 
-export function editorKey(daemon: string, cwd: string, target: GitFileTarget) {
+// Two tasks can share the checkout on disk, but never a draft or save receipt.
+export type FileEditorScope = {
+  daemon: string
+  cwd: string
+  taskId: string
+  privateTask: boolean
+}
+
+export function editorKey(
+  { daemon, cwd, taskId, privateTask }: FileEditorScope,
+  target: GitFileTarget,
+) {
   return JSON.stringify([
     daemon,
     cwd,
+    taskId,
+    privateTask,
     target.path,
     target.source,
     target.root ?? null,
@@ -28,8 +41,8 @@ export function createFileEditors() {
     editors.delete(key)
   }
 
-  function acquire(client: WakuClient, daemon: string, cwd: string, target: GitFileTarget): Editor {
-    const key = editorKey(daemon, cwd, target)
+  function acquire(client: WakuClient, scope: FileEditorScope, target: GitFileTarget): Editor {
+    const key = editorKey(scope, target)
     const current = editors.get(key)
     if (current) return current
     if (editors.size >= 32) {
@@ -38,7 +51,7 @@ export function createFileEditors() {
         if (editors.size < 32) break
       }
     }
-    const editor = createGitFileEditor(client, cwd, target, (pending) => {
+    const editor = createGitFileEditor(client, scope.cwd, target, (pending) => {
       if (editors.get(key) !== editor) return
       for (const notify of markers.get(key) ?? []) notify()
       if (!pending && !editor.hasSubscribers()) queueMicrotask(() => release(key, editor))

@@ -307,23 +307,25 @@ test('a larger supported edit can be saved and reopened', async () => {
   expect(reopened.getSnapshot().text).toBe(text)
 })
 
+const scope = { daemon: 'local', cwd: '/repo', taskId: 'task', privateTask: false }
+
 test('inactive tabs observe only pending transitions without keeping clean editors alive', async () => {
   const f = fixture()
   const cache = createFileEditors()
   const target = { path: 'a.txt', source: 'worktree' as const }
-  const key = editorKey('local', '/repo', target)
+  const key = editorKey(scope, target)
   const changes: boolean[] = []
   const stop = cache.watch(key, () => changes.push(cache.pending(key)))
-  const editor = cache.acquire(f.client, 'local', '/repo', target)
+  const editor = cache.acquire(f.client, scope, target)
   await loaded(editor)
   editor.edit('a')
   editor.edit('ab')
   expect(changes).toEqual([true])
   cache.release(key, editor)
-  expect(cache.acquire(f.client, 'local', '/repo', target)).toBe(editor)
-  expect(cache.pending(editorKey('remote', '/repo', target))).toBeFalse()
-  expect(cache.pending(editorKey('local', '/other', target))).toBeFalse()
-  expect(cache.pending(editorKey('local', '/repo', { ...target, source: 'head' }))).toBeFalse()
+  expect(cache.acquire(f.client, scope, target)).toBe(editor)
+  expect(cache.pending(editorKey({ ...scope, daemon: 'remote' }, target))).toBeFalse()
+  expect(cache.pending(editorKey({ ...scope, cwd: '/other' }, target))).toBeFalse()
+  expect(cache.pending(editorKey(scope, { ...target, source: 'head' }))).toBeFalse()
   f.delayWrite()
   const save = editor.save()
   await f.started
@@ -335,7 +337,7 @@ test('inactive tabs observe only pending transitions without keeping clean edito
   editor.edit('ab')
   await Promise.resolve()
   expect(changes).toEqual([true, false])
-  const reopened = cache.acquire(f.client, 'local', '/repo', target)
+  const reopened = cache.acquire(f.client, scope, target)
   expect(reopened).not.toBe(editor)
   await loaded(reopened)
   expect(reopened.getSnapshot().text).toBe('ab')
@@ -348,15 +350,15 @@ test('a closed tab retains its uncertain save until the user acknowledges the ob
   const f = fixture()
   const cache = createFileEditors()
   const target = { path: 'a.txt', source: 'worktree' as const }
-  const key = editorKey('local', '/repo', target)
-  const editor = cache.acquire(f.client, 'local', '/repo', target)
+  const key = editorKey(scope, target)
+  const editor = cache.acquire(f.client, scope, target)
   await loaded(editor)
   f.failWrite = true
   editor.edit('save me')
   await editor.save()
   cache.release(key, editor)
   expect(cache.pending(key)).toBeTrue()
-  expect(cache.acquire(f.client, 'local', '/repo', target)).toBe(editor)
+  expect(cache.acquire(f.client, scope, target)).toBe(editor)
   await editor.reconcile()
   expect(cache.pending(key)).toBeTrue()
   editor.acknowledge()
@@ -479,4 +481,54 @@ test('refresh keeps the old buffer when the checkout changes and clears the erro
   f.disk = 'before'
   await editor.reloadIfClean()
   expect(editor.getSnapshot().error).toBeNull()
+})
+
+test('tasks sharing a checkout keep separate drafts and protect an intervening save', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const other = { ...scope, taskId: 'second' }
+  const first = cache.acquire(f.client, scope, currentFile)
+  await loaded(first)
+  first.edit('first draft')
+  cache.release(editorKey(scope, currentFile), first)
+
+  expect(cache.pending(editorKey(other, currentFile))).toBeFalse()
+  const second = cache.acquire(f.client, other, currentFile)
+  await loaded(second)
+  expect(second.getSnapshot().text).toBe('before')
+  second.edit('second draft')
+  await second.save()
+
+  const resumed = cache.acquire(f.client, scope, currentFile)
+  expect(resumed).toBe(first)
+  expect(resumed.getSnapshot().text).toBe('first draft')
+  await resumed.save()
+  expect(resumed.getSnapshot().error).toContain('changed on disk')
+  expect(f.disk).toBe('second draft')
+  expect(f.written).toBe(1)
+  expect(cache.pending(editorKey(scope, currentFile))).toBeTrue()
+  expect(cache.pending(editorKey(other, currentFile))).toBeFalse()
+})
+
+test('private save recovery never appears on the regular task or another task', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const privateScope = { ...scope, privateTask: true }
+  const marker = editorKey(scope, currentFile)
+  let notifications = 0
+  const stop = cache.watch(marker, () => notifications++)
+  const editor = cache.acquire(f.client, privateScope, currentFile)
+  await loaded(editor)
+  editor.edit('pending private write')
+  f.failWrite = true
+  await editor.save()
+  cache.release(editorKey(privateScope, currentFile), editor)
+  expect(cache.acquire(f.client, privateScope, currentFile).getSnapshot().uncertain).toBeTrue()
+  for (const other of [scope, { ...privateScope, taskId: 'other' }]) {
+    const unrelated = cache.acquire(f.client, other, currentFile)
+    expect(unrelated.getSnapshot()).toMatchObject({ uncertain: false, submitted: null, text: '' })
+    expect(cache.pending(editorKey(other, currentFile))).toBeFalse()
+  }
+  expect(notifications).toBe(0)
+  stop()
 })

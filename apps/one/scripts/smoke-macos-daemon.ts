@@ -47,7 +47,7 @@ import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
 import { githubFileUrl } from '../src/git-file-link'
 import { readFileImage } from '../src/file-image'
-import { createGitFileEditor } from '../src/git-file-editor-store'
+import { createFileEditors } from '../src/git-file-editors'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
@@ -351,15 +351,23 @@ async function checkGithubFileLinks(client: WakuClient) {
 
 async function checkEditorRefresh(client: WakuClient, cwd: string) {
   const path = 'staged.txt'
-  const editor = createGitFileEditor(client, cwd, { path, source: 'worktree' })
-  try {
+  const editors = createFileEditors()
+  const target = { path, source: 'worktree' as const }
+  const scope = { daemon: 'smoke', taskId: 'first', cwd, privateTask: false }
+  const editor = editors.acquire(client, scope, target)
+  const other = editors.acquire(client, { ...scope, taskId: 'second' }, target)
+  async function load(file: typeof editor) {
     const ready = Promise.withResolvers<void>()
-    const unsubscribe = editor.subscribe(() => {
-      if (!editor.getSnapshot().loading) ready.resolve()
+    const unsubscribe = file.subscribe(() => {
+      if (!file.getSnapshot().loading) ready.resolve()
     })
-    editor.start()
+    file.start()
     await ready.promise
     unsubscribe()
+  }
+  try {
+    if (editor === other) throw new Error('Two tasks shared one live file editor.')
+    await load(editor)
     if (editor.getSnapshot().text !== 'original\n')
       throw new Error('The editor did not load the worktree file.')
     await writeFile(join(cwd, path), 'external edit\n')
@@ -367,7 +375,12 @@ async function checkEditorRefresh(client: WakuClient, cwd: string) {
     if (editor.getSnapshot().text !== 'external edit\n')
       throw new Error('The clean editor did not refresh from the daemon.')
     editor.edit('unsaved text\n')
-    await writeFile(join(cwd, path), 'reviewed change\n')
+    await load(other)
+    if (other.getSnapshot().text !== 'external edit\n' || other.hasPendingChanges())
+      throw new Error('The second task inherited an unsaved draft.')
+    other.edit('reviewed change\n')
+    await other.save()
+    if (other.hasPendingChanges()) throw new Error('The second task could not save its edit.')
     await editor.reloadIfClean()
     await editor.save()
     if (!editor.hasPendingChanges() || editor.getSnapshot().text !== 'unsaved text\n' ||
@@ -376,6 +389,7 @@ async function checkEditorRefresh(client: WakuClient, cwd: string) {
       throw new Error('An external edit was overwritten or the unsaved buffer was lost.')
   } finally {
     editor.dispose()
+    other.dispose()
   }
 }
 

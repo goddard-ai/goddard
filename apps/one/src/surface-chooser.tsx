@@ -1,4 +1,4 @@
-import { editorKey, fileEditors } from './git-file-editors'
+import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelTab, SavedReviewSource } from './panel-tabs'
@@ -28,7 +28,7 @@ const paths = {
 }
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
-  editorScope?: { daemon: string; cwd: string }
+  editorScope?: FileEditorScope
   active: string | undefined
   rememberSource: (id: string, source: SavedReviewSource) => void
   openDocument: (owner: string, target: GitFileTarget, finder: boolean) => void
@@ -112,7 +112,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
           >
             {actions.editorScope && tab.file?.target.source === 'worktree' ? (
               <FileTabButton
-                id={editorKey(actions.editorScope.daemon, actions.editorScope.cwd, tab.file.target)}
+                id={editorKey(actions.editorScope, tab.file.target)}
                 path={tab.file.target.path}
                 label={label}
                 active={active}

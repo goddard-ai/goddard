@@ -340,7 +340,8 @@ function ReadyGitPanel({
   const fileTarget = fileTab ? panelFile(fileTab, fileOwner) : localTarget
   function selectFile(target: GitFileTarget) {
     if (fileTab && surfaces) {
-      const dirty = !!fileTarget && fileEditors.pending(editorKey(editorOwner ?? daemon, cwd, fileTarget))
+      const scope = { daemon: editorOwner ?? daemon, cwd, taskId: task.id, privateTask: !!task.incognito }
+      const dirty = !!fileTarget && fileEditors.pending(editorKey(scope, fileTarget))
       surfaces.rememberFile(fileTab.id, fileOwner, target, dirty)
       return
     }

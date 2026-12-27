@@ -1,0 +1,1 @@
+- The One desktop editor keeps drafts, unsaved markers and save recovery separate for tasks sharing a checkout.
