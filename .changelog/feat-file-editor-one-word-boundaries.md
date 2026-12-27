@@ -1,0 +1,1 @@
+- In the One desktop preview, Find and Replace recognizes Unicode word boundaries with Whole Word and the regex assertions `\b` and `\B`.

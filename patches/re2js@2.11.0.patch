@@ -1,0 +1,38 @@
+diff --git a/build/index.js b/build/index.js
+--- a/build/index.js
++++ b/build/index.js
+@@ -760,1 +760,3 @@
+-		return r < FAST_PATH_TABLE_SIZE ? WORD_RUNE_TABLE[r] === 1 : false;
++		// Match Rust regex's Unicode word class, retaining the ASCII fast path.
++		if (r < 128) return WORD_RUNE_TABLE[r] === 1;
++		return /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u.test(String.fromCodePoint(r));
+@@ -1150,2 +1152,3 @@
+-		const r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
+-		const r2 = pos < this.end ? this.charSequence.charCodeAt(pos) : -1;
++		let r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
++		if (r1 >= 0xdc00 && r1 <= 0xdfff && pos - 2 >= this.start) r1 = this.charSequence.codePointAt(pos - 2);
++		const r2 = pos < this.end ? this.charSequence.codePointAt(pos) : -1;
+@@ -2262,1 +2265,3 @@
+-			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK) {
++			// The DFA caches transitions by ASCII word ranges. Use the NFA for Unicode boundaries.
++			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK ||
++				(op === Inst.EMPTY_WIDTH && (prog.getInst(pc).arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)))) {
+diff --git a/build/index.cjs b/build/index.cjs
+--- a/build/index.cjs
++++ b/build/index.cjs
+@@ -761,1 +761,3 @@
+-		return r < FAST_PATH_TABLE_SIZE ? WORD_RUNE_TABLE[r] === 1 : false;
++		// Match Rust regex's Unicode word class, retaining the ASCII fast path.
++		if (r < 128) return WORD_RUNE_TABLE[r] === 1;
++		return /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u.test(String.fromCodePoint(r));
+@@ -1151,2 +1153,3 @@
+-		const r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
+-		const r2 = pos < this.end ? this.charSequence.charCodeAt(pos) : -1;
++		let r1 = pos > this.start && pos <= this.end ? this.charSequence.charCodeAt(pos - 1) : -1;
++		if (r1 >= 0xdc00 && r1 <= 0xdfff && pos - 2 >= this.start) r1 = this.charSequence.codePointAt(pos - 2);
++		const r2 = pos < this.end ? this.charSequence.codePointAt(pos) : -1;
+@@ -2263,1 +2266,3 @@
+-			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK) {
++			// The DFA caches transitions by ASCII word ranges. Use the NFA for Unicode boundaries.
++			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK ||
++				(op === Inst.EMPTY_WIDTH && (prog.getInst(pc).arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)))) {

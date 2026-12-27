@@ -13,31 +13,6 @@ export type RegexReplaceRequest = RegexRequest & {
   only?: FileMatch
 }
 
-const word = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u
-function wholeWord(text: string, start: number, end: number) {
-  let before = start - 1
-  if (
-    before > 0 &&
-    text.charCodeAt(before) >= 0xdc00 &&
-    text.charCodeAt(before) <= 0xdfff
-  )
-    before--
-  let last = end - 1
-  if (
-    last > start &&
-    text.charCodeAt(last) >= 0xdc00 &&
-    text.charCodeAt(last) <= 0xdfff
-  )
-    last--
-  const left =
-    start > 0 && word.test(String.fromCodePoint(text.codePointAt(before)!))
-  const first = word.test(String.fromCodePoint(text.codePointAt(start)!))
-  const right =
-    end < text.length && word.test(String.fromCodePoint(text.codePointAt(end)!))
-  const final = word.test(String.fromCodePoint(text.codePointAt(last)!))
-  return left !== first && final !== right
-}
-
 // RE2 uses ASCII shorthands and capture names. Keep Rust names in the
 // replacement namespace and give the engine a unique ASCII name per group.
 function translatePattern(pattern: string, names: Map<string, string>) {
@@ -81,10 +56,6 @@ function translatePattern(pattern: string, names: Map<string, string>) {
       continue
     }
     const escaped = pattern[++i]!
-    if (escaped === 'b' || escaped === 'B')
-      throw new Error(
-        'Unicode word-boundary escapes are not available; use Whole Word for complete matches.',
-      )
     if (escaped === 'w') {
       result += inClass ? wordClass : `[${wordClass}]`
       continue
@@ -117,7 +88,13 @@ function expression(input: RegexRequest) {
   const flags = RE2JS.MULTILINE | (input.matchCase ? 0 : RE2JS.CASE_INSENSITIVE)
   let regex: RE2JS
   try {
-    regex = RE2JS.compile(translatePattern(input.query, names), flags)
+    const pattern = translatePattern(input.query, names)
+    // The workspace RE2JS patch gives these assertions Rust's Unicode rules.
+    // They must participate in alternation and backtracking before a match wins.
+    regex = RE2JS.compile(
+      input.wholeWord ? `\\b(?:${pattern})\\b` : pattern,
+      flags,
+    )
   } catch (cause) {
     if (
       cause instanceof Error &&
@@ -132,19 +109,9 @@ function expression(input: RegexRequest) {
   return { regex, names }
 }
 
-function* matches(
-  input: RegexRequest,
-  regex: RE2JS,
-): Generator<RegExpMatchArray> {
+function* matches(input: RegexRequest, regex: RE2JS) {
   for (const match of regex.matchAll(input.text)) {
-    const start = match.index!
-    const end = start + match[0].length
-    if (
-      end === start ||
-      (input.wholeWord && !wholeWord(input.text, start, end))
-    )
-      continue
-    yield match
+    if (match[0].length) yield match
   }
 }
 

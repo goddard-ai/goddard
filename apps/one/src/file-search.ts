@@ -5,6 +5,16 @@ const word = /[\p{Alphabetic}\p{M}\p{Nd}\p{Pc}\u200c\u200d]/u
 
 type Options = { matchCase: boolean; wholeWord: boolean }
 
+function firstBoundary(text: string) {
+  const startsWithWord = word.test(String.fromCodePoint(text.codePointAt(0)!))
+  let offset = 0
+  for (const char of text) {
+    if (word.test(char) !== startsWithWord) break
+    offset += char.length
+  }
+  return offset
+}
+
 /** Literal, non-overlapping matches in UTF-16 coordinates for DOM selections. */
 function* candidates(
   text: string,
@@ -14,7 +24,8 @@ function* candidates(
   if (!query) return
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const expression = new RegExp(escaped, options.matchCase ? 'gu' : 'giu')
-  for (const match of text.matchAll(expression)) {
+  let retryOffset: number | undefined
+  for (let match; (match = expression.exec(text));) {
     const start = match.index
     const end = start + match[0].length
     if (options.wholeWord) {
@@ -45,6 +56,10 @@ function* candidates(
         Boolean(previous && word.test(previous)) === word.test(first) ||
         word.test(last) === Boolean(next && word.test(next))
       ) {
+        // A rejected hit may overlap a valid one ("a.a" in "xa.a.a").
+        // Skip the initial run, which cannot contain another boundary.
+        retryOffset ??= firstBoundary(match[0])
+        expression.lastIndex = start + retryOffset
         yield null
         continue
       }

@@ -103,3 +103,17 @@ test('find navigation anchors at or after the caret and wraps', () => {
   expect(fileMatchAtOrAfter(matches, 17)).toBe(0)
   expect(fileMatchAtOrAfter([], 1)).toBe(0)
 })
+
+test('a rejected whole-word candidate does not consume an overlapping hit', async () => {
+  const options = { matchCase: false, wholeWord: true }
+  const text = 'xa.A.a.a'
+  expect(fileMatches(text, 'a.a', options).matches).toEqual([
+    { start: 3, end: 6 },
+  ])
+  expect(
+    await replaceAllFileMatches(text, 'a.a', options, 'ok', () => true),
+  ).toEqual({
+    text: 'xa.ok.a',
+    count: 1,
+  })
+})

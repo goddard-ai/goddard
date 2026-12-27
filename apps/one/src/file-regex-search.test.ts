@@ -94,9 +94,6 @@ test('regex shorthand classes use desktop Unicode semantics', () => {
   expect(
     findFileRegex({ text, query: '[\\w]+', ...flags }).matches,
   ).toHaveLength(2)
-  expect(() => findFileRegex({ text, query: '\\bcat', ...flags })).toThrow(
-    'word-boundary',
-  )
   expect(() => findFileRegex({ text, query: '[\\W]', ...flags })).toThrow(
     'not available',
   )
@@ -112,4 +109,35 @@ test('regex case folding and replacement preserve Unicode text', () => {
   expect(replaceFileRegex({ ...input, replacement: '<$1>' }).text).toBe(
     '😀 <É> <é>',
   )
+})
+
+test('whole word boundaries participate in alternation and capture replacement', () => {
+  const input = {
+    text: 'cat cats catapult',
+    query: '(cat|cats)',
+    ...flags,
+    wholeWord: true,
+  }
+  expect(findFileRegex(input).matches).toEqual([
+    { start: 0, end: 3 },
+    { start: 4, end: 8 },
+  ])
+  expect(replaceFileRegex({ ...input, replacement: '<$1>' })).toEqual({
+    text: '<cat> <cats> catapult',
+    count: 2,
+  })
+})
+
+test('Unicode word and non-word assertions work inside regexes across UTF-16 pairs', () => {
+  const text = '𐐀cat cat𐐀 cat\u0301 cat\u200c cat٣ caté cat🌲'
+  const input = { text, query: '\\bcat\\b', ...flags }
+  expect(findFileRegex(input).matches).toEqual([
+    { start: text.lastIndexOf('cat'), end: text.length - 2 },
+  ])
+  expect(
+    replaceFileRegex({ ...input, query: 'cat\\B', replacement: 'dog' }).text,
+  ).toBe('𐐀cat dog𐐀 dog\u0301 dog\u200c dog٣ dogé cat🌲')
+  expect(
+    findFileRegex({ ...input, text: 'a𐐀 𐐀!', query: '\\b𐐀\\b' }).matches,
+  ).toEqual([{ start: 4, end: 6 }])
 })
