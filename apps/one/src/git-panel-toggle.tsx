@@ -1,8 +1,51 @@
+import { Tooltip } from 'one/ui'
+import styles from './git-panel-toggle.style'
+import type { TaskPanel } from './task-panel'
 import { createContext, useContext } from 'react'
 
 export const GitPanelEnabled = createContext(false)
 
-export function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
+export function TaskPanelToggles({
+  panel,
+  toggle,
+}: {
+  panel: TaskPanel | null
+  toggle: (panel: TaskPanel) => void
+}) {
+  return (
+    <>
+      <GitPanelToggle open={panel === 'git'} toggle={() => toggle('git')} />
+      <Tooltip.Root>
+        <Tooltip.Trigger
+          className={styles.toggle}
+          aria-label="Toggle right panel"
+          aria-expanded={panel === 'right'}
+          onClick={() => toggle('right')}
+        >
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="3" width="18" height="18" rx="2" />
+            <path d="M15 3v18" />
+          </svg>
+        </Tooltip.Trigger>
+        <Tooltip.Popup side="bottom" className={styles.tip}>
+          Toggle right panel ⌘⌥B
+        </Tooltip.Popup>
+      </Tooltip.Root>
+    </>
+  )
+}
+
+function GitPanelToggle({ open, toggle }: { open: boolean; toggle: () => void }) {
   if (!useContext(GitPanelEnabled)) return null
   return (
     <button type="button" aria-label="Git" aria-expanded={open} onClick={toggle}>

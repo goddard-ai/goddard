@@ -53,6 +53,7 @@ type GitPanelProps = {
   remoteRecoveryScope?: string
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
+  rightPanel: boolean
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
@@ -64,7 +65,7 @@ type GitPanelProps = {
 
 // Only a newly opened panel waits. The initiating panel keeps its draft and progress UI.
 export function GitPanel(props: GitPanelProps) {
-  const enabled = useContext(GitPanelEnabled)
+  const enabled = useContext(GitPanelEnabled) && !props.rightPanel
   const checkout = JSON.stringify([props.daemon, props.cwd])
   const [waiting, setWaiting] = useState(() => pendingGitOperation(checkout))
   useEffect(() => {
@@ -112,6 +113,7 @@ function ReadyGitPanel({
   remoteRecoveryScope,
   task,
   openFile,
+  rightPanel,
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
@@ -262,7 +264,7 @@ function ReadyGitPanel({
   const [reviewOpen, setReviewOpen] = useState<{
     target: ReviewTarget | null
     turn?: TurnReviewRequest
-  } | null>(null)
+  } | null>(rightPanel && !openFile && !turnReview ? { target: null } : null)
   useEffect(() => {
     if (!turnReview || turnReview.client !== client || turnReview.cwd !== cwd ||
         turnReview.source.lastTurn.session_id !== task.id || !activeCheckout()) return

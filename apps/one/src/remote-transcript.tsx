@@ -1,3 +1,4 @@
+import type { TaskPanel } from './task-panel'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { One } from 'one'
 import { transcriptFilePath } from './file-finder-links'
@@ -19,7 +20,7 @@ import {
   type RemoteTerminalProps,
 } from './remote-terminal-dock'
 import { remoteDock } from './remote-terminals'
-import { GitPanelToggle } from './git-panel-toggle'
+import { TaskPanelToggles } from './git-panel-toggle'
 import { useRemoteGit } from './remote-git-panel'
 import type {
   AgentSession,
@@ -71,8 +72,8 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 export function RemoteTranscript({
   workspace,
   readDelay,
-  gitOpen,
-  toggleGit,
+  panel,
+  togglePanel,
   focusComposer,
   promptHandle,
   onSubmittedPrompt,
@@ -93,8 +94,8 @@ export function RemoteTranscript({
 }: RemoteTerminalProps & {
   workspace: RemoteWorkspace
   readDelay: number
-  gitOpen: boolean
-  toggleGit: () => void
+  panel: TaskPanel | null
+  togglePanel: (panel: TaskPanel) => void
   compact: CompactTarget | null
   onLand: (task: AgentSession, client: WakuClient) => void
   focusComposer: React.RefObject<(() => void) | null>
@@ -417,7 +418,7 @@ export function RemoteTranscript({
       <header className="task-header">
         {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
-        {git && <GitPanelToggle open={gitOpen} toggle={toggleGit} />}
+        {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (
           <button
             type="button"

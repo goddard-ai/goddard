@@ -191,7 +191,8 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { GitPanelEnabled, GitPanelToggle } from './git-panel-toggle'
+import { taskPanelShortcut, type TaskPanel } from './task-panel'
+import { GitPanelEnabled, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -270,13 +271,13 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
-  const [gitPanelOpen, setGitPanelOpen] = useState(false)
-  const gitShortcutFocus = useRef<HTMLElement | null>(null)
+  const [taskPanel, setTaskPanel] = useState<TaskPanel | null>(null)
+  const panelShortcutFocus = useRef<HTMLElement | null>(null)
   useEffect(() => {
-    if (gitPanelOpen && gitShortcutFocus.current)
+    if (taskPanel && panelShortcutFocus.current)
       (document.querySelector('aside[aria-label="Git"]') as HTMLElement | null)?.focus()
-    if (!gitPanelOpen) gitShortcutFocus.current = null
-  }, [gitPanelOpen])
+    if (!taskPanel) panelShortcutFocus.current = null
+  }, [taskPanel])
   const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
   const consumeTurnReview = useCallback((id: string) => {
     setTurnReview((current) => current?.id === id ? null : current)
@@ -285,7 +286,7 @@ function DesktopWorkspace() {
     setFileToOpen(null)
     setRemoteFileRequest(null)
     setTurnReview(request)
-    setGitPanelOpen(true)
+    setTaskPanel((current) => current ?? 'right')
   }
   const [pastedTextPanel, setPastedTextPanel] = useState<{ tabs: PastedTextTab[]; active: string }>({
     tabs: [], active: '',
@@ -2177,7 +2178,7 @@ function DesktopWorkspace() {
       current: remoteFinderCurrentVisit,
     })
     setRemoteFinderOpen(false)
-    setGitPanelOpen(true)
+    setTaskPanel((current) => current ?? 'right')
   }
   useEffect(() => {
     setRemoteFinderOpen(false)
@@ -2413,7 +2414,7 @@ function DesktopWorkspace() {
             ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null),
         notify, (conflict) => {
           refreshWorkspace.current?.()
-          if (conflict && desktopPreferences.gitPanel) setGitPanelOpen(true)
+          if (conflict && desktopPreferences.gitPanel) setTaskPanel('git')
         }, () => {
           if (!viewedTask) return
           setComposerFocus((current) => ({
@@ -2444,7 +2445,7 @@ function DesktopWorkspace() {
             catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
       },
       notify, (conflict) => {
-        if (conflict && desktopPreferences.gitPanel) setGitPanelOpen(true)
+        if (conflict && desktopPreferences.gitPanel) setTaskPanel('git')
         void remotes.connect(hostId).catch(() => {})
       }, () => remoteFocus.current?.())
   }
@@ -3583,7 +3584,7 @@ function DesktopWorkspace() {
   ) {
     if (!current()) return
     const version = navigationVersion.current
-    setGitPanelOpen(false)
+    setTaskPanel(null)
     setProjectFile(null)
     const tab = {
       id: crypto.randomUUID(), client, attachment, restoreFocus,
@@ -4738,6 +4739,32 @@ function DesktopWorkspace() {
     }))
   }
 
+  const taskPanelAvailable = !selectedTerminalId && !inboxOpen && !projectFile &&
+    (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
+
+  function toggleTaskPanel(next: TaskPanel) {
+    const panel = document.querySelector('aside[aria-label="Git"]')
+    const focused = panel?.contains(document.activeElement)
+    setTurnReview(null)
+    setFileToOpen(null)
+    setRemoteFileRequest(null)
+    if (taskPanel === next) {
+      if (focused) {
+        const previous = panelShortcutFocus.current
+        if (previous && document.body?.contains(previous)) previous.focus()
+        else if (remoteSelected) remoteFocus.current?.()
+        else if (selectedTask) setComposerFocus((current) => ({
+          taskId: selectedTask.id,
+          sequence: (current?.sequence ?? 0) + 1,
+        }))
+      }
+      setTaskPanel(null)
+    } else {
+      if (!focused) panelShortcutFocus.current = document.activeElement as HTMLElement | null
+      setTaskPanel(next)
+    }
+  }
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -4775,29 +4802,12 @@ function DesktopWorkspace() {
         return
       }
       if (event.altKey) {
-        if (desktopPreferences.gitPanel && !event.shiftKey && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) {
-          if (selectedTerminalId || inboxOpen || daemonSettings || fileFinderOpen || remoteFinderOpen ||
+        const panel = taskPanelShortcut(event, desktopPreferences.gitPanel)
+        if (panel) {
+          if (!taskPanelAvailable || daemonSettings || fileFinderOpen || remoteFinderOpen ||
               document.querySelector('[role="dialog"], [role="menu"]')) return
-          const available = remoteSelected ? paletteRemoteTarget
-            : gitCwd && connectedClient && selectedTask && !projectFile && !standaloneFileCwd
-          if (!available) return
           event.preventDefault()
-          if (event.repeat) return
-          if (gitPanelOpen) {
-            const panel = document.querySelector('aside[aria-label="Git"]')
-            if (panel?.contains(document.activeElement)) {
-              const previous = gitShortcutFocus.current
-              if (previous && document.body?.contains(previous)) previous.focus()
-              else if (remoteSelected) remoteFocus.current?.()
-              else if (selectedTask) setComposerFocus((current) => ({
-                taskId: selectedTask.id,
-                sequence: (current?.sequence ?? 0) + 1,
-              }))
-            }
-          } else {
-            gitShortcutFocus.current = document.activeElement as HTMLElement | null
-          }
-          setGitPanelOpen(!gitPanelOpen)
+          if (!event.repeat) toggleTaskPanel(panel)
           return
         }
         if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
@@ -5579,8 +5589,8 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            gitOpen={gitPanelOpen}
-            toggleGit={() => setGitPanelOpen(!gitPanelOpen)}
+            panel={taskPanel}
+            togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
             findRequest={transcriptFindOpen ? transcriptFind : null}
@@ -5610,7 +5620,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <GitPanelToggle open={gitPanelOpen} toggle={() => setGitPanelOpen(!gitPanelOpen)} />
+            <TaskPanelToggles panel={taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && (
             <button
@@ -5967,7 +5977,7 @@ function DesktopWorkspace() {
                     position: file.position && { ...file.position, id: crypto.randomUUID() },
                   },
                 })
-                setGitPanelOpen(true)
+                setTaskPanel((current) => current ?? 'right')
                 return
               }
               const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
@@ -5986,7 +5996,7 @@ function DesktopWorkspace() {
                     position: document.position && { ...document.position, id: crypto.randomUUID() },
                   },
                 })
-                setGitPanelOpen(true)
+                setTaskPanel((current) => current ?? 'right')
                 return
               }
               const path = transcriptFilePath(target)
@@ -6566,7 +6576,7 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
-      {!inboxOpen && !gitPanelOpen && !projectFile && !selectedTerminalId && activePastedText && (
+      {!inboxOpen && !taskPanel && !projectFile && !selectedTerminalId && activePastedText && (
         <PastedTextPanel
           tabs={pastedTextTabs}
           active={activePastedText.id}
@@ -6582,10 +6592,12 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && gitPanelOpen &&
+      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel &&
         !remoteFileRequest?.standalone && (
         <RemoteGitPanel
+          key={taskPanel}
           workspace={remoteWorkspace}
+          rightPanel={taskPanel === 'right'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           openFile={remoteFileRequest}
@@ -6593,10 +6605,10 @@ function DesktopWorkspace() {
             setRemoteFileRequest((current) => current?.id === id ? null : current)
           }
           onFocus={() => remoteFocus.current?.()}
-          onClose={() => setGitPanelOpen(false)}
+          onClose={() => setTaskPanel(null)}
         />
       )}
-      {!inboxOpen && remoteSelected && !selectedTerminalId && gitPanelOpen &&
+      {!inboxOpen && remoteSelected && !selectedTerminalId && taskPanel &&
         remoteFileRequest?.standalone && remoteFileRequest.current() && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
           <GitFilePreview
@@ -6628,7 +6640,7 @@ function DesktopWorkspace() {
             )}
             onClose={() => {
               setRemoteFileRequest(null)
-              setGitPanelOpen(false)
+              setTaskPanel(null)
             }}
           />
         </DesktopSidePanel>
@@ -6664,9 +6676,10 @@ function DesktopWorkspace() {
           </AlertDialog.Popup>
         </AlertDialog.Viewport>
       </AlertDialog.Root>
-      {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && gitPanelOpen && gitCwd && connectedClient && selectedTask && (
+      {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && gitCwd && connectedClient && selectedTask && (
         <GitPanel
-          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd])}
+          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel])}
+          rightPanel={taskPanel === 'right'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           client={connectedClient}
@@ -6704,11 +6717,11 @@ function DesktopWorkspace() {
               sequence: (current?.sequence ?? 0) + 1,
             }))
           }}
-          onClose={() => setGitPanelOpen(false)}
+          onClose={() => setTaskPanel(null)}
         />
       )}
       {!inboxOpen && !projectFile && !selectedTerminalId &&
-        gitPanelOpen &&
+        taskPanel &&
         standaloneFileCwd &&
         connectedClient &&
         selectedTask &&
@@ -6733,7 +6746,7 @@ function DesktopWorkspace() {
               }
               onClose={() => {
                 setFileToOpen(null)
-                setGitPanelOpen(false)
+                setTaskPanel(null)
               }}
             />
           </DesktopSidePanel>
@@ -6906,7 +6919,7 @@ function DesktopWorkspace() {
               plannedBase: finderBase,
             })
             setSelectedTerminalId(null)
-            setGitPanelOpen(true)
+            setTaskPanel((current) => current ?? 'right')
             setFileFinderOpen(false)
           }}
         />
@@ -7020,6 +7033,10 @@ function DesktopWorkspace() {
           }}
           compact={compactTarget()}
           git={paletteGitCommands()}
+          rightPanel={taskPanelAvailable ? {
+            open: taskPanel === 'right',
+            toggle: () => toggleTaskPanel('right'),
+          } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
           onDaemonSettings={remoteWorkspace ? setDaemonSettings : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}

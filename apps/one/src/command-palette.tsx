@@ -64,6 +64,7 @@ export function CommandPalette({
   sameWorktree,
   onMoveToWorktree,
   onToggleSidebar,
+  rightPanel,
   onOpenProject,
   onRunProjectScript,
   onResumeProvider,
@@ -106,6 +107,7 @@ export function CommandPalette({
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
   onMoveToWorktree?: () => void
   onToggleSidebar: () => void
+  rightPanel?: { open: boolean; toggle: () => void }
   onOpenProject?: () => void
   onRunProjectScript?: () => void
   onResumeProvider?: () => void
@@ -511,6 +513,11 @@ export function CommandPalette({
         onClose()
         onToggleSidebar()
       }, 'show hide workspace navigation sidebar')
+      if (rightPanel)
+        add('toggle-right-panel', rightPanel.open ? 'Hide right panel' : 'Show right panel', '⌘⌥B', 0, () => {
+          onClose()
+          rightPanel.toggle()
+        }, 'toggle show hide right panel files diff review changes')
       if (onOpenProject)
         add('open-project', 'Open project…', '⌘O', 0, () => {
           onClose()
@@ -861,6 +868,7 @@ export function CommandPalette({
     sameWorktree,
     onMoveToWorktree,
     onToggleSidebar,
+    rightPanel,
     onOpenProject,
     onRunProjectScript,
     onResumeProvider,
