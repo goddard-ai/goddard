@@ -12,7 +12,7 @@ use super::model_picker::{
 };
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{Card, DesktopStyle};
+use crate::ui::style::{Card, DesktopStyle, TextRole};
 use waku_client::friends::{TransferDirection, TransferInfo, TransferStatus};
 
 use anyhow::Context as _;
@@ -2763,13 +2763,9 @@ impl Waku {
         let service_tiers = model.service_tiers.clone();
         let context_windows = model.context_windows.clone();
         let trigger = MenuChip::new(controls.chip_id("model-traits"))
+            .compact()
             .when(fast, |trigger| trigger.icon("icons/zap.svg", theme.accent))
             .label(trigger_label)
-            .label_color(if fast {
-                theme.accent
-            } else {
-                theme.text_tertiary
-            })
             .caret(false);
         if !controls.model_pickers {
             return Some(trigger.disabled(true).into_any_element());
@@ -2918,6 +2914,7 @@ impl Waku {
         let provider_sandboxable = provider.supports_sandbox();
         let provider_cloud = provider.supports_cloud();
         let trigger = MenuChip::new(controls.chip_id("runtime-mode"))
+            .compact()
             // Non-local sessions trade the mode glyph for the
             // environment's — the same icon the badge wears while the
             // task runs. The experiment gate keeps a hidden feature
@@ -3128,6 +3125,7 @@ impl Waku {
         let selected_label = self.agent_preset_label_for_session(session)?;
         let theme = Theme::current(cx);
         let trigger = MenuChip::new(controls.chip_id("agent-preset"))
+            .compact()
             .icon("icons/bot.svg", theme.text_tertiary)
             .label(selected_label)
             .caret(false);
@@ -3277,9 +3275,8 @@ impl Waku {
                 .items_center()
                 .gap(px(6.0))
                 .cursor_default()
-                .text_size(sp(12.5))
-                .line_height(sp(14.0))
-                .text_color(color)
+                .ui_text(TextRole::Compact)
+                .text_color(theme.text_secondary)
                 .child(icon("icons/target.svg", 10.5, color))
                 .child(div().max_w(px(220.0)).truncate().child(label))
                 .hover(|element| element.bg(theme.overlay))
@@ -5513,8 +5510,7 @@ impl Waku {
                 .flex()
                 .items_center()
                 .gap(px(6.0))
-                .text_size(sp(13.0))
-                .line_height(sp(16.0))
+                .ui_text(TextRole::Compact)
                 .text_color(theme.text_secondary)
                 .child(icon("icons/ghost.svg", 14.0, theme.text_tertiary))
                 .child(tr!("session.incognito"))
