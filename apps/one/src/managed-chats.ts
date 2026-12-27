@@ -3,6 +3,7 @@ import {
   reconcileSavedSession,
   type AgentSession,
   type BossIdentity,
+  type Project,
   type DaemonSettings,
   type WakuClient,
 } from '@waku/client'
@@ -67,6 +68,29 @@ async function chatRows(client: WakuClient, flags: DaemonSettings) {
   return rows
 }
 
+// LoadTaskState deliberately omits the daemon's private Boss project.
+// Keep Open's result out of the ordinary project picker and scoped to its client.
+const workspaces = new WeakMap<WakuClient, Map<ChatRole, { sessionId: string; project: Project }>>()
+
+export async function managedProject(
+  client: WakuClient,
+  task: AgentSession,
+  current: () => boolean,
+) {
+  if (!task.boss_managed || task.planning || task.archived_at != null || !current()) return
+  const flags = await settings(client)
+  if (!client.connected || !current()) return
+  const rows = await chatRows(client, flags)
+  const chat = rows.find((row) => row.sessionId === task.id)
+  if (!chat || !current() || !client.connected) return
+  const cached = workspaces.get(client)?.get(chat.role)
+  if (cached?.sessionId === task.id && cached.project.id === task.project_id) return cached.project
+  // A restored selection can predate this connection. Reattach only when
+  // the live roster still identifies the exact managed conversation.
+  const result = await openManagedChat(client, chat.role, task, current)
+  if (result?.session.id === task.id && result.project.id === task.project_id) return result.project
+}
+
 export async function openManagedChat(
   client: WakuClient,
   role: ChatRole,
@@ -92,6 +116,9 @@ export async function openManagedChat(
     result.session.project_id !== result.project.id
   )
     throw new Error('The managed chat is no longer available.')
+  let projects = workspaces.get(client)
+  if (!projects) workspaces.set(client, (projects = new Map()))
+  projects.set(role, { sessionId: result.session.id, project: result.project })
   return result
 }
 

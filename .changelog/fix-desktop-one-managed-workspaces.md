@@ -1,0 +1,1 @@
+- In One, keep Boss and Counsel prompts working after a project refresh without listing their private workspace as a regular project.

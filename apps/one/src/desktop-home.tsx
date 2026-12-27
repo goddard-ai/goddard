@@ -1,4 +1,4 @@
-import { managedChats, mergeChat, openManagedChat, type ChatRole } from './managed-chats'
+import { managedChats, managedProject, mergeChat, openManagedChat, type ChatRole } from './managed-chats'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -2080,11 +2080,10 @@ function DesktopWorkspace() {
       }
       const result = await openManagedChat(client, role, source, current)
       if (!result || !current()) return
-      const { session, project } = result
+      const { session } = result
       setTaskState(state => state && ({
         ...state,
         sessions: mergeChat(state.sessions, session),
-        projects: state.projects.some(row => row.id === project.id) ? state.projects : [...state.projects, project],
       }))
       setFocusedProjectId(null)
       setSearchLanding(null)
@@ -8306,7 +8305,8 @@ function DesktopWorkspace() {
                 projectLocations.requireFolder(folder)
               if (source !== 'continue') annotations = commandPresentation(text, annotations, source)
               if (annotations) {
-                const project = projects.find((entry) => entry.id === task.project_id)
+                const project = projects.find((entry) => entry.id === task.project_id) ??
+                  await managedProject(connectedClient, task, () => connectedClientRef.current === connectedClient)
                 if (!project) throw new Error('The task project is unavailable.')
                 const root =
                   task.workspace?.kind === 'worktree' ? task.workspace.path : project.path

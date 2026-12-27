@@ -1,4 +1,4 @@
-import { checkReview, counselReviewPrompt } from './managed-chats'
+import { checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt } from './continue-turn'
 import { moveNotice } from './project-switch'
@@ -254,7 +254,11 @@ async function submitPrompt(
     throw new Error('This follow-up is no longer ready to send.')
   const catalog = await client.request({ type: 'loadTaskState' })
   if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
-  const project = catalog.projects.find((item) => item.id === task.project_id)
+  const project = catalog.projects.find((item) => item.id === task.project_id) ??
+    await managedProject(client, task, () => {
+      assertConnection?.()
+      return client.connected
+    })
   if (!project) throw new Error('The task project is unavailable.')
   if (prepared?.expectedProjectPath !== undefined &&
       (project.path !== prepared.expectedProjectPath || project.kind === 'friends'))

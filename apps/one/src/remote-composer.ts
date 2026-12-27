@@ -1,3 +1,4 @@
+import { managedProject } from './managed-chats'
 import type { BackgroundWork } from './background-work'
 import type { PendingSubmission, remoteSubmission } from './remote-submission'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
@@ -72,7 +73,8 @@ export function remoteComposerActions(
         if (!root) {
           const catalog = await activeSend().request({ type: 'loadTaskState' })
           if (catalog.type === 'taskState')
-            root = catalog.projects.find((project) => project.id === session.project_id)?.path
+            root = catalog.projects.find((project) => project.id === session.project_id)?.path ??
+              (await managedProject(activeSend(), session, current))?.path
         }
         if (!root) throw new Error('The remote project is unavailable.')
         annotations = await resolveAnnotatedCommand(

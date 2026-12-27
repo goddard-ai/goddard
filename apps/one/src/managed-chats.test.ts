@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { Command, DaemonSettings, WakuClient } from '@waku/client'
 import {
   managedChats,
+  managedProject,
   mergeChat,
   openManagedChat,
   canReview,
@@ -43,7 +44,7 @@ function fixture() {
         case 'hydrateSession':
           return { type: 'session', session: task }
         case 'loadTaskState':
-          return { type: 'taskState', projects: [{ id: 'home', path: '/home' }] }
+          return { type: 'taskState', projects: [] }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
         case 'workspace':
@@ -69,7 +70,7 @@ function fixture() {
           }
           return {
             type: 'boss',
-            result: { type: 'session', session: task, project: { id: 'home' } },
+            result: { type: 'session', session: task, project: { id: 'home', path: '/boss' } },
           }
         }
         default:
@@ -232,4 +233,34 @@ test('reopening an existing chat preserves the resident transcript until history
   expect(mergeChat([detail], summary)[0]?.messages).toEqual(detail.messages)
   expect(mergeChat([detail], { ...summary, history_generation: 42 })[0]?.messages).toEqual([])
   expect(mergeChat([], summary)).toEqual([summary])
+})
+
+test('private workspace lookup survives catalog refresh and rejects a retired Counsel ID', async () => {
+  const f = fixture()
+  await openManagedChat(f.client, 'counsel', f.task, () => true)
+  expect((await managedProject(f.client, f.task, () => true))?.path).toBe('/boss')
+  f.rotate()
+  expect(await managedProject(f.client, f.task, () => true)).toBeUndefined()
+  expect(
+    f.calls.filter(
+      (c) =>
+        c.type === 'boss' && c.operation.type === 'counsel' && c.operation.action.type === 'open',
+    ),
+  ).toHaveLength(1)
+})
+
+test('restored chat resolves its private workspace only for an active managed visit', async () => {
+  const f = fixture()
+  expect(
+    await managedProject(f.client, { ...f.task, boss_managed: false }, () => true),
+  ).toBeUndefined()
+  expect(await managedProject(f.client, f.task, () => false)).toBeUndefined()
+  expect(f.calls).toHaveLength(0)
+  await f.send()
+  expect(f.calls).toContainEqual(
+    expect.objectContaining({
+      type: 'workspace',
+      operation: expect.objectContaining({ cwd: '/boss' }),
+    }),
+  )
 })
