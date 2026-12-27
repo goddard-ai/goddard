@@ -1,3 +1,4 @@
+import type { createComposerDraftStore } from './composer-draft-store'
 import { readCommitHead } from './git-commit-journal'
 import { checkBaseOwner, saveBase, type BaseTarget } from './git-base'
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
@@ -87,6 +88,29 @@ export function resolutionDraftText(existing: string, prompt: string) {
   if (!existing || existing === prompt) return prompt
   const suffix = '\n\n' + prompt
   return existing.endsWith(suffix) ? existing : existing + suffix
+}
+
+type DraftStore = ReturnType<typeof createComposerDraftStore>
+
+/** A save can finish without writing after disconnect or a settings change.
+ * Only hand off the conflict if the intended draft still contains the prompt. */
+export async function saveResolutionDraft(
+  store: DraftStore,
+  target: Parameters<DraftStore['edit']>[0],
+  prompt: string,
+) {
+  const { id } = target
+  if (store.status !== 'ready' && store.status !== 'disabled')
+    throw new Error('Drafts are not ready.')
+  if (store.sending[id] || store.uncertain[id])
+    throw new Error('Finish the pending message before resolving in chat.')
+  const persistent = store.status === 'ready' && !target.incognito
+  const text = resolutionDraftText(store.drafts[id]?.draft.text ?? '', prompt)
+  store.edit(target, text)
+  if (persistent) await store.save(target)
+  const slot = store.drafts[id]
+  if (slot?.draft.text !== text || (persistent && (store.status !== 'ready' || slot.dirty)))
+    throw new Error('Could not confirm the resolution draft. Check the draft before retrying.')
 }
 
 export function syncResolutionPrompt(raw: string | null): string | null {

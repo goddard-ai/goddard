@@ -12,7 +12,9 @@ import {
   probeProject,
 } from './palette-sync'
 import { pendingGitOperation } from './git-operation'
-import { syncDetails } from './git-sync'
+import { saveResolutionDraft, syncDetails } from './git-sync'
+import { createComposerDraftStore } from './composer-draft-store'
+import { composerDraftTarget } from './composer-drafts'
 
 const target = { cwd: '/linked', branch: 'topic', upstream: 'origin/topic', current: true }
 const branch: RepoBranch = {
@@ -317,4 +319,78 @@ test('replacing a remote under the same project ID cannot adopt a stopped picker
   })).rejects.toThrow('owner')
   expect(calls.some((op) => op.type === 'abortSync')).toBeFalse()
   expect(pickerConflict(original, target.cwd, storage)?.record).toBe(stopped.record)
+})
+
+test('picker recovery retains the conflict until the selected project draft is saved exactly once', async () => {
+  const { scope, state, storage, records } = fixture()
+  state.conflict = true
+  await syncCheckout(scope, target, true, storage)
+  const stopped = pickerConflict(scope, target.cwd, storage)!
+  const writes: unknown[] = []
+  let fail = true
+  const client = {
+    async request(command: { type: string }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { new_sessions: { linked: { text: 'Notes' } } } }
+      if (fail) throw new Error('Save rejected')
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  const draft = composerDraftTarget({ id: 'linked' }, 'linked')
+  const open = (prompt: string) => saveResolutionDraft(store, draft, prompt)
+  await expect(preparePickerResolution(stopped, storage, open)).rejects.toThrow('Save rejected')
+  expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
+  const text = store.drafts[draft.id]?.draft.text
+  expect(text).toStartWith('Notes\n\n')
+  expect(text).toContain('complete the merge')
+  fail = false
+  await preparePickerResolution(stopped, storage, open)
+  expect(writes).toEqual([{
+    type: 'applyComposerDraftChanges',
+    changes: [{ target: { type: 'newSession', projectId: 'linked' }, draft: { text } }],
+  }])
+  expect(records.size).toBe(0)
+})
+
+test('a late draft acknowledgment after disconnect cannot complete recovery', async () => {
+  const client = {
+    async request(command: { type: string }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      store.setClient(null)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  await expect(saveResolutionDraft(store, { id: 'task' }, 'Resolve')).rejects.toThrow('confirm')
+  expect(store.drafts.task?.dirty).toBeTrue()
+})
+
+test('private and sync-disabled conflict instructions stay local', async () => {
+  let enabled = true
+  const client = {
+    async request(command: { type: string }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: enabled } }
+      if (command.type === 'loadComposerDrafts') return { type: 'composerDrafts', drafts: {} }
+      throw new Error('Unexpected write')
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  await saveResolutionDraft(store, { id: 'task', incognito: true }, 'Resolve')
+  expect(store.drafts.task?.draft.text).toBe('Resolve')
+  enabled = false
+  await store.load()
+  const draft = composerDraftTarget({ id: 'linked' }, 'linked')
+  store.edit(draft, 'Notes')
+  await saveResolutionDraft(store, draft, 'Merge')
+  expect(store.drafts[draft.id]?.draft.text).toBe('Notes\n\nMerge')
 })

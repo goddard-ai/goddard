@@ -3,7 +3,7 @@ import type { TurnReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
 import { useSnapshot } from 'onyxia/valtio'
-import { resolutionDraftText } from './git-sync'
+import { saveResolutionDraft } from './git-sync'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
 import { appendPassageToDraft } from './transcript-annotation'
@@ -165,10 +165,7 @@ export function RemoteGitPanel({
       }}
       onResolveConflict={async (prompt, destination) => {
         if (!current(destination)) throw new Error('The selected task changed.')
-        const drafts = remoteDraftStore(git.identity)
-        const existing = drafts.drafts[task.id]?.draft.text ?? ''
-        drafts.edit(task, resolutionDraftText(existing, prompt))
-        await drafts.save(task)
+        await saveResolutionDraft(remoteDraftStore(git.identity), task, prompt)
         if (current(destination)) onFocus()
       }}
       onClose={onClose}

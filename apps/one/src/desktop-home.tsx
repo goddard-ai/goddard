@@ -193,7 +193,7 @@ import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from '
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { taskPanelElement, taskPanelShortcut, type TaskPanel } from './task-panel'
-import { resolutionDraftText } from './git-sync'
+import { saveResolutionDraft } from './git-sync'
 import { GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
@@ -4376,18 +4376,24 @@ function DesktopWorkspace() {
     const project = await addProject(client, target.cwd, true, current)
     if (!current() || project.path !== target.cwd || project.kind === 'friends')
       throw new Error('The selected sync checkout changed.')
+    const draftTarget = composerDraftTarget({ id: project.id }, project.id)
     if (client === connectedClientRef.current) {
-      const existing = Object.values(localCatalog.current.draftTasks).find(
-        (draft) => draft.project_id === project.id && !draft.incognito,
-      )
-      if (existing && (preparedDrafts.current.has(existing.id) ||
-          (existing.workspace && existing.workspace.kind !== 'local')))
-        throw new Error('The project draft is bound to another checkout. Finish it before resolving here.')
-      if (drafts$.status !== 'ready' && drafts$.status !== 'disabled')
-        throw new Error('The project draft is still loading.')
+      function checkDraft() {
+        const existing = Object.values(localCatalog.current.draftTasks).find(
+          (draft) => draft.project_id === project.id && !draft.incognito,
+        )
+        if (!current() || client !== connectedClientRef.current)
+          throw new Error('The selected sync checkout changed.')
+        if (existing && (preparedDrafts.current.has(existing.id) ||
+            (existing.workspace && existing.workspace.kind !== 'local')))
+          throw new Error('The project draft is bound to another checkout. Finish it before resolving here.')
+      }
+      checkDraft()
+      await saveResolutionDraft(drafts$, draftTarget, prompt)
+      checkDraft()
       setTaskState((state) => state && !state.projects.some((row) => row.id === project.id)
         ? { ...state, projects: [...state.projects, project] } : state)
-      startDraft(project.id, true, { linkedPrompt: prompt })
+      startDraft(project.id, true)
       refreshWorkspace.current?.()
       return
     }
@@ -4398,11 +4404,14 @@ function DesktopWorkspace() {
     const identity = host && remote?.catalogs.identityFor(host)
     if (!remote || !host || !identity) throw new Error('The remote checkout is unavailable.')
     await remote.remotes.connect(host)
-    if (!current() || remote.catalogs.identityFor(host) !== identity ||
-        remote.catalogs.clientFor(host) !== client ||
-        !remote.catalogs.hosts[host]?.catalog?.projects.some(
-          (row) => row.id === project.id && row.path === target.cwd,
-        ) || !startRemoteProjectDraft(host, identity, project.id, { linkedPrompt: prompt }))
+    const sameProject = () => current() && remote.catalogs.identityFor(host) === identity &&
+      remote.catalogs.clientFor(host) === client &&
+      remote.catalogs.hosts[host]?.catalog?.projects.some(
+        (row) => row.id === project.id && row.path === target.cwd,
+      )
+    if (!sameProject()) throw new Error('The remote checkout changed.')
+    await saveResolutionDraft(remoteDraftStore(identity), draftTarget, prompt)
+    if (!sameProject() || !startRemoteProjectDraft(host, identity, project.id))
       throw new Error('Could not open the remote checkout draft.')
     remoteFocus.current?.()
   }
@@ -6758,9 +6767,7 @@ function DesktopWorkspace() {
           onResolveConflict={async (prompt) => {
             if (selectedTaskRef.current?.id !== selectedTask.id)
               throw new Error('The selected task changed.')
-            const existing = drafts$.drafts[selectedTask.id]?.draft.text ?? ''
-            drafts$.edit(selectedTask, resolutionDraftText(existing, prompt))
-            await drafts$.save(selectedTask)
+            await saveResolutionDraft(drafts$, selectedTask, prompt)
             if (selectedTaskRef.current?.id !== selectedTask.id ||
                 connectedClientRef.current !== connectedClient) return
             setComposerFocus((current) => ({

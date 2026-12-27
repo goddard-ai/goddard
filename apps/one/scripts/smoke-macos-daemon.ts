@@ -12,7 +12,8 @@ import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
-import { loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
+import { addProject } from '../src/projects'
+import { composerDraftTarget, loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
@@ -23,7 +24,7 @@ import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
 import { pushReviewedBranch } from '../src/git-push'
-import { resolveSyncInChat, runGitSync, syncDetails } from '../src/git-sync'
+import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -432,10 +433,22 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   })
   const pickerMerge = pickerConflict(pickerScope, worktree, storage)
   if (pickerMerge?.conflict.in_progress !== 'merge') throw new Error('Missing picker merge recovery.')
-  await rejects(preparePickerResolution(pickerMerge, storage, async (prompt) => {
-    if (!prompt.includes('complete the merge')) throw new Error('Missing merge instructions.')
-    throw new Error('Draft unavailable')
-  }), /Draft unavailable/)
+  const project = await addProject(client, worktree, true, context.current)
+  const draft = composerDraftTarget({ id: project.id }, project.id)
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  drafts.edit(draft, 'Worktree notes')
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await rejects(preparePickerResolution(pickerMerge, storage, async (prompt) => {
+      await saveResolutionDraft(drafts, draft, prompt)
+      throw new Error('Navigation interrupted')
+    }), /Navigation interrupted/)
+    const text = drafts.status === 'disabled' ? drafts.drafts[draft.id]?.draft.text
+      : (await loadComposerDrafts(client)).new_sessions?.[project.id]?.text
+    if (!text?.startsWith('Worktree notes\n\n') || text.split('complete the merge').length !== 2)
+      throw new Error('Picker recovery lost notes or duplicated the resolution prompt.')
+  }
+  drafts.setClient(null)
   await syncCheckout(pickerScope, pickerTarget, true, storage, {
     kind: 'abort', record: pickerMerge.record,
   })
@@ -656,17 +669,20 @@ async function checkBaseChange(
   if (conflict !== null || !stopped || !syncDetails(stopped)?.canMerge)
     throw new Error('The base change did not stop on the conflicting task file.')
   const stoppedHead = git(worktree, 'rev-parse', 'HEAD')
-  let draft = ''
-  async function prepare(prompt: string) { draft += prompt }
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const prepare = (prompt: string) => saveResolutionDraft(drafts, owner, prompt)
   saves = 0
   await rejects(
     resolveSyncInChat(interrupted, worktree, storage, branch, stopped, () => true, prepare),
     /interrupted the second task metadata save/,
   )
   const recovery = storage.getItem(branch)
-  if (!recovery || !syncDetails(recovery)?.resolvingBase || draft)
+  if (!recovery || !syncDetails(recovery)?.resolvingBase || drafts.drafts[owner.id]?.draft.text)
     throw new Error('Partial metadata updates must keep recovery available before drafting.')
   await resolveSyncInChat(client, worktree, storage, branch, recovery, () => true, prepare)
+  const draft = (await loadComposerDrafts(client)).sessions?.[owner.id]?.text ?? ''
+  drafts.setClient(null)
   const handedOff = await client.request({ type: 'loadTaskState' })
   if (
     storage.getItem(branch) !== null || !draft.includes(conflictBase) ||
