@@ -1,3 +1,4 @@
+import { checkResponseFork } from './smoke-response-fork'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
@@ -1886,6 +1887,7 @@ try {
     second, repository, project, task, () => connect(restarted), data,
   )
   await checkRewind(second, task, repository)
+  const verifyFork = await checkResponseFork(second, project, data, git)
   const templateDirectory = join(data, '.config/goddard/commands')
   await mkdir(templateDirectory, { recursive: true })
   await writeFile(join(templateDirectory, 'smoke-user-prompt.md'), 'Inspect $ARGUMENTS')
@@ -1902,6 +1904,8 @@ try {
   const afterRewind = makeDaemon()
   const third = await connect(afterRewind)
   await checkRepairedCheckpoint(third, parkedTask, checkpointRevision)
+  await verifyFork(third)
+  console.log('Bundled daemon preserved the response fork receipt, checkpoint and provider history across restart.')
   await checkLandingHistory(third)
   const rewound = await third.request({ type: 'hydrateSession', sessionId: task.id })
   if (

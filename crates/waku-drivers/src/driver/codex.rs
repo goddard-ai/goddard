@@ -45,6 +45,12 @@ const DISABLE_CODEX_NODE_REPL: &str = "mcp_servers.node_repl.enabled=false";
 const DISABLE_CODEX_CUA_REPL_COMMAND: &str = "mcp_servers.cua_repl.command=\"/usr/bin/true\"";
 const DISABLE_CODEX_CUA_REPL: &str = "mcp_servers.cua_repl.enabled=false";
 
+#[derive(Debug, PartialEq, Eq)]
+enum ForkTarget {
+    Inline(String),
+    Paginated { turns_to_remove: usize },
+}
+
 enum CommandMessage {
     Prompt(String),
     Steer(String),
@@ -77,7 +83,7 @@ enum CommandMessage {
     },
     PrepareFork {
         turns_to_remove: usize,
-        response: Sender<Result<(String, String), String>>,
+        response: Sender<Result<(String, ForkTarget), String>>,
     },
     Options(SessionOptions),
     Goal(GoalOperation),
@@ -883,17 +889,12 @@ impl CodexDriver {
                                     response.send(Err(tr!("errors.codex_thread_open_incomplete")));
                                 continue;
                             };
-                            let last_turn_id = {
-                                let turn_ids = writer_turn_ids.lock();
-                                match fork_last_turn_id(&turn_ids, turns_to_remove) {
-                                    Ok(turn_id) => turn_id,
-                                    Err(error) => {
-                                        let _ = response.send(Err(error));
-                                        continue;
-                                    }
-                                }
-                            };
-                            let _ = response.send(Ok((thread_id, last_turn_id)));
+                            let target = fork_target(
+                                *writer_paginated_history.lock(),
+                                &writer_turn_ids.lock(),
+                                turns_to_remove,
+                            );
+                            let _ = response.send(target.map(|target| (thread_id, target)));
                             continue;
                         }
                         CommandMessage::Options(options) => {
@@ -1560,18 +1561,26 @@ impl DriverControl for CodexDriver {
                 response: response_tx,
             })
             .context("Codex driver stopped before forking")?;
-        let (thread_id, last_turn_id) = response_rx
+        let (thread_id, target) = response_rx
             .recv_timeout(Duration::from_secs(15))
             .context("timed out waiting for Codex conversation fork")?
             .map_err(anyhow::Error::msg)?;
         // Keep the source transport free while the caller's background task
         // creates and closes the fork in its own short-lived app-server.
-        crate::codex_session::fork_session_at_turn(
-            &self.binary,
-            &self.cwd,
-            &thread_id,
-            &last_turn_id,
-        )
+        match target {
+            ForkTarget::Inline(id) => {
+                crate::codex_session::fork_session_at_turn(&self.binary, &self.cwd, &thread_id, &id)
+            }
+            ForkTarget::Paginated { turns_to_remove } => {
+                crate::codex_session::fork_session_without_recent_turns(
+                    &self.binary,
+                    &self.cwd,
+                    &thread_id,
+                    turns_to_remove,
+                    None,
+                )
+            }
+        }
     }
 }
 
@@ -1857,12 +1866,22 @@ fn wait_for_thread_id(thread_id: &Mutex<Option<String>>) -> Option<String> {
     None
 }
 
-fn fork_last_turn_id(turn_ids: &[String], turns_to_remove: usize) -> Result<String, String> {
+fn fork_target(
+    paginated: bool,
+    turn_ids: &[String],
+    turns_to_remove: usize,
+) -> Result<ForkTarget, String> {
+    // A paginated resume omits prior turns. Even a nonempty local list can
+    // contain only the turns observed since the driver attached.
+    if paginated {
+        return Ok(ForkTarget::Paginated { turns_to_remove });
+    }
     turn_ids
         .len()
         .checked_sub(turns_to_remove + 1)
         .and_then(|index| turn_ids.get(index))
         .cloned()
+        .map(ForkTarget::Inline)
         .ok_or_else(|| "Codex has no completed turn at that response.".to_owned())
 }
 
@@ -4632,9 +4651,25 @@ mod tests {
     fn fork_turn_selection_keeps_the_requested_completed_prefix() {
         let turns = vec!["turn-1".into(), "turn-2".into(), "turn-3".into()];
 
-        assert_eq!(fork_last_turn_id(&turns, 0), Ok("turn-3".into()));
-        assert_eq!(fork_last_turn_id(&turns, 2), Ok("turn-1".into()));
-        assert!(fork_last_turn_id(&turns, 3).is_err());
+        assert_eq!(
+            fork_target(false, &turns, 0),
+            Ok(ForkTarget::Inline("turn-3".into()))
+        );
+        assert_eq!(
+            fork_target(false, &turns, 2),
+            Ok(ForkTarget::Inline("turn-1".into()))
+        );
+        assert!(fork_target(false, &turns, 3).is_err());
+    }
+
+    #[test]
+    fn paginated_fork_uses_provider_history_even_after_new_turns_arrive() {
+        for turns in [vec![], vec!["recent".into()]] {
+            assert_eq!(
+                fork_target(true, &turns, 2),
+                Ok(ForkTarget::Paginated { turns_to_remove: 2 })
+            );
+        }
     }
 
     #[test]
