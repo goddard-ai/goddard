@@ -1,0 +1,1 @@
+- Approval and question cards in One now follow the desktop language setting for English, Japanese and Simplified Chinese.

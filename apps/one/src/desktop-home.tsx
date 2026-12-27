@@ -206,6 +206,7 @@ import { pickMacAttachments } from './attachment-picker.macos'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
+import { DesktopLanguage, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
 import { readGitOverrides, saveGitOverride, type GitExperiment } from './git-experiments'
@@ -398,6 +399,7 @@ function DesktopWorkspace() {
     standalone?: boolean
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
+    locale: 'en' as DesktopLocale,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
     autoResolveInChat: false,
@@ -6107,6 +6109,7 @@ function DesktopWorkspace() {
     phase === 'connected' &&
     !error
   return (
+    <DesktopLanguage.Provider value={desktopPreferences.locale}>
     <GithubInboxProvider
       client={connectedClient}
       enabled={desktopPreferences.githubInbox}
@@ -8637,5 +8640,6 @@ function DesktopWorkspace() {
     </ShowPushFailure.Provider>
     </LandingFollowUpAction.Provider>
     </GithubInboxProvider>
+    </DesktopLanguage.Provider>
   )
 }

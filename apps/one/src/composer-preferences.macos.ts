@@ -1,7 +1,8 @@
 import { landSuggestionsEnabled } from './land-suggestion'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
-import { FileManager, ProcessInfo } from 'one/macos/Foundation'
+import { desktopLocale, type DesktopLocale } from './desktop-language'
+import { FileManager, ProcessInfo, NSLocale } from 'one/macos/Foundation'
 import { terminalFont } from './terminal-font'
 import { githubReferencesEnabled } from './github-reference-preference'
 
@@ -15,6 +16,7 @@ export function readMacDesktopPreferences(): {
   enterSteers: boolean
   pasteSubmitWords: string | null
   taskReadDelaySeconds: number
+  locale: DesktopLocale
   themeMode: 'system' | 'light' | 'dark'
   lightPalette: string
   darkPalette: string
@@ -45,7 +47,9 @@ export function readMacDesktopPreferences(): {
   dormantAfterDays: number | null
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
+  const preferred = NSLocale.preferredLanguages[0]
   const defaults = {
+    locale: desktopLocale('system', preferred),
     suggestLand: true,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
@@ -109,6 +113,7 @@ export function readMacDesktopPreferences(): {
       composer_paste_submit_enabled?: unknown
       composer_paste_submit_word?: unknown
       task_read_delay_seconds?: unknown
+      language?: unknown
       theme?: unknown
       ui_font_family?: unknown
       code_font_family?: unknown
@@ -164,6 +169,7 @@ export function readMacDesktopPreferences(): {
       pasteSubmitWords: value.composer_paste_submit_enabled === true
         ? typeof value.composer_paste_submit_word === 'string' ? value.composer_paste_submit_word : 'bo'
         : null,
+      locale: desktopLocale(value.language, preferred),
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
       codeFontSize: fontSize(value.code_font_size, 13),

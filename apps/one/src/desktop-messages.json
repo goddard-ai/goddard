@@ -1,0 +1,202 @@
+{
+  "a11y.answer": {
+    "en": "Your answer",
+    "ja": "あなたの回答",
+    "zh-CN": "你的回答"
+  },
+  "session.archive": {
+    "en": "Archive",
+    "ja": "アーカイブ",
+    "zh-CN": "归档"
+  },
+  "archive.confirm_title_named": {
+    "en": "Archive %{name}?",
+    "ja": "%{name} をアーカイブしますか？",
+    "zh-CN": "归档 %{name}？"
+  },
+  "computer_use.allow_for_task": {
+    "en": "Allow for task",
+    "ja": "このタスクで許可",
+    "zh-CN": "本次任务允许"
+  },
+  "computer_use.always_allow_app": {
+    "en": "Always allow app",
+    "ja": "このアプリを常に許可",
+    "zh-CN": "始终允许此应用"
+  },
+  "computer_use.allow_control": {
+    "en": "Allow Goddard to control %{app}?",
+    "ja": "Goddard に「%{app}」の操作を許可しますか？",
+    "zh-CN": "允许 Goddard 控制“%{app}”吗？"
+  },
+  "computer_use.approval_app": {
+    "en": "The agent can inspect and control %{app} windows.",
+    "ja": "エージェントは「%{app}」のウインドウを確認・操作できます。",
+    "zh-CN": "智能体可以查看和操控“%{app}”的窗口。"
+  },
+  "computer_use.approval_browser": {
+    "en": "The agent can inspect and control browser tabs.",
+    "ja": "エージェントはブラウザーのタブを確認・操作できます。",
+    "zh-CN": "智能体可以查看和操控浏览器标签页。"
+  },
+  "computer_use.approval_existing_profile": {
+    "en": "The agent can attach to the browser's signed-in profile, including its logged-in accounts and cookies.",
+    "ja": "エージェントはログイン済みアカウントや Cookie を含むブラウザーのプロフィールに接続できます。",
+    "zh-CN": "智能体可以连接到浏览器已登录的个人资料，包括已登录账号和 Cookie。"
+  },
+  "computer_use.approval_clipboard": {
+    "en": "The agent can read or change the clipboard.",
+    "ja": "エージェントはクリップボードの内容を読み取り・変更できます。",
+    "zh-CN": "智能体可以读取或修改剪贴板。"
+  },
+  "computer_use.approval_desktop": {
+    "en": "The agent can inspect or control the whole desktop.",
+    "ja": "エージェントはデスクトップ全体を確認・操作できます。",
+    "zh-CN": "智能体可以查看或操控整个桌面。"
+  },
+  "common.deny": {
+    "en": "Deny",
+    "ja": "拒否",
+    "zh-CN": "拒绝"
+  },
+  "permission.allow_once": {
+    "en": "Allow once",
+    "ja": "1 回だけ許可",
+    "zh-CN": "仅允许一次"
+  },
+  "permission.allow_for_session": {
+    "en": "Allow for session",
+    "ja": "このセッションで許可",
+    "zh-CN": "本次任务允许"
+  },
+  "permission.always_allow": {
+    "en": "Always allow",
+    "ja": "常に許可",
+    "zh-CN": "始终允许"
+  },
+  "permission.exit_plan_mode": {
+    "en": "The agent wants to exit plan mode",
+    "ja": "エージェントがプランモードを終了しようとしています",
+    "zh-CN": "代理想要退出计划模式"
+  },
+  "permission.a_tool": {
+    "en": "a tool",
+    "ja": "ツール",
+    "zh-CN": "某个工具"
+  },
+  "permission.run_a_tool": {
+    "en": "Run a tool",
+    "ja": "ツールを実行",
+    "zh-CN": "运行工具"
+  },
+  "permission.run_a_tool_lower": {
+    "en": "run a tool",
+    "ja": "ツールを実行",
+    "zh-CN": "运行工具"
+  },
+  "permission.blocked_path": {
+    "en": "Blocked path: %{path}",
+    "ja": "ブロックされたパス：%{path}",
+    "zh-CN": "路径已被阻止：%{path}"
+  },
+  "permission.agent_wants_to_run": {
+    "en": "The agent wants to run %{tool}",
+    "ja": "エージェントが %{tool} を実行しようとしています",
+    "zh-CN": "智能体想要运行 %{tool}"
+  },
+  "permission.run_tool": {
+    "en": "Run %{tool}?",
+    "ja": "%{tool} を実行しますか？",
+    "zh-CN": "是否运行 %{tool}？"
+  },
+  "permission.allow_named_permission": {
+    "en": "Allow %{permission}?",
+    "ja": "%{permission} を許可しますか？",
+    "zh-CN": "是否授予“%{permission}”权限？"
+  },
+  "permission.agent_asks_for_named_permission": {
+    "en": "The agent is asking for the %{permission} permission",
+    "ja": "エージェントが %{permission} の権限を求めています",
+    "zh-CN": "智能体正在请求“%{permission}”权限"
+  },
+  "permission.agent_asks_for_permission": {
+    "en": "The agent is asking for permission",
+    "ja": "エージェントが権限を求めています",
+    "zh-CN": "智能体正在请求权限"
+  },
+  "permission.agent_wants_to": {
+    "en": "The agent wants to %{action}",
+    "ja": "エージェントが次の操作を実行しようとしています：%{action}",
+    "zh-CN": "智能体想要执行 %{action}"
+  },
+  "session.agent_archive_request_many": {
+    "en": "Archive %{count} tasks?",
+    "ja": "%{count} 件のタスクをアーカイブしますか？",
+    "zh-CN": "归档 %{count} 个任务？"
+  },
+  "session.agent_archive_request_detail": {
+    "en": "The agent wants to archive %{tasks}.",
+    "ja": "エージェントが %{tasks} をアーカイブしようとしています。",
+    "zh-CN": "智能体想要归档 %{tasks}。"
+  },
+  "session.agent_archive_request_detail_reason": {
+    "en": "The agent wants to archive %{tasks}.\nReason: %{reason}",
+    "ja": "エージェントが %{tasks} をアーカイブしようとしています。\n理由：%{reason}",
+    "zh-CN": "智能体想要归档 %{tasks}。\n原因：%{reason}"
+  },
+  "session.agent_rename_request": {
+    "en": "Rename this task to “{title}”?",
+    "ja": "このタスクの名前を「{title}」に変更しますか？",
+    "zh-CN": "将此任务重命名为“{title}”？"
+  },
+  "session.agent_rename_request_from": {
+    "en": "The agent wants to rename this task from “{current}”.",
+    "ja": "エージェントがこのタスクの名前を「{current}」から変更しようとしています。",
+    "zh-CN": "智能体想要将此任务从“{current}”重命名。"
+  },
+  "session.agent_rename_once": {
+    "en": "Rename",
+    "ja": "名前を変更",
+    "zh-CN": "重命名"
+  },
+  "session.agent_rename_always": {
+    "en": "Always allow",
+    "ja": "常に許可",
+    "zh-CN": "始终允许"
+  },
+  "user_input.other_placeholder": {
+    "en": "Type another answer",
+    "ja": "別の回答を入力",
+    "zh-CN": "输入其他回答"
+  },
+  "user_input.back": {
+    "en": "Back",
+    "ja": "戻る",
+    "zh-CN": "上一步"
+  },
+  "user_input.next": {
+    "en": "Next",
+    "ja": "次へ",
+    "zh-CN": "下一步"
+  },
+  "user_input.submit": {
+    "en": "Submit",
+    "ja": "送信",
+    "zh-CN": "提交"
+  },
+  "user_input.clarify": {
+    "en": "Clarify",
+    "ja": "説明する",
+    "zh-CN": "澄清"
+  },
+  "user_input.dismiss": {
+    "en": "Dismiss",
+    "ja": "閉じる",
+    "zh-CN": "忽略"
+  },
+  "user_input.progress": {
+    "en": "%{current} of %{total}",
+    "ja": "%{current} / %{total}",
+    "zh-CN": "%{current} / %{total}"
+  }
+}

@@ -45,8 +45,8 @@ export default {
       _active: { opacity: 0.8 },
     },
     '& [data-choice="allow"]': {
-      background: 'var(--text)',
-      borderColor: 'var(--text)',
+      background: 'var(--inverse)',
+      borderColor: 'var(--inverse)',
       color: 'var(--on-inverse)',
       _hover: { opacity: 0.9, color: 'var(--on-inverse)' },
     },

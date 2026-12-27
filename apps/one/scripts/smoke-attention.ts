@@ -2,6 +2,7 @@ import { deepEqual, equal, ok, rejects } from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { WakuClient } from '@waku/client'
+import { requestText } from '../src/desktop-language'
 import { bindAttention, createLiveRuntimeStore } from '../src/live-runtime-store'
 import { activateNewTask, newTask, prepareNewTask } from '../src/new-task'
 import { addProject } from '../src/projects'
@@ -47,11 +48,18 @@ export async function checkAttention(
     await sendPrompt(checked, task, prepared.text, () => live.open(client, task), undefined, prepared)
     await waitFor('approval', () => !!live.permission)
     const permission = live.permission!
-    ok(permission.options.some((option) => option.id === 'decline'))
+    const decline = permission.options.find((option) => option.id === 'decline')
+    ok(decline && !decline.allow)
+    equal(requestText('ja', decline.labelI18n, decline.label), '拒否')
+    equal(requestText('zh-CN', decline.labelI18n, decline.label), '拒绝')
+    equal(requestText('ja', permission.detailI18n, permission.detail), permission.detail)
     const old = bindAttention(live, () => true)
     await reopen()
     await waitFor('restored approval', () => !!live.permission)
     equal(live.permission?.requestId, permission.requestId)
+    const restored = live.permission?.options.find((option) => option.id === 'decline')
+    ok(restored && !restored.allow)
+    equal(requestText('ja', restored.labelI18n, restored.label), '拒否')
     await rejects(old.respondPermission(permission.requestId, 'accept'), /no longer active/)
     await bindAttention(live, () => true).respondPermission(permission.requestId, 'decline')
     await waitFor('initial question', () => !!live.userInput)

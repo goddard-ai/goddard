@@ -1,7 +1,8 @@
 import styles from './attention-card.style'
 import type { PendingPermission, PendingUserInput, UserInputAnswer } from '@waku/client'
 import { Input } from 'one/ui'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { DesktopLanguage, desktopText, requestText } from './desktop-language'
+import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import {
   answerEnter,
@@ -26,6 +27,9 @@ export function PermissionCard({
   pinned?: boolean
   onRespond: (requestId: string, optionId: string) => Promise<void>
 }) {
+  const locale = useContext(DesktopLanguage)
+  const title = requestText(locale, permission.titleI18n, permission.title)
+  const detail = requestText(locale, permission.detailI18n, permission.detail)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   async function respond(optionId: string) {
@@ -42,7 +46,7 @@ export function PermissionCard({
   return (
     <div className={pinned ? styles.anchor : styles.permissionLane}>
       <section
-        aria-label={permission.title}
+        aria-label={title}
         className={styles.permission}
         data-pinned={pinned}
         onKeyDown={(event) => {
@@ -71,11 +75,11 @@ export function PermissionCard({
             <path d="M12 9v4" />
             <path d="M12 17h.01" />
           </svg>
-          {permission.title}
+          {title}
         </div>
-        {permission.detail && (
+        {detail && (
           <div data-request-detail="" className={styles.permissionDetail}>
-            {permission.detail}
+            {detail}
           </div>
         )}
         <div className={styles.actions}>
@@ -89,7 +93,7 @@ export function PermissionCard({
                 void respond(option.id)
               }}
             >
-              {option.label}
+              {requestText(locale, option.labelI18n, option.label)}
             </Button>
           ))}
         </div>
@@ -116,6 +120,7 @@ export function UserInputCard({
   draftKey: string
   drafts: Map<string, InputDraft>
 }) {
+  const locale = useContext(DesktopLanguage)
   const [index, setIndex] = useState(() =>
     Math.min(readInputDraft(drafts, draftKey)?.index ?? 0, Math.max(0, input.questions.length - 1)),
   )
@@ -184,7 +189,10 @@ export function UserInputCard({
           {question.header}
           {input.questions.length > 1 && (
             <span className={styles.progress}>
-              {index + 1} of {input.questions.length}
+              {desktopText(locale, 'user_input.progress', {
+                current: index + 1,
+                total: input.questions.length,
+              })}
             </span>
           )}
         </div>
@@ -248,10 +256,10 @@ export function UserInputCard({
             <path d="m15 5 4 4M3 21l5-1L21 7a2.83 2.83 0 0 0-4-4L4 16z" />
           </svg>
           <Input
-            aria-label="Your answer"
+            aria-label={desktopText(locale, 'a11y.answer')}
             value={answer}
             disabled={busy}
-            placeholder="Type another answer"
+            placeholder={desktopText(locale, 'user_input.other_placeholder')}
             onKeyDown={(event) => {
               const action = answerEnter(
                 event,
@@ -274,7 +282,7 @@ export function UserInputCard({
         <div className={styles.questionActions}>
           {index > 0 && (
             <Action type="button" disabled={busy} onClick={() => setIndex(index - 1)}>
-              Back
+              {desktopText(locale, 'user_input.back')}
             </Action>
           )}
           {supportsActions && (
@@ -283,7 +291,7 @@ export function UserInputCard({
               disabled={busy}
               onClick={() => void act(() => onDismiss(input.requestId))}
             >
-              Dismiss
+              {desktopText(locale, 'user_input.dismiss')}
             </Action>
           )}
           <span className={styles.spacer} />
@@ -294,7 +302,7 @@ export function UserInputCard({
               disabled={busy || !answer.trim()}
               onClick={() => void act(() => onClarify(input.requestId, answer))}
             >
-              Clarify
+              {desktopText(locale, 'user_input.clarify')}
             </Action>
           )}
           <Action
@@ -303,7 +311,7 @@ export function UserInputCard({
             disabled={!canContinue || busy}
             onClick={() => void advance()}
           >
-            {last ? 'Submit' : 'Next'}
+            {desktopText(locale, last ? 'user_input.submit' : 'user_input.next')}
           </Action>
         </div>
         {error && <div role="alert">{error}</div>}
