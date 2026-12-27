@@ -1,0 +1,1 @@
+- Transcript Find in One starts at the first matching row at or below the current scroll position and wraps to the beginning when needed.

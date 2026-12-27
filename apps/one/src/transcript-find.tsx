@@ -1,5 +1,6 @@
 import type { TranscriptWindow, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
+import { transcriptFindStart, type TurnNavigation } from './transcript-turn-navigation'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import { findRetainedTranscript } from './transcript-find-pages'
@@ -24,6 +25,7 @@ export function TranscriptFind({
   inputRef,
   liveChange,
   loadedWindow,
+  turnNavigation,
   onFind,
   onOutputFind,
   onClose,
@@ -33,6 +35,7 @@ export function TranscriptFind({
   initialQuery: string
   inputRef: React.RefObject<HTMLInputElement | null>
   loadedWindow: TranscriptWindow | null
+  turnNavigation?: TurnNavigation
   liveChange?: LiveTranscript | null
   onFind: (match: FindMatch) => void
   onOutputFind: (find: OutputFind | null) => void
@@ -97,7 +100,9 @@ export function TranscriptFind({
       liveMatches.current,
       client.transcriptWindowsAvailable,
     )
-    const index = retainedTranscriptMatch(currentMatches.current, currentSelected.current, merged)
+    const index = firstReveal.current && totals.loaded
+      ? transcriptFindStart(turnNavigation, merged)
+      : retainedTranscriptMatch(currentMatches.current, currentSelected.current, merged)
     currentMatches.current = merged
     currentSelected.current = index
     setMatches(merged)
@@ -105,7 +110,7 @@ export function TranscriptFind({
     setTotals(totals)
     if (firstReveal.current && merged.length) {
       firstReveal.current = false
-      reveal(merged[0]!)
+      reveal(merged[index]!)
     }
   }
   useEffect(() => {

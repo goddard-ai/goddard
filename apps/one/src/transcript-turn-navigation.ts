@@ -5,8 +5,51 @@ import type { TranscriptRow } from './transcript-rows'
 export type TurnDirection = 'previous-turn' | 'next-turn'
 export type TurnNavigation = {
   owner: string
-  handle: { current: { owner: string; move: (direction: TurnDirection) => void } | null }
+  handle: {
+    current: {
+      owner: string
+      move: (direction: TurnDirection) => void
+      findStart: (matches: readonly SearchHit[]) => number
+    } | null
+  }
 }
+
+type SearchHit = { entryId: string }
+
+// Compare display positions only on the first reveal. Persisted positions
+// collapse to "tail" while following new output and lose the first row.
+export function firstTranscriptMatch(
+  matches: readonly SearchHit[],
+  rows: readonly PresentedRow[],
+  source: readonly TranscriptRow[],
+  owners: ReadonlyMap<string, string>,
+  first: number,
+) {
+  if (first <= 0 || first >= rows.length || matches.length < 2) return 0
+  const visible = new Map(rows.map((row, index) => [row.key, index]))
+  const candidates = new Set<string>()
+  for (const row of source) {
+    const owner = owners.get(row.key)
+    const index = visible.get(row.key) ?? (owner ? visible.get('fold-' + owner) : undefined)
+    if (index == null || index < first) continue
+    if (row.kind === 'message') candidates.add(row.message.id)
+    if (row.kind === 'activity-group')
+      for (const item of row.items) candidates.add(item.activity.id)
+  }
+  return Math.max(
+    0,
+    matches.findIndex((match) => candidates.has(match.entryId)),
+  )
+}
+
+export function transcriptFindStart(
+  navigation: TurnNavigation | undefined,
+  matches: readonly SearchHit[],
+) {
+  const binding = navigation?.handle.current
+  return binding && binding.owner === navigation?.owner ? binding.findStart(matches) : 0
+}
+
 type Target =
   { kind: 'row'; index: number } | { kind: 'around'; messageId: string } | { kind: 'tail' }
 

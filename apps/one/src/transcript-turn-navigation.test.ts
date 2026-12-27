@@ -1,7 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { Message, TranscriptWindow } from '@waku/client'
 import type { TranscriptRow } from './transcript-rows'
-import { turnDestination } from './transcript-turn-navigation'
+import {
+  firstTranscriptMatch,
+  transcriptFindStart,
+  turnDestination,
+} from './transcript-turn-navigation'
 import { taskNavigationMatcher, taskNavigationProfile } from './task-navigation-shortcuts'
 
 function message(id: string, role: Message['role'] = 'user', hidden = false): TranscriptRow {
@@ -14,7 +18,7 @@ function message(id: string, role: Message['role'] = 'user', hidden = false): Tr
 }
 const previous = 'previous-turn'
 const next = 'next-turn'
-const tail = { kind: 'tail' }
+const tail = { kind: 'tail' } as const
 const source = [
   message('a'),
   message('reply', 'assistant'),
@@ -159,4 +163,50 @@ test('terminal input bypasses turn and pin prefixes while retaining other worksp
       'workspace',
     ),
   ).toBe(next)
+})
+
+test('Find starts at the first occurrence at or below the visible row and wraps', () => {
+  const hits = ['a', 'reply', 'reply', 'notice'].map((entryId) => ({ entryId }))
+  const start = (first: number) => firstTranscriptMatch(hits, source, source, new Map(), first)
+  expect(start(0)).toBe(0)
+  expect(start(1)).toBe(1)
+  expect(start(2)).toBe(3)
+  expect(start(3)).toBe(3)
+  expect(start(4)).toBe(0)
+  expect(start(99)).toBe(0)
+})
+
+test('Find maps hidden matches to their turn fold and respects expanded row positions', () => {
+  const fold = { key: 'fold-turn', kind: 'turn-fold', turn: { id: 'turn' } } as const
+  const collapsed = [
+    source[0]!,
+    fold,
+    ...source.slice(2),
+  ] as import('./transcript-tail').PresentedRow[]
+  const expanded = [...collapsed.slice(0, 2), ...source.slice(1)]
+  const hits = ['a', 'reply', 'c'].map((entryId) => ({ entryId }))
+  const owners = new Map([['message-reply', 'turn']])
+  expect(firstTranscriptMatch(hits, collapsed, source, owners, 1)).toBe(1)
+  expect(firstTranscriptMatch(hits, collapsed, source, owners, 2)).toBe(2)
+  expect(firstTranscriptMatch(hits, expanded, source, owners, 2)).toBe(1)
+})
+
+test('Find includes grouped tool rows and ignores a stale viewport from another task', () => {
+  const group = {
+    kind: 'activity-group',
+    key: 'block-3',
+    items: [{ activity: { id: 'tool-1' } }, { activity: { id: 'tool-2' } }],
+  } as TranscriptRow
+  const rows = [source[0]!, group, source[4]!]
+  const hits = ['a', 'tool-2', 'c'].map((entryId) => ({ entryId }))
+  const handle = {
+    current: {
+      owner: 'ssh:host:task',
+      move() {},
+      findStart: () => firstTranscriptMatch(hits, rows, rows, new Map(), 1),
+    },
+  }
+  expect(transcriptFindStart({ owner: 'ssh:host:task', handle }, hits)).toBe(1)
+  expect(transcriptFindStart({ owner: 'task', handle }, hits)).toBe(0)
+  expect(transcriptFindStart(undefined, hits)).toBe(0)
 })

@@ -7176,6 +7176,7 @@ function DesktopWorkspace() {
             client={connectedClient}
             taskId={selectedTask.id}
             liveChange={activeLive}
+            turnNavigation={{ owner: pageScope, handle: turnHandle }}
             loadedWindow={visibleTranscript?.kind === 'window' ? visibleTranscript.window : null}
             inputRef={transcriptFindInput}
             onClose={closeTranscriptFind}

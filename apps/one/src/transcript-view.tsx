@@ -1,7 +1,7 @@
 import { TranscriptBottom } from './transcript-bottom'
 import { TranscriptRail, railViewport } from './transcript-rail'
 import railStyles from './transcript-rail.style'
-import { turnDestination, type TurnNavigation } from './transcript-turn-navigation'
+import { firstTranscriptMatch, turnDestination, type TurnNavigation } from './transcript-turn-navigation'
 import { waitDeadline } from './compaction-wait'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
@@ -459,6 +459,9 @@ export function TranscriptView({
     const { handle, owner } = turnNavigation
     const binding: NonNullable<typeof handle.current> = {
       owner,
+      findStart(matches) {
+        return firstTranscriptMatch(matches, visibleRows, sourceRows, folds.owners, scroll.current.first)
+      },
       move(direction) {
         if (!list.current || refreshing || loadingEarlier || restore.current !== 'done') return
         const { first, y } = scroll.current
@@ -478,7 +481,7 @@ export function TranscriptView({
     return () => {
       if (handle.current === binding) handle.current = null
     }
-  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, returnToBottom, jumpToPrompt])
+  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, folds.owners, tailWindow, onTurnPage, returnToBottom, jumpToPrompt])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
