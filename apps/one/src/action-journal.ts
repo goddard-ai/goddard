@@ -1,3 +1,4 @@
+import { createMarkerJournal } from './marker-journal'
 import type { AgentSession, EvalAnswer, WakuClient } from '@waku/client'
 import { isPromptId, type PromptId } from './suggested-prompts'
 import { suggestions } from './suggestion-settings'
@@ -28,7 +29,7 @@ type Pending = {
   adopted: boolean
   ticket?: { pick?: string }
 }
-type Sink = (file: 'actions' | 'action-predictions', row: object) => void
+type Sink = (file: 'actions' | 'action-predictions' | 'status-markers', row: object) => void
 const limit = 200
 
 function restore(text: string) {
@@ -68,6 +69,7 @@ export function createActionJournal(text = '', write: Sink = () => {}) {
       /* History is optional, even after a successful mutation. */
     }
   }
+  const markers = createMarkerJournal((row) => log('status-markers', row), now)
   function resolve(session: string, action: Action, observed = false) {
     for (const [prediction, p] of pending) {
       if (p.session !== session || (observed && p.predicted !== 'open-pr')) continue
@@ -93,10 +95,12 @@ export function createActionJournal(text = '', write: Sink = () => {}) {
     }
   }
   return {
+    verdict: markers.verdict,
     serialize: () => rows.map((row) => JSON.stringify(row)).join('\n') + '\n',
     recent: () => rows.map((r) => r.action),
     latest: (session: string) => rows.findLast((r) => r.session === session),
     record(session: string | null, action: Action) {
+      if (session) markers.resolve(session, action)
       if (!suggestions.state.enabled) return
       const row = { at: now(), session, action }
       rows.push(row)

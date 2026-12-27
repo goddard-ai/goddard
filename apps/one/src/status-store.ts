@@ -1,3 +1,5 @@
+import { actionJournal } from './action-journal'
+import { resetMarkerHistory } from './marker-journal'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
 import { routingReady } from './auto-route'
@@ -20,6 +22,7 @@ let latest = new WeakMap<WakuClient, Map<string, string>>()
 // Disabling the experiment discards cached suggestions and in-flight verdicts
 // across every transport. Re-enabling only scores newly witnessed turns.
 export function clearStatusMarkers() {
+  resetMarkerHistory()
   clients = new WeakMap()
   pending = new WeakMap()
   latest = new WeakMap()
@@ -82,10 +85,12 @@ export async function witnessStatus(client: WakuClient, task: AgentSession, sett
     let active = latest.get(client)
     if (!active) latest.set(client, (active = new Map()))
     active.set(id, turn.id)
+    const verdict = statusVerdict(reply.evaluation.answers, questions)
+    actionJournal(client).verdict(id, turn.id, reply.evaluation.answers.ending, verdict)
     store[turn.id] = {
       session: id,
       generation: task.history_generation ?? 0,
-      ...statusVerdict(reply.evaluation.answers, questions),
+      ...verdict,
     }
   } catch {
     // Missing verdicts leave ordinary composer and transcript behavior intact.
