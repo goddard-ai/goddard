@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 root = Path(__file__).parent
 mode = (root / "mode").read_text()
@@ -49,6 +50,13 @@ for line in sys.stdin:
         ledger = json.loads(ledger_path.read_text())
         ledger["children"].append(2)
         ledger_path.write_text(json.dumps(ledger))
+        if mode == "hold-fork-reply":
+            (root / "forked").touch()
+            deadline = time.monotonic() + 20
+            while not (root / "release").exists():
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("fork reply was never released")
+                time.sleep(0.02)
         if mode == "lost":
             os._exit(0)
         emit(request, {"thread": {"id": "independent-history"}})

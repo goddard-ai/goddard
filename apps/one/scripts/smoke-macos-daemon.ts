@@ -1877,10 +1877,11 @@ try {
         if (git(worktree, 'rev-parse', 'HEAD') !== siblingHead || git(worktree, 'status', '--porcelain'))
           throw new Error('SSH rewind changed the sibling worktree.')
 
-        await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
+        await checkResponseFork(client, rewindProject, directory, git, reconnect)
+        await checkRemoteCodeBlock(await reconnect(), {}, rewindTask.id, rewindCheckout, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
   const checkLandingHistory = await checkBaseChange(

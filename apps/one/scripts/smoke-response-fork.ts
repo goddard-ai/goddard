@@ -1,7 +1,8 @@
 import type { AgentSession, Project, WakuClient } from '@waku/client'
-import { deepEqual, equal, ok, rejects } from 'node:assert/strict'
+import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createForkRecovery } from '../src/fork-recovery'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { findRecordedFork, forkResponse } from '../src/response-fork'
 import { readWorkspaceReview } from '../src/workspace-review-data'
@@ -11,6 +12,7 @@ export async function checkResponseFork(
   project: Project,
   directory: string,
   git: (cwd: string, ...args: string[]) => string,
+  reconnect?: () => Promise<WakuClient>,
 ) {
   ok(client.checkedResponseForkAvailable && client.responseForkReceiptsAvailable)
   const cwd = join(directory, 'fork-worktree')
@@ -99,7 +101,7 @@ export async function checkResponseFork(
     import.meta.url,
   )
   await writeFile(binary, await readFile(fixture), { mode: 0o700 })
-  await writeFile(join(peer, 'mode'), 'success')
+  await writeFile(join(peer, 'mode'), reconnect ? 'hold-fork-reply' : 'success')
   const ledger = join(peer, 'ledger.json')
   await writeFile(ledger, JSON.stringify({ sourceTurns: 4, children: [] }))
   const settings = await client.request({ type: 'getSettings' })
@@ -112,27 +114,64 @@ export async function checkResponseFork(
     },
   })
   equal(configured.type, 'ack')
-  const operationId = crypto.randomUUID()
+  let operationId = crypto.randomUUID()
   let childId: string
   try {
-    const dispatch = (workspace: string) =>
-      forkResponse(
-        client,
-        source.id,
-        target,
-        () => true,
-        workspace,
-        () => operationId,
-      )
+    const dispatch = (workspace: string, begin = () => operationId) =>
+      forkResponse(client, source.id, target, () => true, workspace, begin)
     await rejects(dispatch(project.path), /history or workspace changed/)
     equal(await findRecordedFork(client, source.id, operationId), null)
-    const fork = await dispatch(cwd)
-    ok(!fork.warning, fork.warning ?? undefined)
-    childId = fork.session.id
+    if (reconnect) {
+      const entries = new Map<string, string>()
+      const journal = (scope: string) =>
+        createForkRecovery(scope, source.id, false, {
+          getItem: (key) => entries.get(key) ?? null,
+          setItem: (key, value) => {
+            entries.set(key, value)
+          },
+          removeItem: (key) => {
+            entries.delete(key)
+          },
+        })
+      const recovery = journal(directory)
+      // The peer signals after committing the native fork but before replying.
+      // No elapsed delay can reliably identify this boundary over SSH.
+      const pending = dispatch(cwd, () => (operationId = recovery.begin()))
+      const disconnected = rejects(pending, /disconnected/)
+      try {
+        await Promise.race([waitForForkSignal(peer), disconnected])
+        equal(recovery.read(), operationId)
+        client.disconnect()
+        await disconnected
+      } finally {
+        await writeFile(join(peer, 'release'), '')
+      }
+      client = await reconnect()
+      const resumed = journal(directory)
+      equal(journal('another-host').read(), null)
+      equal(resumed.read(), operationId)
+      throws(() => resumed.begin(), /Check the previous fork/)
+      const deadline = Date.now() + 10_000
+      let found = await findRecordedFork(client, source.id, operationId)
+      while (!found && Date.now() < deadline) {
+        await Bun.sleep(50)
+        found = await findRecordedFork(client, source.id, operationId)
+      }
+      ok(found, 'The fork receipt was not available after reconnecting over SSH.')
+      childId = found.id
+      resumed.clear(operationId)
+      equal(entries.size, 0)
+    } else {
+      const fork = await dispatch(cwd)
+      ok(!fork.warning, fork.warning ?? undefined)
+      childId = fork.session.id
+    }
     await rejects(dispatch(cwd), /already recorded/)
   } finally {
-    const restored = await client.request({ type: 'updateSettings', settings: settings.settings })
-    equal(restored.type, 'ack')
+    if (client.connected) {
+      const restored = await client.request({ type: 'updateSettings', settings: settings.settings })
+      equal(restored.type, 'ack')
+    }
   }
   async function verify(observer: WakuClient) {
     const found = await findRecordedFork(observer, source.id, operationId)
@@ -172,4 +211,12 @@ export async function checkResponseFork(
   }
   await verify(client)
   return verify
+}
+
+async function waitForForkSignal(peer: string) {
+  const deadline = Date.now() + 15_000
+  while (!(await Bun.file(join(peer, 'forked')).exists())) {
+    if (Date.now() >= deadline) throw new Error('The provider did not reach the fork boundary.')
+    await Bun.sleep(20)
+  }
 }
