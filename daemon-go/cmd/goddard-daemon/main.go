@@ -24,6 +24,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
+	"github.com/goddard-ai/goddard/daemon-go/internal/power"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/runtimeipc"
 	"github.com/goddard-ai/goddard/daemon-go/internal/startup"
@@ -154,6 +155,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer stopLanding()
 
 	readSettings := func() ([]byte, error) { return readDaemonSettings(home, root) }
+	awake := power.New(stderr)
+	defer awake.Close()
+	initialSettings, err := readSettings()
+	if err != nil {
+		return err
+	}
+	if err := awake.Apply(initialSettings); err != nil {
+		return fmt.Errorf("read keep-awake setting: %w", err)
+	}
 	workspaceFiles.ReadSubmissionSettings = readSettings
 	workspaceFiles.SubmissionDataRoot = root
 	workspaceFiles.SubmissionProjectless = projectless
@@ -196,7 +206,11 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			},
 		},
 		Write: func(ctx context.Context, current, proposed []byte) (json.RawMessage, error) {
-			return storage.SaveCandidateSettings(ctx, settingsPath, current, proposed, validateMCP, secretStore)
+			saved, err := storage.SaveCandidateSettings(ctx, settingsPath, current, proposed, validateMCP, secretStore)
+			if err != nil {
+				return nil, err
+			}
+			return saved, awake.Apply(saved)
 		},
 		SetIntegrationProviders: func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error) {
 			return storage.SaveCandidateIntegrationProviders(settingsPath, current, id, providers, validateMCP)

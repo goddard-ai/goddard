@@ -65,6 +65,11 @@ func SaveCandidateSettings(ctx context.Context, path string, current, proposed [
 		"route_classes":          requested["route_classes"],
 		"provider_route_classes": requested["provider_route_classes"],
 	}
+	for _, key := range []string{"keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
+		if !reflect.DeepEqual(existing[key], requested[key]) {
+			changes[key] = requested[key]
+		}
+	}
 	if validateMCP != nil {
 		changedMCP := false
 		for _, key := range []string{"mcp_servers", "integrations_enabled"} {

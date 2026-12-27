@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -37,6 +38,32 @@ func TestCandidateSettingsPreservesPrivateAndUnknownFields(t *testing.T) {
 		t.Fatal("settings write failed to preserve the original document")
 	}
 	request["keep_awake"] = json.RawMessage(`true`)
+	request["disabled_providers"] = json.RawMessage(`["amp"]`)
+	request["provider_binary_overrides"] = json.RawMessage(`{"codex":"/fixture/codex"}`)
+	request["title_models"] = json.RawMessage(`{"codex":"example"}`)
+	request["qa_branch"] = json.RawMessage(`"staging"`)
+	update, _ = json.Marshal(request)
+	view, err = SaveCandidateSettings(t.Context(), path, saved, update, nil, secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err = os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range [][]byte{saved, view} {
+		var result map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &result); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"keep_awake", "disabled_providers", "provider_binary_overrides", "title_models", "qa_branch"} {
+			var compact bytes.Buffer
+			if json.Compact(&compact, result[key]) != nil || compact.String() != string(request[key]) {
+				t.Fatal("setting not persisted", key)
+			}
+		}
+	}
+	request["computer_use_enabled"] = json.RawMessage(`true`)
 	update, _ = json.Marshal(request)
 	if _, err := SaveCandidateSettings(t.Context(), path, saved, update, nil, secrets); err == nil {
 		t.Fatal("unimplemented setting change succeeded")
@@ -86,7 +113,7 @@ func TestCandidateInferenceAndRouteSettings(t *testing.T) {
 	save := func(proposed string) (json.RawMessage, error) {
 		return SaveCandidateSettings(t.Context(), path, current, []byte(proposed), nil, store)
 	}
-	if _, err := save(`{"keep_awake":true,"inference":{"typeSafe":{"apiKey":"rejected"}}}`); err == nil {
+	if _, err := save(`{"computer_use_enabled":true,"inference":{"typeSafe":{"apiKey":"rejected"}}}`); err == nil {
 		t.Fatal("unsupported change accepted")
 	}
 	if _, ok := store.Read(t.Context(), "inference.typesafe"); ok {
