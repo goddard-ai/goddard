@@ -1,3 +1,4 @@
+import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
@@ -41,6 +42,8 @@ export function TerminalView({
   escapeDeadline,
   terminalActions,
   focusRequest,
+  onServer,
+  onOpenServer,
   onTitle,
   onShellEvent,
   onMissing,
@@ -72,6 +75,8 @@ export function TerminalView({
   escapeDeadline: number
   terminalActions: Map<string, TerminalActions>
   focusRequest: number
+  onServer?: (url: string) => void
+  onOpenServer?: () => void
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onMissing: (directory: string) => void
@@ -117,6 +122,8 @@ export function TerminalView({
   const callbacks = useRef({
     historyAllowed,
     onStarted,
+    onServer,
+    onOpenServer,
     onTitle,
     onShellEvent,
     onMissing,
@@ -130,6 +137,8 @@ export function TerminalView({
   callbacks.current = {
     historyAllowed,
     onStarted,
+    onServer,
+    onOpenServer,
     onTitle,
     onShellEvent,
     onMissing,
@@ -239,7 +248,9 @@ export function TerminalView({
         cwd,
         {
           write: async (base64) => {
-            await webview.evaluateJavaScript(`window.terminalWrite(${JSON.stringify(base64)})`)
+            await webview.evaluateJavaScript(
+              `window.terminalWrite(${JSON.stringify(base64)}, ${!!callbacks.current.onServer})`,
+            )
             history?.changed()
           },
           title: (title) => callbacks.current.onTitle(title),
@@ -307,6 +318,15 @@ export function TerminalView({
                   return
                 }
                 if (body && typeof body === 'object' && 'type' in body) {
+                  if (body.type === 'server' && 'url' in body && typeof body.url === 'string') {
+                    const url = localServerURL(body.url)
+                    if (url) callbacks.current.onServer?.(url)
+                    return
+                  }
+                  if (body.type === 'openServer') {
+                    callbacks.current.onOpenServer?.()
+                    return
+                  }
                   if (body.type === 'fontSize' && 'action' in body) {
                     const action = body.action
                     if (action === 'increase' || action === 'decrease' || action === 'reset')

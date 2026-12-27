@@ -5,12 +5,14 @@ export function TaskToast({
   message,
   onDismiss,
   onUndo,
+  onOpen,
   error,
   pending,
   persistent,
 }: {
   message: string
   onDismiss?: () => void
+  onOpen?: () => void
   onUndo?: () => void
   error?: boolean
   pending?: boolean
@@ -54,15 +56,15 @@ export function TaskToast({
           </svg>
         )}
         <span role="status">{message}</span>
-        {onUndo && (
+        {(onUndo || onOpen) && (
           <button
             type="button"
             className={styles.undo}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onClick={onUndo}
+            onClick={onOpen ?? onUndo}
           >
-            Undo
+            {onOpen ? 'Open' : 'Undo'}
           </button>
         )}
         {onDismiss && (

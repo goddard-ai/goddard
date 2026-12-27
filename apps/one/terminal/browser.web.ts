@@ -1,3 +1,4 @@
+import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { fontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
@@ -23,7 +24,7 @@ declare global {
     terminalRestore?: (text: string) => void
     terminalSnapshot?: () => string | null
     terminalScrollback?: () => string
-    terminalWrite?: (base64: string) => void
+    terminalWrite?: (base64: string, local?: boolean) => void
     terminalFocus?: () => void
     terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean) => void
     terminalReset?: () => void
@@ -37,6 +38,7 @@ declare global {
 
 const send = (value: unknown) => window.webkit.messageHandlers.terminal.postMessage(value)
 const escape = createTerminalEscape()
+let localTerminal = false
 let taskOwned = false
 let escapeTimer: ReturnType<typeof setTimeout> | undefined
 function scheduleEscapeExpiry(deadline: number) {
@@ -102,6 +104,12 @@ document.addEventListener('focusout', () => send({ type: 'focus', focused: false
 document.addEventListener(
   'keydown',
   (event) => {
+    if (localTerminal && openServerKey(event)) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) send({ type: 'openServer' })
+      return
+    }
     if (taskOwned && event.key === 'Escape' && event.altKey && !event.metaKey &&
         !event.ctrlKey && !event.shiftKey && !event.isComposing) {
       event.preventDefault()
@@ -289,7 +297,21 @@ void (async () => {
     window.terminalFind = installTerminalFind(container, send)
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
-    window.terminalRestore = (text) => terminal.write(text)
+    const detector = new ServerDetector()
+    let watermark = 0
+    let scanTimer: number | undefined
+    function scanServers(restoring = false) {
+      if (core.usingAltScreen()) return
+      const total = core.getScrollbackCount() + core.getRows()
+      const limit = Math.min(512, Math.max(core.getRows(), total - watermark + 8))
+      watermark = total
+      const url = detector.scan(terminalScrollback(core, limit), restoring)
+      if (url) send({ type: 'server', url })
+    }
+    window.terminalRestore = (text) => {
+      terminal.write(text)
+      scanServers(true)
+    }
     window.terminalSnapshot = () =>
       core.usingAltScreen()
         ? null
@@ -309,11 +331,18 @@ void (async () => {
       terminal.write('\x1bc')
       applyPalette()
     }
-    window.terminalWrite = (base64) => {
+    window.terminalWrite = (base64, local = false) => {
       const binary = atob(base64)
       const bytes = new Uint8Array(binary.length)
       for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
       terminal.write(bytes)
+      localTerminal = local
+      if (local && scanTimer === undefined) {
+        scanTimer = window.setTimeout(() => {
+          scanTimer = undefined
+          scanServers()
+        }, 100)
+      }
     }
     send({ type: 'ready', cols: terminal.cols, rows: terminal.rows })
   } catch (cause) {

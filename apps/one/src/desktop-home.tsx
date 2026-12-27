@@ -1,3 +1,5 @@
+import { NSWorkspace } from 'one/macos/AppKit'
+import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
@@ -4470,6 +4472,37 @@ function DesktopWorkspace() {
   }
 
   const sidebarTerminals = useMemo(() => terminalRows(terminals, paneGroups), [terminals, paneGroups])
+  const [servers, setServers] = useState<ServerNotice[]>([])
+  useEffect(() => {
+    setServers(queue => {
+      const live = queue.filter(server => terminals.some(item => item.id === server.id))
+      return live.length === queue.length ? queue : live
+    })
+  }, [terminals])
+  const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToast.message
+  const server = serverVisible ? servers[0] : servers[servers.length - 1]
+  function dismissServer() {
+    setServers(queue => queue.filter(item => item !== server))
+  }
+  function openServer() {
+    if (!server || !terminals.some(item => item.id === server.id)) return
+    dismissServer()
+    if (!NSWorkspace.shared.open(server.url)) {
+      setTaskToast(({ version }) => ({ message: 'Could not open URL.', version: version + 1, archive: false }))
+    }
+  }
+  useEffect(() => {
+    if (!server) return
+    const keyDown = (raw: Event) => {
+      const event = raw as unknown as KeyboardEvent
+      if (event.defaultPrevented || !openServerKey(event)) return
+      event.preventDefault()
+      if (!event.repeat) openServer()
+    }
+    document.addEventListener('keydown', keyDown)
+    return () => document.removeEventListener('keydown', keyDown)
+  }, [server, terminals])
+
 
   function restoreMissingTerminal(terminal: DesktopTerminal) {
     const oldId = terminal.id
@@ -5876,6 +5909,17 @@ function DesktopWorkspace() {
                     if (closed) terminalCloseQueue.confirm(terminal.id)
                     else terminalCloseQueue.release(terminal.id)
                   }}
+                  onOpenServer={openServer}
+                  onServer={(url) => {
+                    const row = sidebarTerminals.find(({ members }) =>
+                      members.some(item => item.id === terminal.id),
+                    )
+                    if (!row) return
+                    if (!row.anchor.pinned) setTerminals(items =>
+                      items.map(item => item.id === row.anchor.id ? { ...item, pinned: true } : item),
+                    )
+                    setServers(queue => queueServer(queue, { id: terminal.id, url }))
+                  }}
                   onTitle={(title) =>
                     setTerminals((current) =>
                       current.map((item) =>
@@ -7026,6 +7070,14 @@ function DesktopWorkspace() {
           key={archive.warning.task.id}
           warning={archive.warning}
           respond={archive.respond}
+        />
+      )}
+      {serverVisible && server && (
+        <TaskToast
+          key={JSON.stringify(server)}
+          message={`${server.url} is live`}
+          onOpen={openServer}
+          onDismiss={dismissServer}
         />
       )}
       {archive.failure && (
