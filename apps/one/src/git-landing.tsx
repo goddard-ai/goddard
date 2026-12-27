@@ -1,3 +1,4 @@
+import { AutoResolveLanding } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
 import { submitQueuedLanding } from './landing-command'
@@ -11,7 +12,7 @@ import {
   verifyLandingCheckout,
 } from './git-landing-recovery'
 import { landingStore, type WakuClient } from '@waku/client'
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 type Props = {
   client: WakuClient
@@ -123,6 +124,7 @@ function QueuedLanding({
   onWarning,
   showDialog,
 }: Props) {
+  const automatic = useContext(AutoResolveLanding)
   const store = landingStore(client)
   const subscribe = useCallback(
     (listener: () => void) => store.subscribe(taskId, cwd, listener),
@@ -205,6 +207,7 @@ function QueuedLanding({
     try {
       storage = localStorage
     } catch {}
+    let submitted: string | undefined
     return submitQueuedLanding(
       client,
       { daemon, taskId, cwd, historyGeneration, incognito },
@@ -213,7 +216,33 @@ function QueuedLanding({
       storage,
       onChanged,
       setActionError,
-    )
+      (id) => { submitted = id },
+    ).then(async (result) => {
+      const job = store.get(taskId, cwd).job
+      if (automatic && submitted && job?.id === submitted && 'conflict' in result && current() &&
+          await verifyLandingCheckout(client, cwd, job) && ownsLandingConflict(job, taskId, cwd, client) &&
+          // Merge Instead already holds the recovery guard for this submission.
+          (strategy === 'merge' || !recoveryInFlight.current) && current()) {
+        recoveryInFlight.current = true
+        setAction('resolve')
+        try {
+          await automatic({
+            scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
+            target: { cwd }, landingTaskId: taskId, historyGeneration, incognito,
+            panelBase: result.conflict.base,
+            attempt: { jobId: submitted },
+          })
+          if (localStorage.getItem(landingAcknowledgementKey(daemon, cwd, submitted, remoteScope)) === 'resolved')
+            setAcknowledged(submitted)
+        } finally {
+          if (strategy !== 'merge') {
+            recoveryInFlight.current = false
+            setAction(null)
+          }
+        }
+      }
+      return result
+    })
   }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {
@@ -403,6 +432,7 @@ function QueuedLanding({
 function LegacyLanding({
   client,
   taskId,
+  remoteScope,
   historyGeneration,
   incognito,
   cwd,
@@ -419,6 +449,7 @@ function LegacyLanding({
   onWarning,
   showDialog,
 }: Props) {
+  const automatic = useContext(AutoResolveLanding)
   const key = `goddard.one.legacy-landing:${JSON.stringify([daemon, cwd])}`
   const [state, setState] = useState<string | null>(() => {
     try {
@@ -503,6 +534,15 @@ function LegacyLanding({
         const record = JSON.stringify({ taskId, marker, conflict: outcome.conflict })
         localStorage.setItem(key, record)
         setState(record)
+        if (automatic && current()) {
+          await automatic({
+            scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
+            target: { cwd }, landingTaskId: taskId, historyGeneration, incognito,
+            panelBase: outcome.conflict.base,
+            attempt: { record },
+          })
+          if (localStorage.getItem(key) === null) setState(null)
+        }
       } else {
         clearState(marker)
         setNotice('Landing completed.')

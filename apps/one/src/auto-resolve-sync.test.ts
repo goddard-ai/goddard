@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { readComposerPreferences, type AgentSession, type WakuClient } from '@waku/client'
+import type { OwnerDelivery } from './auto-resolve-landing'
 import { automaticResolution, startSyncResolution, type ResolutionTask } from './auto-resolve-sync'
 import { pickerConflict, type SyncResolution } from './palette-sync'
 import { capturePaletteCheckout } from './palette-git'
@@ -99,7 +100,10 @@ function fixture(kind: 'merge' | 'rebase' = 'rebase', remote = false, destinatio
           state.afterSave()
           return { type: 'taskStateSaved', sessions: [saved] }
         case 'hydrateSession':
-          return { type: 'session', session: saved }
+          return {
+            type: 'session',
+            session: saved ?? linked.find((task) => task.id === command.sessionId),
+          }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
         case 'promptWithConfiguration':
@@ -141,10 +145,16 @@ function fixture(kind: 'merge' | 'rebase' = 'rebase', remote = false, destinatio
     checkout,
     task: () => resolution?.task,
     pending: () => storage.getItem(key),
-    run: () =>
-      startSyncResolution(recovery, storage, prefs, (value) => {
-        resolution = value
-      }),
+    run: (owner?: OwnerDelivery) =>
+      startSyncResolution(
+        recovery,
+        storage,
+        prefs,
+        (value) => {
+          resolution = value
+        },
+        owner,
+      ),
   }
 }
 
@@ -255,4 +265,29 @@ test('an unrelated base change during activation stops before sending', async ()
   await expect(f.run()).rejects.toThrow('changed')
   expect(f.prompts).toHaveLength(0)
   expect(f.pending()).not.toBeNull()
+})
+
+test('a base change queues resolution with the busy owner before considering a new chat', async () => {
+  const f = fixture('rebase', true, 'dev')
+  const task = f.linked[0]!
+  task.turns = []
+  task.messages = [{ id: 'existing' } as (typeof task.messages)[number]]
+  task.status = 'working'
+  const queued: string[] = []
+  await f.run({
+    freshFallback: true,
+    queue: () => ({
+      allowsComposerSend: () => true,
+      async enqueue(owner, prompt) {
+        expect(f.edits).toEqual(['a', 'b'])
+        expect(prompt).toContain('onto `dev`')
+        queued.push(owner.id)
+        return 'message'
+      },
+    }),
+    observe: async () => {},
+  })
+  expect(queued).toEqual(['a'])
+  expect(f.calls).not.toContain('saveTaskState')
+  expect(f.pending()).toBeNull()
 })

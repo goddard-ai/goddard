@@ -1,4 +1,4 @@
-import { automaticResolution, startSyncResolution, type ResolutionTask } from './auto-resolve-sync'
+import { automaticResolution, startSyncResolution, type AutomaticConflict, type ResolutionTask } from './auto-resolve-sync'
 import { BasePushDialog, ShowPushFailure, type PushRecovery } from './base-push-dialog'
 import { BasePushFailure } from './landed-push-action'
 import { retryBasePush } from './base-push-recovery'
@@ -220,7 +220,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, taskPanelShortcut, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
-import { AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
+import { AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -356,6 +356,7 @@ function DesktopWorkspace() {
     standalone?: boolean
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
+    autoResolveLandConflicts: false,
     autoResolveInChat: false,
     syncWithMerge: false,
     enterSteers: false,
@@ -2524,6 +2525,9 @@ function DesktopWorkspace() {
     }
   }
 
+  const autoResolveWorktree = desktopPreferences.autoResolveLandConflicts || desktopPreferences.autoResolveInChat
+    ? (conflict: AutomaticConflict) => recoverSyncConflict(conflict, 'new')
+    : undefined
   const autoResolveSync = desktopPreferences.autoResolveInChat
     ? (conflict: SyncResolution) => void recoverSyncConflict(conflict, 'new')
     : undefined
@@ -2541,7 +2545,7 @@ function DesktopWorkspace() {
           if (!ambientGit.pane) return
           setPaneFocus(ambientGit.pane)
           setTerminalFocusRequest((current) => current + 1)
-        }, undefined, autoResolveSync)
+        }, undefined, autoResolveSync, autoResolveWorktree)
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected) {
@@ -2563,7 +2567,7 @@ function DesktopWorkspace() {
             taskId: viewedTask.id,
             sequence: (current?.sequence ?? 0) + 1,
           }))
-        }, undefined, autoResolveSync)
+        }, undefined, autoResolveSync, autoResolveWorktree)
     }
     if (!remoteWorkspace || !remoteRow || remoteRow.status || paletteRemoteOwner.state !== 'ready' || !paletteRemoteOwner.current()) return null
     const { hostId, projectId, sessionId, identity } = remoteRow.target
@@ -2589,7 +2593,7 @@ function DesktopWorkspace() {
       notify, (openGit, recovery) => {
         if (openGit) openGitResult(recovery)
         void remotes.connect(hostId).catch(() => {})
-      }, () => remoteFocus.current?.(), paletteRemoteScope, autoResolveSync)
+      }, () => remoteFocus.current?.(), paletteRemoteScope, autoResolveSync, autoResolveWorktree)
   }
   const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {
@@ -4511,13 +4515,16 @@ function DesktopWorkspace() {
     setFinderProjectPickerOpen(purpose)
   }
 
-  async function recoverSyncConflict(conflict: SyncResolution, source: 'new' | 'saved') {
+  async function recoverSyncConflict(conflict: AutomaticConflict, source: 'new' | 'saved') {
     function manual() {
-      if ('baseTaskId' in conflict) openGitResult('sync')
+      if ('landingTaskId' in conflict) openGitResult('landing')
+      else if ('baseTaskId' in conflict) openGitResult('sync')
       else setSyncConflict(conflict)
     }
     setTaskToast(({ version }) => ({ message: '', version, archive: false }))
-    if (!automaticResolution(desktopPreferences.autoResolveInChat, source)) {
+    const preferOwner = desktopPreferences.autoResolveLandConflicts &&
+      ('landingTaskId' in conflict || 'baseTaskId' in conflict)
+    if (!automaticResolution(preferOwner || desktopPreferences.autoResolveInChat, source)) {
       manual()
       return
     }
@@ -4542,7 +4549,25 @@ function DesktopWorkspace() {
     const started: { resolution?: ResolutionTask } = {}
     try {
       await startSyncResolution({ ...conflict, scope: { ...scope, current } }, localStorage,
-        preferences, (resolution) => { started.resolution = resolution })
+        preferences, (resolution) => { started.resolution = resolution }, preferOwner ? {
+          freshFallback: desktopPreferences.autoResolveInChat,
+          queue: (id) => local ? followUps$ : remote && hostId && identity
+            ? remote.catalogs.followUps.watch(hostId, identity, id) : null,
+          observe: async (task) => {
+            if (!current()) return
+            if (local && selectedTaskRef.current?.id === task.id) await live$.open(client, task)
+            else if (remote && remote.catalogs.selection.state.sessionId === task.id)
+              await remote.catalogs.selection.live.open(client, task)
+          },
+        } : undefined)
+      if (!started.resolution && current()) {
+        if ('baseTaskId' in conflict)
+          pushNotice(`Rebasing onto ${conflict.destination} stopped on conflicts — resolving in the task's chat`)
+        else if ('landingTaskId' in conflict && conflict.panelBase)
+          pushNotice(`Landing onto ${conflict.panelBase} stopped on conflicts — resolving in the task's chat`)
+        if (local) refreshWorkspace.current?.()
+        else if (remote && hostId) void remote.remotes.connect(hostId).catch(() => {})
+      }
     } catch (cause) {
       if (!current()) return
       pushNotice(cause instanceof Error ? cause.message : 'Could not start the conflict resolution task.')
@@ -5718,6 +5743,7 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <ShowPushFailure.Provider value={showPushFailure}>
+    <AutoResolveLanding.Provider value={autoResolveWorktree}>
     <AutoResolveSync.Provider value={autoResolveSync}>
     <PrepareSyncDraft.Provider value={prepareSyncDraft}>
     <FileWireframes.Provider value={fileWireframes}>
@@ -7993,6 +8019,7 @@ function DesktopWorkspace() {
     </FileWireframes.Provider>
     </PrepareSyncDraft.Provider>
     </AutoResolveSync.Provider>
+    </AutoResolveLanding.Provider>
     </ShowPushFailure.Provider>
     </GithubInboxProvider>
   )

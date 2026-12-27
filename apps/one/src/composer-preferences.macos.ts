@@ -6,6 +6,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  autoResolveLandConflicts: boolean
   autoResolveInChat: boolean
   syncWithMerge: boolean
   enterSteers: boolean
@@ -40,6 +41,7 @@ export function readMacDesktopPreferences(): {
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const defaults = {
+    autoResolveLandConflicts: false,
     autoResolveInChat: false,
     syncWithMerge: false,
     enterSteers: false,
@@ -85,6 +87,7 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      auto_resolve_land_conflicts?: unknown
       auto_resolve_in_chat?: unknown
       sync_with_merge?: unknown
       composer_enter_steers?: unknown
@@ -136,6 +139,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      autoResolveLandConflicts: value.auto_resolve_land_conflicts === true,
       autoResolveInChat: value.auto_resolve_in_chat === true,
       syncWithMerge: value.sync_with_merge === true,
       enterSteers: value.composer_enter_steers === true,

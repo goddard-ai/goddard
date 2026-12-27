@@ -1,3 +1,4 @@
+import type { AutomaticConflict } from './auto-resolve-sync'
 import { pickerConflict, type SyncResolution } from './palette-sync'
 import { BasePushFailure } from './landed-push-action'
 import { pushWorkspaceBranch } from './workspace-push'
@@ -72,6 +73,7 @@ export function paletteGit(
   restoreFocus: () => void,
   remoteOwner?: string | null,
   autoResolve?: (conflict: SyncResolution) => void,
+  autoWorktree?: (conflict: AutomaticConflict) => void,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -155,7 +157,7 @@ export function paletteGit(
     }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
-    let stopped: SyncResolution | null = null
+    let stopped: AutomaticConflict | null = null
     const visit = watchGitCheckout(client, () => current() && ready())
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
@@ -185,8 +187,16 @@ export function paletteGit(
           (detail) => {
             if (current()) notify(detail)
           },
+          (attempt) => {
+            if (!autoWorktree || !visit.current()) return
+            stopped = {
+              scope: { client, daemon, cwd, current, remoteOwner }, target: { cwd },
+              landingTaskId: task.id, historyGeneration: task.history_generation ?? 0,
+              incognito: !!task.incognito, attempt,
+            }
+          },
         )
-        if (current()) refresh(conflict, 'landing')
+        if (current() && !stopped) refresh(conflict, 'landing')
         return
       }
       if (typeof action === 'string') {
@@ -252,7 +262,7 @@ export function paletteGit(
         key,
         visit.current,
       )
-      if (result === null && autoResolve && visit.current()) {
+      if (result === null && (autoWorktree || autoResolve) && visit.current()) {
         const record = localStorage.getItem(key)
         const details = syncDetails(record)
         if (record && details?.baseTaskId === task.id && details.destination === destination &&
@@ -281,7 +291,11 @@ export function paletteGit(
       visit.stop()
       finish()
       panel?.changing(false)
-      if (stopped) autoResolve?.(stopped)
+      if (stopped) {
+        if ('landingTaskId' in stopped) autoWorktree?.(stopped)
+        else if ('baseTaskId' in stopped) (autoWorktree ?? autoResolve)?.(stopped)
+        else autoResolve?.(stopped)
+      }
     }
   }
   return {

@@ -1,9 +1,16 @@
+import {
+  prepareLandingResolution,
+  sendToWorktreeOwner,
+  type OwnerDelivery,
+  type LandingResolution,
+} from './auto-resolve-landing'
 import type { AgentSession, Project, readComposerPreferences } from '@waku/client'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { preparePickerResolution, type SyncResolution } from './palette-sync'
 import { addProject } from './projects'
 import { sendRemotePrompt } from './send-prompt'
 
+export type AutomaticConflict = SyncResolution | LandingResolution
 export type ResolutionTask = { project: Project; task: AgentSession }
 
 // Reopening an existing conflict must never resubmit a resolution prompt.
@@ -12,18 +19,26 @@ export function automaticResolution(enabled: boolean, source: 'new' | 'saved') {
 }
 
 export async function startSyncResolution(
-  recovery: SyncResolution,
+  recovery: AutomaticConflict,
   storage: Storage,
   preferences: ReturnType<typeof readComposerPreferences>,
   saved: (resolution: ResolutionTask) => void,
+  owner?: OwnerDelivery,
 ) {
   const {
     scope: { client },
     target: { cwd },
   } = recovery
-  await preparePickerResolution(recovery, storage, async (prompt, current, recheck) => {
+  async function submit(prompt: string, current: () => boolean, recheck: () => Promise<void>) {
     function check() {
       if (!current()) throw new Error('The selected sync checkout changed.')
+    }
+    if (owner && ('landingTaskId' in recovery || 'baseTaskId' in recovery)) {
+      const landing = 'landingTaskId' in recovery ? recovery : undefined
+      const id = 'landingTaskId' in recovery ? recovery.landingTaskId : recovery.baseTaskId
+      if (await sendToWorktreeOwner(client, cwd, id, prompt, owner, current, recheck, landing))
+        return
+      if (!owner.freshFallback) throw new Error('No started task owns the conflicted worktree.')
     }
     const project = await addProject(client, cwd, true, current)
     check()
@@ -58,5 +73,7 @@ export async function startSyncResolution(
       check,
       { ...prepared, expectedProjectPath: cwd },
     )
-  })
+  }
+  if ('landingTaskId' in recovery) return prepareLandingResolution(recovery, storage, submit)
+  return preparePickerResolution(recovery, storage, submit)
 }

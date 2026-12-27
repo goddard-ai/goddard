@@ -1,3 +1,4 @@
+import { prepareLandingResolution, type LandingResolution } from './auto-resolve-landing'
 import { test, expect } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { landTask, landingProgress } from './landing-command'
@@ -53,7 +54,7 @@ function fixture() {
       const reply = (result: unknown) => ({ type: 'workspace', result })
       switch (operation.type) {
         case 'inspectBranchMetadata':
-          return reply({ type: 'branchMetadata', snapshot: { repository: state.root } })
+          return reply({ type: 'branchMetadata', snapshot: { repository: state.root, current: null, detached_head: 'stopped' } })
         case 'landingQueue':
         case 'landingSnapshot':
           return reply({
@@ -209,4 +210,54 @@ test('reopening a stopped landing from the palette does not submit another job',
     if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
+})
+
+
+test('only a fresh owned landing can dispatch and acknowledge automatic conflict resolution', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  try {
+    for (const queued of [true, false]) {
+      const f = fixture()
+      f.state.conflict = true
+      f.client.landingQueueAvailable = queued
+      f.task.detail_loaded = false
+      Object.defineProperty(globalThis, 'localStorage', { value: f.storage, configurable: true })
+      const attempts: LandingResolution[] = []
+      const palette = () => paletteGit(
+        f.task, f.owner, 'east', '/project', () => f.state.active, () => {}, () => {}, () => {},
+        undefined, undefined, (resolution) => {
+          if ('landingTaskId' in resolution) attempts.push(resolution)
+        },
+      )
+      await palette()!.land!.run()
+      expect(attempts).toHaveLength(1)
+      const attempt = attempts[0]!
+      await palette()!.land!.run()
+      expect(attempts).toHaveLength(1)
+      await expect(prepareLandingResolution(attempt, f.storage, async () => {
+        throw new Error('lost acknowledgement')
+      })).rejects.toThrow('lost acknowledgement')
+      expect(palette()!.acknowledgeLanding).toBeFunction()
+      await prepareLandingResolution(attempt, f.storage, async (prompt, current, recheck) => {
+        expect(prompt).toContain('Then land the result')
+        expect(current()).toBeTrue()
+        await recheck()
+      })
+      expect(palette()!.acknowledgeLanding).toBeNull()
+      await expect(prepareLandingResolution(attempt, f.storage, async () => {})).rejects.toThrow('changed')
+      expect(f.writes).toHaveLength(1)
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('joining a job with another operation id never initiates automatic resolution', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  f.client.createOperationId = () => 'another'
+  let attempts = 0
+  await landTask(f.owner, f.task, 'east', f.storage, () => true, () => {}, () => {}, () => { attempts++ })
+  expect(attempts).toBe(0)
 })

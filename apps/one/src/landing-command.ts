@@ -1,3 +1,4 @@
+import type { LandingResolution } from './auto-resolve-landing'
 import { landingCheckout, verifyLandingCheckout } from './git-landing-recovery'
 import {
   landingStore,
@@ -65,7 +66,13 @@ export function submitQueuedLanding(
   )
 }
 
-async function legacyLand(client: WakuClient, owner: Owner, base: string | null, storage: Storage) {
+async function legacyLand(
+  client: WakuClient,
+  owner: Owner,
+  base: string | null,
+  storage: Storage,
+  stopped?: (attempt: LandingResolution['attempt']) => void,
+) {
   const { taskId, cwd, daemon } = owner
   const key = 'goddard.one.legacy-landing:' + JSON.stringify([daemon, cwd])
   if (storage.getItem(key) !== null) throw new Error('Check the pending landing in Git.')
@@ -78,9 +85,11 @@ async function legacyLand(client: WakuClient, owner: Owner, base: string | null,
   if (reply.type !== 'workspace' || reply.result.type !== 'land' || storage.getItem(key) !== marker)
     throw new Error('Could not confirm the landing. Check Git before retrying.')
   const outcome = reply.result.outcome
-  if ('conflict' in outcome)
-    storage.setItem(key, JSON.stringify({ taskId, marker, conflict: outcome.conflict }))
-  else storage.removeItem(key)
+  if ('conflict' in outcome) {
+    const record = JSON.stringify({ taskId, marker, conflict: outcome.conflict })
+    storage.setItem(key, record)
+    stopped?.({ record })
+  } else storage.removeItem(key)
   return outcome
 }
 
@@ -92,6 +101,7 @@ export async function landTask(
   current: () => boolean,
   changed: () => void,
   warn: (detail: string) => void,
+  stopped?: (attempt: LandingResolution['attempt']) => void,
 ) {
   const workspace = task.workspace
   if (workspace?.kind !== 'worktree' || workspace.adoptedBy)
@@ -167,6 +177,7 @@ export async function landTask(
       if (existing.phase === 'unavailable')
         throw new Error('Landing status unavailable. Check Git before retrying.')
       if (existing.job?.state === 'queued' || existing.job?.state === 'running') update()
+      let submitted: string | undefined
       outcome = await submitQueuedLanding(
         client,
         owner,
@@ -176,6 +187,7 @@ export async function landTask(
         changed,
         warn,
         (job) => {
+          submitted = job
           id = job
           show('Requesting landing…')
         },
@@ -189,9 +201,10 @@ export async function landTask(
         return true
       }
       id = admitted.id
+      if (submitted === id && 'conflict' in outcome) stopped?.({ jobId: id })
     } else {
       show(label)
-      outcome = await legacyLand(client, owner, base, storage)
+      outcome = await legacyLand(client, owner, base, storage, stopped)
     }
     if ('landed' in outcome)
       show('Landed on ' + outcome.landed.base, { type: 'landed', ...outcome.landed })
