@@ -1,3 +1,4 @@
+import { checkAttention } from './smoke-attention'
 import { checkFirstPrompt, checkRemoteFirstPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
@@ -61,7 +62,8 @@ if (process.platform !== 'darwin') throw new Error('The bundle smoke test requir
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
 const gitOnly = process.argv[2] === '--git-only'
 const promptOnly = process.argv[2] === '--prompt-only'
-const bundle = process.argv[gitOnly || promptOnly ? 3 : 2] ?? fileURLToPath(
+const attentionOnly = process.argv[2] === '--attention-only'
+const bundle = process.argv[gitOnly || promptOnly || attentionOnly ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -119,9 +121,12 @@ const makeDaemon = (directory = data, appExecutable = executable) => createManag
   },
 }, 15_000)
 
-async function connect(daemon: ReturnType<typeof makeDaemon>) {
+async function connect(daemon: ReturnType<typeof makeDaemon>, desktop = false) {
   const endpoint = await daemon.start()
-  const client = new WakuClient({ address: endpoint.address, token })
+  const client = new WakuClient({
+    address: endpoint.address, token,
+    ...(desktop ? { bufferUnsubscribedRuntimeEvents: false, retainUnfilteredAttention: true } : {}),
+  })
   clients.add(client)
   await client.connect()
   return client
@@ -1923,6 +1928,23 @@ async function runSmoke() {
     console.log('Bundled daemon passed first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
+  if (!promptOnly) {
+    const directory = join(data, 'attention')
+    await mkdir(directory)
+    const checkout = join(directory, 'project')
+    await createRepository(checkout)
+    const daemon = makeDaemon(directory)
+    let client = await connect(daemon, true)
+    await checkAttention(client, directory, checkout, async () => {
+      client.disconnect()
+      client = await connect(daemon, true)
+      return client
+    })
+    client.disconnect()
+    await daemon.stop()
+    console.log('Bundled daemon restored pending approvals and provider questions across reconnect.')
+    if (attentionOnly) return
+  }
   for (const workspace of ['local', 'newWorktree'] as const) {
     const promptData = join(data, 'first-prompt-' + workspace)
     await mkdir(promptData)
@@ -2179,13 +2201,18 @@ async function runSmoke() {
         await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
         await checkTerminal(await reconnect(), directory, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
+        const attentionDirectory = join(directory, 'attention')
+        await mkdir(attentionDirectory)
+        const attentionCheckout = join(attentionDirectory, 'project')
+        await createRepository(attentionCheckout)
+        await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect)
         const firstRepository = join(directory, 'first-prompt')
         await createRepository(firstRepository)
         await checkRemoteFirstPrompt(
           await reconnect(), directory, firstRepository, fixtureStorage(), reconnect,
         )
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }
   await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)

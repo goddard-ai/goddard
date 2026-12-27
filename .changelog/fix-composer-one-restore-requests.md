@@ -1,0 +1,1 @@
+- One now restores pending approvals and questions after reconnecting to a task whose saved transcript lacks a live event cursor.

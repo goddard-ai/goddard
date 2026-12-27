@@ -4,6 +4,8 @@ import { utf8Length } from './utf8'
 type Options = {
   onEvent: (event: SequencedEvent) => void
   onResnapshot: (reason: string) => void
+  taskView?: RuntimeEventCursor
+  onCoveredSettlement?: () => void
   maxEvents?: number
   maxBytes?: number
 }
@@ -18,6 +20,8 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
   let cursor: RuntimeEventCursor | null = null
   let buffered: SequencedEvent[] = []
   let bufferedBytes = 0
+  let retrying = false
+  let coveredSequence = options.taskView?.sequence ?? 0
   const maxEvents = options.maxEvents ?? 2048
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024
 
@@ -30,7 +34,7 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     options.onResnapshot(reason)
   }
 
-  function deliver(event: SequencedEvent) {
+  function deliver(event: SequencedEvent, replayControl = false) {
     if (!cursor || event.epoch !== cursor.epoch) {
       invalidate('The daemon event epoch changed.')
       return
@@ -41,7 +45,7 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
       event.event.kind === 'permission' ||
       event.event.kind === 'userInputRequested' ||
       event.event.kind === 'requestSettled'
-    if (event.sequence <= cursor.sequence && !attention) return
+    if (event.sequence <= cursor.sequence && !attention && !replayControl) return
     if (event.sequence > cursor.sequence)
       cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
     try {
@@ -63,11 +67,50 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     bufferedBytes += bytes
   }
 
+  function outsideWindow({ event }: SequencedEvent) {
+    return event.kind === 'permission' || event.kind === 'userInputRequested' ||
+      event.kind === 'requestSettled' || event.kind === 'backgroundWork' ||
+      event.kind === 'sandboxSetup' || event.kind === 'planUsageUpdated' ||
+      event.kind === 'computerUseUpdated' || event.kind === 'localizedNotice'
+  }
+
+  // A latest-window read flushes the task's projection. Compact the overlap
+  // immediately before that read so events during the backoff are covered too.
+  function beginRead() {
+    if (!retrying || phase !== 'buffering') return
+    retrying = false
+    if (buffered.some((event) => event.epoch !== options.taskView?.epoch)) {
+      invalidate('The daemon event epoch changed.')
+      return
+    }
+    if (buffered.some(({ event }) =>
+      event.kind === 'turnFinished' || event.kind === 'processExited' || event.kind === 'turnCancelled',
+    )) options.onCoveredSettlement?.()
+    for (const event of buffered) {
+      if (!outsideWindow(event)) coveredSequence = Math.max(coveredSequence, event.sequence)
+    }
+    buffered = buffered.filter(outsideWindow)
+    bufferedBytes = buffered.reduce((size, event) => size + utf8Length(JSON.stringify(event)), 0)
+  }
+
+  // With no persisted cursor, only a matching task-view subscription gives
+  // us a live boundary. Never append deltas that raced the window read.
   function install(snapshotCursor: RuntimeEventCursor | null | undefined) {
     if (phase !== 'buffering') return
+    const replayControls = !snapshotCursor
+    const view = options.taskView
+    if (!snapshotCursor && view?.runtime_id === runtimeId &&
+        buffered.every((event) => event.epoch === view.epoch)) {
+      if (buffered.some((event) => !outsideWindow(event))) {
+        retrying = true
+        return 'retry'
+      }
+      snapshotCursor = { ...view, sequence: coveredSequence }
+    }
     if (
       !snapshotCursor ||
       snapshotCursor.runtime_id !== runtimeId ||
+      (view && (view.runtime_id !== runtimeId || view.epoch !== snapshotCursor.epoch)) ||
       buffered.some((event) => event.epoch !== snapshotCursor.epoch)
     ) {
       invalidate('The transcript snapshot has no matching runtime cursor.')
@@ -80,7 +123,7 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     bufferedBytes = 0
     for (const event of events) {
       if (phase !== 'live') break
-      deliver(event)
+      deliver(event, replayControls)
     }
   }
 
@@ -91,5 +134,5 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     bufferedBytes = 0
   }
 
-  return { accept, install, stop }
+  return { accept, beginRead, install, stop }
 }

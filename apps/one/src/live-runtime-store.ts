@@ -557,7 +557,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       }, delay)
     }
 
-    function beginSnapshot(runtimeId: string) {
+    function beginSnapshot(runtimeId: string, taskView?: RuntimeEventCursor) {
       handoff?.stop()
       state$.loadingEarlier = false
       state$.loadingPayload = null
@@ -588,6 +588,13 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         recover(reason)
       }
       const nextHandoff = createRuntimeHandoff(task.id, runtimeId, {
+        taskView,
+        onCoveredSettlement: () => {
+          hidden.get(client)?.delete(task.id)
+          state$.previews = []
+          planMeter(client, task.provider).invalidate()
+          settled()
+        },
         onEvent: (next) => {
           if (visit !== currentVisit || request !== snapshotGeneration || !state$.live) return
           if (
@@ -647,8 +654,11 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         onResnapshot: invalidateSnapshot,
       })
       handoff = nextHandoff
-      void readSavedTranscript(client, task.id)
-        .then((data) => {
+      async function readSnapshot() {
+        while (visit === currentVisit && request === snapshotGeneration && !invalidated) {
+          nextHandoff.beginRead()
+          if (invalidated) return
+          const data = await readSavedTranscript(client, task.id)
           if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
           if (data.kind !== 'window')
             throw new Error('A bounded transcript is required for live output.')
@@ -659,7 +669,10 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             state$.previews = []
           state$.live = ref(nextLive)
           state$.error = null
-          nextHandoff.install(data.window.eventCursor)
+          if (nextHandoff.install(data.window.eventCursor) === 'retry') {
+            await new Promise<void>((resolve) => setTimeout(() => resolve(), 50))
+            continue
+          }
           if (!invalidated) {
             if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
             stabilityTimer = setTimeout(() => {
@@ -668,21 +681,25 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
                 recoveryAttempts = 0
             }, 30_000)
           }
-        })
-        .catch((cause) => {
-          if (visit !== currentVisit || request !== snapshotGeneration) return
-          nextHandoff.stop()
-          invalidateSnapshot(
-            cause instanceof Error ? cause.message : 'Could not load live output.',
-          )
-        })
+          return
+        }
+      }
+      void readSnapshot().catch((cause) => {
+        if (visit !== currentVisit || request !== snapshotGeneration) return
+        nextHandoff.stop()
+        invalidateSnapshot(
+          cause instanceof Error ? cause.message : 'Could not load live output.',
+        )
+      })
     }
 
     function handleEvent(event: SequencedEvent) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
       if (task.incognito) noteIncognitoActivity(client, task.id)
       if (event.event.kind === 'taskViewSnapshot') {
-        beginSnapshot(event.runtimeId)
+        beginSnapshot(event.runtimeId, {
+          runtime_id: event.runtimeId, epoch: event.epoch, sequence: event.sequence,
+        })
         return
       }
       handoff?.accept(event)

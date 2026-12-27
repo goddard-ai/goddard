@@ -11,9 +11,12 @@ import { addProject } from '../src/projects'
 import { createQueueSaveJournal } from '../src/queue-save-journal'
 import { PromptDeliveryUncertainError, sendPrompt } from '../src/send-prompt'
 
-async function configurePeer(client: WakuClient, directory: string) {
+export async function configurePeer(
+  client: WakuClient,
+  directory: string,
+  fixture = new URL('../../../crates/waku-runtime-codex/tests/app_server_fixture.py', import.meta.url),
+) {
   const binary = join(directory, 'codex')
-  const fixture = new URL('../../../crates/waku-runtime-codex/tests/app_server_fixture.py', import.meta.url)
   await writeFile(binary, await readFile(fixture), { mode: 0o700 })
   const current = await client.request({ type: 'getSettings' })
   ok(current.type === 'settings')
