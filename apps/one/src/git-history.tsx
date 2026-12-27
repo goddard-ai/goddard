@@ -1,3 +1,4 @@
+import { taskPanelElement } from './task-panel'
 import { githubRemoteBase } from './git-commit-links'
 import {
   historyScope,
@@ -10,15 +11,15 @@ import type { UpstreamStatus, WakuClient } from '@waku/client'
 import {
   useMemo,
   useContext,
-  useLayoutEffect,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type RefObject,
 } from 'react'
 import { useCommitOverview } from './git-commit-overview'
 import { GitHistoryRow, type CommitLane } from './git-history-row'
-import type { CommitRequest } from './git-commit-overview-state'
+import { commitForCheckout } from './git-commit-overview-state'
 import { desktopText, DesktopLanguage } from './desktop-language'
 import { GitActionIcon } from './git-action-icon'
 import { VirtualList } from 'one/ui'
@@ -103,6 +104,7 @@ type Commit = Extract<WorkspaceResult, { type: 'commits' }>['entries'][number]
 const commitKey = (commit: Commit) => commit.sha
 
 export function GitHistory({
+  taskId,
   client,
   cwd,
   revision,
@@ -117,6 +119,7 @@ export function GitHistory({
 }: {
   client: WakuClient
   cwd: string
+  taskId: string
   revision: number
   searchRef: RefObject<HTMLInputElement | null>
   baseBranch: string | null
@@ -166,10 +169,16 @@ export function GitHistory({
   } | null>(null)
   const currentUpstream = upstreamHistory?.key === upstreamKey ? upstreamHistory : null
   const { view, dispatch } = useCommitOverview()
-  const owned = useRef<CommitRequest | null>(null)
-  const selectedCommit = view?.request === owned.current ? view?.request.commit : null
-  const [query, setQuery] = useState('')
-  const [allRefs, setAllRefs] = useState(false)
+  const selectedRequest = commitForCheckout(view, { client, cwd, taskId })?.request
+  const selectedCommit = selectedRequest?.commit
+  // Carry the live fields across sidebar remounts without rerendering the
+  // diff or restarting its request on every keystroke.
+  const savedFields = selectedRequest?.history?.fields
+  const [query, setQuery] = useState(() => savedFields?.current.query ?? '')
+  const [allRefs, setAllRefs] = useState(() => savedFields?.current.allRefs ?? false)
+  useLayoutEffect(() => {
+    if (savedFields) savedFields.current = { query, allRefs }
+  }, [savedFields, query, allRefs])
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [page, setPage] = useState<ReturnType<typeof historySearchChange>>(null)
   const [search, setSearch] = useState<{
@@ -273,13 +282,6 @@ export function GitHistory({
     setSelectedIndex(0)
   }, [searchKey])
 
-  useLayoutEffect(
-    () => () => {
-      if (owned.current) dispatch({ type: 'close', request: owned.current })
-      owned.current = null
-    },
-    [client, cwd, searchBase, baseBranch, dispatch],
-  )
   useEffect(() => {
     if (!pendingPage) return
     let active = true
@@ -342,11 +344,9 @@ export function GitHistory({
     }
   }, [client, upstreamKey, upstreamExpanded, upstreamRetry])
 
-  function toggleCommit(entry: Commit, row?: HTMLElement) {
-    const previous = owned.current
-    if (previous && view?.request === previous && entry.sha === previous.commit.sha) {
-      dispatch({ type: 'close', request: previous })
-      previous.restore()
+  function toggleCommit(entry: Commit) {
+    if (view && selectedCommit?.sha === entry.sha) {
+      dispatch({ type: 'close', request: view.request })
       return
     }
     const request = {
@@ -355,9 +355,9 @@ export function GitHistory({
       commit: entry,
       local,
       githubBase: githubRemoteBase(origin),
-      restore: () => restoreHistoryFocus(searchRef.current, row),
+      history: { taskId, search: activeSearch, fields: { current: { query, allRefs } } },
+      restore: () => restoreHistoryFocus(searchRef.current, taskPanelElement()),
     }
-    owned.current = request
     dispatch({ type: 'open', request })
   }
   function requestSearchPage() {
@@ -409,7 +409,7 @@ export function GitHistory({
               key={entry.sha}
               commit={entry}
               selected={selectedCommit?.sha === entry.sha}
-              onOpen={(row) => toggleCommit(entry, row)}
+              onOpen={() => toggleCommit(entry)}
             />
           ))}
           {(!currentUpstream || currentUpstream.loading) && <LoadingHistory />}
@@ -553,7 +553,7 @@ export function GitHistory({
               commit={commit}
               highlighted={selectedResult === commit}
               selected={selectedResult === commit}
-              onOpen={(row) => toggleCommit(commit, row)}
+              onOpen={() => toggleCommit(commit)}
             />
           ))}
           {(!currentSearch || currentSearch.loading) && (
@@ -628,7 +628,7 @@ export function GitHistory({
               lane={laneFor(index)}
               selected={selectedCommit?.sha === commit.sha}
               unpushed={!searchBase && index < (upstream?.ahead ?? 0)}
-              onOpen={(row) => toggleCommit(commit, row)}
+              onOpen={() => toggleCommit(commit)}
             />
           )}
         />

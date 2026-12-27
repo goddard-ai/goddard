@@ -5749,6 +5749,12 @@ function DesktopWorkspace() {
     } else setTaskPanel(choice === 'files' ? 'files' : 'right')
   }
 
+  function focusPanelTask() {
+    if (remoteSelected) remoteFocus.current?.()
+    else if (selectedTask) setComposerFocus(current => ({
+      taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+    }))
+  }
   function toggleTaskPanel(next: TaskPanel) {
     if (next === 'right' && selectedTab &&
         (!activeTab || (activeTab.kind === 'terminal' && !showSideTerminal)) && mode !== 'chooser') {
@@ -6721,7 +6727,15 @@ function DesktopWorkspace() {
           stop={() => setWatch(current => removeWatch(current, target))}
         />
       ))}
-      <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}>
+      <TaskOrCommit
+        checkout={{ client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
+        gitVisible={taskPanel === 'git'}
+        focusTask={focusPanelTask}
+        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !pasteVisible && panelClient && panelCwd
+          ? <TaskPanelToggles panel={null} toggle={toggleTaskPanel} /> : null}
+        terminalWidth={showSideTerminal ? terminalWidth : 0}
+        hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}
+      >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
@@ -8633,12 +8647,7 @@ function DesktopWorkspace() {
         panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
           ? terminalWidth
           : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0}
-        focusComposer={() => {
-          if (remoteSelected) remoteFocus.current?.()
-          else if (selectedTask) setComposerFocus(current => ({
-            taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
-          }))
-        }}
+        focusComposer={focusPanelTask}
       />
       </DesktopSidePanelLayout.Provider>
     </main>

@@ -45,22 +45,19 @@ test('only changes to the trimmed query debounce search for the current scope an
   expect(historySearchChange('fix', '', 'repo:1', false)?.delay).toBe(0)
 })
 
-test('closing a diff restores the live query or an attached history row and ignores stale rows', () => {
+test('closing the overview focuses the current search or its panel after the query clears', () => {
   const focused: string[] = []
-  const row = { focus: () => focused.push('row') } as unknown as HTMLElement
-  const panel = { contains: (item: unknown) => item === row, focus: () => focused.push('panel') }
+  const panel = { focus: () => focused.push('panel') }
   const input = {
     value: 'fix',
     closest: () => panel,
     focus: () => focused.push('input'),
   } as unknown as HTMLInputElement
-  restoreHistoryFocus(input, row)
-  input.value = ' '
-  restoreHistoryFocus(input, row)
-  restoreHistoryFocus(input, {} as HTMLElement)
   restoreHistoryFocus(input)
-  restoreHistoryFocus(null, row)
-  expect(focused).toEqual(['input', 'row', 'panel', 'panel'])
+  input.value = ' '
+  restoreHistoryFocus(input)
+  restoreHistoryFocus(null, panel)
+  expect(focused).toEqual(['input', 'panel', 'panel'])
 })
 
 test('history scope labels preserve literal branches and map to the same daemon scope across locales', () => {

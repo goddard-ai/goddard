@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { focusReviewTree } from './task-panel'
 import { TreeResize } from './tree-resize'
 import type { WorkspaceTreeState } from './workspace-tree-state'
@@ -8,6 +9,7 @@ import { Input, VirtualList } from 'one/ui'
 import {
   type ReactNode,
   type RefObject,
+  useContext,
   useSyncExternalStore,
   useEffect,
   useMemo,
@@ -79,6 +81,7 @@ export function ReviewFiles({
     return open
   })
   const expandedRef = useRef(expanded)
+  const locale = useContext(DesktopLanguage)
   const commit = !!onSelectFile
   const [anchor] = useState(() => {
     if (initialPath || commit || !initialAnchor) return null
@@ -198,9 +201,7 @@ export function ReviewFiles({
         {initialPath && !files.some((item) => item.label === initialPath) && (
           <p role="status">The selected file is no longer in this review.</p>
         )}
-        {commit ? (
-          <div className={styles.label}>Files</div>
-        ) : (
+        {!commit && (
           <div className={styles.filterBar}>
             <div className={styles.field}>
               <svg
@@ -232,7 +233,7 @@ export function ReviewFiles({
         <div
           className={onSelectFile ? styles.files : styles.workspaceFiles}
           role="tree"
-          aria-label="Changed files"
+          aria-label={commit ? desktopText(locale, 'git_panel.files') : 'Changed files'}
           ref={tree}
           tabIndex={0}
           aria-activedescendant={

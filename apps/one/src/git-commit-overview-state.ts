@@ -2,12 +2,15 @@ import type { CommitEntry, WakuClient } from '@waku/client'
 import { expandDiffFile, type DiffFile } from './git-diff-stack'
 import type { ExpansionDirection } from './git-review-context'
 
+export type HistoryFields = { query: string; allRefs: boolean }
+
 export type CommitRequest = {
   client: WakuClient
   cwd: string
   local: boolean
   githubBase?: string | null
   commit: CommitEntry
+  history?: { taskId: string; search: boolean; fields: { current: HistoryFields } }
   restore: () => void
 }
 export type CommitView = {
@@ -20,6 +23,27 @@ export type CommitView = {
   jump: number
   selected: number
 }
+export function commitDisplay(view: CommitView) {
+  if (view.error !== null) return 'failed'
+  if (!view.files) return 'loading'
+  return view.files.length ? 'ready' : 'empty'
+}
+
+export type CommitCheckout = {
+  client: WakuClient | null | undefined
+  cwd: string | null | undefined
+  taskId: string | undefined
+}
+
+export function commitForCheckout(
+  view: CommitView | null,
+  { client, cwd, taskId }: CommitCheckout,
+) {
+  if (!view || view.request.client !== client || view.request.cwd !== cwd) return null
+  const history = view.request.history
+  return !history || history.taskId === taskId ? view : null
+}
+
 type Action =
   | { type: 'open'; request: CommitRequest }
   | { type: 'origin'; request: CommitRequest; githubBase: string }

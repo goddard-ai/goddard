@@ -147,3 +147,20 @@ test('archive confirms by default, preserves focused buttons and follows archive
   expect(gitModalKey(custom, enter, false, false)).toBeNull()
   expect(gitModalKey(custom, cmd('j'), false, false)).toBe('confirmArchive')
 })
+
+test('Git panel dismissal respects custom shortcuts without changing modal dismissal', () => {
+  const data = profile({
+    command_id: 'dialog.git.dismiss',
+    context: 'GitPanel',
+    operation: 'replace',
+    sequence: [['cmd', 'j']],
+  })
+  const panel = gitShortcuts(gitShortcutProfile('GitPanel', data))
+  const escape = { ...cmd('Escape'), metaKey: false }
+  expect(panel.match(escape, false, false)).toBeNull()
+  expect(panel.match(cmd('j'), true, false)).toBeNull()
+  expect(panel.match(cmd('j'), false, false)).toBe('dismissPanel')
+  expect(gitShortcuts(gitShortcutProfile('GitPanelModal', data)).match(escape, false, false)).toBe(
+    'dismissModal',
+  )
+})

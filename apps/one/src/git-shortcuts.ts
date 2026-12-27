@@ -11,6 +11,7 @@ const catalog = {
   dismiss: ['dialog.commit.dismiss', 'CommitDialog', ['escape']],
   primary: ['dialog.git.primary', 'GitPanel', ['secondary', 'enter']],
   confirmModal: ['dialog.git.confirm', 'GitPanelModal', ['enter']],
+  dismissPanel: ['dialog.git.dismiss', 'GitPanel', ['escape']],
   dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
   search: ['git.search_commits', 'GitPanel', ['secondary', 'f']],
 } as const

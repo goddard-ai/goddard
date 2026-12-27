@@ -60,12 +60,12 @@ export function historySearchChange(
   }
 }
 
-// History stays mounted while a diff is open. Its query and rows can
-// change before the overview closes, even on the same checkout.
-export function restoreHistoryFocus(input: HTMLInputElement | null, row?: HTMLElement) {
-  if (!input) return
-  if (input.value.trim()) return input.focus()
-  const panel = input.closest('aside')
-  if (row && panel?.contains(row)) row.focus()
-  else panel?.focus()
+// Closing from the overview returns to the live search or to the panel.
+// A virtualized row can disappear or move while its diff is open.
+export function restoreHistoryFocus(
+  input: HTMLInputElement | null,
+  fallback: Pick<HTMLElement, 'focus'> | null = null,
+) {
+  if (input?.value.trim()) input.focus()
+  else (input?.closest('aside') ?? fallback)?.focus()
 }

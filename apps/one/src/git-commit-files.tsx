@@ -1,6 +1,7 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { commitEditorPath, editorLine } from './git-editor'
 import { detectFileApp, openEditorFile } from './workspace-open-in.macos'
-import { useLayoutEffect, useState, useEffect, useMemo, useRef } from 'react'
+import { useContext, useLayoutEffect, useState, useEffect, useMemo, useRef } from 'react'
 import { Tooltip, VirtualList } from 'one/ui'
 import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
@@ -159,7 +160,8 @@ function CommitStack({
   useEffect(() => {
     if (request.local) setApp(detectFileApp())
   }, [request])
-  const label = app ? 'Open in ' + app.label : 'Open file in editor'
+  const locale = useContext(DesktopLanguage)
+  const label = app ? desktopText(locale, 'git_panel.open_file_in', { app: app.label }) : desktopText(locale, 'git_panel.open_file')
   async function open(path: string, line?: number) {
     const id = ++ticket.current
     const current = () => ticket.current === id

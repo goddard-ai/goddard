@@ -3,7 +3,7 @@ import { DesktopSidePanelLayout } from './desktop-side-panel'
 import { fitGitTop, gitTopLimit, gitTopMinimum, resizeGitTop } from './git-panel-height'
 import styles from './git-panel-top.style'
 
-export function GitPanelTop({ children, overview }: { children: ReactNode; overview: boolean }) {
+export function GitPanelTop({ children }: { children: ReactNode }) {
   const layout = useContext(DesktopSidePanelLayout)
   const top = useRef<HTMLDivElement>(null)
   const [limit, setLimit] = useState(gitTopLimit(0))
@@ -36,12 +36,7 @@ export function GitPanelTop({ children, overview }: { children: ReactNode; overv
 
   return (
     <div ref={top} className={styles.top} style={{ height }}>
-      <div
-        className={styles.scroll}
-        style={overview ? { display: 'flex', flexDirection: 'column' } : undefined}
-      >
-        {children}
-      </div>
+      {children}
       <div
         role="separator"
         aria-orientation="horizontal"

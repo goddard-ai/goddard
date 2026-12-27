@@ -4,7 +4,7 @@ export default {
   workspaceFiles: css({ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }),
   content: css({ flex: 1, display: 'flex', minWidth: 0, minHeight: 0 }),
   diff: css({ display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, minHeight: 0 }),
-  commitTree: css({ minWidth: 0, width: '100%', display: 'flex', flexDirection: 'column' }),
+  commitTree: css({ minWidth: 0, minHeight: 0, width: '100%', display: 'flex', flexDirection: 'column' }),
   tree: css({
     position: 'relative',
     minWidth: '140px',
@@ -12,16 +12,6 @@ export default {
     display: 'flex',
     flexDirection: 'column',
     borderLeft: '1px solid var(--hairline)',
-  }),
-  label: css({
-    display: 'flex',
-    height: '24px',
-    flexShrink: 0,
-    paddingX: '10px',
-    alignItems: 'center',
-    fontSize: '11px',
-    fontWeight: 600,
-    color: 'var(--text-tertiary)',
   }),
   filterBar: css({
     display: 'flex',
@@ -58,7 +48,7 @@ export default {
   slot: css({ display: 'flex', alignItems: 'center', height: '30px', paddingX: '6px' }),
   commitSlot: css({ display: 'flex', height: '26px' }),
   commitStatus: css({ fontSize: '11px', flexShrink: 0 }),
-  files: css({ display: 'flex', flexDirection: 'column', height: '220px', minHeight: 0 }),
+  files: css({ display: 'flex', flexDirection: 'column', flex: 1, paddingY: '2px', minHeight: 0 }),
   virtualList: { flex: 1, minHeight: 0 } as const,
   row: css({
     display: 'flex',

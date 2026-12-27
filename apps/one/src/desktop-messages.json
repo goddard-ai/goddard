@@ -164,6 +164,11 @@
     "ja": "エージェントが次の操作を実行しようとしています：%{action}",
     "zh-CN": "智能体想要执行 %{action}"
   },
+  "common.close": {
+    "en": "Close",
+    "ja": "閉じる",
+    "zh-CN": "关闭"
+  },
   "session.agent_archive_request_many": {
     "en": "Archive %{count} tasks?",
     "ja": "%{count} 件のタスクをアーカイブしますか？",
@@ -349,6 +354,26 @@
     "ja": "変更をプッシュしました",
     "zh-CN": "已推送更改"
   },
+  "diff.no_changes": {
+    "en": "No changes",
+    "ja": "変更はありません",
+    "zh-CN": "没有更改"
+  },
+  "diff.loading": {
+    "en": "Loading changes…",
+    "ja": "変更を読み込み中…",
+    "zh-CN": "正在加载更改…"
+  },
+  "diff.collapse_all_files": {
+    "en": "Collapse all files",
+    "ja": "すべてのファイルを折りたたむ",
+    "zh-CN": "折叠所有文件"
+  },
+  "diff.expand_all_files": {
+    "en": "Expand all files",
+    "ja": "すべてのファイルを展開",
+    "zh-CN": "展开所有文件"
+  },
   "git_panel.sync_changes": {
     "en": "Sync changes",
     "ja": "変更を同期",
@@ -454,6 +479,11 @@
     "ja": "最新です",
     "zh-CN": "已是最新"
   },
+  "git_panel.files": {
+    "en": "Files",
+    "ja": "ファイル",
+    "zh-CN": "文件"
+  },
   "git_panel.unpushed": {
     "en": "Not pushed to upstream",
     "ja": "上流にプッシュされていません",
@@ -498,6 +528,16 @@
     "en": "Not a Git repository",
     "ja": "Git リポジトリではありません",
     "zh-CN": "不是 Git 仓库"
+  },
+  "git_panel.view_on_github": {
+    "en": "View on GitHub",
+    "ja": "GitHub で見る",
+    "zh-CN": "在 GitHub 上查看"
+  },
+  "git_panel.open_file_in": {
+    "en": "Open in %{app}",
+    "ja": "%{app} で開く",
+    "zh-CN": "在 %{app} 中打开"
   },
   "git_panel.open_file": {
     "en": "Open file in editor",

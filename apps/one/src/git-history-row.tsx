@@ -54,7 +54,7 @@ export function GitHistoryRow({
   unpushed?: boolean
   selected?: boolean
   highlighted?: boolean
-  onOpen: (row: HTMLElement) => void
+  onOpen: () => void
 }) {
   const locale = useContext(DesktopLanguage)
   const age = sidebarAge(commit.authored_at * 1000, Date.now(), locale)
@@ -85,9 +85,9 @@ export function GitHistoryRow({
       window.removeEventListener('keydown', dismiss, true)
     }
   }, [hovered, commit.sha])
-  function openDiff(element: HTMLElement) {
+  function openDiff() {
     dismiss()
-    onOpen(element)
+    onOpen()
   }
   async function copy(text: string) {
     setCopyError(false)
@@ -112,9 +112,7 @@ export function GitHistoryRow({
           },
           {
             label: desktopText(locale, 'git_panel.open_commit_diff'),
-            run: () => {
-              if (row.current) openDiff(row.current)
-            },
+            run: openDiff,
           },
         ]}
         onOpenChange={(visible) => {
@@ -131,7 +129,7 @@ export function GitHistoryRow({
           }}
           onPointerLeave={dismiss}
           onPointerDown={dismiss}
-          onClick={(event) => openDiff(event.currentTarget)}
+          onClick={openDiff}
         >
           {lane && <Graph lane={lane} />}
           <span className={styles.subject}>{commit.subject}</span>

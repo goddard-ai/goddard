@@ -1,3 +1,5 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { GitActionIcon } from './git-action-icon'
 import { GitPanelEnabled } from './git-panel-toggle'
 import { Tooltip } from 'one/ui'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -6,14 +8,22 @@ import {
   createContext,
   useContext,
   useEffect,
+  useLayoutEffect,
   useReducer,
   useRef,
   type Dispatch,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { commitBody } from './git-commit-text'
-import { commitView, type CommitView } from './git-commit-overview-state'
+import {
+  commitForCheckout,
+  type CommitCheckout,
+  commitView,
+  type CommitView,
+  type CommitRequest,
+} from './git-commit-overview-state'
 import { readCommitReview, workspaceReviewFiles } from './workspace-review-data'
 import { CommitFiles } from './git-commit-files'
 import { prepareDiffFiles } from './git-diff-stack'
@@ -49,7 +59,9 @@ function GitHubLink({
 
 function commitText(text: string, base: string | null) {
   if (!base) return text
-  return commitIssueParts(text, base).map((part, index) =>
+  const parts = commitIssueParts(text, base)
+  if (parts.every((part) => typeof part === 'string')) return text
+  return parts.map((part, index) =>
     typeof part === 'string' ? (
       part
     ) : (
@@ -64,6 +76,8 @@ const Close = createButton(() => styles.close)
 const Context = createContext<{
   view: CommitView | null
   dispatch: Dispatch<Parameters<typeof commitView>[1]>
+  historySearch: RefObject<HTMLInputElement | null>
+  dismiss: (request: CommitRequest, focus?: () => void) => void
 } | null>(null)
 export function useCommitOverview() {
   const context = useContext(Context)
@@ -74,6 +88,20 @@ export function useCommitOverview() {
 export function CommitOverviewProvider({ children }: { children: ReactNode }) {
   const [view, dispatch] = useReducer(commitView, null)
   const request = view?.request
+  const historySearch = useRef<HTMLInputElement>(null)
+  const restore = useRef<(() => void) | null>(null)
+  function dismiss(target: CommitRequest, focus = target.restore) {
+    if (target !== request) return
+    restore.current = focus
+    dispatch({ type: 'close', request: target })
+  }
+  // The transcript is display:none until React commits the close. Never focus
+  // an old request if another overview replaced it in the same update.
+  useLayoutEffect(() => {
+    const previous = restore.current
+    restore.current = null
+    if (!request) previous?.()
+  }, [request])
   useEffect(() => {
     if (!request) return
     let active = true
@@ -81,7 +109,12 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
       try {
         const data = await readCommitReview(request.client, request.cwd, request.commit.sha)
         if (!active) return
-        const patches = await workspaceReviewFiles(request.client, request.cwd, data.patch, () => active)
+        const patches = await workspaceReviewFiles(
+          request.client,
+          request.cwd,
+          data.patch,
+          () => active,
+        )
         if (!active || !patches) return
         const files = await prepareDiffFiles(patches, data.completeContext, () => active)
         if (active && files)
@@ -104,25 +137,61 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
       active = false
     }
   }, [request])
-  return <Context.Provider value={{ view, dispatch }}>{children}</Context.Provider>
+  return (
+    <Context.Provider value={{ view, dispatch, dismiss, historySearch }}>
+      {children}
+    </Context.Provider>
+  )
 }
 
-export function TaskOrCommit({ children, hidden = false, terminalWidth }: { children: ReactNode; hidden?: boolean; terminalWidth?: number }) {
-  const { view, dispatch } = useCommitOverview()
+export function TaskOrCommit({
+  checkout,
+  gitVisible,
+  focusTask,
+  panelControls,
+  children,
+  hidden = false,
+  terminalWidth,
+}: {
+  children: ReactNode
+  checkout: CommitCheckout
+  gitVisible: boolean
+  focusTask: () => void
+  panelControls: ReactNode
+  hidden?: boolean
+  terminalWidth?: number
+}) {
+  const { view: active, dispatch, dismiss } = useCommitOverview()
+  const locale = useContext(DesktopLanguage)
   const enabled = useContext(GitPanelEnabled)
-  useEffect(() => {
-    if (!enabled && view) dispatch({ type: 'close', request: view.request })
-  }, [enabled, view, dispatch])
+  // History unmounts when the sidebar hides. Transcript links have their own
+  // lifetime and may refer to a previous checkout.
+  const view = !enabled
+    ? null
+    : active?.request.history
+      ? commitForCheckout(active, checkout)
+      : active
+  useLayoutEffect(() => {
+    if (active && !view) dispatch({ type: 'close', request: active.request })
+  }, [active, view, dispatch])
   const pane = useRef<HTMLElement>(null)
+  const request = hidden ? undefined : view?.request
+  const previous = useRef<CommitRequest | undefined>(undefined)
   useEffect(() => {
-    if (view && !hidden) pane.current?.focus()
-  }, [view?.request, hidden])
+    if (
+      request &&
+      (!gitVisible ||
+        (previous.current !== request && (!request.history || request.history.search)))
+    )
+      pane.current?.focus()
+    previous.current = request
+  }, [request, gitVisible])
   const base = view?.githubBase ?? null
   const commit = view?.request.commit
+  const subject = commit && commitText(commit.subject, base)
+  const closeLabel = desktopText(locale, 'common.close')
   function close() {
-    if (!view) return
-    dispatch({ type: 'close', request: view.request })
-    view.request.restore()
+    if (view) dismiss(view.request, view.request.history && !gitVisible ? focusTask : undefined)
   }
   return (
     <>
@@ -148,55 +217,70 @@ export function TaskOrCommit({ children, hidden = false, terminalWidth }: { chil
           }}
         >
           <header className={styles.header}>
-            <span className={styles.sha}>{commit.sha.slice(0, 8)}</span>
-            <span className={styles.subject}>{commitText(commit.subject, base)}</span>
-            {view.files && view.files.length > 0 && (
+            <div className={styles.title}>
+              <span className={styles.sha}>{commit.sha.slice(0, 8)}</span>
+              {typeof subject === 'string' ? (
+                <Tooltip.Root>
+                  <Tooltip.Trigger render={<span />} className={styles.subject}>
+                    {subject}
+                  </Tooltip.Trigger>
+                  <Tooltip.Popup className={styles.tooltip}>{subject}</Tooltip.Popup>
+                </Tooltip.Root>
+              ) : (
+                <span className={styles.subject}>{subject}</span>
+              )}
+            </div>
+            {view.files && (
               <ToggleAll
                 type="button"
                 onClick={() => dispatch({ type: 'toggle', request: view.request })}
               >
-                {view.collapsed.size === view.files.length
-                  ? 'Expand all files'
-                  : 'Collapse all files'}
+                {desktopText(
+                  locale,
+                  view.files.length && view.collapsed.size === view.files.length
+                    ? 'diff.expand_all_files'
+                    : 'diff.collapse_all_files',
+                )}
               </ToggleAll>
             )}
             {base && (
               <GitHubLink
                 className={styles.close}
-                label="View on GitHub"
+                label={desktopText(locale, 'git_panel.view_on_github')}
                 url={base + '/commit/' + encodeURIComponent(commit.sha)}
               >
                 <img className={styles.github} src="/github.svg" alt="" />
               </GitHubLink>
             )}
-            <Close type="button" aria-label="Close commit overview" onClick={close}>
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                aria-hidden="true"
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                render={<Close type="button" aria-label={closeLabel} onClick={close} />}
               >
-                <path d="M6 6l12 12M18 6 6 18" />
-              </svg>
-            </Close>
+                <GitActionIcon name="close" size={14} />
+              </Tooltip.Trigger>
+              <Tooltip.Popup className={styles.tooltip} side="bottom">
+                {closeLabel}
+              </Tooltip.Popup>
+            </Tooltip.Root>
+            {panelControls}
           </header>
           {commit.body && (
             <div className={styles.body}>{commitText(commitBody(commit.body), base)}</div>
           )}
-          {view.error ? (
-            <p role="alert" className={styles.status}>
+          {view.error !== null ? (
+            <div role="alert" className={styles.state}>
               {view.error}
-            </p>
+            </div>
           ) : !view.files ? (
-            <p role="status" className={styles.status}>
-              Loading diff…
-            </p>
+            <div
+              role="status"
+              className={styles.state}
+              aria-label={desktopText(locale, 'diff.loading')}
+            >
+              <GitActionIcon name="loading" size={14} />
+            </div>
           ) : !view.files.length ? (
-            <p className={styles.status}>No changes.</p>
+            <div className={styles.state}>{desktopText(locale, 'diff.no_changes')}</div>
           ) : (
             <>
               {view.files.some((file) => file.truncated) && (

@@ -146,6 +146,18 @@ export default {
     justifyContent: 'space-between',
     marginBottom: '12px',
   }),
+  treeLoading: css({
+    height: '40px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    color: 'var(--text-tertiary)',
+  }),
+  emptyTree: css({
+    padding: '8px 10px',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    color: 'var(--text-tertiary)',
+  }),
   changeHeading: css({
     height: '24px',
     flexShrink: 0,
@@ -167,5 +179,6 @@ export default {
     color: 'var(--text-tertiary)',
   }),
   file: css({ display: 'flex', alignItems: 'center' }),
+  changes: css({ minHeight: 0, flex: 1, overflowY: 'auto' }),
   hiddenChanges: css({ display: 'none' }),
 }

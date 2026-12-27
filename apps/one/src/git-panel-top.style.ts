@@ -9,7 +9,6 @@ export default {
     flexDirection: 'column',
     borderBottom: '1px solid var(--hairline)',
   }),
-  scroll: css({ minHeight: 0, flex: 1, overflowY: 'auto' }),
   divider: css({
     position: 'absolute',
     bottom: '-5px',

@@ -13,6 +13,7 @@ import { pickerConflict, preparePickerResolution, syncCheckout } from './palette
 import { AutoResolveSync, GitPanelEnabled, PrepareSyncDraft } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
+import { commitDisplay, commitForCheckout } from './git-commit-overview-state'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
@@ -162,8 +163,9 @@ function ReadyGitPanel({
   onClose,
 }: GitPanelProps & { checkout: string; enabled: boolean }) {
   const locale = useContext(DesktopLanguage)
-  const { view, dispatch } = useCommitOverview()
-  const overview = view?.request.client === client && view.request.cwd === cwd ? view : null
+  const { view, dispatch, dismiss, historySearch } = useCommitOverview()
+  const overview = commitForCheckout(view, { client, cwd, taskId: task.id })
+  const treeState = overview && commitDisplay(overview)
   const [baseline, setBaseline] = useState<CommitBaseline | null>(null)
   const snapshot = baseline?.reviewed ?? null
   const [loading, setLoading] = useState(true)
@@ -197,7 +199,6 @@ function ReadyGitPanel({
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
   const shortcuts = useGitShortcuts('GitPanel', JSON.stringify([checkout, task.id]))
-  const historySearch = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
   const ownsCheckout = () =>
     client.connected &&
@@ -1060,18 +1061,6 @@ function ReadyGitPanel({
       className={styles.splitPanel}
       onBlur={shortcuts.reset}
       onKeyDown={(event) => {
-        if (
-          overview &&
-          event.key === 'Escape' &&
-          !event.defaultPrevented &&
-          !event.nativeEvent.isComposing
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          dispatch({ type: 'close', request: overview.request })
-          overview.request.restore()
-          return
-        }
         const target = event.target as HTMLElement
         if (!event.currentTarget.contains(target) ||
             target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
@@ -1079,39 +1068,53 @@ function ReadyGitPanel({
           return
         }
         const shortcut = shortcuts.match(event, event.nativeEvent.isComposing, !!target.closest('input, textarea'))
-        if (!shortcut || (shortcut === 'search' && !historySearch.current)) return
+        if (!shortcut || (shortcut === 'dismissPanel' && !overview) || (shortcut === 'search' && !historySearch.current)) return
         event.preventDefault()
         event.stopPropagation()
-        if (shortcut === 'primary') void runPrimary()
+        if (shortcut === 'dismissPanel' && overview) dismiss(overview.request)
+        else if (shortcut === 'primary') void runPrimary()
         else if (shortcut === 'search') historySearch.current?.focus()
       }}
     >
-      <GitPanelTop overview={!!overview}>
-        <div className={styles.header}>
-          <strong>{snapshot?.branch ?? 'Git'}</strong>
-          <button type="button" onClick={() => setReviewOpen({ target: null })}>
-            Review
-          </button>
-          <button
-            type="button"
-            disabled={loading || pending}
-            onClick={() => setRevision((value) => value + 1)}
-          >
-            Refresh
-          </button>
-          <button type="button" onClick={onClose}>
-            Close
-          </button>
-        </div>
-        {overview?.files && (
-          <ReviewFiles
-            key={overview.request.commit.sha}
-            files={overview.files}
-            completeContext={overview.completeContext}
-            onSelectFile={(index) => dispatch({ type: 'select', request: overview.request, index })}
-          />
+      <GitPanelTop>
+        {overview && (
+          <>
+            <div className={styles.changeHeading}>{desktopText(locale, 'git_panel.files')}</div>
+            {treeState === 'loading' && (
+              <div className={styles.treeLoading} role="status" aria-label={desktopText(locale, 'diff.loading')}>
+                <GitActionIcon name="loading" size={12} />
+              </div>
+            )}
+            {treeState === 'empty' && (
+              <div className={styles.emptyTree}>{desktopText(locale, 'diff.no_changes')}</div>
+            )}
+            {overview.files && overview.files.length > 0 && (
+              <ReviewFiles
+                key={overview.request.commit.sha}
+                files={overview.files}
+                completeContext={overview.completeContext}
+                onSelectFile={(index) => dispatch({ type: 'select', request: overview.request, index })}
+              />
+            )}
+          </>
         )}
-        <div className={overview ? styles.hiddenChanges : undefined}>
+        <div className={overview ? styles.hiddenChanges : styles.changes}>
+          <div className={styles.header}>
+            <strong>{snapshot?.branch ?? 'Git'}</strong>
+            <button type="button" onClick={() => setReviewOpen({ target: null })}>
+              Review
+            </button>
+            <button
+              type="button"
+              disabled={loading || pending}
+              onClick={() => setRevision((value) => value + 1)}
+            >
+              Refresh
+            </button>
+            <button type="button" onClick={onClose}>
+              Close
+            </button>
+          </div>
           {error && <p role="alert">{error}</p>}
           {actionError && <p role="alert">{actionError}</p>}
           {notice && <p role="status">{notice}</p>}
@@ -1378,6 +1381,7 @@ function ReadyGitPanel({
         </div>
       </GitPanelTop>
       <GitHistory
+        taskId={task.id}
         local={daemon === 'local'}
         origin={snapshot?.origin_url ?? null}
         client={client}

@@ -1,7 +1,12 @@
 import { diffStack, prepareDiffFiles } from './git-diff-stack'
 import { expect, test } from 'bun:test'
 import { commitBody } from './git-commit-text'
-import { commitView, type CommitRequest } from './git-commit-overview-state'
+import {
+  commitDisplay,
+  commitForCheckout,
+  commitView,
+  type CommitRequest,
+} from './git-commit-overview-state'
 
 function request(): CommitRequest {
   return {
@@ -171,4 +176,50 @@ test('a late origin cannot replace a reopened review or reset its selected file'
   expect(linked?.selected).toBe(1)
   expect(linked?.request).toBe(owner)
   expect(linked?.files).toBe(files)
+})
+
+test('a history commit belongs to its task, checkout and daemon independently of sidebar visibility', () => {
+  const target = {
+    ...request(),
+    history: { taskId: 'task', search: true, fields: { current: { query: 'fix', allRefs: true } } },
+  }
+  const checkout = { client: target.client, cwd: target.cwd, taskId: 'task' }
+  const view = commitView(null, { type: 'open', request: target })
+  expect(commitForCheckout(view, checkout)).toBe(view)
+  target.history.fields.current = { query: 'fix tree', allRefs: false }
+  const loaded = commitView(view, { type: 'loaded', request: target, files, completeContext: true })
+  expect(commitForCheckout(loaded, checkout)?.request.history?.fields.current).toEqual({
+    query: 'fix tree',
+    allRefs: false,
+  })
+  for (const changed of [
+    { taskId: 'other' },
+    { taskId: undefined },
+    { cwd: '/other' },
+    { client: request().client },
+    { client: null },
+  ]) {
+    expect(commitForCheckout(view, { ...checkout, ...changed })).toBeNull()
+  }
+  const transcript = commitView(null, { type: 'open', request: { ...target, history: undefined } })
+  expect(commitForCheckout(transcript, { ...checkout, taskId: undefined })).toBe(transcript)
+})
+
+test('the file tree distinguishes pending, failed, empty and loaded commit patches', () => {
+  const target = request()
+  const opening = commitView(null, { type: 'open', request: target })!
+  expect(commitDisplay(opening)).toBe('loading')
+  expect(
+    commitDisplay(commitView(opening, { type: 'failed', request: target, error: 'offline' })!),
+  ).toBe('failed')
+  for (const patches of [[], files]) {
+    const loaded = commitView(opening, {
+      type: 'loaded',
+      request: target,
+      files: patches,
+      completeContext: true,
+    })!
+    expect(commitDisplay(loaded)).toBe(patches.length ? 'ready' : 'empty')
+    expect(loaded.selected).toBe(0)
+  }
 })

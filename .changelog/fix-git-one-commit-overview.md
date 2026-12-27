@@ -1,0 +1,1 @@
+- Keep the commit overview open when hiding the Git panel in One, resize its file tree with the divider, and return focus when closing the overview.
