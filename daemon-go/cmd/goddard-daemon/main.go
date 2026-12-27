@@ -193,8 +193,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 				return boss.ReadManagedSettingsRole(ctx, state.DB, task)
 			},
 		},
-		Write: func(current, proposed []byte) (json.RawMessage, error) {
-			return storage.SaveCandidateSettings(settingsPath, current, proposed, validateMCP)
+		Write: func(ctx context.Context, current, proposed []byte) (json.RawMessage, error) {
+			return storage.SaveCandidateSettings(ctx, settingsPath, current, proposed, validateMCP, secretStore)
 		},
 		SetIntegrationProviders: func(current []byte, id string, providers json.RawMessage) (json.RawMessage, error) {
 			return storage.SaveCandidateIntegrationProviders(settingsPath, current, id, providers, validateMCP)

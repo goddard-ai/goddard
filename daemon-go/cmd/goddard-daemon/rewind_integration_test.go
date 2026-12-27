@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -240,7 +241,20 @@ for line in sys.stdin:
 		"id": "30000000-0000-4000-8000-000000000016", "name": "desktop fixture", "script": "printf desktop",
 	}}
 
+	settingsReply.Settings["route_classes"] = map[string]any{"routine": map[string]string{"provider": "codex", "model": "fixture"}}
 	send(map[string]any{"type": "updateSettings", "settings": settingsReply.Settings})
+	var routes struct {
+		Settings struct {
+			Classes map[string]storage.RouteTarget `json:"route_classes"`
+		}
+	}
+	if err := json.Unmarshal(send(map[string]any{"type": "getSettings"}), &routes); err != nil || routes.Settings.Classes["easy"].Provider != "codex" {
+		t.Fatal("route settings were not normalized")
+	}
+	var route struct{ Decision storage.RouteDecision }
+	if err := json.Unmarshal(send(map[string]any{"type": "routeTask", "prompt": "fixture", "candidates": []map[string]string{{"provider": "claude"}}}), &route); err != nil || route.Decision.Reason != "eval-unconfigured" || route.Decision.Target.Provider != "claude" {
+		t.Fatal("unconfigured evaluation failed to use eligible fallback")
+	}
 	if list := send(map[string]any{"type": "listCustomCommands"}); !strings.Contains(string(list), "desktop fixture") {
 		t.Fatal("custom command list did not reflect the desktop settings update")
 	}

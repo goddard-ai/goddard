@@ -20,7 +20,7 @@ type CandidateSettingsBackend struct {
 	Usage                   *usage.Scanner
 	InferenceSecrets        storage.InferenceCredentialStore
 	Read                    func() ([]byte, error)
-	Write                   func(current, proposed []byte) (json.RawMessage, error)
+	Write                   func(ctx context.Context, current, proposed []byte) (json.RawMessage, error)
 	Hub                     *transport.Hub
 	CustomCommands          *CustomCommandBackend
 	EvalLogPath             string
@@ -194,7 +194,7 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 			if b.Write == nil {
 				return nil, errors.New("settings writes are unavailable")
 			}
-			updated, err = b.Write(raw, fields["settings"])
+			updated, err = b.Write(ctx, raw, fields["settings"])
 		}
 		if err != nil {
 			return nil, err
