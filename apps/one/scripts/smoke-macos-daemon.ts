@@ -172,6 +172,27 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await mutateFile('stageFile', 'staged.txt')
   await writeFile(stagedPath, 'working copy change\n')
 
+  // Exercise the same commit paths against a pre-revision Git panel response.
+  const legacyContext = {
+    ...context,
+    client: {
+      get connected() { return client.connected },
+      subscribeConnectionState: client.subscribeConnectionState.bind(client),
+      async request(...args: Parameters<WakuClient['request']>) {
+        const reply = await client.request(...args)
+        if (reply.type !== 'workspace' || reply.result.type !== 'gitPanel' || !reply.result.snapshot)
+          return reply
+        const snapshot = { ...reply.result.snapshot }
+        delete snapshot.head
+        delete snapshot.staged_revision
+        return { ...reply, result: { ...reply.result, snapshot } }
+      },
+    } as WakuClient,
+  }
+  const legacyReview = await loadCommitReview(legacyContext)
+  if (!legacyReview.stagedPatch) throw new Error('Could not capture legacy staged contents.')
+  if (!legacyReview.historyHead) throw new Error('Could not capture legacy HEAD.')
+  if (!legacyReview.workingPatch) throw new Error('Could not capture legacy working changes.')
   const initialReview = await loadCommitReview(context)
   const { reviewed, counts } = initialReview
   if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
@@ -205,6 +226,10 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     JSON.stringify(reviewed.staged) !== JSON.stringify(changedIndex.reviewed.staged))
     throw new Error('The staged revision did not distinguish a same-count index edit.')
   await rejects(
+    runCommitAction(legacyContext, legacyReview, 'commit', 'Stale legacy staged bytes', false, storage),
+    /Files changed since review/,
+  )
+  await rejects(
     runCommitAction(context, initialReview, 'commit', 'Stale staged bytes', false, storage),
     /The checkout changed after review/,
   )
@@ -214,6 +239,10 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   // Move HEAD without changing the staged and unstaged file lists.
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Concurrent empty commit')
   const movedHead = git(worktree, 'rev-parse', 'HEAD')
+  await rejects(
+    runCommitAction(legacyContext, legacyReview, 'commit', 'Stale legacy HEAD', false, storage),
+    /The checkout changed after review/,
+  )
   await rejects(
     runCommitAction(context, initialReview, 'commit', 'Stale fixture review', false, storage),
     /The checkout changed after review/,

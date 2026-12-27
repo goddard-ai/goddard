@@ -29,6 +29,7 @@ import {
   type GitRecoveryIssue,
 } from './git-operation'
 import { pushReviewedBranch } from './git-push'
+import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
@@ -55,9 +56,6 @@ import { gitRoot, type GitFileTarget } from './git-file-content'
 import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
 import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRequest } from './workspace-review-data'
-
-type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
-type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
 
 const PrimaryButton = createButton(() => styles.primary)
 
@@ -159,7 +157,8 @@ function ReadyGitPanel({
 }: GitPanelProps & { checkout: string; enabled: boolean }) {
   const { view, dispatch } = useCommitOverview()
   const overview = view?.request.client === client && view.request.cwd === cwd ? view : null
-  const [snapshot, setSnapshot] = useState<GitSnapshot>(null)
+  const [baseline, setBaseline] = useState<CommitBaseline | null>(null)
+  const snapshot = baseline?.reviewed ?? null
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
@@ -271,8 +270,7 @@ function ReadyGitPanel({
   )
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
-  const [confirmAll, setConfirmAll] = useState<{
-    reviewed: NonNullable<GitSnapshot>
+  const [confirmAll, setConfirmAll] = useState<CommitBaseline & {
     workingPatch: ReviewedPatch
   } | null>(null)
   const primary = gitPanelPrimary(snapshot)
@@ -529,8 +527,9 @@ function ReadyGitPanel({
       !activeCheckout()
     )
       return
-    const reviewed = includeUnstaged ? confirmAll?.reviewed : snapshot
-    if (!reviewed || !matchesCommitScope(reviewed, snapshot, includeUnstaged) ||
+    const review = includeUnstaged ? confirmAll : baseline
+    const reviewed = review?.reviewed
+    if (!review || !reviewed || !matchesCommitScope(reviewed, snapshot, includeUnstaged) ||
         primary !== (includeUnstaged ? 'confirm-all' : 'commit')) {
       setConfirmAll(null)
       setActionError('The checkout changed. Review the changes before committing.')
@@ -561,6 +560,8 @@ function ReadyGitPanel({
         setPendingLabel('Committing…')
       }
       const headBefore = await readCommitHead(client, cwd)
+      confirmCheckout()
+      await verifyCommitBaseline(client, cwd, review, headBefore)
       confirmCheckout()
       if (includeUnstaged && confirmAll) {
         await verifyReviewedPatch(client, cwd, confirmAll.workingPatch, true, true)
@@ -652,7 +653,7 @@ function ReadyGitPanel({
       try {
         const data = await readWorkspaceReview(client, cwd, 'unstaged')
         if (!visit.current()) return
-        setConfirmAll({ reviewed: snapshot, workingPatch: { data } })
+        if (baseline) setConfirmAll({ ...baseline, workingPatch: { data } })
       } catch (cause) {
         if (activeCheckout())
           setActionError(cause instanceof Error ? cause.message : 'Could not review working changes.')
@@ -674,17 +675,19 @@ function ReadyGitPanel({
         type: 'workspace',
         operation: { type: 'inspectGitPanel', cwd, base },
       })
-      .then((response) => {
+      .then(async (response) => {
         if (!active) return
         if (response.type !== 'workspace' || response.result.type !== 'gitPanel')
           throw new Error('Could not load Git status.')
         const next = response.result.snapshot
-        setSnapshot(next)
+        const captured = next && await captureCommitBaseline(client, cwd, next)
+        if (!active) return
+        setBaseline(captured)
         setLoading(false)
       })
       .catch((cause) => {
         if (active) {
-          setSnapshot(null)
+          setBaseline(null)
           setError(cause instanceof Error ? cause.message : 'Could not load Git status.')
           setLoading(false)
         }

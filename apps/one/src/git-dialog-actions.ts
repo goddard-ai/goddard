@@ -1,5 +1,5 @@
 import { pendingGitOperation, watchGitCheckout } from './git-operation'
-import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import {
   clearCommitIntent,
   parseCommitIntent,
@@ -9,6 +9,7 @@ import {
 } from './git-commit-journal'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import { readWorkspaceReview } from './workspace-review-data'
+import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
 import { pushReviewedBranch, samePushTarget } from './git-push'
 
@@ -80,15 +81,15 @@ export async function loadCommitReview(context: CommitContext) {
   // A working-copy edit can preserve the entire status projection. Keep the
   // patch in this dialog only. A failed read must still allow staged-only
   // commits and standalone pushes.
-  let workingPatch: ReviewedPatch | null = null
-  if (reviewed.unstaged.length && context.current()) {
-    try {
-      workingPatch = { data: await readWorkspaceReview(context.client, context.cwd, 'unstaged') }
-    } catch {
-      // The action below requires a successful capture when including these files.
-    }
-  }
-  return { reviewed, workingPatch, counts: result.result.snapshot }
+  // Both diff sources run git write-tree. Serialize them to avoid index lock contention.
+  const baseline = await captureCommitBaseline(context.client, context.cwd, reviewed)
+  const workingPatch = reviewed.unstaged.length && context.current()
+    ? await readWorkspaceReview(context.client, context.cwd, 'unstaged').then(
+        data => ({ data }),
+        () => null,
+      )
+    : null
+  return { ...baseline, workingPatch, counts: result.result.snapshot }
 }
 
 export function commitAction(action: CommitAction, message: string) {
@@ -142,12 +143,13 @@ export async function generateSubject(
 
 export async function runCommitAction(
   context: CommitContext,
-  { reviewed, workingPatch }: { reviewed: GitPanelSnapshot; workingPatch: ReviewedPatch | null },
+  review: CommitBaseline & { workingPatch: ReviewedPatch | null },
   requested: CommitAction,
   message: string,
   include: boolean,
   storage: Storage,
 ) {
+  const { reviewed, workingPatch } = review
   const { client, cwd, task, base, checkout } = context
   const visit = watchGitCheckout(client, () =>
     client.connected &&
@@ -164,9 +166,12 @@ export async function runCommitAction(
       await pushReviewedBranch(client, cwd, base, reviewed, current)
       return { notice: 'Pushed changes' }
     }
-    const head = action === 'generate' ? undefined : await readCommitHead(client, cwd)
+    const head = action === 'generate' && review.historyHead === undefined
+      ? undefined : await readCommitHead(client, cwd)
+    if (!current()) throw new Error('The selected checkout changed.')
+    await verifyCommitBaseline(client, cwd, review, head)
+    if (!current()) throw new Error('The selected checkout changed.')
     if (include && reviewed.unstaged.length) {
-      if (!current()) throw new Error('The selected checkout changed.')
       if (!workingPatch)
         throw new Error('Could not verify unstaged changes. Reopen the dialog or commit staged changes only.')
       await verifyReviewedPatch(client, cwd, workingPatch, true, true)

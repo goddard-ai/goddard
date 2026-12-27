@@ -13,6 +13,8 @@ import {
 function fixture() {
   const reviewed = {
     branch: 'topic',
+    head: 'abc',
+    staged_revision: 'index',
     staged: [{ path: 'tracked', status: 'M', untracked: false, additions: 1, deletions: 0 }],
     unstaged: [],
     can_push: true,
@@ -94,7 +96,7 @@ function fixture() {
     task: { provider: 'codex', incognito: true } as AgentSession,
   }
   const run = (action: CommitAction, message = 'subject') =>
-    runCommitAction(context, { reviewed, workingPatch: null }, action, message, false, storage)
+    runCommitAction(context, { reviewed, workingPatch: null, stagedPatch: null, historyHead: undefined }, action, message, false, storage)
   return {
     context, state, run, calls, values, storage,
     reconnect() {
@@ -407,4 +409,92 @@ test('another commit receipt arriving during patch verification is retained', as
     .rejects.toThrow('pending Git operations')
   expect(f.calls.some(op => op.type === 'commit')).toBe(false)
   expect(f.values.get(key)).toBe('other')
+})
+
+function legacyIndex() {
+  const f = fixture()
+  f.state.next = { ...f.state.next, staged_revision: undefined, head: undefined }
+  return f
+}
+
+test('legacy review catches equal-count staged edits before dispatch or journal writes', async () => {
+  for (const action of ['generate', 'commit', 'both'] as const) {
+    const f = legacyIndex()
+    const review = await loadCommitReview(f.context)
+    expect(review.historyHead).toBe('abc')
+    expect(review.stagedPatch?.data.source).toBe('staged')
+    f.state.patch = '-old\n+two\n'
+    await expect(runCommitAction(f.context, review, action, 'message', false, f.storage))
+      .rejects.toThrow('Files changed since review')
+    expect(f.calls.some(op => ['commit', 'push', 'generateCommitMessage'].includes(op.type))).toBe(false)
+    expect(f.values.size).toBe(0)
+  }
+})
+
+test('legacy HEAD changes invalidate identical staged patches', async () => {
+  const f = legacyIndex()
+  const review = await loadCommitReview(f.context)
+  f.state.tip = { sha: 'new-tip', subject: 'Empty commit' }
+  await expect(runCommitAction(f.context, review, 'commit', 'subject', false, f.storage))
+    .rejects.toThrow('checkout changed after review')
+  expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
+test('unavailable legacy staged data cannot authorize an unchecked commit', async () => {
+  const f = legacyIndex()
+  f.state.patch = null
+  const review = await loadCommitReview(f.context)
+  f.state.patch = '-old\n+two\n'
+  await expect(runCommitAction(f.context, review, 'commit', 'subject', false, f.storage))
+    .rejects.toThrow('Could not verify staged changes')
+  expect(f.values.size).toBe(0)
+  const fresh = await loadCommitReview(f.context)
+  await runCommitAction(f.context, fresh, 'commit', 'subject', false, f.storage)
+  expect(f.calls.at(-1)).toMatchObject({ type: 'commit', include_unstaged: false })
+})
+
+test('modern snapshots avoid fallback reads and legacy reconnects invalidate staged checks', async () => {
+  const modern = fixture()
+  await loadCommitReview(modern.context)
+  expect(modern.calls.map(op => op.type)).toEqual(['inspectGitPanel', 'inspectCommit'])
+  const f = legacyIndex()
+  const review = await loadCommitReview(f.context)
+  f.state.afterPatch = f.reconnect
+  await expect(runCommitAction(f.context, review, 'commit', 'subject', false, f.storage))
+    .rejects.toThrow('checkout changed')
+  expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
+test('legacy staged and working patch reads never hold the same index lock concurrently', async () => {
+  const f = mixedChanges()
+  f.state.next = { ...f.state.next, staged_revision: undefined }
+  const request = f.context.client.request.bind(f.context.client)
+  let busy = false
+  const sources: string[] = []
+  const client = {
+    ...f.context.client,
+    async request(...args: Parameters<WakuClient['request']>) {
+      const command = args[0]
+      if (command.type !== 'workspace' || command.operation.type !== 'collectReviewDiff')
+        return request(...args)
+      if (busy) throw new Error('index.lock already exists')
+      busy = true
+      sources.push(String(command.operation.source))
+      try {
+        await Promise.resolve()
+        return await request(...args)
+      } finally {
+        busy = false
+      }
+    },
+  } as WakuClient
+  const context = { ...f.context, client }
+  const review = await loadCommitReview(context)
+  expect(review.stagedPatch?.data.source).toBe('staged')
+  expect(review.workingPatch?.data.source).toBe('unstaged')
+  await runCommitAction(context, review, 'commit', 'message', true, f.storage)
+  expect(sources).toEqual(['staged', 'unstaged', 'staged', 'unstaged'])
+  expect(f.calls.at(-1)).toMatchObject({ type: 'commit', include_unstaged: true })
 })
