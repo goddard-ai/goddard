@@ -784,12 +784,15 @@ function asThreadGoal(payload: unknown): ThreadGoal | null {
  * provider can report that text back as a title. An opener whose closer was
  * truncated away is removed only when nothing precedes it — a mid-title
  * mention is real text. */
-function stripInjectedPromptBlocks(text: string) {
+export function stripInjectedPromptBlocks(text: string) {
   let cleaned = text
   let before = -1
   while (cleaned.length !== before) {
     before = cleaned.length
-    for (const tag of ['project-map', 'project-memory']) {
+    for (const tag of [
+      'project-map', 'project-memory', 'goddard-agent', 'boss-persona',
+      'goddard-counsel', 'goddard-counsel-recent-sessions',
+    ]) {
       const open = `<${tag}>`
       const close = `</${tag}>`
       for (;;) {

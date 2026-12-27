@@ -1,0 +1,1 @@
+- In One, enable automatic title rewrites in Jev settings to review completed turns while preserving custom task names.

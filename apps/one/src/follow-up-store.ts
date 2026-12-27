@@ -1,3 +1,4 @@
+import { createTitleReviewer } from './title-quality'
 import { queuedMessageIsManagedGoal } from '@waku/client'
 import { settleManagedGoal } from './managed-goal'
 import {
@@ -87,6 +88,7 @@ export function createFollowUpStore(
   checkMutation: (taskId: string) => void = () => {},
   queueSaveJournal?: QueueSaveJournal,
 ) {
+  const reviewTitle = createTitleReviewer()
   const previewIndex = createSteerPreviewIndex(daemonIdentity)
   const deliveryLedger = createSteerDeliveryLedger(daemonIdentity)
   const annotationDrafts = new Map<
@@ -365,11 +367,14 @@ export function createFollowUpStore(
       const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
       // Only settle a turn this connection saw running. Opening history must never launch work.
       if (busy) activeTurns.add(taskId)
-      else if (activeTurns.delete(taskId) && task.thread_goal?.managedId && !queue.length) {
+      else if (activeTurns.delete(taskId)) {
         const valid = () =>
           request === generation && client === current && current.connected &&
           !exclusive.has(taskId) && !mutations.has(taskId) && !editing.has(taskId)
-        void settleManagedGoal(
+        void reviewTitle(current, task, valid).then(changed => {
+          if (changed && valid()) onChange()
+        })
+        if (task.thread_goal?.managedId && !queue.length) void settleManagedGoal(
           current,
           task,
           valid,

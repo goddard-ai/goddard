@@ -569,6 +569,21 @@
     "ja": "無効",
     "zh-CN": "已禁用"
   },
+  "jev.title_rewrites_title": {
+    "en": "Automatic title rewrites",
+    "ja": "タイトルの自動書き換え",
+    "zh-CN": "自动改写标题"
+  },
+  "jev.title_rewrites_description": {
+    "en": "Let Jev review automatic task titles after completed turns and request clearer titles when needed. Custom titles are preserved. Provider title updates work independently of this setting.",
+    "ja": "ターンが完了すると、Jev が自動生成されたタスク名を確認し、必要に応じてわかりやすい名前への変更を依頼します。自分で付けた名前は変更されません。プロバイダーによる名前の更新は、この設定に関係なく行われます。",
+    "zh-CN": "每个回合结束后，让 Jev 检查自动生成的任务标题，并在需要时请求使用更清楚的标题。自定义标题会保留。提供商的标题更新不受此设置影响。"
+  },
+  "auto_prompts.enable": {
+    "en": "Enable",
+    "ja": "有効にする",
+    "zh-CN": "启用"
+  },
   "auto_prompts.disable": {
     "en": "Disable",
     "ja": "無効にする",

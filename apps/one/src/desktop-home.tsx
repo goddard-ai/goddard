@@ -1,3 +1,4 @@
+import { titleReviews } from './title-quality'
 import { codingTerminals } from './coding-terminal'
 import { moveDisabledDefault, moveDisabledDrafts } from './coding-providers'
 import { routingDefaults, type RoutingMode } from './routing-defaults'
@@ -1174,6 +1175,7 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    titleReviews.restore(desktopPreferencesOwner, preferences.titleRewrites, browserComposerPreferenceStorage())
     defaults.restore(browserComposerPreferenceStorage())
     preferences.routing = defaults.mode(browserComposerPreferenceStorage(), preferences.routing)
     Object.assign(terminalPreferences, preferences.terminal)

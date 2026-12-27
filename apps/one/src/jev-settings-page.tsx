@@ -1,3 +1,6 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { browserComposerPreferenceStorage } from '@waku/client'
+import { titleReviews } from './title-quality'
 import type { InferenceDraft } from './inference-settings'
 import menu from './access-picker.style'
 import { useContext, useState, useEffect, useRef } from 'react'
@@ -142,6 +145,8 @@ export function JevSettingsPage({
   const [stats, setStats] = useState<EvalUsageStats>()
   const [probe, setProbe] = useState('')
   const [testing, setTesting] = useState(false)
+  const { enabled: rewriteTitles } = useSnapshot(titleReviews.state)
+  const [titleError, setTitleError] = useState(false)
   const [modeError, setModeError] = useState(false)
   const generation = useRef(0)
   useEffect(() => {
@@ -305,6 +310,39 @@ export function JevSettingsPage({
             }}
             change={(next) => setModeError(!setMode(next))}
           />
+        </div>
+      </div>
+      <div className={styles.card}>
+        <div className={styles.row}>
+          <svg
+            aria-hidden="true"
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinejoin="round"
+            strokeLinecap="round"
+          >
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2" />
+          </svg>
+          <div className={shared.info}>
+            <h2 className={shared.label}>{desktopText(locale, 'jev.title_rewrites_title')}</h2>
+            <div className={shared.description}>
+              {desktopText(locale, 'jev.title_rewrites_description')}
+            </div>
+            {titleError && <div role="alert">Could not save title preferences.</div>}
+          </div>
+          <Button
+            type="button"
+            aria-pressed={rewriteTitles}
+            onClick={() =>
+              setTitleError(!titleReviews.set(!rewriteTitles, browserComposerPreferenceStorage()))
+            }
+          >
+            {desktopText(locale, rewriteTitles ? 'auto_prompts.disable' : 'auto_prompts.enable')}
+          </Button>
         </div>
       </div>
       {classCard()}

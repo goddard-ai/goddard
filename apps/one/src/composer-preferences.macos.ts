@@ -11,6 +11,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  titleRewrites: boolean
   routing: RoutingMode
   favorites: FavoriteSlot[]
   suggestLand: boolean
@@ -56,6 +57,7 @@ export function readMacDesktopPreferences(): {
   const preferred = NSLocale.preferredLanguages[0]
   const defaults = {
     locale: desktopLocale('system', preferred),
+    titleRewrites: false,
     routing: 'show_in_model_picker' as const,
     favorites: [] as FavoriteSlot[],
     suggestLand: true,
@@ -109,6 +111,7 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      title_rewrites_enabled?: boolean
       local_workspace_accent?: unknown
       default_workspace?: unknown
       new_worktree_default_branch?: unknown
@@ -174,6 +177,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      titleRewrites: value.title_rewrites_enabled === true,
       routing: routingMode(settings),
       favorites: favoriteSlots(settings, Infinity),
       suggestLand: landSuggestionsEnabled(value),

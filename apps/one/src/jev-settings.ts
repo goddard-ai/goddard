@@ -116,6 +116,8 @@ export function jevMatches(locale: DesktopLocale, query: string) {
     desktopText(locale, 'settings.jev'),
     desktopText(locale, 'settings.jev_keywords'),
     desktopText(locale, 'jev.auto_model_routing'),
+    desktopText(locale, 'jev.title_rewrites_title'),
+    desktopText(locale, 'jev.title_rewrites_description'),
     desktopText(locale, 'routing.backend'),
     desktopText(locale, 'routing.credential'),
     desktopText(locale, 'routing.provider_classes'),
