@@ -1,3 +1,4 @@
+import { pushWorkspaceBranch } from './workspace-push'
 import type { GitRecoveryPanel } from './task-panel'
 import { observedLanding } from '@waku/client'
 import { checkLandingQueue, pendingLandingConflict } from './git-landing-recovery'
@@ -124,7 +125,8 @@ export function paletteGit(
     }
   }
   async function execute(
-    action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string },
+    action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string } | 'push-base',
+    ready: () => boolean = () => true,
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     if (recovering && !commands.some(([kind]) => kind === action)) return
@@ -135,12 +137,21 @@ export function paletteGit(
     }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
-    const visit = watchGitCheckout(client, current)
+    const visit = watchGitCheckout(client, () => current() && ready())
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
     if (typeof action !== 'string') notify('Rebasing onto ' + action.destination + '…')
     if (action === 'pull') notify('Pulling changes…')
     try {
+      if (action === 'push-base') {
+        if (!task) return
+        const message = await pushWorkspaceBranch(client, task, cwd, visit.current)
+        if (message && current()) {
+          notify(message)
+          refresh(false)
+        }
+        return
+      }
       if (action === 'land') {
         if (!task || !workspace) return
         const conflict = await landTask(
@@ -264,6 +275,7 @@ export function paletteGit(
         : null,
     acknowledgeLanding: landing ? () => reviewLanding(true) : null,
     commands,
+    pushBase: (ready: () => boolean) => execute('push-base', ready),
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

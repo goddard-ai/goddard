@@ -30,7 +30,7 @@ import { markedPaste } from './composer-paste-submit'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
-import { composerDraftTarget } from './composer-drafts'
+import { composerDraftTarget, emptyPushDraft } from './composer-drafts'
 import { IncognitoChip } from './incognito-chip'
 import { parseIncognitoCommand, transitionIncognitoDraft } from './incognito-transition'
 import {
@@ -47,6 +47,7 @@ const SendButton = createButton(styles.sendButton)
 export type ComposerPromptHandle = {
   taskId: string
   client: WakuClient | null
+  empty(): boolean
   read(): string
   restore(draft: ComposerDraft): boolean
   insert(text: string): boolean
@@ -215,6 +216,10 @@ function EditableComposer({
       stopFromTerminal() {
         if (busy && !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
           void stopAction.current()
+      },
+      empty: () => {
+        const field = input.current as HTMLTextAreaElement | null
+        return editable && !!field && !field.value.trim() && emptyPushDraft(store.drafts[draftTarget.id]?.draft)
       },
       read: () => store.drafts[draftTarget.id]?.draft.text ?? '',
       restore(draft) {

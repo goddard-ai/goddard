@@ -58,3 +58,12 @@ export async function saveTaskDraft(
     },
   ])
 }
+
+// Whitespace can be persisted in a draft but does not count as a prompt for Git shortcuts.
+export function emptyPushDraft(draft?: {
+  text?: string
+  attachments?: readonly unknown[]
+  annotations?: readonly unknown[]
+}) {
+  return !draft?.text?.trim() && !draft?.attachments?.length && !draft?.annotations?.length
+}

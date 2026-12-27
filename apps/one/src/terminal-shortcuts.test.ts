@@ -1,6 +1,10 @@
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
-import { terminalShortcutMatcher, terminalShortcuts } from './terminal-shortcuts'
+import {
+  terminalShortcutMatcher,
+  terminalShortcuts,
+  workspacePushBindings,
+} from './terminal-shortcuts'
 
 function profile(...overrides: unknown[]) {
   return terminalShortcuts(
@@ -126,4 +130,24 @@ test('maximize stays in terminal scope and cannot finish a chord after focus lea
   expect(custom.match(cmd('m'), true)).toBeNull()
   expect(custom.match(cmd('u'), true)).toBe('prefix')
   expect(custom.match(cmd('m'), true)).toBe('maximize')
+})
+
+test('only the desktop workspace can dispatch push base, including saved replacements', () => {
+  const enter = { ...cmd('Enter'), shiftKey: true }
+  const defaults = terminalShortcutMatcher(terminalShortcuts(), workspacePushBindings())
+  expect(defaults.match(enter, true)).toBe('maximize')
+  expect(defaults.match(enter, false)).toBe('push-base')
+  expect(defaults.match({ ...enter, repeat: true }, false)).toBe('prefix')
+  expect(defaults.match({ ...enter, isComposing: true }, false)).toBeNull()
+  const saved = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        { command_id: 'workspace.push_base', operation: 'replace', sequence: [['cmd', 'u']] },
+      ],
+    }),
+  ).buffer as ArrayBuffer
+  const custom = terminalShortcutMatcher(terminalShortcuts(saved), workspacePushBindings(saved))
+  expect(custom.match(enter, false)).toBeNull()
+  expect(custom.match(cmd('u'), true)).toBeNull()
+  expect(custom.match(cmd('u'), false)).toBe('push-base')
 })

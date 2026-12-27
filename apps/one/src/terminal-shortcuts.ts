@@ -23,10 +23,22 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   return bindings
 }
 
-export function terminalShortcutMatcher(bindings: ReturnType<typeof terminalShortcuts>) {
+export function workspacePushBindings(bytes?: ArrayBuffer): Binding<'push-base'>[] {
+  const scope = 'Workspace && !StandaloneTerminal && !(RightPanel > Terminal)'
+  return resolveShortcut(bytes, 'workspace.push_base', scope, scope, [
+    'secondary',
+    'shift',
+    'enter',
+  ]).map((keys) => ({ action: 'push-base', keys }))
+}
+
+export function terminalShortcutMatcher(
+  bindings: ReturnType<typeof terminalShortcuts>,
+  push: Binding<'push-base'>[] = [],
+) {
   // The same chord belongs to Push Base outside the terminal.
-  const workspace = bindings.filter(({ action }) => action !== 'maximize')
-  const sequence = shortcutSequence<TerminalShortcut>()
+  const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...push]
+  const sequence = shortcutSequence<TerminalShortcut | 'push-base'>()
   return {
     reset: sequence.reset,
     match(

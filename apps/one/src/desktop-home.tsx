@@ -222,7 +222,7 @@ import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher } from './terminal-shortcuts'
-import { desktopComposerShortcuts, desktopTerminalShortcuts } from './composer-shortcuts.macos'
+import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './composer-shortcuts.macos'
 import { remoteTaskShortcut } from './remote-task-shortcut'
 import type { RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
@@ -5334,7 +5334,7 @@ function DesktopWorkspace() {
 
   const terminalKeys = useRef<ReturnType<typeof terminalShortcutMatcher> | null>(null)
   useEffect(() => {
-    const keys = terminalShortcutMatcher(desktopTerminalShortcuts())
+    const keys = terminalShortcutMatcher(desktopTerminalShortcuts(), desktopPushBindings())
     terminalKeys.current = keys
     window.addEventListener('blur', keys.reset)
     return () => {
@@ -5380,6 +5380,21 @@ function DesktopWorkspace() {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
             document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
           terminalKeys.current?.reset()
+          return
+        }
+        if (action === 'push-base') {
+          const task = remoteSelected ? remoteRow?.task : viewedTask
+          if (!task || terminalScope || transcriptFindOpen) return
+          const git = paletteGitCommands(true)
+          if (!git) return
+          const ready = () => {
+            if (task.workspace?.kind === 'worktree') return true
+            const prompt = (remoteSelected ? remotePrompt : localPrompt).current
+            return prompt?.taskId === task.id && prompt.client === git.client && prompt.empty()
+          }
+          if (!ready()) return
+          event.preventDefault()
+          void git.pushBase(ready)
           return
         }
         if (remoteSelected && !selectedTerminalId) {

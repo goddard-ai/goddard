@@ -35,6 +35,7 @@ export async function pushLandedBase(
     const destination = 'pushed' in outcome ? outcome.pushed.upstream : outcome.upToDate.upstream
     if (destination !== reviewedUpstream)
       throw new Error('The push target changed. Check the remote.')
+    return 'pushed' in outcome
   } finally {
     finish?.()
   }

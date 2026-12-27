@@ -1,4 +1,4 @@
-import { terminalShortcuts } from './terminal-shortcuts'
+import { terminalShortcuts, workspacePushBindings } from './terminal-shortcuts'
 import { FileHandle, FileManager, NSURL } from 'one/macos/Foundation'
 import {
   annotationShortcuts,
@@ -11,6 +11,7 @@ let cached:
   | {
       saved?: ArrayBuffer
       terminal: ReturnType<typeof terminalShortcuts>
+      push: ReturnType<typeof workspacePushBindings>
       desktop: ReturnType<typeof composerShortcuts>
       preview: ReturnType<typeof composerShortcuts>
       Transcript: ReturnType<typeof annotationShortcuts>
@@ -38,6 +39,7 @@ function profile() {
     cached = {
       saved,
       terminal: terminalShortcuts(saved),
+      push: workspacePushBindings(saved),
       desktop: composerShortcuts(saved),
       Transcript: annotationShortcuts(saved, 'Transcript'),
       FileEditorPane: annotationShortcuts(saved, 'FileEditorPane'),
@@ -61,4 +63,8 @@ export function desktopShortcutProfile() {
 
 export function desktopTerminalShortcuts() {
   return profile().terminal
+}
+
+export function desktopPushBindings() {
+  return profile().push
 }

@@ -20,7 +20,7 @@ export async function pushReviewedBranch(
   base: string | null,
   { reviewed, historyHead }: Pick<CommitBaseline, 'reviewed' | 'historyHead'>,
   current: () => boolean,
-  mode: 'standalone' | 'sync' = 'standalone',
+  mode: 'standalone' | 'sync' | 'shortcut' = 'standalone',
 ) {
   const result = await client.request({
     type: 'workspace',
@@ -30,8 +30,12 @@ export async function pushReviewedBranch(
     result.type === 'workspace' && result.result.type === 'gitPanel' ? result.result.snapshot : null
   if (!current() || !next?.can_push || !samePushTarget(reviewed, next))
     throw new Error('Could not confirm the same push target. Review the branch and remote.')
-  if (mode === 'sync' && (!next.upstream || next.upstream.behind !== 0 || next.upstream.ahead < 1))
-    throw new Error('Upstream changed after the pull. Review the branch before pushing.')
+  if (mode !== 'standalone' && (!next.upstream || next.upstream.behind !== 0 || next.upstream.ahead < 1))
+    throw new Error(
+      mode === 'sync'
+        ? 'Upstream changed after the pull. Review the branch before pushing.'
+        : 'Upstream changed. Review the branch before pushing.',
+    )
   // Legacy snapshots omit HEAD even on a clean branch with outgoing commits.
   const expected = reviewed.head || historyHead
   if (!expected)
