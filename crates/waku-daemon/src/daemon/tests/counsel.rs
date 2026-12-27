@@ -116,7 +116,7 @@ fn propose(
 fn counsel_owns_history_and_approved_instruction_reaches_boss_once() {
     let root = std::env::temp_dir().join(format!("counsel-handoff-{}", Uuid::new_v4()));
     let (backend, task, captures) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     {
         let mut state = backend.task_state.lock();
         let session = state.session_mut(task).unwrap();
@@ -202,14 +202,16 @@ fn counsel_owns_history_and_approved_instruction_reaches_boss_once() {
     assert!(invoke(&backend, None, approve()).is_err());
     // Counsel carries the approval through its one authorized operation.
     invoke(&backend, Some(counsel), send()).unwrap();
-    let delivered = captures.lock()[&boss].prompts.lock().clone();
+    let coordinator = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
+    assert_ne!(coordinator, boss);
+    let delivered = captures.lock()[&coordinator].prompts.lock().clone();
     assert_eq!(delivered.len(), 1);
     assert!(delivered[0].contains(&record.instruction));
     assert!(delivered[0].contains("Human-approved Counsel recommendation"));
     assert!(delivered[0].contains(&format!("goddard://task/{counsel}")));
     // A replayed send folds onto the delivered record — no second prompt.
     invoke(&backend, Some(counsel), send()).unwrap();
-    assert_eq!(captures.lock()[&boss].prompts.lock().len(), 1);
+    assert_eq!(captures.lock()[&coordinator].prompts.lock().len(), 1);
     let state = backend.boss.document().counsel;
     assert_eq!(state.recommendations[0].status, CounselStatus::Sent);
     {
@@ -217,7 +219,7 @@ fn counsel_owns_history_and_approved_instruction_reaches_boss_once() {
         let message = state
             .sessions
             .iter()
-            .find(|session| session.id == boss)
+            .find(|session| session.id == coordinator)
             .unwrap()
             .messages
             .iter()
@@ -436,7 +438,7 @@ fn counsel_dismissal_survives_retries_until_source_evidence_changes() {
 fn counsel_failed_approval_commit_leaves_no_instruction_for_boss() {
     let root = std::env::temp_dir().join(format!("counsel-atomic-{}", Uuid::new_v4()));
     let (backend, task, captures) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     let counsel = open(&backend);
     let record = propose(&backend, counsel, task);
     let database = rusqlite::Connection::open(root.join("app.db")).unwrap();
@@ -485,7 +487,8 @@ fn counsel_failed_approval_commit_leaves_no_instruction_for_boss() {
         },
     )
     .unwrap();
-    assert_eq!(captures.lock()[&boss].prompts.lock().len(), 1);
+    let coordinator = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
+    assert_eq!(captures.lock()[&coordinator].prompts.lock().len(), 1);
     drop(database);
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
@@ -633,20 +636,20 @@ fn non_counsel_sessions_never_claim_recommendation_turns() {
 fn counsel_send_failure_is_reported_and_retriable() {
     let root = std::env::temp_dir().join(format!("counsel-sendfail-{}", Uuid::new_v4()));
     let (mut backend, task, _captures) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    open_test_boss(&backend);
+    let counsel = open(&backend);
     // First launch serves Counsel; the injected failure hits Boss's launch.
     let start = backend.runtime_test_start.take().unwrap();
     backend.runtime_test_start = Some(Arc::new(move |provider, options, sender| {
         if options
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.task_id == boss)
+            .is_some_and(|agent| agent.task_id != counsel)
         {
             anyhow::bail!("injected Boss launch failure");
         }
         start(provider, options, sender)
     }));
-    let counsel = open(&backend);
     let record = propose(&backend, counsel, task);
     invoke(
         &backend,
@@ -681,6 +684,7 @@ fn counsel_send_failure_is_reported_and_retriable() {
     );
     // The parked mirror survives — a retry is a fresh attempt on the same
     // approved revision, not a lost approval.
+    let boss = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
     let state = backend.task_state.lock();
     assert!(
         state
@@ -733,10 +737,10 @@ fn human_turn(backend: &WakuBackend, session_id: Uuid, prompt: &str, completed: 
 }
 
 #[test]
-fn direct_counsel_handoff_steers_busy_boss_and_requires_human_turn() {
+fn direct_counsel_handoff_requires_human_turn_and_starts_a_request() {
     let root = std::env::temp_dir().join(format!("counsel-direct-{}", Uuid::new_v4()));
     let (backend, task, captures) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     let counsel = open(&backend);
     let recommendation = propose(&backend, counsel, task);
     let instruction = "Check the build and report only the failing check.";
@@ -753,25 +757,20 @@ fn direct_counsel_handoff_steers_busy_boss_and_requires_human_turn() {
     );
     assert!(invoke(&backend, Some(task), handoff()).is_err());
 
-    backend
-        .ensure_agent_runtime(boss, &EventSink::detached())
-        .unwrap();
-    backend
-        .agent
-        .note_driver_event(boss, &DriverEvent::TurnStarted);
     assert!(matches!(
         invoke(&backend, Some(counsel), handoff()).unwrap(),
         BossResult::Saved
     ));
     let captures = captures.lock();
-    let steers = captures[&boss].steers.lock();
-    assert_eq!(steers.len(), 1);
-    assert!(steers[0].contains(&format!("task id {counsel}")));
-    assert!(steers[0].ends_with(instruction));
-    assert!(captures[&boss].prompts.lock().is_empty());
+    let coordinator = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
+    assert!(!captures.contains_key(&boss));
+    let prompts = captures[&coordinator].prompts.lock();
+    assert_eq!(prompts.len(), 1);
+    assert!(prompts[0].contains(&format!("task id {counsel}")));
+    assert!(prompts[0].ends_with(instruction));
     let state = backend.boss.document().counsel;
     assert_eq!(state.recommendations, vec![recommendation]);
-    drop(steers);
+    drop(prompts);
     drop(captures);
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
@@ -781,19 +780,19 @@ fn direct_counsel_handoff_steers_busy_boss_and_requires_human_turn() {
 fn direct_counsel_handoff_reports_launch_failure() {
     let root = std::env::temp_dir().join(format!("counsel-direct-{}", Uuid::new_v4()));
     let (mut backend, _, _) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    open_test_boss(&backend);
+    let counsel = open(&backend);
     let start = backend.runtime_test_start.take().unwrap();
     backend.runtime_test_start = Some(Arc::new(move |provider, options, sender| {
         if options
             .agent
             .as_ref()
-            .is_some_and(|agent| agent.task_id == boss)
+            .is_some_and(|agent| agent.task_id != counsel)
         {
             anyhow::bail!("injected Boss launch failure");
         }
         start(provider, options, sender)
     }));
-    let counsel = open(&backend);
     human_turn(&backend, counsel, "Tell Boss to check the build.", false);
     let error = invoke(
         &backend,
@@ -814,7 +813,7 @@ fn counsel_messages_only_existing_normal_tasks_through_the_scoped_rpc() {
     let root = std::env::temp_dir().join(format!("counsel-direct-{}", Uuid::new_v4()));
     let (backend, task, captures) = fixture(&root);
     assert!(!backend.settings.get().agent_tools_enabled);
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     let counsel = open(&backend);
     let send = |target, prompt: &str, delivery| {
         backend.handle(
@@ -1022,7 +1021,7 @@ fn counsel_experiment_requires_both_flags_and_preserves_state() {
     let (backend, _task, _captures) = fixture(&root);
 
     // boss on + counsel on: the fixture's starting point.
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     let counsel = open(&backend);
     let document = backend.boss.document().counsel;
 
@@ -1031,6 +1030,11 @@ fn counsel_experiment_requires_both_flags_and_preserves_state() {
     // change the same way the settings UI does.
     let set_flags = |boss: bool, counsel: bool| {
         let mut settings = backend.settings.get();
+        settings.eval = Some(waku_protocol::eval::EvalSettings {
+            provider: waku_protocol::inference::InferenceProvider::TypeSafe,
+            typesafe_api_key: Some("test-only".to_owned()),
+            ..Default::default()
+        });
         settings.boss_experiment_enabled = boss;
         settings.counsel_experiment_enabled = counsel;
         backend
@@ -1131,7 +1135,7 @@ fn counsel_experiment_requires_both_flags_and_preserves_state() {
 fn counsel_clear_replaces_only_its_own_conversation_and_waits_for_resume() {
     let root = std::env::temp_dir().join(format!("counsel-clear-{}", Uuid::new_v4()));
     let (backend, task, captures) = fixture(&root);
-    let boss = rotation_boss(&backend);
+    let boss = open_test_boss(&backend);
     let document = backend.boss.document();
     let employee = backend.boss.prepare_employee(
         boss,

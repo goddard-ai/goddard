@@ -199,10 +199,6 @@ impl WakuBackend {
                 "Counsel is disabled by the experiment setting"
             );
         }
-        anyhow::ensure!(
-            !self.boss_fenced_chat(session_id),
-            "task {session_id} is a fenced Boss generation; the active chat owns coordination"
-        );
         if self.boss.is_boss_principal(session_id) {
             self.ensure_coordinator_available(session_id)?;
         }
@@ -554,9 +550,7 @@ impl WakuBackend {
         let handle = plan_gate.as_ref().map_or(handle.clone(), |gate| {
             DriverHandle::from_control(gate.clone())
         });
-        let handle = self
-            .boss_driver_boundary(session_id, runtime_id, handle)
-            .with_timeline(timeline);
+        let handle = self.coordinator_driver(session_id, handle).with_timeline(timeline);
         // Fresh admission or matching confirmed inventory can seed wrappers
         // that deliberately prohibit retuning (such as a frozen plan).
         let handle = if stable
@@ -748,7 +742,6 @@ impl WakuBackend {
         let boss = self.boss.clone();
         let auto_prompts = self.auto_prompts.clone();
         let repo_maps = self.repo_maps.clone();
-        let data_dir = self.data_dir.clone();
         let retirement_events = events.clone();
         // Hold registration through thread creation. The forwarder's first
         // sessions lock cannot succeed until its entry is visible, even when
@@ -777,7 +770,6 @@ impl WakuBackend {
                 boss,
                 auto_prompts,
                 repo_maps,
-                data_dir,
             );
         };
         #[cfg(test)]
@@ -905,7 +897,7 @@ impl WakuBackend {
                 if can_dispatch
                     && let Some(id) = queued_id
                     && self.boss.is_chat_coordinator(session_id)
-                    && self.boss.chat_prompt_status(id).is_some()
+                    && self.boss.is_chat_submission(id)
                     && super::prompt_delivery::unmirror_agent_queued_prompt(
                         &self.task_state,
                         &self.task_store,
@@ -1037,5 +1029,188 @@ mod tests {
         let next = Uuid::new_v4();
         assert!(restored.adopt_submitted_prompt("next", next, Uuid::new_v4(), None, false, None));
         assert_eq!(restored.active_turn_id(), Some(next));
+    }
+}
+
+/// A cancelled or archived request can still have outstanding driver handles.
+/// Check authority at dispatch and never grant direct computer use.
+struct CoordinatorDriver {
+    inner: DriverHandle,
+    session_id: Uuid,
+    boss: Arc<crate::boss::BossService>,
+    task_state: Arc<Mutex<PersistedState>>,
+}
+
+impl CoordinatorDriver {
+    fn active(&self) -> bool {
+        self.boss.is_boss_principal(self.session_id)
+            && self.task_state.lock().sessions.iter().any(|s| s.id == self.session_id && s.archived_at.is_none())
+    }
+}
+
+impl crate::driver::DriverControl for CoordinatorDriver {
+    fn prompt(&self, prompt: String) {
+        if !self.active() {
+            return;
+        }
+        self.inner.prompt(prompt);
+    }
+
+    fn prompt_with_attachments(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+    ) {
+        if !self.active() {
+            return;
+        }
+        self.inner.prompt_with_attachments(prompt, attachments);
+    }
+
+    fn prompt_with_gate(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.active(), "inactive coordinator");
+        self.inner.prompt_with_gate(prompt, attachments, gate)
+    }
+
+    fn steer_with_gate(
+        &self,
+        prompt: String,
+        gate: &crate::driver::EnqueueGate<'_>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(self.active(), "inactive coordinator");
+        self.inner.steer_with_gate(prompt, gate)
+    }
+
+    fn supports_steer(&self) -> bool {
+        self.inner.supports_steer()
+    }
+
+    fn agent_surface_delivery(&self) -> crate::driver::AgentSurfaceDelivery {
+        self.inner.agent_surface_delivery()
+    }
+
+    fn steer(&self, prompt: String) {
+        if self.active() {
+            self.inner.steer(prompt);
+        }
+    }
+
+    fn cancel(&self) {
+        // Cancellation is a deterministic human control — always allowed.
+        self.inner.cancel();
+    }
+
+    fn begin_shutdown(&self) {
+        self.inner.begin_shutdown();
+    }
+
+    fn cancel_computer_use(&self) {
+        self.inner.cancel_computer_use();
+    }
+
+    fn computer_use_available(&self) -> bool {
+        false
+    }
+
+    fn refresh_background_work(&self) {
+        // Unqualified provider discovery may trigger autonomous activity.
+    }
+
+    fn stop_background_work(&self, key: crate::model::BackgroundWorkKey, control_id: String) {
+        self.inner.stop_background_work(key, control_id);
+    }
+
+    fn respond(&self, request_id: String, option_id: String) {
+        if self.active() {
+            self.inner.respond(request_id, option_id);
+        }
+    }
+
+    fn respond_user_input(&self, request_id: String, answers: Vec<crate::model::UserInputAnswer>) {
+        if self.active() {
+            self.inner.respond_user_input(request_id, answers);
+        }
+    }
+
+    fn supports_user_input_actions(&self) -> bool {
+        self.inner.supports_user_input_actions()
+    }
+
+    fn clarify_user_input(&self, request_id: String, content: String) {
+        if self.active() {
+            self.inner.clarify_user_input(request_id, content);
+        }
+    }
+
+    fn cancel_user_input(&self, request_id: String) {
+        self.inner.cancel_user_input(request_id);
+    }
+
+    fn goal(&self, operation: crate::model::GoalOperation) {
+        if self.active() {
+            self.inner.goal(operation);
+        }
+    }
+
+    fn compact(&self) {
+        if self.active() {
+            self.inner.compact();
+        }
+    }
+
+    fn delete_provider_session(&self) {
+        self.inner.delete_provider_session();
+    }
+
+    fn run_computer_tool(&self, request: crate::computer_use::ComputerToolRequest) {
+        // The coordinator never holds a computer-use grant — direct host
+        // actions are employee work. Answer the request with a denial so
+        // the kernel does not hang on it.
+        self.inner.reject_computer_tool(
+            request,
+            "the boss delegates computer use to granted employees".into(),
+        );
+    }
+
+    fn reject_computer_tool(
+        &self,
+        request: crate::computer_use::ComputerToolRequest,
+        reason: String,
+    ) {
+        self.inner.reject_computer_tool(request, reason);
+    }
+
+    fn apply_options(&self, options: crate::driver::SessionOptions) -> bool {
+        let _ = options;
+        false
+    }
+
+    fn rollback(&self, turns: usize) -> anyhow::Result<Option<crate::model::ProviderResumeCursor>> {
+        anyhow::ensure!(self.active(), "Boss session is fenced");
+        self.inner.rollback(turns)
+    }
+
+    fn fork(&self, turns_to_remove: usize) -> anyhow::Result<crate::model::ProviderResumeCursor> {
+        anyhow::ensure!(self.active(), "Boss session is fenced");
+        self.inner.fork(turns_to_remove)
+    }
+}
+
+impl WakuBackend {
+    pub(super) fn coordinator_driver(&self, session_id: Uuid, inner: DriverHandle) -> DriverHandle {
+        if !self.boss.is_boss_principal(session_id) {
+            return inner;
+        }
+        DriverHandle::from_control(Arc::new(CoordinatorDriver {
+            inner,
+            session_id,
+            boss: self.boss.clone(),
+            task_state: self.task_state.clone(),
+        }))
     }
 }

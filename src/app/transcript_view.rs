@@ -485,7 +485,6 @@ impl Waku {
         let annotation_tooltip = self.render_annotation_tooltip(cx);
         let annotation_ref_tooltip = self.render_annotation_ref_tooltip(cx);
         let commit_popover = self.render_transcript_commit_popover(cx);
-        let boss_lifecycle = self.render_boss_lifecycle_status(cx);
         let daemon_request = self.render_daemon_request(cx);
         let employee_requests = self.render_employee_requests(window, cx);
         let transcript_rows = self.active_transcript_rows().clone();
@@ -717,11 +716,7 @@ impl Waku {
             ))
             .children(navigation_rail)
             .children({
-                // Transcript-top cards stack in one strip — never overlap:
-                // the lifecycle banner and a daemon request can coexist.
-                let strip = [boss_lifecycle, daemon_request]
-                    .into_iter()
-                    .flatten()
+                let strip = daemon_request.into_iter()
                     .chain(employee_requests)
                     .collect::<Vec<_>>();
                 (!strip.is_empty()).then(|| {
@@ -1080,7 +1075,7 @@ impl Waku {
             .retain(|session_id, _| keep.contains(session_id));
         // The Boss chat also owns attention from its request coordinators
         // and their employees. Other transcripts keep their own supervisor's
-        // requests, including those inherited across a rotation.
+        // requests.
         let mut participants: Vec<(Uuid, String, String)> = Vec::new();
         let mut seen = HashSet::new();
         let reader = &self.boss_ui.chat_reading;
@@ -1112,7 +1107,7 @@ impl Waku {
             }
             for employee in &state.employees {
                 if employee.expired()
-                    || (self.resolve_boss_chat_session(employee.supervisor_id) != selected
+                    || (employee.supervisor_id != selected
                         && !coordinators.contains(&employee.supervisor_id))
                     || !seen.insert(employee.session_id)
                 {
@@ -1189,124 +1184,6 @@ impl Waku {
             );
         }
         cards
-    }
-
-    /// The Boss chat's lifecycle banner — a transcript-top overlay like
-    /// the daemon request, so delay and pause read as live state rather
-    /// than transcript history. `Refreshing` stays quiet: the design's
-    /// markers only become visible once a deadline or failure makes the
-    /// handoff worth reporting.
-    fn render_boss_lifecycle_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use waku_protocol::boss::{BossOperation, BossRotationPhase};
-        let session_id = self.transcript_session_id()?;
-        let (key, status) = self.boss_ui.states.iter().find_map(|(key, state)| {
-            if state.session_id != Some(session_id) {
-                return None;
-            }
-            state.rotation.clone().map(|status| (*key, status))
-        })?;
-        let theme = Theme::current(cx);
-        let (icon_path, icon_color, title, detail, cause) = match status.phase {
-            BossRotationPhase::Delayed => (
-                "icons/hourglass.svg",
-                theme.text_secondary,
-                tr!("boss.rotation_delayed_title"),
-                tr!("boss.rotation_delayed_detail"),
-                None,
-            ),
-            BossRotationPhase::Paused => (
-                "icons/alert.svg",
-                theme.warning,
-                tr!("boss.rotation_paused_title"),
-                tr!("boss.rotation_paused_detail"),
-                status.cause.clone(),
-            ),
-            BossRotationPhase::CompactionIncident => return None,
-            BossRotationPhase::Refreshing => return None,
-        };
-        let retry = (status.phase == BossRotationPhase::Paused).then(|| {
-            let focus = self.transcript_control_focus("boss-lifecycle-retry", cx);
-            div()
-                .id("boss-lifecycle-retry")
-                .track_focus(&focus)
-                .tab_index(0)
-                .mt(px(10.0))
-                .h(px(28.0))
-                .px(px(13.0))
-                .rounded(px(9.0))
-                .border(hairline())
-                .border_color(theme.border_strong)
-                .flex()
-                .items_center()
-                .cursor_default()
-                .text_size(sp(12.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme.text_secondary)
-                .hover(|element| element.bg(theme.overlay).text_color(theme.text))
-                .active(|element| element.opacity(0.8))
-                .focus_visible(|style| style.bg(theme.focus_highlight()))
-                .child(tr!("boss.rotation_retry"))
-                .on_activation(cx, move |this, _, cx| {
-                    this.boss_request(
-                        key,
-                        BossOperation::RetryRotation,
-                        super::boss::BossReply::RotationRetry,
-                        cx,
-                    );
-                })
-        });
-        Some(
-            div()
-                .id("boss-lifecycle-layer")
-                .child(
-                    div()
-                        .w_full()
-                        .max_w(px(CONTENT_MAX_WIDTH))
-                        .mx_auto()
-                        .p(px(12.0))
-                        .rounded(px(15.0))
-                        .border(hairline())
-                        .border_color(theme.border_subtle)
-                        .bg(theme.raised)
-                        .shadow_md()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(7.0))
-                                .child(icon(icon_path, 13.0, icon_color))
-                                .child(
-                                    div()
-                                        .text_size(sp(12.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.text)
-                                        .child(title),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(sp(12.0))
-                                        .text_color(theme.text_secondary)
-                                        .child(detail),
-                                ),
-                        )
-                        .when_some(cause, |card, cause| {
-                            card.child(
-                                div()
-                                    .text_size(sp(12.0))
-                                    .line_height(sp(16.0))
-                                    .text_color(theme.text_tertiary)
-                                    .child(cause),
-                            )
-                        })
-                        .when_some(retry, |card, retry| card.child(retry)),
-                )
-                .into_any_element(),
-        )
     }
 
     pub(super) fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
@@ -2048,24 +1925,6 @@ impl Waku {
         if !current {
             self.keep_activity_visible(session_id, block_index);
         }
-        if self.boss_history_session(session_id).is_some() {
-            self.pin_transcript_for_disclosure();
-            for history in self.boss_ui.chat_history.values_mut() {
-                if let Some(entry) = history.sessions.get_mut(&session_id) {
-                    entry.expanded_blocks.insert(member, !current);
-                }
-            }
-            if let Some(row) = self.transcript_row_kinds.borrow().iter().position(|row| {
-                *row == TranscriptRowKind::BossHistory(
-                    session_id,
-                    BossHistoryRow::TurnBlock(block_index),
-                )
-            }) {
-                self.remeasure_transcript_rows(row..row + 1);
-            }
-            cx.notify();
-            return;
-        }
         if self.transcript_session_id() != Some(session_id) {
             let row_kind = TranscriptRowKind::TurnBlock(block_index);
             let Some(view) = self.side_chat_views.get_mut(&session_id) else {
@@ -2093,13 +1952,7 @@ impl Waku {
         current: bool,
         cx: &mut Context<Self>,
     ) {
-        let block_index = if let Some(entry) = self.boss_history_session(session_id) {
-            entry
-                .session
-                .transcript_blocks
-                .iter()
-                .position(|block| block.activities.iter().any(|activity| activity.id == id))
-        } else if self.transcript_session_id() == Some(session_id) {
+        let block_index = if self.transcript_session_id() == Some(session_id) {
             self.selected_transcript_blocks()
                 .iter()
                 .position(|block| block.activities.iter().any(|activity| activity.id == id))
@@ -2120,24 +1973,6 @@ impl Waku {
         };
         if !current {
             self.keep_activity_visible(session_id, block_index);
-        }
-        if self.boss_history_session(session_id).is_some() {
-            self.pin_transcript_for_disclosure();
-            self.expanded_activity_items.insert(id, !current);
-            if current {
-                self.activity_diffs.borrow_mut().remove(&id);
-                self.activity_diff_viewports.borrow_mut().remove(&id);
-            }
-            if let Some(row) = self.transcript_row_kinds.borrow().iter().position(|row| {
-                *row == TranscriptRowKind::BossHistory(
-                    session_id,
-                    BossHistoryRow::TurnBlock(block_index),
-                )
-            }) {
-                self.remeasure_transcript_rows(row..row + 1);
-            }
-            cx.notify();
-            return;
         }
         if self.transcript_session_id() != Some(session_id) {
             let row_kind = TranscriptRowKind::TurnBlock(block_index);
@@ -2297,10 +2132,7 @@ impl Waku {
         &self,
         message_index: usize,
     ) -> Option<UserMessageAction> {
-        let session = self.transcript_display_session()?;
-        if self.boss_ui.history_render_session.get().is_some() {
-            return None;
-        }
+        let session = self.transcript_session()?;
         let message = session.messages.get(message_index)?;
         if message.role != MessageRole::User
             || message.hidden
@@ -2414,10 +2246,7 @@ impl Waku {
         &self,
         message_index: usize,
     ) -> Option<AssistantMessageAction> {
-        let session = self.transcript_display_session()?;
-        if self.boss_ui.history_render_session.get().is_some() {
-            return None;
-        }
+        let session = self.transcript_session()?;
         let message = session.messages.get(message_index)?;
         if message.role != MessageRole::Assistant
             || assistant_response_footer_index(session, message_index) != Some(message_index)
@@ -2493,7 +2322,6 @@ impl Waku {
                     .sessions
                     .iter()
                     .find(|session| session.id == id)
-                    .or_else(|| self.boss_history_session(id).map(|entry| &entry.session))
             })
             .and_then(|session| self.workspace_path_for_session(session))
             .is_some_and(|workspace| !self.is_remote_path(workspace))
@@ -2610,10 +2438,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let kind = self.transcript_row_kinds.borrow().get(index).copied();
-        let (session_id, content_index) = match kind {
-            Some(TranscriptRowKind::BossHistoryBoundary(id)) => {
-                return self.render_boss_history_boundary(id, cx);
-            }
+        match kind {
             Some(TranscriptRowKind::HistoryBoundary) => {
                 let Some(session_id) = self.transcript_session_id() else {
                     return div().into_any_element();
@@ -2626,22 +2451,8 @@ impl Waku {
                 };
                 return self.render_transcript_history_boundary(session_id, true, cx);
             }
-            Some(TranscriptRowKind::BossHistory(id, row)) => {
-                let Some(entry) = self.boss_history_session(id) else {
-                    return div().into_any_element();
-                };
-                let Some(local) = entry.content_index(row) else {
-                    return div().into_any_element();
-                };
-                (Some(id), local)
-            }
-            _ => (None, index),
-        };
-        let previous = self.boss_ui.history_render_session.replace(session_id);
-        let element =
-            self.transcript_content_row(index, content_index, navigation_rail_fits, window, cx);
-        self.boss_ui.history_render_session.set(previous);
-        element
+            _ => self.transcript_content_row(index, index, navigation_rail_fits, window, cx),
+        }
     }
 
     fn transcript_content_row(
@@ -2670,18 +2481,12 @@ impl Waku {
             follows_opening_trigger,
         ) = {
             let cached = self.transcript_row_kinds.borrow();
-            let historical = self
-                .boss_ui
-                .history_render_session
-                .get()
-                .and_then(|id| self.boss_history_session(id))
-                .map(|entry| entry.cached_rows());
-            let kinds = historical.as_deref().map(Vec::as_slice).unwrap_or(&cached);
+            let kinds = cached.as_slice();
             let kind = kinds
                 .get(content_index)
                 .copied()
                 .unwrap_or(TranscriptRowKind::Message(index));
-            let session = self.transcript_display_session();
+            let session = self.transcript_session();
             let boss_padding = boss_chat_key.map(|key| {
                 let previous = index.checked_sub(1).and_then(|i| cached.get(i)).copied();
                 self.boss_chat_top_padding(
@@ -2719,14 +2524,14 @@ impl Waku {
             )
         };
         let response_turn_id = self
-            .transcript_display_session()
+            .transcript_session()
             .and_then(|session| response_row_turn_id(session, kind));
         let boss_header = self
             .boss_chat_header(kind, &theme)
             .map(|header| div().pb(px(BOSS_CHAT_GROUP_GAP)).child(header));
         let boss_message_id = match kind {
             TranscriptRowKind::Message(index) => self
-                .transcript_display_session()
+                .transcript_session()
                 .and_then(|session| session.messages.get(index))
                 .map(|message| message.id),
             TranscriptRowKind::BossChatContext(id) => Some(id),
@@ -2745,13 +2550,11 @@ impl Waku {
             TranscriptRowKind::BossChatDeliverable(index) => {
                 self.render_chat_deliverable(index, &theme, cx)
             }
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary => div().into_any_element(),
             TranscriptRowKind::Message(_) | TranscriptRowKind::PendingPrompt(_)
             | TranscriptRowKind::BossChatContext(_) => self
-                .transcript_display_session()
+                .transcript_session()
                 .and_then(|session| {
                     if let TranscriptRowKind::BossChatContext(id) = kind {
                         return Some((self.boss_context_message(id)?, None, session.provider));
@@ -2876,21 +2679,11 @@ impl Waku {
                     let animate_streaming = message.streaming && !cx.reduce_motion();
                     let mut ctx = self
                         .markdown_ctx(
-                            // An earlier boss chat's rows key their text by
-                            // the source session, so a selection's spans can
-                            // never collide with a same-id message in the
-                            // live chat — annotation resolution reads the
-                            // owning session straight off the row key.
-                            match self.boss_ui.history_render_session.get() {
-                                Some(owner) => {
-                                    format!("boss-history-message-{owner}:{}", message.id)
-                                }
-                                None => format!("message-{}", message.id),
-                            },
+                            format!("message-{}", message.id),
                             &palette,
                             metrics,
                             animate_streaming,
-                            self.transcript_display_session().map(|session| session.id),
+                            self.transcript_session().map(|session| session.id),
                             Some(message.id),
                             &self.transcript_selection,
                             cx,
@@ -2941,13 +2734,7 @@ impl Waku {
                             ctx = ctx.with_session_mentions(Rc::default(), avatars);
                         }
                     }
-                    if let Some(highlights) = self
-                        .boss_ui
-                        .history_render_session
-                        .get()
-                        .is_none()
-                        .then(|| self.transcript_search_highlights(message.id, message_index))
-                        .flatten()
+                    if let Some(highlights) = self.transcript_search_highlights(message.id, message_index)
                     {
                         ctx = ctx.with_search_highlights(highlights);
                     }
@@ -2965,7 +2752,7 @@ impl Waku {
                     let work_item_refs = (message.role == MessageRole::User)
                         .then(|| {
                             self.work_item_refs_for_content(
-                                self.transcript_display_session()
+                                self.transcript_session()
                                     .and_then(|session| self.workspace_path_for_session(session)),
                                 &display_content,
                             )
@@ -3003,7 +2790,7 @@ impl Waku {
                         push: landed_push,
                         push_focus: self
                             .transcript_control_focus(format!("landed-push-{}", message.id), cx),
-                        archive_session_id: self.transcript_display_session().and_then(|session| {
+                        archive_session_id: self.transcript_session().and_then(|session| {
                             (session.archived_at.is_none() && !session.is_side_chat())
                                 .then_some(session.id)
                         }),
@@ -3011,7 +2798,7 @@ impl Waku {
                             .transcript_control_focus(format!("landed-archive-{}", message.id), cx),
                     });
                     let transfer_notice = self
-                        .transcript_display_session()
+                        .transcript_session()
                         .and_then(|session| self.transfer_notice_state(session, &message, cx));
                     let rendered = render_message(
                         MessageRender {
@@ -3140,7 +2927,7 @@ impl Waku {
                 })
                 .unwrap_or_else(|| div().into_any_element()),
             TranscriptRowKind::TurnBlock(block_index) => self
-                .transcript_display_session()
+                .transcript_session()
                 .and_then(|session| {
                     session.transcript_blocks.get(block_index).map(|block| {
                         self.render_activities_row(
@@ -3169,7 +2956,7 @@ impl Waku {
                 self.render_boss_trigger_row(anchor, &theme, cx)
             }
             TranscriptRowKind::CounselRecommendation(id) => {
-                let session_id = self.transcript_display_session().map(|session| session.id);
+                let session_id = self.transcript_session().map(|session| session.id);
                 session_id
                     .map(|session_id| {
                         self.render_counsel_recommendation_row(session_id, id, &theme, cx)
@@ -3183,7 +2970,7 @@ impl Waku {
                 self.transcript_boss_chat_key().is_none() && navigation_rail_fits && {
                     matches!(kind, TranscriptRowKind::Message(message_index)
                     if self
-                        .transcript_display_session()
+                        .transcript_session()
                         .and_then(|session| session.messages.get(message_index))
                         .is_some_and(|message| message.id == dot.message_id))
                 }
@@ -3200,7 +2987,7 @@ impl Waku {
                 // Follow the first rendered line, which may be a heading or
                 // compact status notice rather than body-sized Markdown.
                 let (top_inset, line_height) = self
-                    .transcript_display_session()
+                    .transcript_session()
                     .and_then(|session| {
                         session
                             .messages
@@ -3244,7 +3031,7 @@ impl Waku {
                     && !cx.reduce_motion()
                     && matches!(kind, TranscriptRowKind::Message(row_message) if row_message == flash.message_index)
                     && self
-                        .transcript_display_session()
+                        .transcript_session()
                         .and_then(|session| session.messages.get(flash.message_index))
                         .is_some_and(|message| message.id == flash.message_id)
             })
@@ -3342,7 +3129,7 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let session = self.transcript_display_session();
+        let session = self.transcript_session();
         let group_name = SharedString::from(format!("assistant-response-footer-{turn_id}"));
         let boss_chat = self.transcript_boss_chat_key().is_some();
         let mut column = div()
@@ -3510,23 +3297,6 @@ impl Waku {
                 .position(|message| message.id == message_id)
         }) {
             self.remeasure_transcript_message(message_index);
-        } else if let Some(history) = self
-            .transcript_boss_chat_key()
-            .and_then(|key| self.boss_ui.chat_history.get(&key))
-        {
-            if let Some((id, index)) = history.sessions.iter().find_map(|(id, entry)| {
-                entry
-                    .session
-                    .messages
-                    .iter()
-                    .position(|message| message.id == message_id)
-                    .map(|index| (*id, index))
-            }) {
-                self.remeasure_transcript_row(TranscriptRowKind::BossHistory(
-                    id,
-                    BossHistoryRow::Message(index),
-                ));
-            }
         }
     }
 
@@ -3780,7 +3550,7 @@ impl Waku {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let session = self.transcript_display_session()?;
+        let session = self.transcript_session()?;
         let Some(checkpoint) = session
             .turns
             .iter()
@@ -4334,7 +4104,7 @@ impl Waku {
         let expanded = self.expanded_turns.contains(&turn_id);
         let focus = self.transcript_control_focus(format!("turn-fold-{turn_id}"), cx);
         let label = self
-            .transcript_display_session()
+            .transcript_session()
             .map(|session| turn_fold_label(session, turn_id, failures))
             .unwrap_or_else(|| tr!("transcript.worked"));
         div()
@@ -4390,7 +4160,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let group = self
-            .transcript_display_session()
+            .transcript_session()
             .map(|session| {
                 boss_trigger_group(session, anchor)
                     .into_iter()
@@ -5050,7 +4820,7 @@ impl Waku {
         let visibility = self.transcript_tool_call_visibility();
         let boss_chat = self.transcript_boss_chat_key().is_some()
             && self
-                .transcript_display_session()
+                .transcript_session()
                 .is_some_and(|session| session.id == session_id);
         let allowed = |activity: &ActivityItem| transcript_activity_allowed(activity, boss_chat);
         let standalone = activities
@@ -5106,7 +4876,6 @@ impl Waku {
                     )
                 })
         });
-        let history = self.boss_history_session(session_id);
         let active = running_turn && session.is_some_and(|s| s.status.is_busy());
         let choice = |choices: &HashMap<Uuid, bool>| {
             choices
@@ -5114,9 +4883,7 @@ impl Waku {
                 .copied()
                 .or_else(|| original.iter().find_map(|a| choices.get(&a.id).copied()))
         };
-        let override_open = if let Some(entry) = history {
-            choice(&entry.expanded_blocks)
-        } else if self.transcript_session_id() == Some(session_id) {
+        let override_open = if self.transcript_session_id() == Some(session_id) {
             choice(&self.activities_expanded)
         } else {
             self.side_chat_views
@@ -6280,9 +6047,7 @@ impl Waku {
             let id = format!("boss-chat-retry-{}", prompt.id);
             let focus = self.transcript_control_focus(id.clone(), cx);
             let prompt = prompt.clone();
-            let message = self.boss_timeline_message(message_id).or_else(|| {
-                self.transcript_display_session()?.messages.iter().find(|m| m.id == message_id)
-            })?.clone();
+            let message = self.boss_timeline_message(message_id)?.clone();
             notice = notice.child(div()
                 .id(SharedString::from(id))
                 .track_focus(&focus)
@@ -6371,7 +6136,7 @@ impl Waku {
         let reader = &self.boss_ui.chat_reading;
         let event = match kind {
             TranscriptRowKind::Message(index) => {
-                let id = self.transcript_display_session()?.messages.get(index)?.id;
+                let id = self.transcript_session()?.messages.get(index)?.id;
                 self.boss_context_event(id)?
             }
             TranscriptRowKind::BossChatContext(id) => self.boss_context_event(id)?,
@@ -7247,7 +7012,6 @@ impl Waku {
             card.bucket_id, card.note_id
         );
         let selection = if self.transcript_session_id() == Some(owner_session)
-            || self.boss_history_session(owner_session).is_some()
         {
             self.transcript_selection.clone()
         } else {
@@ -7317,7 +7081,6 @@ impl Waku {
             toggle: Rc::new(move |_, cx| {
                 let _ = toggle_waku.update(cx, |this, cx| {
                     if this.transcript_session_id() == Some(owner_session)
-                        || this.boss_history_session(owner_session).is_some()
                     {
                         this.pin_transcript_for_disclosure();
                     }
@@ -7342,16 +7105,7 @@ impl Waku {
     }
 
     fn remeasure_memory_card(&self, session_id: Uuid, block_index: usize) {
-        if self.boss_history_session(session_id).is_some() {
-            if let Some(row) = self.transcript_row_kinds.borrow().iter().position(|row| {
-                *row == TranscriptRowKind::BossHistory(
-                    session_id,
-                    BossHistoryRow::TurnBlock(block_index),
-                )
-            }) {
-                self.remeasure_transcript_rows(row..row + 1);
-            }
-        } else if self.transcript_session_id() == Some(session_id) {
+        if self.transcript_session_id() == Some(session_id) {
             self.remeasure_transcript_block(block_index);
         } else if let Some(view) = self.side_chat_views.get(&session_id)
             && let Some(row) = view

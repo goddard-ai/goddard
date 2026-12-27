@@ -346,9 +346,6 @@ impl WakuBackend {
                 };
                 let (counsel, resume) = self.boss.with_operation_lock(|| {
                     let document = self.boss.document();
-                    // A rotation may have committed after Open returned. The
-                    // approval resume binds to Counsel only; delivery resolves
-                    // the live boss inside Send's own lock.
                     let _ = boss_session;
                     let mut counsel = document.counsel;
                     let expected = counsel.revision;
@@ -457,15 +454,9 @@ impl WakuBackend {
                         .session_id
                         .ok_or_else(|| anyhow!("Boss chat is unavailable"))?;
                     anyhow::ensure!(
-                        !self.boss_incident_fenced(boss) && !self.session_quarantined(boss),
+                        !self.session_quarantined(boss),
                         "Boss is not accepting instructions right now"
                     );
-                    mirror_agent_queued_message(
-                        &self.task_state,
-                        &self.task_store,
-                        boss,
-                        message.clone(),
-                    )?;
                     Ok::<_, anyhow::Error>(boss)
                 })?;
                 self.deliver_counsel_instruction(boss, counsel, message.id, prompt, events)
@@ -587,10 +578,7 @@ impl WakuBackend {
         ))
     }
 
-    /// Send the exact approved recommendation to Boss. The durable mirror carries the
-    /// record's id so parked delivery, transcript landing, and rotation
-    /// lineage all dedupe on the same identity — a retry can never send the
-    /// approved instruction twice.
+    /// Send an approved recommendation once using its ID as the request ID.
     fn send_counsel_recommendation(
         &self,
         caller: Option<Uuid>,
@@ -633,14 +621,9 @@ impl WakuBackend {
                     "only a human-approved recommendation can be sent to Boss"
                 ),
             }
-            let boss = self
-                .boss_active_alias(
-                    document
-                        .session_id
-                        .ok_or_else(|| anyhow!("Boss chat is unavailable"))?,
-                );
+            let boss = document.session_id.ok_or_else(|| anyhow!("Boss chat is unavailable"))?;
             anyhow::ensure!(
-                !self.boss_incident_fenced(boss) && !self.session_quarantined(boss),
+                !self.session_quarantined(boss),
                 "Boss is not accepting instructions right now"
             );
             let prompt = format!(
@@ -650,40 +633,13 @@ impl WakuBackend {
                 record.reason,
                 record.sources.iter().map(|source| format!("[Session](goddard://task/{})", source.session_id)).collect::<Vec<_>>().join(", ")
             );
-            // Park the durable chip under the record id — unless a previous
-            // attempt already landed the instruction in the transcript.
             let mut state = self.task_state.lock();
-            let mut previous = Vec::new();
-            let session = state
-                .sessions
-                .iter_mut()
-                .find(|session| session.id == boss)
-                .ok_or_else(|| anyhow!("Boss chat is unavailable"))?;
-            self.task_store.hydrate(session)?;
-            previous.push((boss, session.clone()));
-            let landed = session.messages.iter().any(|message| message.id == id);
-            if !landed && !session.queued_messages.iter().any(|queued| queued.id == id) {
-                let mut mirror = crate::model::QueuedMessage::agent(&prompt, Some(counsel_id));
-                mirror.id = id;
-                session.queued_messages.push(mirror);
-            }
-            state.mark_session_dirty(boss);
             record.status = CounselStatus::DeliveryPending;
             record.boss_session_id = Some(boss);
             record.delivery_error = None;
             record.updated_at = crate::model::unix_time();
             record.revision += 1;
-            let result = self.save_counsel_sessions(&mut state, expected, counsel);
-            if let Err(error) = result {
-                for (id, old) in previous {
-                    if let Some(session) =
-                        state.sessions.iter_mut().find(|session| session.id == id)
-                    {
-                        *session = old;
-                    }
-                }
-                return Err(error);
-            }
+            self.save_counsel_sessions(&mut state, expected, counsel)?;
             Ok::<_, anyhow::Error>(Plan::Deliver {
                 counsel: counsel_id,
                 boss,
@@ -767,9 +723,6 @@ impl WakuBackend {
     }
 
     /// Immediate delivery of a human-authorized instruction into Boss's live turn.
-    /// A steerable runtime takes a steer — never the normal prompt queue —
-    /// an unsteerable one is interrupted so the durable mirror drains as
-    /// soon as the turn settles, and an idle boss starts on the drain.
     fn deliver_counsel_instruction(
         &self,
         target: Uuid,
@@ -778,62 +731,9 @@ impl WakuBackend {
         prompt: String,
         events: &EventSink,
     ) -> anyhow::Result<()> {
-        let target = self.boss_active_alias(target);
-        // The human's instruction owns delivery — it outranks a stale
-        // stop the way a Boss correction does.
-        self.agent.clear_user_stop(target);
-        if let Some(driver) = self.steerable_driver(target) {
-            let transport = agent_prompt_envelope(&self.task_state, target, Some(counsel), &prompt);
-            if self.agent.record_pending_steer(
-                target,
-                crate::agent::AgentPrompt {
-                    prompt: prompt.clone(),
-                    transport: transport.clone(),
-                    sender: Some(counsel),
-                    // The pending steer's queued id lets the accepted echo
-                    // unmirror the parked chip and write the transcript row
-                    // under the record id — one identity end to end.
-                    queued_id: Some(record),
-                    submission_id: None,
-                    context: None,
-                    hidden: false,
-                    report_trigger: None,
-                },
-            ) {
-                driver.steer(transport.unwrap_or(prompt));
-            }
-            return Ok(());
-        }
-        let fallback = self
-            .sessions
-            .lock()
-            .get(&target)
-            .map(|entry| entry.driver.clone())
-            .filter(|driver| !driver.supports_steer() && self.agent.has_open_turn(target));
-        self.agent.enqueue(
-            target,
-            crate::agent::AgentPrompt {
-                prompt,
-                transport: None,
-                sender: Some(counsel),
-                queued_id: Some(record),
-                submission_id: None,
-                context: None,
-                hidden: false,
-                report_trigger: None,
-            },
-        );
-        if let Some(driver) = fallback {
-            // Unsupported steering: the parked mirror is already durable, so
-            // interrupt the turn — its settle drains this prompt next rather
-            // than waiting behind it.
-            self.agent.expect_daemon_interrupt(target);
-            driver.cancel();
-            self.wake_summon_queue();
-        }
-        let (runtime_id, driver) = self.ensure_agent_runtime(target, events)?;
-        let sink = events.for_session(target, runtime_id);
-        self.drain_agent_queue(target, &driver, &sink)
+        let mut message = crate::model::QueuedMessage::agent(prompt, Some(counsel));
+        message.id = record;
+        self.queue_agent_message(target, message, events)
     }
 
     /// The settled turn whose ending Jev should classify — `None` when it

@@ -296,12 +296,8 @@ impl WakuBackend {
         target: Uuid,
         message: crate::model::Message,
     ) -> anyhow::Result<()> {
-        let target = self.boss_active_alias(target);
         let id = message.id;
-        if message.notice.is_none() && self.boss.is_boss(target) && self.boss.chat_stream_contains(id) {
-            return Ok(());
-        }
-        if self.try_boss_lineage_message_landed(target, id)? {
+        if self.try_message_landed(target, id)? {
             return Ok(());
         }
         if message.notice.is_some() && self.boss.is_boss(target) {
@@ -426,7 +422,7 @@ impl WakuBackend {
             let coordinator = employee.supervisor_id;
             if self.boss.chat_recovery_origin(coordinator, id).is_some() {
                 if self.boss.is_chat_coordinator(coordinator)
-                    && !self.try_boss_lineage_message_landed(coordinator, id)?
+                    && !self.try_message_landed(coordinator, id)?
                 {
                     let ticket = employee.ticket.as_ref();
                     let evidence = serde_json::json!({
@@ -574,7 +570,7 @@ impl WakuBackend {
         let blocker_needs_report = if let Some(blocker) = employee.blocker.as_deref() {
             match self.boss.direct_chat_blocker(session_id, blocker) {
                 Some(id) => !self.boss.chat_stream_contains(id)
-                    && !self.try_boss_lineage_message_landed(actor_events_target, id)?,
+                    && !self.try_message_landed(actor_events_target, id)?,
                 None => true,
             }
         } else {
@@ -727,7 +723,7 @@ impl WakuBackend {
             };
             let trigger = crate::model::ReportTrigger::new(&employee, kind);
             let events = self.event_source.lock().clone();
-            if self.try_boss_lineage_message_landed(supervisor, id)? {
+            if self.try_message_landed(supervisor, id)? {
                 self.boss.completion_report_delivered(id)?;
                 return Ok(());
             }
@@ -787,37 +783,15 @@ impl WakuBackend {
                 .split_once("reports a blocker that needs your attention: ")
                 .is_some_and(|(_, report)| normalize(report) == blocker)
         };
-        // A blocker the retired chat still holds — pending steer, parked
-        // chip, or delivered row — must not re-report to the successor.
-        for target in self.boss_lineage_sessions(supervisor) {
-            if self.agent.has_pending_steer_matching(target, |steer| {
-                matches(&steer.prompt, steer.report_trigger.as_ref())
-            }) {
-                return Ok(true);
-            }
+        if self.agent.has_pending_steer_matching(supervisor, |steer| {
+            matches(&steer.prompt, steer.report_trigger.as_ref())
+        }) {
+            return Ok(true);
         }
         let mut state = self.task_state.lock();
-        for target in self.boss_lineage_sessions(supervisor) {
-            let Some(session) = state
-                .sessions
-                .iter_mut()
-                .find(|session| session.id == target)
-            else {
-                continue;
-            };
-            self.task_store.hydrate(session)?;
-            if session
-                .messages
-                .iter()
-                .any(|message| matches(&message.content, message.report_trigger.as_ref()))
-                || session
-                    .queued_messages
-                    .iter()
-                    .any(|queued| matches(&queued.content, queued.report_trigger.as_ref()))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+        let Some(session) = state.session_mut(supervisor) else { return Ok(false) };
+        self.task_store.hydrate(session)?;
+        Ok(session.messages.iter().any(|m| matches(&m.content, m.report_trigger.as_ref()))
+            || session.queued_messages.iter().any(|m| matches(&m.content, m.report_trigger.as_ref())))
     }
 }

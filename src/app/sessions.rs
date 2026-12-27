@@ -995,7 +995,6 @@ impl Waku {
         self.pending_session_activation = None;
         self.session_hydrations.oversized.remove(&session_id);
         let can_wait = self.state.selected_session != Some(session_id)
-            && self.live_boss_chat_target(session_id).is_none()
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id && session.side_chat_of.is_none() && !session.detail_loaded
             })
@@ -1111,10 +1110,7 @@ impl Waku {
         // notification clicks; opening one is intent to bring it back. An
         // employee's task is a boss record, not the user's own — a visit
         // from history or search is inspection, so its flag stays put and
-        // the top bar marks the session Archived. A retired boss chat is
-        // the same kind of record: its archive is the rotation's history,
-        // and the landing retargets to the live chat in
-        // `finish_session_activation` rather than resurrecting it.
+        // the top bar marks the session Archived. Archived Boss tasks stay archived too.
         let visit_restores = !matches!(transition, SessionActivationTransition::Inspect)
             && self
                 .state
@@ -1146,27 +1142,12 @@ impl Waku {
         transition: SessionActivationTransition,
         cx: &mut Context<Self>,
     ) {
-        // A Boss rotation's session swap is not a navigation boundary: a
-        // landing aimed at the retired chat — a sidebar click, a pending
-        // activation completing, a Back target — lands on its live
-        // replacement instead of stranding the view on the archived
-        // session. Back and Forward still match the id the stack recorded.
-        let target = self.live_boss_chat_target(session_id).unwrap_or(session_id);
+        let target = session_id;
         match transition {
             SessionActivationTransition::Visit
             | SessionActivationTransition::Handoff
             | SessionActivationTransition::Inspect => {
-                // `current` resolves through the same swap: a `/clear`
-                // landing on the successor while the retired chat is still
-                // selected must not record the dead id as a back target —
-                // the rotation was never a boundary, and the entry would
-                // only send Back onto the surface already on screen.
-                let current = self.navigation_location().map(|location| match location {
-                    NavigationLocation::Task(id) => {
-                        NavigationLocation::Task(self.live_boss_chat_target(id).unwrap_or(id))
-                    }
-                    other => other,
-                });
+                let current = self.navigation_location();
                 self.session_navigation
                     .visit(current, NavigationLocation::Task(target));
             }
@@ -1406,9 +1387,7 @@ impl Waku {
                                     });
                                 waku.start_pending_checkpoint_captures(cx);
                             }
-                            let selected_before_refresh = waku.state.selected_session;
-                            waku.reconcile_boss_chat_refresh(cx);
-                            if selected_before_refresh == waku.state.selected_session {
+                            {
                                 if applied && let Some(previous_rows) = previous_rows.as_deref() {
                                     // Refresh the visible data without replaying the navigation landing:
                                     // the reader may have scrolled since the request began.
@@ -1568,7 +1547,6 @@ impl Waku {
         }
         self.refresh_codex_history(session_id, cx);
         self.refresh_composer_sources(cx);
-        self.ensure_recent_boss_history(cx);
         self.maybe_voice_brief(session_id, cx);
     }
 
@@ -1752,7 +1730,7 @@ impl Waku {
         }
         self.state.selected_session = Some(session_id);
         if session_changed && self.boss_chat_key().is_some() {
-            self.refresh_boss_chat_transcript(cx);
+            self.index_boss_chat_rows();
         }
         self.remember_transcript_visit(session_id);
         let detail_loaded = self
@@ -1763,7 +1741,6 @@ impl Waku {
             deferred: None,
             show_loading: false,
         });
-        self.ensure_recent_boss_history(cx);
         // The scratchpad's mic follows the visible chat — the outgoing
         // session's dictation pauses here, not when its panel repaints.
         self.sync_voice_scratchpad_capture(cx);
@@ -4981,10 +4958,8 @@ impl Waku {
     }
 
     /// Drop leading task targets a hop can never leave on a different
-    /// surface — see `boss::dead_navigation_task_entry`: the session is
-    /// gone, or a Boss rotation already resolved the recorded id to the
-    /// task on screen. Left in place, each one swallows a press while the
-    /// button still advertises the history beneath it.
+    /// surface. A missing task or a duplicate of the visible task
+    /// would otherwise swallow a navigation action.
     fn drop_dead_navigation_targets(&mut self, current: NavigationLocation, back: bool) {
         let current_task = match current {
             NavigationLocation::Task(id) => Some(id),
@@ -4998,19 +4973,7 @@ impl Waku {
             };
             let dead = match target {
                 Some(NavigationLocation::Task(id)) => {
-                    let identities: HashSet<Uuid> = self
-                        .boss_ui
-                        .states
-                        .values()
-                        .map(|state| state.identity.id)
-                        .collect();
-                    boss::dead_navigation_task_entry(
-                        &self.state.sessions,
-                        &identities,
-                        &self.boss_ui.rotated_chat_drafts,
-                        id,
-                        current_task,
-                    )
+                    Some(id) == current_task || !self.state.sessions.iter().any(|session| session.id == id)
                 }
                 _ => false,
             };

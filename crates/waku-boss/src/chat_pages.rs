@@ -181,7 +181,6 @@ impl Changes {
             persona_defaults: state.persona_defaults.clone(),
             persona_default_notice: state.persona_default_notice.clone(),
             session_id: state.session_id,
-            rotation: state.rotation.clone(),
             personas: state.personas.clone(),
             employees: state.employees.clone(),
             retired_employees: state.retired_employees.clone(),

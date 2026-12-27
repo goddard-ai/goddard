@@ -255,7 +255,6 @@ fn boss_state_fixture(identity_seed: u8, employees: Vec<waku_protocol::boss::Bos
         persona_defaults: Default::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees,
         retired_employees: Default::default(),

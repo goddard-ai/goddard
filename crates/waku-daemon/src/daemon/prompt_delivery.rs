@@ -70,7 +70,7 @@ pub(super) fn boss_notification_waiting(
     boss: &crate::boss::BossService,
     task_state: &Mutex<PersistedState>,
 ) -> bool {
-    boss.is_boss(target)
+    boss.is_chat_coordinator(target)
         && (agent.user_stopped(target)
             || agent.has_open_turn(target)
             || agent.is_working(target)
@@ -210,7 +210,6 @@ pub(super) fn deliver_agent_prompt(
     task_store: &StateStore,
     boss: &crate::boss::BossService,
     automations: &AutomationService,
-    lineage: &[Uuid],
 ) -> anyhow::Result<bool> {
     let automatic_counsel =
         super::counsel::is_automatic_counsel_prompt(&entry) && boss.is_counsel(session_id);
@@ -241,12 +240,6 @@ pub(super) fn deliver_agent_prompt(
         return Ok(true);
     }
     boss.require_active(session_id)?;
-    // An incident-fenced Boss chat holds its queued work: delivering now
-    // would record a turn the fence-denied provider can never confirm.
-    if boss_incident_fenced(boss, session_id) {
-        agent.requeue_front(session_id, entry);
-        return Ok(false);
-    }
     let automation_prompt = entry
         .queued_id
         .is_some_and(|id| automations.is_run_message(id));
@@ -335,10 +328,9 @@ pub(super) fn deliver_agent_prompt(
         entry.hidden,
         entry.report_trigger.clone(),
         reference_context.clone(),
-        boss.is_boss(session_id),
+        boss.is_chat_coordinator(session_id),
         automation_prompt || automatic_counsel || _chat_dispatch.is_some(),
         _chat_dispatch.is_some() && entry.queued_id.is_some(),
-        lineage,
     )? {
         PromptPersistence::Submitted { attachments } => attachments,
         PromptPersistence::Waiting => {
@@ -367,29 +359,13 @@ pub(super) fn deliver_agent_prompt(
         reference_context,
     })?)?;
     send_agent_queue_changed(task_state, sink, session_id);
-    let boss_chat = boss.is_boss(session_id);
-    let handoff_accepted = boss_chat && boss_handoff_accepted(boss, session_id);
     let handoff = {
         let mut state = task_state.lock();
         state
             .sessions
             .iter_mut()
             .find(|session| session.id == session_id)
-            .and_then(|session| {
-                // The Boss's bound context package survives submission: it is
-                // consumed only when provider transport acceptance records it
-                // (`TurnStarted` in the event forwarder). A rejected or
-                // unconfirmed send retries with the same delivery identity.
-                if boss_chat {
-                    if handoff_accepted {
-                        None
-                    } else {
-                        session.pending_provider_context.clone()
-                    }
-                } else {
-                    session.take_provider_context()
-                }
-            })
+            .and_then(AgentSession::take_provider_context)
     };
     let prompt = agent_prompt_envelope(task_state, session_id, entry.sender, &entry.prompt)
         .unwrap_or(entry.prompt);
@@ -442,44 +418,6 @@ pub(super) fn provider_context_block(context: &str) -> String {
 
 /// A durable acceptance receipt wins over a stale task-store copy of the
 /// handoff after a crash between receipt commit and context cleanup.
-pub(super) fn boss_handoff_accepted(boss: &crate::boss::BossService, session_id: Uuid) -> bool {
-    use waku_boss::rotation_continuity::{ContinuityDeliveryStatus, ContinuityLedger};
-    ContinuityLedger::load(&boss.root().join("continuity.json")).is_ok_and(|ledger| {
-        ledger.deliveries.iter().any(|delivery| {
-            delivery.session_id == session_id
-                && delivery.status == ContinuityDeliveryStatus::Accepted
-                && delivery.attempt.as_ref().is_some_and(|attempt| {
-                    ledger
-                        .provider_receipts
-                        .iter()
-                        .any(|receipt| &receipt.attempt == attempt)
-                })
-        })
-    })
-}
-
-/// Ownership transitions still hold intake, but provider compaction alone does
-/// not revoke the active coordinator's authority.
-pub(super) fn boss_incident_fenced(boss: &crate::boss::BossService, session_id: Uuid) -> bool {
-    use waku_boss::{boss_rotation::RotationJournal, rotation_continuity::ContinuityLedger};
-    if !boss.is_boss_principal(session_id) {
-        return false;
-    }
-    // Intent is durable before the continuity freeze. A crash in between must
-    // not let an ordinary launch or queue drain bypass replacement recovery.
-    let pending_rotation = RotationJournal::load(&boss.root().join("rotation.json"))
-        .map(|journal| {
-            journal.intent.as_ref().is_some_and(|intent| {
-                intent.old_session_id == session_id || intent.new_session_id == session_id
-            })
-        })
-        .unwrap_or(true);
-    pending_rotation
-        || ContinuityLedger::load(&boss.root().join("continuity.json"))
-            .map(|ledger| ledger.coordinator_frozen(session_id))
-            .unwrap_or(true)
-}
-
 /// The boss-context half of an outbound boss prompt: the persona wrap
 /// always applies, then every prompt to the boss carries the compact work
 /// header — orientation is never gated. A full digest the router asked for
@@ -570,7 +508,6 @@ pub(super) fn persist_agent_prompt(
     boss_notification: bool,
     exclusive_turn: bool,
     requires_queue_claim: bool,
-    lineage: &[Uuid],
 ) -> anyhow::Result<PromptPersistence> {
     let mut state = task_state.lock();
     let Some(index) = state
@@ -612,31 +549,16 @@ pub(super) fn persist_agent_prompt(
         return Ok(PromptPersistence::Duplicate);
     }
     let attachments = queued.map_or_else(Vec::new, |queued| queued.attachments);
-    // A redriven delivery folds onto the copy that already landed — the
-    // trigger's event id is the dedupe identity whether the first delivery
-    // persisted by message id or a steered echo's own. For a Boss
-    // notification the claim spans the whole rotation lineage: a report
-    // parked on or delivered to a retired generation still counts, so a
-    // refresh cannot write it a second time on the successor.
-    let duplicate = lineage.iter().any(|lineage_id| {
-        state
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == *lineage_id)
-            .is_some_and(|held| {
-                task_store.hydrate(held).is_ok()
-                    && (((boss_notification || exclusive_turn)
-                        && (held.messages.iter().any(|m| m.id == message_id)
-                            || held.queued_messages.iter().any(|m| m.id == message_id)))
-                        || report_trigger.as_ref().is_some_and(|trigger| {
-                            held.messages.iter().any(|m| {
-                                m.report_trigger
-                                    .as_ref()
-                                    .is_some_and(|held| held.event_id == trigger.event_id)
-                            })
-                        }))
+    // The staged message and its delivery receipt share one task.
+    let held = &state.sessions[index];
+    let duplicate = ((boss_notification || exclusive_turn)
+        && (held.messages.iter().any(|m| m.id == message_id)
+            || held.queued_messages.iter().any(|m| m.id == message_id)))
+        || report_trigger.as_ref().is_some_and(|trigger| {
+            held.messages.iter().any(|message| {
+                message.report_trigger.as_ref().is_some_and(|held| held.event_id == trigger.event_id)
             })
-    });
+        });
     if duplicate {
         if dequeued {
             state.mark_session_dirty(session_id);
@@ -681,7 +603,7 @@ fn refresh_outcome_reminder(
     task_store: &StateStore,
     boss: &crate::boss::BossService,
 ) -> anyhow::Result<bool> {
-    if !boss.is_boss(session_id) {
+    if !boss.is_chat_coordinator(session_id) {
         return Ok(true);
     }
     let Some(queued_id) = entry.queued_id else {
@@ -721,6 +643,9 @@ fn refresh_outcome_reminder(
         entry.prompt = prompt;
         entry.transport = None;
         return Ok(true);
+    }
+    if !references.is_empty() {
+        boss.settle_chat_coordinator_turn(session_id, queued_id, queued_id, crate::model::unix_time(), true, None)?;
     }
     unmirror_agent_queued_prompt(task_state, task_store, session_id, queued_id)?;
     send_agent_queue_changed(task_state, sink, session_id);

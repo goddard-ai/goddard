@@ -7,7 +7,7 @@ fn fixture() -> (PathBuf, WakuBackend, Uuid, String) {
     use std::os::unix::fs::PermissionsExt;
     let root = std::env::temp_dir().join(format!("employee-access-{}", Uuid::new_v4()));
     let (mut backend, boss, head) = chain_backend(&root);
-    assert_eq!(rotation_boss(&backend), boss);
+    assert_eq!(open_test_boss(&backend), boss);
     set_test_employee_defaults(&backend, true);
     backend.runtime_test_start = None;
     backend
@@ -223,7 +223,20 @@ fn distinct_verified_roles_preserve_evidence_and_recheck_effort_and_resume() {
 
 #[test]
 fn capacity_wait_does_not_authorize_a_disabled_provider_or_bad_base() {
-    let (root, backend, boss, _) = fixture();
+    let (root, backend, source, _) = fixture();
+    // Keep the supervisor busy so a failure report cannot launch the stub
+    // that counts employee starts.
+    let mut session = AgentSession::new(backend.task_state.lock().sessions[0].project_id, ProviderKind::Codex);
+    session.begin_turn("Check this project");
+    let boss = session.id;
+    let input = session.messages.last().unwrap().id;
+    {
+        let mut tasks = backend.task_state.lock();
+        tasks.push_session(session);
+        backend.task_store.save(&mut tasks).unwrap();
+    }
+    assert_ne!(boss, source);
+    backend.boss.start_background_request(input, "Check this project".into(), boss, None).unwrap();
     let (_, status, bad) = launch(&root, &backend, boss, EmployeeGoal::Assistant, "missing");
     assert_eq!(status, EmployeeLifecycle::Expired);
     assert!(

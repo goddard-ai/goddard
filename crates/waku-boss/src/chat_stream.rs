@@ -1,5 +1,4 @@
 //! The Boss commit owns both the immutable facts and the reading-order index.
-//! Old chat records remain readable but never seed the stream.
 use anyhow::{Context, ensure};
 use rusqlite::{Transaction, params};
 use serde::{Deserialize, Serialize};
@@ -30,7 +29,6 @@ pub(super) struct Keys {
     generation: u64,
     facts: BTreeSet<(&'static str, Uuid)>,
     positions: BTreeMap<Uuid, usize>,
-    legacy: BTreeSet<Uuid>,
 }
 
 #[derive(Default)]
@@ -41,13 +39,6 @@ pub(super) struct Delta {
 }
 
 impl Keys {
-    pub(super) fn legacy(state: &BossState) -> Self {
-        Self {
-            legacy: state.chat_appearances.iter().map(|row| row.id).collect(),
-            ..Default::default()
-        }
-    }
-
     // Compute the diff outside the SQLite write lock. A new position for an
     // existing row updates only the index, never its original placement.
     pub(super) fn prepare(
@@ -124,10 +115,6 @@ impl Keys {
             }
         }
         for (position, row) in state.chat_appearances.iter().enumerate() {
-            if old.legacy.contains(&row.id) {
-                keys.legacy.insert(row.id);
-                continue;
-            }
             add("placed", row.id, &|| Fact::Placed(position, row.clone()))?;
             keys.positions.insert(row.id, position);
             if previous.is_some() && old.positions.get(&row.id) != Some(&position) {
@@ -142,7 +129,7 @@ impl Keys {
 
 impl Delta {
     pub(super) fn write(&self, tx: &Transaction<'_>, state: &BossState) -> anyhow::Result<()> {
-        let boss = state.identity.id.to_string();
+        let boss = format!("conversation:{}", state.identity.id);
         if self.clear {
             tx.execute(
                 "DELETE FROM boss_chat_appearances WHERE boss_id=?1",
@@ -163,7 +150,7 @@ impl Delta {
 }
 
 pub(super) fn load(tx: &Transaction<'_>, state: &mut BossState) -> anyhow::Result<Keys> {
-    let boss = state.identity.id.to_string();
+    let boss = format!("conversation:{}", state.identity.id);
     let generation = tx.query_row(
         "SELECT coalesce(max(generation),0) FROM boss_chat_events WHERE boss_id=?1",
         [&boss],
@@ -216,11 +203,11 @@ pub(super) fn load(tx: &Transaction<'_>, state: &mut BossState) -> anyhow::Resul
         }
     }
     state.chat_timeline = timeline;
-    // Before the first streamed placement, old appearances are a fixed
-    // baseline. Never emit events for them during an upgrade.
     let ids: BTreeSet<_> = placements.iter().map(|(_, row)| row.id).collect();
-    state.chat_appearances.retain(|row| !ids.contains(&row.id));
-    let legacy = state.chat_appearances.iter().map(|row| row.id).collect();
+    state.chat_appearances.clear();
+    if ids.is_empty() {
+        state.chat_read_position = None;
+    }
     let mut stmt = tx.prepare(
         "SELECT position,data FROM boss_chat_appearances WHERE boss_id=?1 ORDER BY position",
     )?;
@@ -272,12 +259,7 @@ pub(super) fn load(tx: &Transaction<'_>, state: &mut BossState) -> anyhow::Resul
             )?;
         }
     }
-    let (mut keys, _) = Keys::prepare(state, None)?;
-    keys.legacy = legacy;
-    keys.positions.retain(|id, _| ids.contains(id));
-    keys.facts
-        .retain(|(kind, id)| *kind != "placed" || ids.contains(id));
-    Ok(keys)
+    Ok(Keys::prepare(state, None)?.0)
 }
 
 #[cfg(test)]
@@ -291,82 +273,7 @@ mod tests {
     };
 
     #[test]
-    fn boss_chat_stream_leaves_existing_history_in_place() {
-        let old = Uuid::new_v4();
-        let root = std::env::temp_dir().join(format!("boss-stream-upgrade-{old}"));
-        let path = root.join("boss.sqlite");
-        let open = || BossService::open_database(root.clone(), path.clone()).unwrap();
-        let service = open();
-        let session = Uuid::new_v4();
-        service.set_session_id(session).unwrap();
-        let prompt = Prompt {
-            id: old,
-            text: "Original".into(),
-            submitted_at: 1,
-            project_id: None,
-            reply_to: None,
-            reply_appearance: None,
-            routing: Routing::Pending,
-        };
-        service
-            .record_live_chat_prompt(prompt.clone(), session)
-            .unwrap();
-        drop(service);
-        // Recreate the pre-stream schema in this isolated fixture.
-        let db = Connection::open(&path).unwrap();
-        db.execute_batch("DROP TABLE boss_chat_events; DROP TABLE boss_chat_appearances;")
-            .unwrap();
-        let service = open();
-        let reply = Uuid::new_v4();
-        service
-            .record_live_chat_prompt(
-                Prompt {
-                    id: reply,
-                    text: "Reply".into(),
-                    reply_to: Some(old),
-                    reply_appearance: Some(old),
-                    ..prompt
-                },
-                session,
-            )
-            .unwrap();
-        drop(service);
-        db.execute("DELETE FROM boss_chat_appearances", []).unwrap();
-        let service = open();
-        let state = service.document();
-        assert_eq!(
-            state
-                .chat_appearances
-                .iter()
-                .map(|row| row.id)
-                .collect::<Vec<_>>(),
-            [old, reply]
-        );
-        assert_eq!(
-            state
-                .chat_timeline
-                .messages
-                .keys()
-                .copied()
-                .collect::<Vec<_>>(),
-            [reply]
-        );
-        assert_eq!(
-            db.query_row(
-                "SELECT count(*) FROM boss_chat_events WHERE subject_id=?1",
-                [old.to_string()],
-                |r| r.get::<_, usize>(0)
-            )
-            .unwrap(),
-            0
-        );
-        drop(service);
-        drop(db);
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn boss_chat_stream_commits_once_and_survives_rotation_index_loss_and_clear() {
+    fn boss_chat_stream_commits_once_and_survives_index_loss_and_clear() {
         let id = Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("boss-stream-{id}"));
         let path = root.join("boss.sqlite");
@@ -425,8 +332,6 @@ mod tests {
             .bind_chat_coordinator_with_turn(id, Uuid::new_v4(), Some(id), None)
             .unwrap();
         assert_eq!(count(), 3);
-        let next = Uuid::new_v4();
-        service.replace_session_id(source, next).unwrap();
         drop(service);
         db.execute("DELETE FROM boss_chat_appearances", []).unwrap();
         let service = open();
@@ -439,19 +344,19 @@ mod tests {
         assert_eq!(state.chat_timeline.notices[&id], RequestNotice::Started);
         assert_eq!(state.chat_appearances[0].id, id);
         assert_eq!(count(), 3);
-        let cleared = Uuid::new_v4();
-        service.clear_chat_session(Some(next), cleared).unwrap();
+        service.clear_chat().unwrap();
         drop(service);
         let service = open();
         service
-            .accept_chat_submission(prompt, cleared, message)
+            .accept_chat_submission(prompt, source, message)
             .unwrap();
         let state = service.document();
         assert_eq!(count(), 4);
         assert!(state.chat_appearances.is_empty());
         assert!(state.chat_timeline.messages.is_empty());
         assert!(state.chat_timeline.notices.is_empty());
-        assert_eq!(state.chat_timeline.cleared.unwrap().id, cleared);
+        assert!(state.chat_timeline.cleared.is_some());
+        assert_eq!(state.session_id, Some(source));
         drop(service);
         drop(db);
         std::fs::remove_dir_all(root).unwrap();

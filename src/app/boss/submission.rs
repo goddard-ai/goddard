@@ -225,7 +225,7 @@ impl Waku {
             && let Some(session_id) = state.session_id
         {
             return Some(BossCommand {
-                session_id: self.resolve_boss_chat_session(session_id),
+                session_id: session_id,
                 identity: state.identity.clone(),
                 context: BossCommandContext::MemoryFeedback(key),
             });
@@ -238,7 +238,7 @@ impl Waku {
                     .find(|deliverable| deliverable.id == deliverable_id)
                     .and_then(|deliverable| {
                         Some(BossCommand {
-                            session_id: self.resolve_boss_chat_session(state.session_id?),
+                            session_id: state.session_id?,
                             identity: state.identity.clone(),
                             context: BossCommandContext::Deliverable {
                                 path: PathBuf::from(&deliverable.path),
@@ -265,7 +265,7 @@ impl Waku {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
-            session_id: self.resolve_boss_chat_session(state.session_id?),
+            session_id: state.session_id?,
             identity: state.identity.clone(),
             context: BossCommandContext::Employee(employee_id),
         })
@@ -686,11 +686,6 @@ impl Waku {
                     }
                 } else {
                     this.state.sessions.push(session);
-                }
-                if old != id {
-                    this.migrate_voice_scratchpad(old, id);
-                    this.migrate_boss_composer_draft(old, id, cx);
-                    this.migrate_boss_queue_drain(old, id);
                 }
                 if let Some(state) = this.boss_ui.states.get_mut(&key)
                     && state.session_id == Some(old)

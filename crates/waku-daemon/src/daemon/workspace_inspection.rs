@@ -30,7 +30,7 @@ impl WakuBackend {
     ) -> anyhow::Result<ResponsePayload> {
         let caller = agent.context("workspace inspection requires a scoped agent session")?;
         ensure!(
-            !self.boss.is_boss(caller),
+            !self.boss.is_boss(caller) && !self.boss.is_chat_coordinator(caller),
             "the boss delegates codebase research to employees"
         );
         // Boss assignments receive scoped tools independently of the setting

@@ -2637,7 +2637,6 @@ fn boss_state(
         persona_defaults: Default::default(),
         persona_default_notice: None,
         session_id,
-        rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
         retired_employees: Default::default(),
@@ -16035,7 +16034,6 @@ mod live_employee_approvals {
         // The roster resolves the supervisor chat and each employee's
         // pending ask builds exactly one card before paint is involved.
         let built = update_app(vcx, &view, |waku, window, cx| {
-            assert_eq!(waku.resolve_boss_chat_session(ids.boss), ids.boss);
             assert!(matches!(
                 waku.main_screen(false),
                 super::super::render::MainScreen::Session

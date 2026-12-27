@@ -538,7 +538,7 @@ impl WakuBackend {
                 .boss
                 .record_chat_decision(*employee, message.id, &message.content)?
             && let Some(chat) = self.boss.identity_and_session().1
-            && chat != self.boss_active_alias(boss)
+            && chat != boss
         {
             // A coordinator's decision belongs in the visible chat, but must
             // never count as an action by an unrelated turn running there.

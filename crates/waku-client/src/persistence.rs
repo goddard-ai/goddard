@@ -600,9 +600,6 @@ fn default_experiment_enabled() -> bool {
     cfg!(debug_assertions)
 }
 
-fn default_boss_rotation_threshold() -> f64 {
-    0.75
-}
 
 fn default_employee_chat_search_days() -> u32 {
     waku_protocol::settings::DEFAULT_EMPLOYEE_CHAT_SEARCH_DAYS
@@ -2897,11 +2894,6 @@ pub struct PersistedState {
     /// included.
     #[serde(default)]
     pub counsel_experiment_enabled: bool,
-    /// Daemon-owned Boss rotation policy mirrored for the settings UI.
-    #[serde(default)]
-    pub boss_rotation_disabled: bool,
-    #[serde(default = "default_boss_rotation_threshold")]
-    pub boss_rotation_context_threshold: f64,
     /// Days of employee-chat history the command palette's employee-chat
     /// search reaches back. Daemon-owned; mirrored here so the palette and
     /// the settings surface read the same window. `0` hides the command.
@@ -3283,8 +3275,6 @@ impl PersistedState {
             subagents_enabled: default_experiment_enabled(),
             boss_experiment_enabled: default_experiment_enabled(),
             counsel_experiment_enabled: false,
-            boss_rotation_disabled: false,
-            boss_rotation_context_threshold: default_boss_rotation_threshold(),
             employee_chat_search_days: default_employee_chat_search_days(),
             composer_drafts_experiment_enabled: default_experiment_enabled(),
             title_models: Default::default(),
@@ -3676,8 +3666,6 @@ impl PersistedState {
             subagents_enabled: self.subagents_enabled,
             boss_experiment_enabled: self.boss_experiment_enabled,
             counsel_experiment_enabled: self.counsel_experiment_enabled,
-            boss_rotation_disabled: self.boss_rotation_disabled,
-            boss_rotation_context_threshold: self.boss_rotation_context_threshold,
             employee_chat_search_days: self.employee_chat_search_days,
             composer_drafts_experiment_enabled: self.composer_drafts_experiment_enabled,
             title_models: self.title_models.clone(),
@@ -3718,8 +3706,6 @@ impl PersistedState {
         self.subagents_enabled = settings.subagents_enabled;
         self.boss_experiment_enabled = settings.boss_experiment_enabled;
         self.counsel_experiment_enabled = settings.counsel_experiment_enabled;
-        self.boss_rotation_disabled = settings.boss_rotation_disabled;
-        self.boss_rotation_context_threshold = settings.boss_rotation_context_threshold;
         self.employee_chat_search_days = settings.employee_chat_search_days;
         self.composer_drafts_experiment_enabled = settings.composer_drafts_experiment_enabled;
         self.title_models = settings.title_models;

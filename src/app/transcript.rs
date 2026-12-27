@@ -8,51 +8,19 @@ pub(super) struct BossChatRowPositions {
     divider: Option<usize>,
 }
 
-// Keep ordinary transcript rows in their original slots. Conversation slots
-// consume the stored order, including synthetic rows before the next loaded
-// appearance. Only committed timeline facts can supply a missing transcript row.
+// Boss Chat has one ordering authority, including partial pages and quotes.
 fn project_boss_chat_rows(
     appearances: &[Appearance],
     represented: &HashMap<Uuid, TranscriptRowKind>,
-    rows: Vec<TranscriptRowKind>,
-    row_id: impl Fn(TranscriptRowKind) -> Option<Uuid>,
 ) -> Vec<TranscriptRowKind> {
-    let mut slots = HashSet::new();
-    let mut ordered = appearances
-        .iter()
-        .filter_map(|appearance| {
-            if appearance.repeated_context {
-                return represented
-                    .contains_key(&appearance.group_id)
-                    .then_some((TranscriptRowKind::BossChatContext(appearance.id), false));
-            }
-            let &row = represented.get(&appearance.id)?;
-            let loaded = !matches!(
-                row,
-                TranscriptRowKind::BossChatDeliverable(_) | TranscriptRowKind::BossChatContext(_)
-            );
-            if loaded {
-                slots.insert(appearance.id);
-            }
-            Some((row, loaded))
-        })
-        .collect::<Vec<_>>()
-        .into_iter();
-    let mut projected = Vec::with_capacity(rows.len());
-    for row in rows {
-        if row_id(row).is_some_and(|id| slots.remove(&id)) {
-            for (replacement, loaded) in ordered.by_ref() {
-                projected.push(replacement);
-                if loaded {
-                    break;
-                }
-            }
+    appearances.iter().filter_map(|appearance| {
+        if appearance.repeated_context {
+            represented.contains_key(&appearance.group_id)
+                .then_some(TranscriptRowKind::BossChatContext(appearance.id))
         } else {
-            projected.push(row);
+            represented.get(&appearance.id).copied()
         }
-    }
-    projected.extend(ordered.map(|(row, _)| row));
-    projected
+    }).collect()
 }
 
 #[cfg(test)]
@@ -93,8 +61,6 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     let quote_row = TranscriptRowKind::BossChatContext(id(4));
     let answer = TranscriptRowKind::BossChatContext(id(3));
     let file = TranscriptRowKind::BossChatDeliverable(0);
-    let boundary = TranscriptRowKind::HistoryBoundary;
-    let working = TranscriptRowKind::WorkingIndicator;
     let full = HashMap::from([
         (id(1), row(1)),
         (id(2), row(2)),
@@ -102,25 +68,16 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
         (id(5), row(5)),
         (id(7), file),
     ]);
-    let row_id = |row| match row {
-        TranscriptRowKind::Message(index) => Some(id(index as u128)),
-        _ => None,
-    };
     assert_eq!(
-        project_boss_chat_rows(
-            &appearances,
-            &full,
-            vec![row(1), row(5), working, row(2)],
-            row_id
-        ),
-        [row(1), row(2), working, quote_row, row(5), answer, file],
+        project_boss_chat_rows(&appearances, &full),
+        [row(1), row(2), quote_row, row(5), answer, file],
     );
     let mut partial = full;
     partial.remove(&id(1));
     partial.remove(&id(2));
     assert_eq!(
-        project_boss_chat_rows(&appearances, &partial, vec![boundary, row(5)], row_id),
-        [boundary, quote_row, row(5), answer, file],
+        project_boss_chat_rows(&appearances, &partial),
+        [quote_row, row(5), answer, file],
     );
 }
 
@@ -130,27 +87,7 @@ const BOSS_CHAT_MESSAGE_GAP: f32 = 16.0;
 const BOSS_CHAT_REQUEST_GAP: f32 = 24.0;
 
 pub(super) fn display_message_content(message: &Message) -> String {
-    const OPEN: &str = "<boss-session-rotation>";
-    const CLOSE: &str = "</boss-session-rotation>";
-
-    let content = message.visible_content();
-    if message.role != MessageRole::User || !content.contains(OPEN) {
-        return content.to_owned();
-    }
-
-    let mut visible = String::with_capacity(content.len());
-    let mut remaining = content;
-    while let Some((before, injected)) = remaining.split_once(OPEN) {
-        visible.push_str(before);
-        let Some((_, after)) = injected.split_once(CLOSE) else {
-            visible.push_str(OPEN);
-            visible.push_str(injected);
-            return visible;
-        };
-        remaining = after;
-    }
-    visible.push_str(remaining);
-    visible
+    message.visible_content().to_owned()
 }
 
 /// Preparation owns the label until dispatch, then only provider evidence
@@ -322,14 +259,10 @@ impl Waku {
     }
 
     fn scan_transcript_rows_fingerprint(&self) -> u64 {
-        let revision = self
-            .transcript_boss_chat_key()
-            .and_then(|key| self.boss_ui.chat_history.get(&key))
-            .map_or(0, |history| history.revision);
         let boss_revision = self.transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
             .map_or(0, |state| mix(state.revision, state.chat_appearances.len() as u64));
-        let revision = mix_turn_id(mix(revision, boss_revision), self.boss_ui.chat_reading.marker);
+        let revision = mix_turn_id(boss_revision, self.boss_ui.chat_reading.marker);
         // Employee sessions can start or stop without a Boss roster revision.
         let tasks = self.boss_chat_task_count();
         self.boss_ui.transcript_task_count.set(tasks);
@@ -394,17 +327,6 @@ impl Waku {
             let session = self.transcript_session();
             let mut contexts = self.transcript_reference_contexts.borrow_mut();
             contexts.clear();
-            let (history, _) = self.boss_history_chain();
-            for id in history {
-                if let Some(entry) = self.boss_history_session(id) {
-                    contexts.extend(
-                        entry
-                            .reference_contexts
-                            .iter()
-                            .map(|(turn, context)| (*turn, context.clone())),
-                    );
-                }
-            }
             if let Some(session) = session {
                 let boss_chat = self.transcript_boss_chat_key().is_some();
                 let mut seen = HashSet::new();
@@ -481,37 +403,9 @@ impl Waku {
         let windowed = view.is_some_and(|view| view.has_more_before);
         let visibility = self.transcript_tool_call_visibility();
         if let Some(key) = self.transcript_boss_chat_key() {
-            let mut rows = self.boss_ui.chat_history.get(&key).map_or_else(
-                || {
-                    super::boss_history::BossChatHistory::default().transcript_rows_with_visibility(
-                        session,
-                        &self.expanded_turns,
-                        pending,
-                        windowed,
-                        visibility,
-                    )
-                },
-                |history| {
-                    history.transcript_rows_with_visibility(
-                        session,
-                        &self.expanded_turns,
-                        pending,
-                        windowed,
-                        visibility,
-                    )
-                },
-            );
-            if self
-                .transcript_views
-                .get(&session.id)
-                .is_some_and(|view| view.has_more_after)
-            {
-                rows.push(TranscriptRowKind::FutureBoundary);
-            }
-            if !view.is_some_and(|view| view.has_more_after)
-                && let Some(state) = self.boss_ui.states.get(&key)
-            {
-                rows = self.project_boss_chat(rows, session, state);
+            let mut rows = Vec::new();
+            if let Some(state) = self.boss_ui.states.get(&key) {
+                rows = self.project_boss_chat(state);
                 if self.boss_ui.chat_reading.session == Some(session.id)
                     && let Some(marker) = self.boss_ui.chat_reading.marker
                     && let Some(index) = self.boss_unread_group_start(
@@ -522,8 +416,7 @@ impl Waku {
                 }
             }
             self.append_pending_prompt_rows(session.id, &mut rows);
-            if !view.is_some_and(|view| view.has_more_after)
-                && (self.boss_chat_working_since().is_some() || self.boss_chat_task_count() > 0)
+            if (self.boss_chat_working_since().is_some() || self.boss_chat_task_count() > 0)
                 && !rows.contains(&TranscriptRowKind::WorkingIndicator)
             {
                 rows.push(TranscriptRowKind::WorkingIndicator);
@@ -569,10 +462,6 @@ impl Waku {
     ) -> Option<Uuid> {
         match row {
             TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
-            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
-                .boss_history_session(id)
-                .and_then(|history| history.session.messages.get(index))
-                .map(|message| message.id),
             TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
             TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
@@ -586,13 +475,6 @@ impl Waku {
     ) -> Option<Uuid> {
         match row {
             TranscriptRowKind::PendingPrompt(id) => Some(id),
-            TranscriptRowKind::BossHistory(id, BossHistoryRow::Message(index)) => self
-                .boss_history_session(id)?
-                .session
-                .messages
-                .get(index)
-                .filter(|message| message.role == MessageRole::User)
-                .map(|message| message.id),
             _ => self
                 .transcript_prompt_message(session, row)
                 .filter(|message| message.role == MessageRole::User)
@@ -613,7 +495,7 @@ impl Waku {
         };
         if matches!(
             previous,
-            BossUnreadDivider(_) | BossHistoryBoundary(_) | HistoryBoundary | FutureBoundary
+            BossUnreadDivider(_) | HistoryBoundary | FutureBoundary
         ) {
             // Boundary rows supply their own spacing.
             return BOSS_CHAT_GROUP_GAP;
@@ -824,7 +706,9 @@ impl Waku {
             return None;
         }
 
-        self.load_older_boss_chat_for_landing(key, session_id, cx);
+        if !self.load_older_boss_page(key, cx) {
+            self.boss_ui.chat_reading.opening_landing = None;
+        }
         self.boss_ui.chat_reading.opening_landing.map(|_| session_id)
     }
 
@@ -960,51 +844,7 @@ impl Waku {
         }
     }
 
-    fn load_older_boss_chat_for_landing(
-        &mut self,
-        key: waku_client::DaemonKey,
-        session: Uuid,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(view) = self.transcript_views.get(&session)
-            && view.has_more_before
-        {
-            if view.before_error.is_some() || view.previous.is_none()
-                || !self.daemon_for_session(session)
-                    .is_some_and(|daemon| daemon.client().transcript_windows_available())
-            {
-                self.boss_ui.chat_reading.opening_landing = None;
-            } else if !view.loading_before {
-                self.load_transcript_history_before(session, cx);
-            }
-            return;
-        }
-        let (_, boundary) = self.boss_history_chain();
-        if let Some(id) = boundary {
-            let history = self.boss_ui.chat_history.get(&key);
-            if self.daemons.supervisor(key).is_none()
-                || history.is_some_and(|history| history.errors.contains_key(&id))
-            {
-                self.boss_ui.chat_reading.opening_landing = None;
-            } else if history.is_none_or(|history| history.can_load(id)) {
-                self.load_boss_history(key, id, cx);
-            }
-        } else {
-            self.boss_ui.chat_reading.opening_landing = None;
-        }
-    }
-
-    fn project_boss_chat(
-        &self,
-        rows: Vec<TranscriptRowKind>,
-        session: &AgentSession,
-        state: &waku_protocol::boss::BossState,
-    ) -> Vec<TranscriptRowKind> {
-        let coordinators: HashSet<_> = state
-            .chat_requests
-            .iter()
-            .filter_map(|request| request.coordinator_session)
-            .collect();
+    fn project_boss_chat(&self, state: &waku_protocol::boss::BossState) -> Vec<TranscriptRowKind> {
         let available: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
         let mut represented: HashMap<_, _> = state
             .chat_events
@@ -1018,10 +858,7 @@ impl Waku {
                         TranscriptRowKind::BossChatDeliverable(index)
                     }
                     EventContent::Deliverable { .. } => return None,
-                    _ if state.chat_timeline.events.contains(&event.id) || event
-                        .task_id
-                        .is_some_and(|task| coordinators.contains(&task)) =>
-                    {
+                    _ if state.chat_timeline.events.contains(&event.id) => {
                         TranscriptRowKind::BossChatContext(event.id)
                     }
                     _ => return None,
@@ -1029,20 +866,9 @@ impl Waku {
                 Some((event.id, row))
             })
             .collect();
-        // Legacy prompts still require a transcript page. New prompts own
-        // their display payload even when the coordinator is the only copy
-        // loaded by the task store. A loaded mirror occupies the same slot.
         represented.extend(state.chat_timeline.messages.keys()
             .map(|&id| (id, TranscriptRowKind::BossChatContext(id))));
-        represented.extend(
-            rows.iter()
-                .copied()
-                .filter_map(|row| Some((self.boss_transcript_event_id(session, row, state)?, row))),
-        );
-
-        let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented, rows, |row| {
-            self.boss_transcript_event_id(session, row, state)
-        });
+        let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented);
         if let Some(clear) = &state.chat_timeline.cleared
             && !represented.contains_key(&clear.id)
         {
@@ -1166,9 +992,6 @@ impl Waku {
         &self,
         message_index: usize,
     ) -> (Option<SharedString>, Option<u64>) {
-        if let Some(footer) = self.historical_footer(message_index) {
-            return footer;
-        }
         self.refresh_transcript_row_kinds_for_frame();
         let fingerprint = self.transcript_row_kinds_fingerprint.get();
         if self.assistant_footer_fingerprint.get() != fingerprint {
@@ -1207,23 +1030,7 @@ impl Waku {
             let mut turns =
                 self.transcript_session()
                     .map(|session| {
-                        if let Some(history) = self
-                            .transcript_boss_chat_key()
-                            .and_then(|key| self.boss_ui.chat_history.get(&key))
-                        {
-                            let mut turns = history.navigation_turns(session, &kinds);
-                            if let Some(view) = self.transcript_views.get(&session.id) {
-                                turns.retain(|turn| {
-                                    turn.row_index.and_then(|row| kinds.get(row)).is_some_and(
-                                        |kind| matches!(kind, TranscriptRowKind::BossHistory(..)),
-                                    )
-                                });
-                                turns.extend(super::transcript_window::window_navigation_turns(
-                                    session, &kinds, view,
-                                ));
-                            }
-                            turns
-                        } else if let Some(view) = self.transcript_views.get(&session.id) {
+                        if let Some(view) = self.transcript_views.get(&session.id) {
                             super::transcript_window::window_navigation_turns(session, &kinds, view)
                         } else {
                             transcript_navigation_turns(session, &kinds)
@@ -1418,26 +1225,14 @@ impl Waku {
     pub(super) fn selected_transcript_anchor_row(&self) -> Option<usize> {
         let anchor = self.transcript_anchor.get()?;
         let selected = self.transcript_session()?;
-        let historical = selected.id != anchor.session_id;
-        let session = if historical {
-            if !self.boss_history_chain().0.contains(&anchor.session_id) {
-                return None;
-            }
-            &self.boss_history_session(anchor.session_id)?.session
-        } else {
-            selected
-        };
+        if selected.id != anchor.session_id {
+            return None;
+        }
+        let session = selected;
         let message_index = session.messages.iter().position(|message| {
             message.role == MessageRole::User && message.turn_id == Some(anchor.turn_id)
         })?;
-        let row = if historical {
-            TranscriptRowKind::BossHistory(
-                anchor.session_id,
-                BossHistoryRow::Message(message_index),
-            )
-        } else {
-            TranscriptRowKind::Message(message_index)
-        };
+        let row = TranscriptRowKind::Message(message_index);
         self.transcript_row_kinds
             .borrow()
             .iter()
@@ -1891,7 +1686,7 @@ impl Waku {
             .and_then(|session| response_footer_message_index(session, turn_id))
             .map(|index| TranscriptRowKind::ResponseFooter(turn_id, index))
             .or_else(|| self.transcript_row_kinds.borrow().iter().find(|kind| {
-                let content = match **kind { TranscriptRowKind::BossHistory(_, row) => row.content(), row => row };
+                let content = **kind;
                 matches!(content, TranscriptRowKind::ResponseFooter(id, _) | TranscriptRowKind::ChangedFiles(id) if id == turn_id)
             }).copied());
         let Some(target) = target else {
@@ -1906,27 +1701,10 @@ impl Waku {
             .transcript_row_kinds
             .borrow()
             .iter()
-            .position(|kind| transcript_row_matches_target(*kind, target));
+            .position(|kind| *kind == target);
         if let Some(row) = row {
             self.remeasure_transcript_rows(row..row + 1);
         }
-    }
-}
-
-#[cfg(test)]
-mod display_message_content_tests {
-    use super::*;
-
-    #[test]
-    fn display_message_content_hides_boss_rotation_context_only_for_users() {
-        let prompt =
-            "Before\n<boss-session-rotation>private context</boss-session-rotation>\nAfter";
-        let user = Message::new(MessageRole::User, prompt);
-        assert_eq!(display_message_content(&user), "Before\n\nAfter");
-        assert_eq!(user.content, prompt, "stored content remains unchanged");
-
-        let assistant = Message::new(MessageRole::Assistant, prompt);
-        assert_eq!(display_message_content(&assistant), prompt);
     }
 }
 
@@ -1964,8 +1742,6 @@ pub(super) fn single_project_prompt_context(
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum TranscriptRowKind {
-    BossHistory(Uuid, BossHistoryRow),
-    BossHistoryBoundary(Uuid),
     BossChatDeliverable(usize),
     BossChatContext(Uuid),
     BossUnreadDivider(Uuid),
@@ -2104,70 +1880,6 @@ pub(super) fn transcript_row_after_refresh(
         }
         row => row,
     })
-}
-
-/// Session-local content keys keep disclosure anchors stable as historical
-/// rows are inserted and folded. The outer key adds the owning session.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub(super) enum BossHistoryRow {
-    Message(usize),
-    TurnBlock(usize),
-    TurnFold(Uuid, usize),
-    ResponseFooter(Uuid, usize),
-    ChangedFiles(Uuid),
-    WorkingIndicator,
-    BossTrigger(Uuid),
-}
-
-impl BossHistoryRow {
-    pub(super) fn from_content(row: TranscriptRowKind) -> Option<Self> {
-        Some(match row {
-            TranscriptRowKind::Message(a) => Self::Message(a),
-            TranscriptRowKind::TurnBlock(a) => Self::TurnBlock(a),
-            TranscriptRowKind::TurnFold(a, failed) => Self::TurnFold(a, failed),
-            TranscriptRowKind::ResponseFooter(a, b) => Self::ResponseFooter(a, b),
-            TranscriptRowKind::ChangedFiles(a) => Self::ChangedFiles(a),
-            TranscriptRowKind::WorkingIndicator => Self::WorkingIndicator,
-            TranscriptRowKind::BossTrigger(a) => Self::BossTrigger(a),
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
-            | TranscriptRowKind::BossChatDeliverable(_)
-            | TranscriptRowKind::BossChatContext(_)
-            | TranscriptRowKind::BossUnreadDivider(_)
-            | TranscriptRowKind::HistoryBoundary
-            | TranscriptRowKind::FutureBoundary
-            | TranscriptRowKind::PendingPrompt(_)
-            | TranscriptRowKind::QueuedEmployee
-            | TranscriptRowKind::CounselRecommendation(_) => {
-                return None;
-            }
-        })
-    }
-
-    pub(super) fn content(self) -> TranscriptRowKind {
-        match self {
-            Self::Message(a) => TranscriptRowKind::Message(a),
-            Self::TurnBlock(a) => TranscriptRowKind::TurnBlock(a),
-            Self::TurnFold(a, failed) => TranscriptRowKind::TurnFold(a, failed),
-            Self::ResponseFooter(a, b) => TranscriptRowKind::ResponseFooter(a, b),
-            Self::ChangedFiles(a) => TranscriptRowKind::ChangedFiles(a),
-            Self::WorkingIndicator => TranscriptRowKind::WorkingIndicator,
-            Self::BossTrigger(a) => TranscriptRowKind::BossTrigger(a),
-        }
-    }
-}
-
-/// Indexes are session-local; only UUID-owned rows can match an unqualified
-/// target across session boundaries.
-fn transcript_row_matches_target(kind: TranscriptRowKind, target: TranscriptRowKind) -> bool {
-    kind == target
-        || matches!(
-            target,
-            TranscriptRowKind::TurnFold(..)
-                | TranscriptRowKind::ResponseFooter(..)
-                | TranscriptRowKind::ChangedFiles(_)
-                | TranscriptRowKind::BossTrigger(_)
-        ) && matches!(kind, TranscriptRowKind::BossHistory(_, row) if row.content() == target)
 }
 
 /// How long a settled turn's working indicator stays mounted while it fades
@@ -2606,46 +2318,6 @@ fn response_footer_copy(session: &AgentSession, rows: &[TranscriptRowKind]) -> S
         .map(|part| part.content.as_str())
         .collect::<Vec<_>>()
         .join("\n\n")
-}
-
-/// Precompute an immutable transcript's footers together. Looking up the
-/// final part and answer rows separately for every message rescans the
-/// whole transcript once per reply.
-pub(super) fn archived_response_footers(
-    session: &AgentSession,
-) -> HashMap<usize, (SharedString, u64)> {
-    let rows_by_turn = response_rows_by_turn(session, raw_transcript_row_kinds(session));
-    let mut turns = HashMap::new();
-    for turn in &session.turns {
-        turns.entry(turn.id).or_insert(turn);
-    }
-    let mut footers = HashMap::new();
-    for (id, rows) in rows_by_turn {
-        let turn = turns.get(&id);
-        if turn.is_some_and(|turn| turn.status == TurnStatus::Running) {
-            continue;
-        }
-        let Some(index) = rows.iter().rev().find_map(|row| match *row {
-            TranscriptRowKind::Message(index) => Some(index),
-            _ => None,
-        }) else {
-            continue;
-        };
-        let message = &session.messages[index];
-        if !message.streaming {
-            let time = turn
-                .and_then(|turn| turn.completed_at)
-                .unwrap_or(message.created_at);
-            footers.insert(index, (response_footer_copy(session, &rows).into(), time));
-        }
-    }
-    for (index, message) in session.messages.iter().enumerate() {
-        if message.role == MessageRole::Assistant && message.turn_id.is_none() && !message.streaming
-        {
-            footers.insert(index, (message.content.clone().into(), message.created_at));
-        }
-    }
-    footers
 }
 
 pub(super) fn assistant_response_footer_time(
@@ -3472,8 +3144,6 @@ fn response_footer_message_index_from_rows(
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossTrigger(_)
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3497,8 +3167,6 @@ fn response_footer_message_index_from_rows(
             | TranscriptRowKind::ChangedFiles(_)
             | TranscriptRowKind::WorkingIndicator
             | TranscriptRowKind::BossTrigger(_)
-            | TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
@@ -3531,8 +3199,6 @@ fn turn_answer_start(session: &AgentSession, turn_rows: &[TranscriptRowKind]) ->
         | TranscriptRowKind::ChangedFiles(_)
         | TranscriptRowKind::WorkingIndicator
         | TranscriptRowKind::BossTrigger(_)
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3608,8 +3274,6 @@ pub(super) fn row_turn_id(session: &AgentSession, row: TranscriptRowKind) -> Opt
                 .turn_id
         }
         TranscriptRowKind::WorkingIndicator
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -3634,8 +3298,6 @@ pub(super) fn response_row_turn_id(session: &AgentSession, row: TranscriptRowKin
                 .turn_id
         }
         TranscriptRowKind::WorkingIndicator
-        | TranscriptRowKind::BossHistory(..)
-        | TranscriptRowKind::BossHistoryBoundary(_)
         | TranscriptRowKind::BossChatDeliverable(_)
         | TranscriptRowKind::BossChatContext(_)
         | TranscriptRowKind::BossUnreadDivider(_)
@@ -4140,41 +3802,6 @@ pub(super) fn boss_trigger_burst_label(group: &[crate::model::ReportTrigger]) ->
         label = format!("{label} · {suffix}");
     }
     label
-}
-
-#[cfg(test)]
-mod history_row_target_tests {
-    use super::*;
-
-    #[test]
-    fn live_row_remeasurement_never_aliases_historical_message_or_block_indexes() {
-        let session = Uuid::new_v4();
-        let historical_message =
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::Message(0));
-        let historical_block =
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnBlock(0));
-        assert!(!transcript_row_matches_target(
-            historical_message,
-            TranscriptRowKind::Message(0)
-        ));
-        assert!(!transcript_row_matches_target(
-            historical_block,
-            TranscriptRowKind::TurnBlock(0)
-        ));
-        assert!(transcript_row_matches_target(
-            historical_message,
-            historical_message
-        ));
-        let turn = Uuid::new_v4();
-        assert!(transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
-            TranscriptRowKind::TurnFold(turn, 0),
-        ));
-        assert!(!transcript_row_matches_target(
-            TranscriptRowKind::BossHistory(session, BossHistoryRow::TurnFold(turn, 0)),
-            TranscriptRowKind::TurnFold(Uuid::new_v4(), 0),
-        ));
-    }
 }
 
 #[cfg(test)]

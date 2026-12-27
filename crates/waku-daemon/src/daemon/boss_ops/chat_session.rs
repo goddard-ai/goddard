@@ -1,4 +1,5 @@
-//! Chat session open and clear. Retired runtime teardown follows the locked state change.
+//! Boss Chat uses a stable task projection for navigation and composer settings.
+//! Only request coordinators run providers.
 
 use super::*;
 use waku_protocol::boss::BossResult;
@@ -113,19 +114,6 @@ impl WakuBackend {
         })
     }
 
-    pub(super) fn clear_boss_chat_and_retire_sessions(&self) -> anyhow::Result<BossResult> {
-        let (result, retired) = self.boss.with_operation_lock(|| self.clear_boss_chat())?;
-        // Retired runtime teardown parks on the event-pump gate,
-        // so it runs after the operation lock dropped — same
-        // posture the reconciler takes for rotated chats.
-        for id in retired {
-            if let Err(error) = self.remove_session(id) {
-                eprintln!("Boss chat clear could not remove session {id}: {error:#}");
-            }
-        }
-        Ok(result)
-    }
-
     /// Creates the boss's chat session and records it on the boss document.
     /// `BossOperation::Open` reaches this when the document names no session
     /// or the row it names is gone. The fresh session is returned whole —
@@ -171,5 +159,94 @@ impl WakuBackend {
             session: Box::new(session),
             project: Box::new(project),
         })
+    }
+}
+
+impl WakuBackend {
+    pub(in crate::daemon) fn ensure_coordinator_available(&self, id: Uuid) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.boss.is_boss(id),
+            "Boss Chat cannot run a provider or issue commands"
+        );
+        let state = self.task_state.lock();
+        let session = state
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| anyhow::anyhow!("coordinator session unavailable"))?;
+        anyhow::ensure!(
+            session.archived_at.is_none(),
+            "coordinator session archived"
+        );
+        Ok(())
+    }
+
+    pub(in crate::daemon) fn clear_boss_chat(&self) -> anyhow::Result<BossResult> {
+        self.boss.clear_chat()?;
+        Ok(BossResult::State {
+            state: self.boss.document(),
+        })
+    }
+
+    pub(in crate::daemon) fn message_landed(&self, session_id: Uuid, message_id: Uuid) -> bool {
+        self.try_message_landed(session_id, message_id)
+            .unwrap_or_else(|error| {
+                eprintln!("Could not check notification receipt: {error:#}");
+                true
+            })
+    }
+
+    pub(in crate::daemon) fn try_message_landed(
+        &self,
+        session_id: Uuid,
+        message_id: Uuid,
+    ) -> anyhow::Result<bool> {
+        if self.boss.is_boss(session_id)
+            && (self.boss.chat_prompt_status(message_id).is_some()
+                || self.boss.chat_stream_contains(message_id)
+                || self.boss.chat_event_has_no_appearance(message_id))
+        {
+            return Ok(true);
+        }
+        let mut state = self.task_state.lock();
+        let Some(session) = state.session_mut(session_id) else {
+            return Ok(false);
+        };
+        self.task_store.hydrate(session)?;
+        Ok(session.queued_messages.iter().any(|m| m.id == message_id)
+            || session.messages.iter().any(|m| m.id == message_id))
+    }
+    pub(in crate::daemon) fn recover_archived_active_boss_chat(&self) -> anyhow::Result<()> {
+        let (identity, active) = self.boss.identity_and_session();
+        let Some(active) = active else {
+            return Ok(());
+        };
+        let mut state = self.task_state.lock();
+        let Some(session) = state.session_mut(active) else {
+            return Ok(());
+        };
+        if session.archived_at.is_none() {
+            return Ok(());
+        }
+        self.task_store.hydrate(session)?;
+        anyhow::ensure!(
+            session.boss_managed && session.project_id == identity.id && session.planning.is_none(),
+            "active Boss pointer does not name a Boss chat"
+        );
+        let archived_at = session.archived_at;
+        let updated_at = session.updated_at;
+        session.archived_at = None;
+        session.updated_at = session.updated_at.max(crate::model::unix_time());
+        state.mark_session_dirty(active);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(active) {
+                session.archived_at = archived_at;
+                session.updated_at = updated_at;
+            }
+            state.mark_session_dirty(active);
+            return Err(error.into());
+        }
+        eprintln!("recovered archived active Boss chat {active}");
+        Ok(())
     }
 }

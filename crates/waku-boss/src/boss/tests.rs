@@ -1636,7 +1636,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
     let prompt_id = Uuid::new_v4();
     service.set_session_id(chat_id).unwrap();
     service
-        .record_live_chat_prompt(
+        .seed_chat_request(
             waku_protocol::boss_chat::Prompt {
                 id: prompt_id,
                 text: "Publish the report".into(),

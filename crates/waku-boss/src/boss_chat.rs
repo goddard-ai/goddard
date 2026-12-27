@@ -49,28 +49,24 @@ impl BossService {
 
     /// Record the prompt and reserve a request identity before evaluating it.
     pub fn register_chat_prompt(&self, prompt: Prompt) -> anyhow::Result<()> {
-        self.register_chat_prompt_inner(prompt, None, None)
+        self.register_chat_prompt_inner(prompt, None)
     }
 
-    /// Record an accepted prompt handled by the existing single Boss session.
-    pub fn record_live_chat_prompt(&self, prompt: Prompt, session: Uuid) -> anyhow::Result<()> {
-        self.record_live_chat_message(prompt, session, None)
-    }
-
-    pub fn record_live_chat_message(
-        &self,
-        prompt: Prompt,
-        session: Uuid,
-        presentation: Option<waku_protocol::model::Message>,
-    ) -> anyhow::Result<()> {
-        let mut message = presentation.unwrap_or_else(|| {
-            use waku_protocol::model::{Message, MessageRole};
-            Message::new(MessageRole::User, prompt.text.clone())
-        });
-        ensure!(!message.hidden && message.role == waku_protocol::model::MessageRole::User
-            && message.content == prompt.text, "invalid live Boss Chat presentation");
-        message.id = prompt.id;
-        self.register_chat_prompt_inner(prompt, Some((session, message)), None)
+    #[cfg(test)]
+    pub(crate) fn seed_chat_request(&self, prompt: Prompt, session: Uuid) -> anyhow::Result<()> {
+        use waku_protocol::model::{Message, MessageRole};
+        let id = prompt.id;
+        let mut message = Message::new(MessageRole::User, prompt.text.clone());
+        message.id = id;
+        let request_id = prompt.reply_to.and_then(|parent| {
+            self.document().chat_events.iter().find(|event| event.id == parent).map(|event| event.request_id)
+        }).unwrap_or(id);
+        self.accept_chat_submission(prompt, session, message)?;
+        self.route_chat_prompt(id, Routing::Routed { request_id })?;
+        if request_id == id && !self.document().chat_requests.iter().any(|r| r.id == id && r.coordinator_session.is_some()) {
+            self.bind_chat_coordinator(id, session, None)?;
+        }
+        Ok(())
     }
 
     pub fn accept_chat_submission(
@@ -84,13 +80,12 @@ impl BossService {
                 && !message.hidden && message.role == waku_protocol::model::MessageRole::User,
             "Boss Chat submission payload does not match its prompt"
         );
-        self.register_chat_prompt_inner(prompt, None, Some((source, message)))
+        self.register_chat_prompt_inner(prompt, Some((source, message)))
     }
 
     fn register_chat_prompt_inner(
         &self,
-        mut prompt: Prompt,
-        live: Option<(Uuid, waku_protocol::model::Message)>,
+        prompt: Prompt,
         submission: Option<(Uuid, waku_protocol::model::Message)>,
     ) -> anyhow::Result<()> {
         self.update(|state| {
@@ -171,50 +166,7 @@ impl BossService {
                 _ => anyhow::bail!("reply requires both event and appearance"),
             };
             state.chat_appearances.insert(position, row);
-            let mut existing_request = None;
-            let session = live.map(|(session, message)| {
-                state.chat_timeline.messages.insert(prompt.id, message);
-                session
-            });
-            if let Some(session) = session {
-                ensure!(
-                    state.session_id == Some(session),
-                    "Boss Chat session changed"
-                );
-                if let Some(parent) = prompt.reply_to {
-                    let request_id = state
-                        .chat_events
-                        .iter()
-                        .find(|row| row.id == parent)
-                        .map(|event| event.request_id)
-                        .or_else(|| {
-                            state
-                                .chat_prompts
-                                .iter()
-                                .find(|row| row.id == parent)
-                                .and_then(|row| row.routing.request_id())
-                        });
-                    existing_request = request_id.and_then(|id| {
-                        state
-                            .chat_requests
-                            .iter_mut()
-                            .find(|request| request.id == id)
-                    });
-                }
-                if let Some(request) = existing_request.as_mut()
-                    && !request.boss_sessions.contains(&session)
-                {
-                    request.boss_sessions.push(session);
-                }
-                prompt.routing = Routing::Routed {
-                    request_id: existing_request
-                        .as_ref()
-                        .map_or(prompt.id, |request| request.id),
-                };
-            }
-            if existing_request.is_none() {
-                state.chat_requests.push(new_chat_request(prompt.id, prompt.project_id, session));
-            }
+            state.chat_requests.push(new_chat_request(prompt.id, prompt.project_id, None));
             state.chat_prompts.push(prompt);
             Ok(())
         })
@@ -296,6 +248,42 @@ impl BossService {
             Ok(())
         })?;
         Ok(recorded)
+    }
+
+    /// Daemon notifications and approved Counsel messages need their own
+    /// coordinator, but must never be presented as human-authored input.
+    /// The parked message and its dispatch receipt commit together.
+    pub fn start_background_request(
+        &self,
+        id: Uuid,
+        text: String,
+        session: Uuid,
+        host: Option<&mut dyn crate::SessionCommit>,
+    ) -> anyhow::Result<()> {
+        let change = |state: &mut BossState| {
+            ensure!(!state.chat_requests.iter().any(|r| r.id == id)
+                && !state.chat_prompts.iter().any(|p| p.id == id),
+                "Boss request ID already in use");
+            let mut request = new_chat_request(id, None, Some(session));
+            request.coordinator_session = Some(session);
+            request.set_coordinator_turn(id, CoordinatorTurn::Pending);
+            state.chat_requests.push(request);
+            state.chat_prompts.push(Prompt {
+                id,
+                text,
+                submitted_at: waku_protocol::model::unix_time_millis(),
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Routed { request_id: id },
+            });
+            Ok(())
+        };
+        if let Some(host) = host {
+            self.update_with_session(change, host)
+        } else {
+            self.update(change)
+        }
     }
 
     /// Atomically publish a coordinator with its request and task shell.
@@ -1720,7 +1708,7 @@ mod tests {
         let service = BossService::open_database(root.clone(), database.clone()).unwrap();
         let boss = Uuid::new_v4();
         service.set_session_id(boss).unwrap();
-        service.record_live_chat_prompt(Prompt {
+        service.seed_chat_request(Prompt {
             id: request,
             text: "Fix the export".into(),
             submitted_at: 42,
@@ -1753,12 +1741,11 @@ mod tests {
     }
 
     #[test]
-    fn boss_chat_live_prompt_stays_bound_across_rotation_and_replay() {
+    fn boss_chat_live_prompt_stays_bound_across_replay() {
         let id = Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("boss-chat-live-{id}"));
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
         let old = Uuid::new_v4();
-        let new = Uuid::new_v4();
         service.set_session_id(old).unwrap();
         let prompt = Prompt {
             id,
@@ -1770,10 +1757,9 @@ mod tests {
             routing: Routing::Pending,
         };
         service
-            .record_live_chat_prompt(prompt.clone(), old)
+            .seed_chat_request(prompt.clone(), old)
             .unwrap();
-        service.replace_session_id(old, new).unwrap();
-        service.record_live_chat_prompt(prompt, new).unwrap();
+        service.seed_chat_request(prompt, old).unwrap();
         let state = service.document();
         assert_eq!(state.chat_prompts.len(), 1);
         assert_eq!(
@@ -1798,7 +1784,7 @@ mod tests {
         let report = Uuid::new_v4();
         service.set_session_id(session).unwrap();
         service
-            .record_live_chat_prompt(
+            .seed_chat_request(
                 Prompt {
                     id: prompt_id,
                     text: "Where is the release checklist?".into(),
@@ -1813,7 +1799,7 @@ mod tests {
             .unwrap();
         let visible = Uuid::new_v4();
         service
-            .record_live_chat_prompt(
+            .seed_chat_request(
                 Prompt {
                     id: visible,
                     text: "Another request".into(),
@@ -1863,7 +1849,7 @@ mod tests {
         };
         assert_eq!(service.chat_reply_context(target).unwrap(), "In RELEASE.md");
         service
-            .record_live_chat_prompt(
+            .seed_chat_request(
                 Prompt {
                     id: reply,
                     text: "Which section?".into(),

@@ -80,11 +80,6 @@ impl WakuBackend {
                         return;
                     };
                     if backend.boss.is_active() {
-                        if let Err(error) =
-                            backend.reconcile_boss_rotation(crate::model::unix_time())
-                        {
-                            eprintln!("could not rotate Boss chat: {error:#}");
-                        }
                         backend.run_summon_scheduler();
                         let now = crate::model::unix_time();
                         if now >= last_access_check + 10 {
@@ -179,7 +174,7 @@ impl WakuBackend {
         };
         let events = self.event_source.lock().clone();
         for target in self.agent_queue_targets() {
-            if self.session_quarantined(target) {
+            if self.boss.is_boss(target) || self.session_quarantined(target) {
                 continue;
             }
             // A user-stopped session keeps its parked queue — delivery
@@ -259,15 +254,8 @@ impl WakuBackend {
     /// One batched prompt to the boss chat covering every outcome whose
     /// unattended reminder came due. Delivery precedes the reminded mark
     /// so a failed enqueue retries next pass instead of losing the nudge;
-    /// no boss session (mid-rotation or none yet) skips delivery unmarked
-    /// and a later pass collapses the wait into one reminder.
-    ///
-    /// The batch's queue id is deterministic over the covered tasks and
-    /// their period — independent of which Boss generation is active: a
-    /// re-scan while a copy still waits parked, or one that already
-    /// delivered to a retired session, finds it through the rotation
-    /// lineage and only marks — a refresh can no longer stack a duplicate
-    /// reminder on every pass.
+    /// before the first chat opens, leave reminders pending. The batch ID
+    /// identifies one request across scans and daemon restarts.
     pub(super) fn deliver_outcome_reminders(&self, now: u64) -> anyhow::Result<()> {
         let _admission = self.idle_shutdown.enter()?;
         let due = self.boss.scan_outcome_reminders(now)?;
@@ -277,7 +265,6 @@ impl WakuBackend {
         let Some(session) = self.boss.identity_and_session().1 else {
             return Ok(());
         };
-        let session = self.boss_active_alias(session);
         let document = self.boss.document();
         let references: Vec<_> = due
             .iter()
@@ -295,10 +282,7 @@ impl WakuBackend {
         };
         let batch = outcome_reminder_batch(&document.outcomes, &due);
         let events = self.event_source.lock().clone();
-        // A parked chip or a delivered row on any generation of this Boss
-        // chat means the reminder landed already — rotation must not mint
-        // a second copy.
-        let result = if self.boss_lineage_message_landed(session, batch) {
+        let result = if self.message_landed(session, batch) {
             Ok(())
         } else {
             let mut message = crate::model::QueuedMessage::agent(prompt, None);
@@ -315,7 +299,7 @@ impl WakuBackend {
                 // marking the batch keeps the next pass from enqueueing
                 // another copy. Nothing landed means the reminder never
                 // reached the queue and retries unmarked.
-                if self.boss_lineage_message_landed(session, batch) {
+                if self.message_landed(session, batch) {
                     self.boss.mark_outcomes_reminded(&due, now)?;
                 }
                 Err(error)
@@ -1393,7 +1377,7 @@ impl WakuBackend {
                 continue;
             };
             let queued_id = Uuid::from_u128(0xFEED_FACE_u128 << 96 | u128::from(note.id));
-            if self.boss_lineage_message_landed(target, queued_id) {
+            if self.message_landed(target, queued_id) {
                 let _ = self.boss.wave_outbox_mark_delivered(note.id);
                 continue;
             }
@@ -1492,7 +1476,7 @@ impl WakuBackend {
                 let Some(target) = self.boss.report_target(&employee) else {
                     continue;
                 };
-                let already = self.boss_lineage_message_landed(target, notice.id);
+                let already = self.message_landed(target, notice.id);
                 if already {
                     let _ = self
                         .boss
@@ -3132,7 +3116,7 @@ impl WakuBackend {
                 });
             trigger
         });
-        if self.boss.is_boss(target)
+        if self.boss.is_boss(target) || self.boss.is_chat_coordinator(target)
             || employee_update_streaming(target, Some(sender), &self.agent, &self.boss)
         {
             return self.queue_agent_prompt_with_id(
@@ -3203,11 +3187,7 @@ impl WakuBackend {
 /// The deterministic queue identity for one reminder batch — every covered
 /// task's unattended period and last delivered reminder, independent of the
 /// Boss session it targets. A re-scan over an unchanged batch reproduces the
-/// same id, so its mirrored chip dedupes instead of stacking a copy per
-/// pass — across rotations too, since a parked or delivered copy on a
-/// retired generation lands in the lineage scan. A new unattended period,
-/// a changed task set, or a delivered batch mints a fresh reminder rather
-/// than folding onto the old one.
+/// same request ID. A new period or changed task set starts a new request.
 pub(super) fn outcome_reminder_batch(
     outcomes: &[waku_protocol::boss::BossOutcome],
     due: &[Uuid],

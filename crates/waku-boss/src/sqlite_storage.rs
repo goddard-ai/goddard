@@ -485,16 +485,7 @@ impl SqliteStorage {
         // activate save unconditionally, and a gratuitous commit would race
         // other hosts on this database. A shared commit still owns its
         // session rows, so the host transaction runs with an empty write.
-        // A first save can import an older standalone Boss document. Its
-        // existing appearances are the baseline, just like a SQLite upgrade.
-        let baseline;
-        let old = if previous.revision.is_none() {
-            baseline = chat_stream::Keys::legacy(state);
-            &baseline
-        } else {
-            &previous.timeline
-        };
-        let (timeline, changes) = chat_stream::Keys::prepare(state, Some(old))?;
+        let (timeline, changes) = chat_stream::Keys::prepare(state, Some(&previous.timeline))?;
         if snapshot == previous.snapshot && timeline == previous.timeline {
             if let Some(host) = host {
                 ensure!(

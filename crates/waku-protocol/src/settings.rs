@@ -89,12 +89,6 @@ pub struct DaemonSettings {
     /// operates. Off by default in every build, development included.
     #[serde(default)]
     pub counsel_experiment_enabled: bool,
-    /// Disable automatic rotation of settled Boss chats. Off by default, including release builds.
-    #[serde(default)]
-    pub boss_rotation_disabled: bool,
-    /// Context fraction that makes a settled Boss session eligible to rotate.
-    #[serde(default = "default_boss_rotation_threshold")]
-    pub boss_rotation_context_threshold: f64,
     /// Days of employee-chat history the command palette's "Search employee
     /// chats" view reaches back — archived records included. `0` hides the
     /// command; any other value bounds the search to chats with activity in
@@ -187,9 +181,6 @@ fn default_experiment_enabled() -> bool {
     cfg!(debug_assertions)
 }
 
-fn default_boss_rotation_threshold() -> f64 {
-    0.75
-}
 
 /// The shipped employee-chat search window — recent work without a scan
 /// that reaches into stale records by default.
@@ -218,8 +209,6 @@ impl Default for DaemonSettings {
             auto_prompts: crate::auto_prompts::default_rules(),
             boss_experiment_enabled: default_experiment_enabled(),
             counsel_experiment_enabled: false,
-            boss_rotation_disabled: false,
-            boss_rotation_context_threshold: default_boss_rotation_threshold(),
             employee_chat_search_days: default_employee_chat_search_days(),
             composer_drafts_experiment_enabled: default_experiment_enabled(),
             title_models: BTreeMap::new(),
@@ -266,11 +255,9 @@ impl DaemonSettings {
             "sidebar_transparency",
             "sidebar_transparency_amount",
             "project_map_enabled",
-            // The former opt-in is inert; only the explicit opt-out above
-            // disables the default-on runtime path.
             "boss_rotation_enabled",
-            // Prompt-cache TTLs no longer gate rotation; a settled chat
-            // rotates as soon as its context crosses the threshold.
+            "boss_rotation_disabled",
+            "boss_rotation_context_threshold",
             "boss_rotation_cache_ttl_secs",
         ] {
             self.extra.remove(key);

@@ -1,0 +1,1 @@
+- Boss Chat starts with a fresh conversation after this update. Use `/clear` to hide earlier messages while ongoing work continues and new results arrive in chat.

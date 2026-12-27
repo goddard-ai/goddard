@@ -422,9 +422,7 @@ fn stream_projection_event(event: &DriverEvent) -> bool {
 }
 
 /// Settle a durable user steer into the active turn under the same message id
-/// that identified its queued submission. A rotation that happens before the
-/// provider acknowledgement therefore carries the queue row; one that happens
-/// after acceptance carries the transcript message instead.
+/// that identified its queued submission.
 fn record_accepted_user_steer(
     task_state: &Mutex<PersistedState>,
     task_store: &StateStore,
@@ -545,173 +543,6 @@ mod recency_tests {
             drop(store);
             std::fs::remove_dir_all(root).unwrap();
         }
-    }
-}
-
-/// The generation the rotation journal currently assigns a session, for
-/// binding transport and continuity observations to durable ownership.
-#[cfg(test)]
-fn boss_journal_generation(boss: &crate::boss::BossService, session_id: Uuid) -> Option<u64> {
-    let journal = crate::boss_rotation::RotationJournal::load(&boss.root().join("rotation.json"))
-        .unwrap_or_default();
-    if let Some(intent) = &journal.intent {
-        if intent.new_session_id == session_id {
-            return Some(intent.old_generation.saturating_add(1));
-        }
-        if intent.old_session_id == session_id {
-            return Some(intent.old_generation);
-        }
-    }
-    if boss.is_boss(session_id) {
-        return Some(journal.generation);
-    }
-    journal.rotations.iter().rev().find_map(|rotation| {
-        if rotation.new_session_id == session_id {
-            Some(rotation.old_generation.saturating_add(1))
-        } else if rotation.old_session_id == session_id {
-            Some(rotation.old_generation)
-        } else {
-            None
-        }
-    })
-}
-
-/// Compaction requests an ordinary refresh without revoking coordination.
-/// Reinstate canonical instructions on the next outbound prompt even if the
-/// current provider turn has not settled enough to rotate yet. Generic events
-/// cannot accept, reject or authorize replay of exact continuity packages.
-pub(super) fn boss_continuity_note_event(
-    boss: &crate::boss::BossService,
-    task_state: &Mutex<PersistedState>,
-    task_store: &StateStore,
-    session_id: Uuid,
-    event: &DriverEvent,
-) {
-    if !boss.is_boss(session_id) {
-        return;
-    }
-    use waku_boss::rotation_continuity::ContinuityLedger;
-    let path = boss.root().join("continuity.json");
-    let now = crate::model::unix_time();
-    match event {
-        // Generic activity/turn/error signals carry no exact package receipt.
-        // In particular process exit and failed turns leave acceptance unknown.
-        DriverEvent::RichActivity(item) if crate::model::is_context_compaction(item) => {
-            eprintln!(
-                "Boss compaction on session {session_id}: {}; refresh requested without fencing coordination",
-                item.title,
-            );
-            boss.reset_context(session_id);
-            boss.router_defer_context(session_id);
-            let recorded = ContinuityLedger::update(&path, |ledger| {
-                if !ledger.has_incident(session_id) {
-                    ledger.record_compaction_incident(
-                        session_id,
-                        now,
-                        format!("provider compaction activity: {}", item.title),
-                    );
-                    true
-                } else {
-                    false
-                }
-            });
-            match recorded {
-                Ok(true) => {
-                    let notice = (|| -> anyhow::Result<()> {
-                        let mut state = task_state.lock();
-                        if let Some(session) = state.session_mut(session_id) {
-                            task_store.hydrate(session)?;
-                            session.push_message(
-                                crate::model::MessageRole::System,
-                                "Boss context was compacted. Your instructions and active work are saved; a fresh session is pending.",
-                            );
-                            task_store.save(&mut state)?;
-                        }
-                        Ok(())
-                    })();
-                    if let Err(error) = notice {
-                        eprintln!("could not save the Boss compaction notice: {error:#}");
-                    }
-                }
-                Ok(false) => {}
-                Err(error) => eprintln!("could not record the Boss compaction incident: {error:#}"),
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Test-only conversion of the real provider event stream. The future guard
-/// can enrich these observations with its measured bound and logical
-/// delivery id without moving the provider-side observation point.
-#[cfg(test)]
-fn boss_rotation_driver_observation(
-    session_id: Uuid,
-    runtime_id: Uuid,
-    owner_generation: Option<u64>,
-    event: &DriverEvent,
-) -> Option<waku_boss::rotation_oracle::RotationObservation> {
-    use waku_boss::rotation_oracle::{
-        AdmissionBoundary, CompactionStage, ContextSample, ContextSampleSource, ProviderCompaction,
-        ProviderTransport, ProviderTransportStatus, RotationObservation,
-    };
-    match event {
-        DriverEvent::TurnStarted => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-turn:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Request,
-                status: ProviderTransportStatus::Accepted,
-            }))
-        }
-        DriverEvent::SteerAccepted { .. } => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-steer:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Continuation,
-                status: ProviderTransportStatus::Accepted,
-            }))
-        }
-        DriverEvent::SteerRejected { .. } => {
-            Some(RotationObservation::ProviderTransport(ProviderTransport {
-                delivery_id: format!("provider-steer:{session_id}:{runtime_id}"),
-                session_id,
-                runtime_id,
-                owner_generation,
-                boundary: AdmissionBoundary::Continuation,
-                status: ProviderTransportStatus::Rejected,
-            }))
-        }
-        DriverEvent::UsageUpdated {
-            context_tokens,
-            context_window,
-        } => Some(RotationObservation::ContextSample(ContextSample {
-            session_id,
-            runtime_id,
-            owner_generation,
-            context_tokens: context_tokens.unwrap_or_default(),
-            context_window: *context_window,
-            source: ContextSampleSource::ProviderReport,
-        })),
-        DriverEvent::RichActivity(item) if crate::model::is_context_compaction(item) => Some(
-            RotationObservation::ProviderCompaction(ProviderCompaction {
-                session_id,
-                runtime_id,
-                owner_generation,
-                stage: if item.failed {
-                    CompactionStage::Failed
-                } else if item.complete {
-                    CompactionStage::Completed
-                } else {
-                    CompactionStage::Started
-                },
-            }),
-        ),
-        _ => None,
     }
 }
 
@@ -990,7 +821,6 @@ pub(super) fn forward_driver_events(
     boss: Arc<crate::boss::BossService>,
     auto_prompts: Arc<AutoPromptService>,
     repo_maps: Arc<(Mutex<RepoMaps>, Condvar)>,
-    data_dir: std::path::PathBuf,
 ) {
     let lifecycle = lifecycles.session(session_id);
     let mut page_owner = None;
@@ -1157,37 +987,9 @@ pub(super) fn forward_driver_events(
             && crate::model::is_context_compaction(item)
             && boss.is_boss_principal(session_id)
         {
-            // Provider-reported compaction on a Boss principal is durable
-            // lifecycle telemetry — the journal correlates it to the
-            // generation and surfaces the incident.
-            boss_rotation::record_boss_compaction_signal(
-                &data_dir,
-                session_id,
-                Some(runtime_id),
-                if item.failed {
-                    waku_boss::rotation_oracle::CompactionStage::Failed
-                } else if item.complete {
-                    waku_boss::rotation_oracle::CompactionStage::Completed
-                } else {
-                    waku_boss::rotation_oracle::CompactionStage::Started
-                },
-                crate::boss_rotation::CompactionOrigin::ProviderAutonomous,
-                crate::model::unix_time(),
-            );
+            boss.reset_context(session_id);
+            boss.router_defer_context(session_id);
         }
-        #[cfg(test)]
-        if boss.is_boss_principal(session_id)
-            && let Some(observation) = boss_rotation_driver_observation(
-                session_id,
-                runtime_id,
-                boss_journal_generation(&boss, session_id),
-                &event,
-            )
-            && let Some(observer) = lifecycles.rotation_observer.lock().clone()
-        {
-            observer(observation);
-        }
-        boss_continuity_note_event(&boss, &task_state, &task_store, session_id, &event);
         if let Some(entry) = sessions.lock().get_mut(&session_id) {
             entry.last_active = std::time::Instant::now();
         }
@@ -1324,14 +1126,6 @@ pub(super) fn forward_driver_events(
                         }
                     }
                 }
-                let _ = super::instruction_pins::capture_boss_instruction_event(
-                    &lifecycles.admission,
-                    &boss,
-                    &task_state,
-                    &task_store,
-                    session_id,
-                    &event,
-                );
                 // A settled Counsel answer is what wakes the separate
                 // recommendation turn — Jev judges `answered` inside the
                 // hook, off the event pump.
@@ -1364,7 +1158,7 @@ pub(super) fn forward_driver_events(
         }
         let gate_consumed = plan_gate.as_ref().is_some_and(|gate| gate.observe(&event));
         let rejected_counsel_handoff = match &event {
-            DriverEvent::SteerRejected { message, .. } if !stale && boss.is_boss(session_id) => {
+            DriverEvent::SteerRejected { message, .. } if !stale && boss.is_chat_coordinator(session_id) => {
                 boss.document().counsel.session_id.filter(|counsel| {
                     agent.has_pending_steer_matching(session_id, |entry| {
                         entry.sender == Some(*counsel)
@@ -1506,26 +1300,12 @@ pub(super) fn forward_driver_events(
                 }
                 // A queue-drained prompt folded into the parked turn: its
                 // mirrored chip's wait is over even when the steer carried
-                // no sender (an automation run) to attribute. The echo can
-                // land on a retired Boss chat after the carry moved the
-                // chip to the successor — unmirror across the lineage so
-                // the parked copy cannot drain as a second report.
-                if let Some(queued_id) = steer.as_ref().and_then(|steer| steer.queued_id) {
-                    for target in boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ) {
-                        let removed = unmirror_agent_queued_prompt(
-                            &task_state,
-                            &task_store,
-                            target,
-                            queued_id,
-                        )
-                        .unwrap_or(false);
-                        if removed && sessions.lock().contains_key(&target) {
-                            send_agent_queue_changed(&task_state, &events, target);
-                        }
-                    }
+                // no sender to attribute.
+                if let Some(queued_id) = steer.as_ref().and_then(|steer| steer.queued_id)
+                    && unmirror_agent_queued_prompt(&task_state, &task_store, session_id, queued_id).unwrap_or(false)
+                    && sessions.lock().contains_key(&session_id)
+                {
+                    send_agent_queue_changed(&task_state, &events, session_id);
                 }
                 DriverEvent::SteerAccepted {
                     submission_id,
@@ -1730,10 +1510,6 @@ pub(super) fn forward_driver_events(
                     &task_store,
                     &boss,
                     &automations,
-                    &boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ),
                 ) {
                     Ok(true) => {}
                     Ok(false) => {
@@ -1803,10 +1579,6 @@ pub(super) fn forward_driver_events(
                     &task_store,
                     &boss,
                     &automations,
-                    &boss_rotation::boss_lineage_ids(
-                        &data_dir.join("boss/rotation.json"),
-                        session_id,
-                    ),
                 ) {
                     Ok(true) => {}
                     Ok(false) => break,

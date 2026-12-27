@@ -321,7 +321,7 @@ impl WakuBackend {
             return;
         }
         // A supervisor id captured at Create can outlive its authority —
-        // boss rotation swaps the session, retirement drops the employee.
+        // A coordinator can finish or an employee can retire.
         // A stale stored id must never strand a chain: fall back to the
         // live boss session when the recorded supervisor can no longer
         // summon this step's persona.
@@ -926,7 +926,7 @@ impl WakuBackend {
         let Some(target) = self.chain_report_target(chain) else {
             return;
         };
-        if self.boss_lineage_message_landed(target, attention.id) {
+        if self.message_landed(target, attention.id) {
             return;
         }
         let step = &chain.steps[chain.current_step];

@@ -1072,17 +1072,6 @@ impl Waku {
         };
         if let Some(live) = self.selected_session() {
             collect(live);
-            let (history_ids, _) = self.boss_history_chain();
-            if let Some(history) = self
-                .surface_boss_key(surface)
-                .and_then(|key| self.boss_ui.chat_history.get(&key))
-            {
-                for id in history_ids {
-                    if let Some(entry) = history.sessions.get(&id) {
-                        collect(&entry.session);
-                    }
-                }
-            }
         }
         targets
     }
@@ -1251,9 +1240,6 @@ impl Waku {
             session.id.hash(&mut hasher);
             session.updated_at.hash(&mut hasher);
             session.messages.len().hash(&mut hasher);
-        }
-        if let Some(history) = boss.and_then(|key| self.boss_ui.chat_history.get(&key)) {
-            history.revision.hash(&mut hasher);
         }
         if let Some(state) = boss.and_then(|key| self.boss_ui.states.get(&key)) {
             for persona in &state.personas {

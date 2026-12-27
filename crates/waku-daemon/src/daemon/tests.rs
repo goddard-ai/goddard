@@ -3941,7 +3941,6 @@ fn an_exited_runtime_releases_its_replay_journal() {
         Arc::new(crate::boss::BossService::open(root.join("boss")).unwrap()),
         Arc::new(AutoPromptService::open(root.join("auto-prompts.json")).unwrap()),
         Arc::new((Mutex::new(RepoMaps::default()), Condvar::new())),
-        root.clone(),
     );
 
     assert!(sessions.lock().is_empty());
@@ -4085,7 +4084,6 @@ fn runtime_generation_stale_events(managed: bool) {
         backend.boss.clone(),
         backend.auto_prompts.clone(),
         backend.repo_maps.clone(),
-        backend.data_dir.clone(),
     );
     assert_eq!(backend.agent.resolve(&token), Some(session_id));
     assert_eq!(
@@ -4176,7 +4174,6 @@ fn runtime_generation_forward(
         backend.boss.clone(),
         backend.auto_prompts.clone(),
         backend.repo_maps.clone(),
-        backend.data_dir.clone(),
     );
 }
 
@@ -5253,7 +5250,6 @@ fn streaming_deltas_do_not_enter_the_replay_journal() {
         Arc::new(crate::boss::BossService::open(root.join("boss")).unwrap()),
         Arc::new(AutoPromptService::open(root.join("auto-prompts.json")).unwrap()),
         Arc::new((Mutex::new(RepoMaps::default()), Condvar::new())),
-        root.clone(),
     );
 
     assert_eq!(events.journaled_event_count(session_id), 1);
@@ -6277,7 +6273,8 @@ fn boss_terminal_op_owes_the_prompting_client() {
     use waku_protocol::boss::{BossOperation, BossResult};
     let root = std::env::temp_dir().join(format!("boss-terminal-{}", Uuid::new_v4()));
     let (backend, supervisor) = surface_test_backend(&root);
-    backend.boss.set_session_id(supervisor).unwrap();
+    open_test_boss(&backend);
+    backend.boss.start_background_request(Uuid::new_v4(), "Terminal".into(), supervisor, None).unwrap();
     let runtime_id = Uuid::new_v4();
     backend.sessions.lock().insert(
         supervisor,
@@ -6452,8 +6449,17 @@ fn employee_finish_fixture(
     Arc<CaptureDriver>,
     Arc<CaptureDriver>,
 ) {
+    employee_finish_backend(root, true)
+}
+
+fn employee_finish_backend(root: &Path, coordinator: bool) -> (WakuBackend, Uuid, Uuid, Arc<CaptureDriver>, Arc<CaptureDriver>) {
     let (backend, supervisor) = surface_test_backend(root);
-    backend.boss.set_session_id(supervisor).unwrap();
+    if coordinator {
+        open_test_boss(&backend);
+        backend.boss.start_background_request(Uuid::new_v4(), "Supervise".into(), supervisor, None).unwrap();
+    } else {
+        backend.boss.set_session_id(supervisor).unwrap();
+    }
     // This legacy, pre-ticket employee has only a local checkout.
     set_test_employee_defaults(&backend, false);
     let persona = backend.boss.document().personas[0].id;
@@ -6819,7 +6825,7 @@ fn an_unanswered_ask_expiry_reports_the_question() {
 fn an_interruption_report_steers_into_a_busy_supervisor() {
     use waku_protocol::boss::EmployeeSettle;
     let root = std::env::temp_dir().join(format!("boss-report-steer-{}", Uuid::new_v4()));
-    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_fixture(&root);
+    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_backend(&root, false);
     detach_boss_session(&backend, supervisor);
     backend
         .agent
@@ -7150,7 +7156,7 @@ fn an_errand_finish_marks_the_turn_it_opened() {
 fn a_blocker_steer_marks_its_accepted_boundary() {
     use crate::model::{ReportTriggerBoundary, ReportTriggerKind};
     let root = std::env::temp_dir().join(format!("boss-steer-{}", Uuid::new_v4()));
-    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_fixture(&root);
+    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_backend(&root, false);
     detach_boss_session(&backend, supervisor);
     // The supervisor's turn is open and parked — the steer lands in it
     // rather than opening a fresh turn.
@@ -7625,7 +7631,7 @@ fn a_parked_report_keeps_its_trigger_through_the_mirror() {
 #[test]
 fn a_steered_report_delivers_once_through_mirror_and_restart() {
     let root = std::env::temp_dir().join(format!("boss-steer-dedup-{}", Uuid::new_v4()));
-    let (backend, supervisor, employee, parent, _child) = employee_finish_fixture(&root);
+    let (backend, supervisor, employee, parent, _child) = employee_finish_backend(&root, false);
     detach_boss_session(&backend, supervisor);
     let events = EventSink::detached();
     let driver = DriverHandle::from_control(parent.clone());
@@ -7676,7 +7682,6 @@ fn a_steered_report_delivers_once_through_mirror_and_restart() {
         &backend.task_store,
         &backend.boss,
         &backend.automations,
-        &[supervisor],
     )
     .unwrap();
     assert_eq!(parent.steers.lock().len(), 1);
@@ -7870,7 +7875,7 @@ fn a_supervisor_stop_expires_silently_without_failing_the_turn() {
 fn report_blocker_interrupts_the_supervisor_and_marks_the_finish() {
     use waku_protocol::boss::BossOperation;
     let root = std::env::temp_dir().join(format!("boss-blocker-{}", Uuid::new_v4()));
-    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_fixture(&root);
+    let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_backend(&root, false);
     let decoy = detach_boss_session(&backend, supervisor);
     let stranger = Uuid::new_v4();
     assert!(
@@ -8108,7 +8113,8 @@ fn an_expiring_employee_notifies_attached_clients() {
 fn the_boss_delegates_resource_acquires_to_employees() {
     let root = std::env::temp_dir().join(format!("boss-resources-{}", Uuid::new_v4()));
     let (backend, boss) = surface_test_backend(&root);
-    backend.boss.set_session_id(boss).unwrap();
+    open_test_boss(&backend);
+    backend.boss.start_background_request(Uuid::new_v4(), "Resources".into(), boss, None).unwrap();
     let error = backend
         .handle(
             Request {
@@ -9222,7 +9228,7 @@ impl AdoptFixture {
         let session = state
             .sessions
             .iter()
-            .filter(|session| session.id != self.boss)
+            .filter(|session| session.id != self.boss && self.backend.boss.chat_coordinator_status(session.id).is_none())
             .nth(index)
             .expect("the employee session persisted");
         (session.id, session.workspace.clone())
@@ -10525,6 +10531,12 @@ fn assert_queued_summon_launch_failure(routed: bool) {
     use waku_protocol::boss::{AdmissionBlocker, BossResult, EmployeeLifecycle};
     let root = std::env::temp_dir().join(format!("summon-queued-{}", Uuid::new_v4()));
     let (backend, boss) = summon_test_backend(&root);
+    let projection = AgentSession::new(backend.task_state.lock().sessions[0].project_id, ProviderKind::Codex);
+    backend.boss.set_session_id(projection.id).unwrap();
+    if !routed {
+        backend.boss.start_background_request(Uuid::new_v4(), "Supervise".into(), boss, None).unwrap();
+    }
+    backend.task_state.lock().push_session(projection);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     let (held_task, held) = hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
 
@@ -10538,7 +10550,7 @@ fn assert_queued_summon_launch_failure(routed: bool) {
             backend.task_store.save(&mut state).unwrap();
             id
         };
-        backend.boss.record_live_chat_prompt(waku_protocol::boss_chat::Prompt {
+        backend.boss.register_chat_prompt(waku_protocol::boss_chat::Prompt {
             id,
             text: "Run the queued job".into(),
             submitted_at: 1,
@@ -10546,7 +10558,8 @@ fn assert_queued_summon_launch_failure(routed: bool) {
             reply_to: None,
             reply_appearance: None,
             routing: waku_protocol::boss_chat::Routing::Pending,
-        }, boss).unwrap();
+        }).unwrap();
+        backend.boss.route_chat_prompt(id, waku_protocol::boss_chat::Routing::Routed { request_id: id }).unwrap();
         backend.boss.bind_chat_coordinator(id, boss, None).unwrap();
         id
     });
@@ -14240,7 +14253,7 @@ fn setmodel_retune_resets_to_the_models_default_effort() {
 fn an_employee_prompt_is_refused_with_the_report_channels() {
     let root = std::env::temp_dir().join(format!("boss-report-channel-{}", Uuid::new_v4()));
     let (backend, supervisor, employee_id, parent_capture, child_capture) =
-        employee_finish_fixture(&root);
+        employee_finish_backend(&root, false);
     let decoy = detach_boss_session(&backend, supervisor);
     let mut settings = backend.settings.get();
     settings.agent_tools_enabled = true;
@@ -14364,7 +14377,7 @@ fn an_employee_prompt_is_refused_with_the_report_channels() {
 #[test]
 fn a_boss_prompt_reaches_a_standalone_task() {
     let root = std::env::temp_dir().join(format!("boss-standalone-prompt-{}", Uuid::new_v4()));
-    let (backend, supervisor, _employee_id, _parent, _child) = employee_finish_fixture(&root);
+    let (backend, supervisor, _employee_id, _parent, _child) = employee_finish_backend(&root, false);
     let decoy = detach_boss_session(&backend, supervisor);
     let mut settings = backend.settings.get();
     settings.agent_tools_enabled = true;
@@ -15050,7 +15063,6 @@ fn an_employee_with_parked_prompts_drains_instead_of_expiring() {
             backend.boss.clone(),
             backend.auto_prompts.clone(),
             backend.repo_maps.clone(),
-            backend.data_dir.clone(),
         );
     };
     forward(&[DriverEvent::TurnFinished {
@@ -15402,6 +15414,7 @@ fn outcome_reminder_parks_once_and_marks_despite_delivery_failure() {
     use waku_protocol::boss::OutcomeWait;
     let root = std::env::temp_dir().join(format!("outcome-reminder-{}", Uuid::new_v4()));
     let (mut backend, boss) = surface_test_backend(&root);
+    backend.boss = Arc::new(reopen_boss_database(&backend));
     backend.boss.set_session_id(boss).unwrap();
     backend.set_daemon_address("http://127.0.0.1:1".into());
     backend.runtime_test_cli = Some("/usr/bin/true".into());
@@ -15425,10 +15438,7 @@ fn outcome_reminder_parks_once_and_marks_despite_delivery_failure() {
             .lock()
             .sessions
             .iter()
-            .find(|session| session.id == boss)
-            .unwrap()
-            .queued_messages
-            .iter()
+            .flat_map(|session| &session.queued_messages)
             .map(|entry| entry.id)
             .collect()
     };
@@ -15501,7 +15511,7 @@ fn outcome_reminder_parks_once_and_marks_despite_delivery_failure() {
 
     // Reopening the boss document — the restart path — keeps the marks
     // and the parked chips: nothing re-enqueues.
-    backend.boss = Arc::new(crate::boss::BossService::open(root.join("boss")).unwrap());
+    backend.boss = Arc::new(reopen_boss_database(&backend));
     backend
         .deliver_outcome_reminders(rearmed + grace + 120)
         .unwrap();
@@ -15509,50 +15519,17 @@ fn outcome_reminder_parks_once_and_marks_despite_delivery_failure() {
 
     // Restart loses the memory queue; durable references must still discard
     // the first period and deliver only the reminder for the current period.
-    backend.agent.clear_session(boss);
     let capture = Arc::new(CaptureDriver::default());
-    backend.sessions.lock().insert(
-        boss,
-        RuntimeEntry {
-            mode: Default::default(),
-            _admission: None,
-            plan_gate: None,
-            runtime_id: Uuid::new_v4(),
-            driver: DriverHandle::from_control(capture.clone()),
-            stable: None,
-            last_active: std::time::Instant::now(),
-            resumable: false,
-            computer_use_available: false,
-            provider: ProviderKind::Codex,
-            cwd: root.clone(),
-        },
-    );
-    let reminders = || -> usize {
-        backend
-            .task_state
-            .lock()
-            .sessions
-            .iter()
-            .find(|session| session.id == boss)
-            .unwrap()
-            .messages
-            .iter()
-            .filter(|message| message.content.contains("no active assignment"))
-            .count()
-    };
-    backend.deliver_pending_agent_prompts();
-    assert_eq!(reminders(), 1);
-    {
-        let mut state = backend.task_state.lock();
-        let session = state
-            .sessions
-            .iter_mut()
-            .find(|session| session.id == boss)
-            .unwrap();
-        session.finish_active_turn(TurnStatus::Completed);
+    let driver = DriverHandle::from_control(capture.clone());
+    let requests = backend.boss.document().chat_requests;
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        let id = request.coordinator_session.unwrap();
+        assert_ne!(id, boss);
+        backend.agent.clear_session(id);
+        backend.drain_agent_queue(id, &driver, &EventSink::detached()).unwrap();
     }
-    backend.deliver_pending_agent_prompts();
-    assert_eq!(reminders(), 1, "the obsolete period must never deliver");
+    assert_eq!(capture.prompts.lock().len(), 1, "only the current period may deliver");
     assert!(parked().is_empty());
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
@@ -15565,11 +15542,10 @@ fn outcome_reminder_revalidates_parked_batches_after_restart() {
     use waku_protocol::boss::{EmployeeGoal, OutcomeState, OutcomeWait};
     for keep_unattended in [false, true] {
         let root = std::env::temp_dir().join(format!("reminder-stale-{}", Uuid::new_v4()));
-        let (backend, boss) = surface_test_backend(&root);
+        let (mut backend, boss) = surface_test_backend(&root);
         backend.boss.set_session_id(boss).unwrap();
-        backend
-            .agent
-            .note_driver_event(boss, &DriverEvent::TurnStarted);
+        backend.runtime_test_cli = Some("/usr/bin/true".into());
+        backend.runtime_test_start = Some(Arc::new(|_, _, _| anyhow::bail!("offline")));
         let mut tasks = Vec::new();
         for title in [
             "Assigned meanwhile",
@@ -15586,9 +15562,9 @@ fn outcome_reminder_revalidates_parked_batches_after_restart() {
         }
         let now = crate::model::unix_time();
         backend.deliver_outcome_reminders(now).unwrap();
-        backend
-            .deliver_outcome_reminders(now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE + 1)
-            .unwrap();
+        let _ = backend
+            .deliver_outcome_reminders(now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE + 1);
+        let boss = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
         {
             let state = backend.task_state.lock();
             let queued = &state
@@ -15708,146 +15684,6 @@ fn outcome_reminder_revalidates_parked_batches_after_restart() {
 }
 
 /// A refresh must not resurrect a reminder the retired chat already held:
-/// the batch id is session-independent and the landed check spans the
-/// rotation lineage, so a rescan on the successor marks instead of
-/// minting a second copy — the zombie "no active assignment" prompts the
-/// user saw after every Boss refresh. `delivered` covers a batch whose
-/// transcript row landed while its reminded mark never wrote; `parked`
-/// covers the chip the incident fence carried over.
-#[test]
-fn outcome_reminder_dedupes_across_boss_rotation() {
-    use waku_boss::rotation_continuity::ContinuityLedger;
-    for delivered in [false, true] {
-        let root = std::env::temp_dir().join(format!("reminder-rotation-{}", Uuid::new_v4()));
-        let (mut backend, _) = surface_test_backend(&root);
-        let predecessor = rotation_boss(&backend);
-        backend.set_daemon_address("http://127.0.0.1:1".into());
-        backend.runtime_test_cli = Some("/usr/bin/true".into());
-        let mut daemon_settings = backend.settings.get();
-        daemon_settings
-            .provider_binary_overrides
-            .insert(ProviderKind::Codex, stub_binary(&root, "codex-stub"));
-        backend.settings.replace(daemon_settings).unwrap();
-        // The boss chat owns no live runtime and every spawn attempt fails —
-        // reminder deliveries can only park.
-        backend.runtime_test_start = Some(Arc::new(|_, _, _| {
-            Err(anyhow::anyhow!("provider launch down"))
-        }));
-
-        let task = backend
-            .boss
-            .create_outcome(None, "Keep reminders honest", "one nudge per period")
-            .unwrap();
-        let now = waku_protocol::model::unix_time();
-        let grace = waku_protocol::boss::OUTCOME_UNATTENDED_GRACE;
-        // The first scan arms the grace clock; nothing queues yet.
-        backend.deliver_outcome_reminders(now).unwrap();
-        let batch = summon::outcome_reminder_batch(&backend.boss.document().outcomes, &[task.id]);
-        let text = "These tasks have no active assignment or recorded waiting reason:\n• Keep reminders honest";
-        if delivered {
-            // The batch row landed on the predecessor's transcript while
-            // its reminded mark never wrote — the state a crashed save
-            // leaves behind. The real settle recorder closes the turn and
-            // idles the session so the rotation's settle gate passes.
-            {
-                let mut state = backend.task_state.lock();
-                let session = state.session_mut(predecessor).unwrap();
-                backend.task_store.hydrate(session).unwrap();
-                session.adopt_submitted_prompt(text, Uuid::new_v4(), batch, None, true, None);
-                backend.task_store.save(&mut state).unwrap();
-            }
-            record_boss_event(
-                &backend.task_state,
-                &backend.task_store,
-                predecessor,
-                &DriverEvent::TurnFinished {
-                    success: true,
-                    summary: None,
-                    summary_i18n: None,
-                },
-            )
-            .unwrap();
-        } else {
-            // Mirrored but unmarked — the state a failed mark write leaves.
-            mirror_agent_queued_prompt(
-                &backend.task_state,
-                &backend.task_store,
-                predecessor,
-                batch,
-                text,
-                None,
-                false,
-                None,
-            )
-            .unwrap();
-        }
-
-        if delivered {
-            // A settled chat rotates on the context threshold.
-            let mut state = backend.task_state.lock();
-            state.session_mut(predecessor).unwrap().context_usage =
-                Some(crate::model::ContextUsage {
-                    tokens: 76,
-                    window: Some(100),
-                });
-            backend.task_store.save(&mut state).unwrap();
-        } else {
-            // A parked chip holds the settle gate — only an incident-fenced
-            // refresh carries queued work onto the successor.
-            ContinuityLedger::update(&root.join("boss/continuity.json"), |ledger| {
-                ledger.record_compaction_incident(predecessor, now, "provider compaction");
-            })
-            .unwrap();
-        }
-        install_legacy_boss_rotation(&backend, now + 1).unwrap();
-        let successor = backend.boss.identity_and_session().1.unwrap();
-        assert_ne!(successor, predecessor);
-
-        // The rescan sees the identical batch — the parked chip or the
-        // delivered row on the retired chat both count as landed — and
-        // only marks; nothing new queues and nothing new is written.
-        backend.deliver_outcome_reminders(now + grace + 2).unwrap();
-        let successor_detail = backend
-            .task_store
-            .load_session_detail(successor)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            successor_detail
-                .queued_messages
-                .iter()
-                .filter(|queued| queued.id == batch)
-                .count(),
-            usize::from(!delivered),
-            "the parked chip carries; a delivered one must not re-park"
-        );
-        assert!(
-            successor_detail
-                .queued_messages
-                .iter()
-                .all(|queued| queued.id == batch),
-            "no second reminder may park on the successor"
-        );
-        assert!(
-            successor_detail
-                .messages
-                .iter()
-                .all(|message| !message.content.contains("no active assignment")),
-            "no reminder may be written to the successor transcript"
-        );
-        let outcome = &backend.boss.document().outcomes[0];
-        assert!(
-            outcome.last_reminder.is_some(),
-            "the landed batch still marks — the cadence is preserved"
-        );
-        drop(backend);
-        let _ = std::fs::remove_dir_all(root);
-    }
-}
-
-/// A recorded wait or a live assignment covers a task end to end — the
-/// reminder never reaches the queue while either holds, and clearing the
-/// cover re-arms a fresh grace period.
 #[test]
 fn outcome_reminder_stays_suppressed_while_wait_or_assignment_covers_it() {
     use waku_protocol::boss::{EmployeeGoal, OutcomeWait};
@@ -15873,10 +15709,8 @@ fn outcome_reminder_stays_suppressed_while_wait_or_assignment_covers_it() {
             .lock()
             .sessions
             .iter()
-            .find(|session| session.id == boss)
-            .unwrap()
-            .queued_messages
-            .len()
+            .map(|session| session.queued_messages.len())
+            .sum()
     };
     let task = backend
         .boss
@@ -16196,6 +16030,18 @@ fn employee_dispatch_is_silent_and_batches_queued_resumption() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+fn test_coordinator(backend: &WakuBackend, source: Uuid) -> Uuid {
+    let mut state = backend.task_state.lock();
+    let mut task = AgentSession::new(state.session_mut(source).unwrap().project_id, ProviderKind::Codex);
+    task.boss_managed = true;
+    let id = task.id;
+    state.push_session(task);
+    backend.task_store.save(&mut state).unwrap();
+    drop(state);
+    backend.boss.start_background_request(Uuid::new_v4(), "Supervise".into(), id, None).unwrap();
+    id
+}
+
 /// Two summons under one `groupId` make a wave: membership is
 /// durable, every member's terminal state tallies once, and the
 /// supervisor gets a single resolution notice whose outbox entry
@@ -16204,7 +16050,8 @@ fn employee_dispatch_is_silent_and_batches_queued_resumption() {
 fn a_wave_reports_once_when_every_member_settles() {
     use waku_protocol::boss::BossOperation;
     let root = std::env::temp_dir().join(format!("summon-wave-{}", Uuid::new_v4()));
-    let (backend, boss) = summon_test_backend(&root);
+    let (backend, source) = summon_test_backend(&root);
+    let boss = test_coordinator(&backend, source);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     let (held_task, held) = hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
 
@@ -16319,7 +16166,8 @@ fn a_wave_reports_once_when_every_member_settles() {
 fn an_all_cancelled_wave_reports_as_cancelled() {
     use waku_protocol::boss::{BossOperation, EmployeeControl};
     let root = std::env::temp_dir().join(format!("summon-wave-stop-{}", Uuid::new_v4()));
-    let (backend, boss) = summon_test_backend(&root);
+    let (backend, source) = summon_test_backend(&root);
+    let boss = test_coordinator(&backend, source);
     set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 1, 1);
     hold_model_slot(&backend, ProviderKind::Codex, "gpt-5.5");
 
@@ -17685,16 +17533,15 @@ fn finalize_plan_freezes_the_document_then_the_grace_sweep_archives() {
         );
         assert!(session.archived_at.is_none());
     }
-    // The boss chat carries the handoff: a hidden daemon-owned prompt
-    // naming the frozen document, mirrored into the session document so
-    // a restart cannot drop it. The boss session has no live runtime
-    // here, so delivery waits in the parked queue.
+    // The dedicated coordinator keeps the handoff parked until launch.
+    let coordinator = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
+    assert_ne!(coordinator, boss);
     {
         let mut state = backend.task_state.lock();
         let index = state
             .sessions
             .iter()
-            .position(|session| session.id == boss)
+            .position(|session| session.id == coordinator)
             .unwrap();
         backend
             .task_store
@@ -17704,7 +17551,7 @@ fn finalize_plan_freezes_the_document_then_the_grace_sweep_archives() {
             .queued_messages
             .iter()
             .find(|queued| queued.is_agent_owned() && queued.hidden)
-            .expect("the boss chat holds the parked handoff");
+            .expect("the coordinator holds the parked handoff");
         assert!(handoff.content.contains("finalized its design"));
         assert!(handoff.content.contains("plans/auth.md"));
         let trigger = handoff
@@ -17837,35 +17684,13 @@ fn finalize_plan_freezes_the_document_then_the_grace_sweep_archives() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Finalizing a plan parks its handoff behind the open Boss turn like any
-/// employee notification; the prompt lands once the turn settles.
 #[test]
-fn finalize_plan_steers_an_open_boss_turn() {
-    use crate::model::{ReportTriggerBoundary, ReportTriggerKind};
+fn finalize_plan_parks_a_handoff_on_a_dedicated_coordinator() {
+    use crate::model::ReportTriggerKind;
     use waku_protocol::boss::{BossOperation, BossResult};
     let root = std::env::temp_dir().join(format!("boss-plan-final-steer-{}", Uuid::new_v4()));
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
-    let capture = Arc::new(CaptureDriver::default());
-    backend.sessions.lock().insert(
-        boss,
-        RuntimeEntry {
-            mode: Default::default(),
-            _admission: None,
-            plan_gate: None,
-            runtime_id: Uuid::new_v4(),
-            driver: DriverHandle::from_control(capture.clone()),
-            stable: None,
-            last_active: std::time::Instant::now(),
-            resumable: false,
-            computer_use_available: false,
-            provider: ProviderKind::Codex,
-            cwd: root.clone(),
-        },
-    );
-    backend
-        .agent
-        .note_driver_event(boss, &DriverEvent::TurnStarted);
     let mut settings = backend.settings.get();
     settings.provider_binary_overrides.insert(
         ProviderKind::Codex,
@@ -17905,46 +17730,19 @@ fn finalize_plan_steers_an_open_boss_turn() {
         BossResult::PlanFinalized { .. }
     ));
 
-    // Human approval cuts into the open Boss turn without opening another.
-    let steers = capture.steers.lock().clone();
-    assert_eq!(steers.len(), 1);
-    assert!(steers[0].contains("finalized its design"));
-    assert!(steers[0].contains("plans/auth.md"));
-    assert!(capture.prompts.lock().is_empty());
-    assert!(!backend.agent.has_queued(boss));
-    let pending = backend.agent.take_pending_steer(boss, &steers[0]).unwrap();
-    let queued_id = pending.queued_id.unwrap();
-    record_agent_steer(
-        &backend.task_state,
-        &backend.task_store,
-        boss,
-        &pending.prompt,
-        pending.sender.unwrap(),
-        pending.hidden,
-        pending.report_trigger,
-        pending.queued_id,
-    );
-    assert!(
-        unmirror_agent_queued_prompt(&backend.task_state, &backend.task_store, boss, queued_id)
-            .unwrap()
-    );
-    let mut state = backend.task_state.lock();
-    let session = state
-        .sessions
-        .iter_mut()
-        .find(|session| session.id == boss)
-        .unwrap();
-    backend.task_store.hydrate(session).unwrap();
-    let report = session
-        .messages
-        .iter()
-        .find(|message| message.report_trigger.is_some())
-        .expect("the parked handoff delivers with its marker");
+    let document = backend.boss.document();
+    let coordinator = document.chat_requests[0].coordinator_session.unwrap();
+    assert_ne!(coordinator, boss);
+    let state = backend.task_state.lock();
+    let session = state.sessions.iter().find(|session| session.id == coordinator).unwrap();
+    assert_eq!(session.queued_messages.len(), 1);
+    let report = &session.queued_messages[0];
+    assert!(report.content.contains("finalized its design"));
+    assert!(report.content.contains("plans/auth.md"));
     let trigger = report.report_trigger.as_ref().unwrap();
     assert_eq!(trigger.kind, ReportTriggerKind::PlanFinalized);
-    assert_eq!(trigger.boundary, ReportTriggerBoundary::Steer);
     assert_eq!(trigger.employee, plan.session_id);
-    assert_eq!(trigger.event_id, queued_id);
+    assert_eq!(trigger.event_id, report.id);
     drop(state);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -18739,7 +18537,7 @@ fn boss_control_set_plan_retags_an_admitted_employee() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-fn rotation_boss(backend: &WakuBackend) -> Uuid {
+fn open_test_boss(backend: &WakuBackend) -> Uuid {
     use waku_protocol::boss::{BossOperation, BossResult};
     let BossResult::Session { session, .. } = backend
         .handle_boss_operation(
@@ -18760,264 +18558,6 @@ fn rotation_boss(backend: &WakuBackend) -> Uuid {
 
 /// A pending intent from a previous process. This exercises recovery without
 /// pretending the current provider can start a new replacement.
-fn install_pending_boss_rotation(backend: &WakuBackend, now: u64) {
-    use waku_boss::boss_rotation::RotationJournal;
-    let (identity, active) = backend.boss.identity_and_session();
-    let active = active.unwrap();
-    let (provider, model) = {
-        let mut state = backend.task_state.lock();
-        let session = state.session_mut(active).unwrap();
-        backend.task_store.hydrate(session).unwrap();
-        // Production anchors empty drafts before persisting the intent.
-        if session.messages.is_empty() {
-            session.push_message(MessageRole::System, "Boss coordination checkpoint.");
-            session.messages.last_mut().unwrap().hidden = true;
-        }
-        let configuration = (session.provider, session.model.clone());
-        backend.task_store.save(&mut state).unwrap();
-        configuration
-    };
-    let mut journal = RotationJournal::load(&backend.boss_journal_path()).unwrap();
-    journal.active_session_id = Some(active);
-    journal
-        .begin(identity.id, active, Uuid::new_v4(), now)
-        .unwrap();
-    let intent = journal.intent.as_mut().unwrap();
-    intent.identity_digest = Some(backend.boss.identity_digest());
-    intent.provider = Some(format!("{provider:?}"));
-    intent.model = model;
-    intent.provider_qualification = Some(backend.boss_provider_qualification(provider));
-    journal.persist(&backend.boss_journal_path()).unwrap();
-}
-
-/// Seed a committed record from the pre-guard daemon for tests of stale
-/// credentials, lineage dedupe and legacy receipts. This does not exercise or
-/// qualify successor admission; production rotation must never use this path.
-fn install_legacy_boss_rotation(backend: &WakuBackend, now: u64) -> anyhow::Result<()> {
-    use waku_boss::{
-        boss_rotation::RotationJournal,
-        rotation_continuity::{ContinuityDeliveryKind, ContinuityLedger},
-    };
-    let (identity, active) = backend.boss.identity_and_session();
-    let old = active.unwrap();
-    let mut journal = RotationJournal::load(&backend.boss_journal_path())?;
-    let next_id = Uuid::new_v4();
-    journal.active_session_id = Some(old);
-    journal.begin(identity.id, old, next_id, now)?;
-    {
-        let mut state = backend.task_state.lock();
-        let source = state.session_mut(old).unwrap();
-        backend.task_store.hydrate(source)?;
-        let mut next = AgentSession::new(identity.id, source.provider);
-        next.id = next_id;
-        next.model = source.model.clone();
-        next.title = identity.name;
-        next.boss_managed = true;
-        next.pending_provider_context = Some(format!(
-            "<boss-session-rotation>Continue coordinating work from {old}</boss-session-rotation>"
-        ));
-        next.push_message(
-            MessageRole::System,
-            "Boss session refreshed; active work preserved.",
-        );
-        next.push_message(MessageRole::System, format!("<boss-rotation-link:{old}>"));
-        next.messages.last_mut().unwrap().hidden = true;
-        next.queued_messages = std::mem::take(&mut source.queued_messages);
-        source.archived_at = Some(now);
-        state.push_session(next);
-        backend.task_store.save(&mut state)?;
-    }
-    ContinuityLedger::update(&backend.boss_continuity_path(), |ledger| {
-        ledger.prepare(
-            &format!("boss-handoff:{next_id}"),
-            next_id,
-            journal.generation + 1,
-            ContinuityDeliveryKind::SessionHandoff,
-            now,
-        );
-        ledger.resolve_rotation_request();
-    })?;
-    backend.boss.replace_session_id(old, next_id)?;
-    journal.commit(now)?;
-    journal.persist(&backend.boss_journal_path())?;
-    backend.agent.migrate_queue(old, next_id);
-    backend.agent.migrate_user_stop(old, next_id);
-    Ok(())
-}
-
-#[test]
-fn a_boss_steer_arriving_for_a_rotated_chat_is_queued_on_the_successor() {
-    let root = std::env::temp_dir().join(format!("boss-steer-rotation-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let predecessor = rotation_boss(&backend);
-    {
-        let mut state = backend.task_state.lock();
-        state.session_mut(predecessor).unwrap().context_usage = Some(crate::model::ContextUsage {
-            tokens: 76,
-            window: Some(100),
-        });
-        backend.task_store.save(&mut state).unwrap();
-    }
-    install_legacy_boss_rotation(&backend, crate::model::unix_time()).unwrap();
-    let successor = backend.boss.identity_and_session().1.unwrap();
-    assert_ne!(successor, predecessor);
-
-    let queued = crate::model::QueuedMessage::new("Keep the release plan focused on QA");
-    let queued_id = queued.id;
-    let response = backend
-        .handle(
-            Request {
-                request_id: Uuid::new_v4(),
-                session_id: predecessor,
-                runtime_id: Uuid::new_v4(),
-                command: Command::Steer {
-                    prompt: queued.content.clone(),
-                    hidden: false,
-                    queued_message: Some(queued),
-                },
-            },
-            EventSink::detached(),
-            None,
-        )
-        .unwrap();
-    assert!(matches!(response, ResponsePayload::Ack));
-
-    let active = backend
-        .task_store
-        .load_session_detail(successor)
-        .unwrap()
-        .unwrap();
-    assert!(active.queued_messages.iter().any(|message| {
-        message.id == queued_id && message.content == "Keep the release plan focused on QA"
-    }));
-    drop(backend);
-    remove_tree(root);
-}
-
-/// A steer echo that arrives on the retired chat after a refresh still owns
-/// the parked chip the carry moved — the unmirror scans the lineage, so the
-/// successor's parked copy drops instead of draining as a duplicate report.
-#[test]
-fn a_steer_echo_on_a_retired_boss_chat_unmirrors_the_carried_chip() {
-    use waku_boss::rotation_continuity::ContinuityLedger;
-    let root = std::env::temp_dir().join(format!("boss-steer-echo-rotation-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let predecessor = rotation_boss(&backend);
-    let capture = Arc::new(CaptureDriver::default());
-    // The report went out as a steer into the retired chat's parked turn —
-    // its mirrored chip stayed queued awaiting the provider's echo.
-    let chip = Uuid::new_v4();
-    mirror_agent_queued_prompt(
-        &backend.task_state,
-        &backend.task_store,
-        predecessor,
-        chip,
-        "employee report",
-        None,
-        true,
-        None,
-    )
-    .unwrap();
-
-    // An incident refresh carries the parked chip onto the successor while
-    // the steer echo is still owed to the retired session id.
-    let now = crate::model::unix_time();
-    ContinuityLedger::update(&root.join("boss/continuity.json"), |ledger| {
-        ledger.record_compaction_incident(predecessor, now, "provider compaction");
-    })
-    .unwrap();
-    install_legacy_boss_rotation(&backend, now + 1).unwrap();
-    let successor = backend.boss.identity_and_session().1.unwrap();
-    assert_ne!(successor, predecessor);
-    assert!(
-        backend
-            .task_store
-            .load_session_detail(successor)
-            .unwrap()
-            .unwrap()
-            .queued_messages
-            .iter()
-            .any(|queued| queued.id == chip),
-        "the parked chip carried to the successor"
-    );
-
-    // The in-flight steer record rides the retired id; the echo resolving
-    // it must drop the chip wherever the lineage holds it.
-    assert!(backend.agent.record_pending_steer(
-        predecessor,
-        crate::agent::AgentPrompt {
-            prompt: "employee report".into(),
-            transport: None,
-            sender: None,
-            queued_id: Some(chip),
-            submission_id: None,
-            context: None,
-            hidden: true,
-            report_trigger: None,
-        },
-    ));
-    let late_runtime = Uuid::new_v4();
-    backend.sessions.lock().insert(
-        predecessor,
-        RuntimeEntry {
-            mode: Default::default(),
-            _admission: None,
-            plan_gate: None,
-            runtime_id: late_runtime,
-            driver: DriverHandle::from_control(capture),
-            stable: None,
-            last_active: std::time::Instant::now(),
-            resumable: true,
-            computer_use_available: false,
-            provider: ProviderKind::Codex,
-            cwd: root.clone(),
-        },
-    );
-    let (sender, receiver) = driver::test_event_channel();
-    sender
-        .send(DriverEvent::SteerAccepted {
-            submission_id: None,
-            message: "employee report".into(),
-            sent_by_task: None,
-            hidden: false,
-            report_trigger: None,
-        })
-        .unwrap();
-    drop(sender);
-    forward_driver_events(
-        predecessor,
-        late_runtime,
-        receiver,
-        EventSink::detached(),
-        DriverHandle::from_control(Arc::new(CaptureDriver::default())),
-        backend.agent.clone(),
-        backend.task_state.clone(),
-        backend.task_store.clone(),
-        backend.sessions.clone(),
-        backend.runtime_lifecycles.clone(),
-        backend.automations.clone(),
-        backend.boss.clone(),
-        backend.auto_prompts.clone(),
-        backend.repo_maps.clone(),
-        backend.data_dir.clone(),
-    );
-
-    let successor_detail = backend
-        .task_store
-        .load_session_detail(successor)
-        .unwrap()
-        .unwrap();
-    assert!(
-        successor_detail
-            .queued_messages
-            .iter()
-            .all(|queued| queued.id != chip),
-        "the carried chip dropped with the echo — nothing left to re-deliver"
-    );
-    drop(backend);
-    remove_tree(root);
-}
-
 #[test]
 fn employee_client_archive_remains_allowed_even_in_the_boss_project() {
     let root = std::env::temp_dir().join(format!("employee-archive-scope-{}", Uuid::new_v4()));
@@ -19068,7 +18608,7 @@ fn employee_client_archive_remains_allowed_even_in_the_boss_project() {
 fn active_boss_archive_is_rejected_from_client_saves_and_bulk_archive() {
     let root = std::env::temp_dir().join(format!("boss-archive-guard-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);
-    let active = rotation_boss(&backend);
+    let active = open_test_boss(&backend);
     {
         let mut state = backend.task_state.lock();
         state
@@ -19131,454 +18671,14 @@ fn active_boss_archive_is_rejected_from_client_saves_and_bulk_archive() {
 }
 
 #[test]
-fn archived_active_boss_recovers_on_open_send_and_reconciliation() {
-    let root = std::env::temp_dir().join(format!("boss-archive-recovery-{}", Uuid::new_v4()));
+fn boss_chat_projection_cannot_start_a_provider_and_survives_clear() {
+    let root = std::env::temp_dir().join(format!("boss-projection-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);
-    let active = rotation_boss(&backend);
-    {
-        let mut state = backend.task_state.lock();
-        state
-            .session_mut(active)
-            .unwrap()
-            .begin_turn("Prior conversation");
-        state.mark_session_dirty(active);
-        backend.task_store.save(&mut state).unwrap();
-    }
-    let capture = Arc::new(CaptureDriver::default());
-    let runtime_id = Uuid::new_v4();
-    backend.sessions.lock().insert(
-        active,
-        RuntimeEntry {
-            mode: Default::default(),
-            _admission: None,
-            plan_gate: None,
-            runtime_id,
-            driver: DriverHandle::from_control(capture.clone()),
-            stable: None,
-            last_active: std::time::Instant::now(),
-            resumable: false,
-            computer_use_available: false,
-            provider: ProviderKind::Codex,
-            cwd: root.clone(),
-        },
-    );
-    let retired = Uuid::new_v4();
-    {
-        let mut state = backend.task_state.lock();
-        let mut old = state.session_mut(active).unwrap().clone();
-        old.id = retired;
-        old.archived_at = Some(crate::model::unix_time());
-        state.sessions.push(old);
-        backend.task_store.save(&mut state).unwrap();
-    }
-    for recovery in ["open", "reconcile", "send"] {
-        {
-            let mut state = backend.task_state.lock();
-            let session = state.session_mut(active).unwrap();
-            session.archived_at = Some(crate::model::unix_time());
-            session.push_message(MessageRole::System, "Preserve this conversation");
-            state.mark_session_dirty(active);
-            backend.task_store.save(&mut state).unwrap();
-            if recovery == "reconcile" {
-                // Restart loads a list projection; recovery must hydrate and
-                // preserve the durable conversation before saving the repair.
-                let session = state.session_mut(active).unwrap();
-                *session = session.list_projection();
-            }
-        }
-        match recovery {
-            "open" => assert_eq!(rotation_boss(&backend), active),
-            "reconcile" => backend
-                .reconcile_boss_rotation(crate::model::unix_time())
-                .unwrap(),
-            "send" => {
-                backend
-                    .handle(
-                        Request {
-                            request_id: Uuid::new_v4(),
-                            session_id: active,
-                            runtime_id,
-                            command: Command::Prompt {
-                                runtime_mode: None,
-                                prompt: "Continue coordinating".into(),
-                                turn_id: None,
-                                message_id: None,
-                                hidden: false,
-                                attachments: Vec::new(),
-                            },
-                        },
-                        EventSink::detached(),
-                        None,
-                    )
-                    .unwrap();
-                assert_eq!(capture.prompts.lock().len(), 1);
-            }
-            _ => unreachable!(),
-        }
-        let stored = backend
-            .task_store
-            .load_session_detail(active)
-            .unwrap()
-            .unwrap();
-        assert!(stored.archived_at.is_none());
-        assert!(
-            stored
-                .messages
-                .iter()
-                .any(|message| message.content == "Preserve this conversation")
-        );
-        assert_eq!(backend.boss.identity_and_session().1, Some(active));
-        assert!(
-            backend
-                .task_store
-                .load_session_detail(retired)
-                .unwrap()
-                .unwrap()
-                .archived_at
-                .is_some()
-        );
-    }
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// `/clear` retires the pointed chat without a handoff, removes every
-/// earlier chat generation from the store, and keeps the boss's other
-/// surfaces — planning sessions and employees — while the journal records
-/// the swap so the removed ids stay fenced.
-#[test]
-fn clear_replaces_the_boss_chat_and_removes_retired_generations() {
-    use crate::boss_rotation::RotationJournal;
-    use waku_boss::boss_rotation::RotationCause;
-    use waku_protocol::boss::{BossOperation, BossResult};
-    use waku_protocol::boss_chat::{
-        ChatReadPosition, ChatViewport, Event, EventContent, Intent, Prompt, RequestStatus, Routing,
-    };
-    let root = std::env::temp_dir().join(format!("boss-clear-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let events = EventSink::detached();
-    let active = rotation_boss(&backend);
-    let identity = backend.boss.document().identity.id;
-    let request_id = Uuid::new_v4();
-    backend
-        .boss
-        .record_live_chat_prompt(
-            Prompt {
-                id: request_id,
-                text: "Review my changes".into(),
-                submitted_at: 1,
-                project_id: None,
-                reply_to: None,
-                reply_appearance: None,
-                routing: Routing::Pending,
-            },
-            active,
-        )
-        .unwrap();
-    let answer = Event {
-        id: Uuid::new_v4(),
-        request_id,
-        parent_id: Some(request_id),
-        created_at: 2,
-        project_id: None,
-        task_id: None,
-        outcome_id: None,
-        content: EventContent::Answer {
-            intent: None,
-            text: "First result".into(),
-        },
-    };
-    backend.boss.record_chat_event(answer.clone()).unwrap();
-    let old_viewport = ChatViewport {
-        first: request_id,
-        last: answer.id,
-        read_position: Some(ChatReadPosition {
-            first_unread: Some(answer.id),
-        }),
-    };
-    let publish_old_viewport = || {
-        backend
-            .handle_boss_operation(
-                None,
-                BossOperation::ChatViewport {
-                    viewport: Some(old_viewport),
-                },
-                &events,
-            )
-            .unwrap();
-    };
-    publish_old_viewport();
-    assert_eq!(
-        backend.boss.document().chat_read_position,
-        old_viewport.read_position
-    );
-    let mut coordinator = AgentSession::new(identity, ProviderKind::Codex);
-    coordinator.boss_managed = true;
-    backend
-        .boss
-        .bind_chat_coordinator(request_id, coordinator.id, None)
-        .unwrap();
-    assert!(
-        backend
-            .boss
-            .prepare_chat_coordinator_turn(request_id, coordinator.id, request_id, Intent::Request,)
-            .unwrap()
-    );
-    let mut work = crate::model::QueuedMessage::agent("Queued request", None);
-    work.id = request_id;
-    work.attachments.push(crate::model::MessageAttachment {
-        path: root.join("input.txt"),
-        mention: "input.txt".into(),
-        name: "input.txt".into(),
-        is_dir: false,
-        is_image: false,
-        blob_reference: None,
-        pasted_text_preview: None,
-        session_id: None,
-    });
-    coordinator.queued_messages.push(work.clone());
-    let mut completed = AgentSession::new(identity, ProviderKind::Codex);
-    completed.boss_managed = true;
-    let completed_request = Uuid::new_v4();
-    backend
-        .boss
-        .record_live_chat_prompt(
-            Prompt {
-                id: completed_request,
-                text: "A completed request".into(),
-                submitted_at: 2,
-                project_id: None,
-                reply_to: None,
-                reply_appearance: None,
-                routing: Routing::Pending,
-            },
-            active,
-        )
-        .unwrap();
-    backend
-        .boss
-        .bind_chat_coordinator(completed_request, completed.id, None)
-        .unwrap();
-    backend
-        .boss
-        .prepare_chat_coordinator_turn(
-            completed_request,
-            completed.id,
-            completed_request,
-            Intent::Request,
-        )
-        .unwrap();
-    backend
-        .boss
-        .settle_chat_coordinator_turn(
-            completed.id,
-            Uuid::new_v4(),
-            completed_request,
-            2,
-            true,
-            None,
-        )
-        .unwrap();
-    assert_eq!(
-        backend.boss.chat_coordinator_status(completed.id),
-        Some(RequestStatus::Completed)
-    );
-    // Earlier generations and boss surfaces: a retired chat, a planning
-    // session in the same workspace, and an employee task in a user project.
-    let mut retired = AgentSession::new(identity, ProviderKind::Codex);
-    retired.boss_managed = true;
-    retired.archived_at = Some(1);
-    let mut planning = AgentSession::new(identity, ProviderKind::Codex);
-    planning.boss_managed = true;
-    planning.planning = Some(crate::model::SessionPlanning {
-        plan_file: "plans/auth.md".into(),
-        idea: "Auth".into(),
-        label: waku_protocol::WireTranslation::new("boss.planning_label", []),
-        finalized_at: None,
-    });
-    let mut employee = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
-    employee.boss_managed = true;
-    let mut report = crate::model::Message::new(crate::model::MessageRole::User, "old report");
-    report.hidden = true;
-    report.sent_by_task = Some(employee.id);
-    let report_id = report.id;
-    retired.messages.push(report);
-    let queued = crate::model::QueuedMessage::agent("parked report", Some(employee.id));
-    let queued_id = queued.id;
-    retired.queued_messages.push(queued);
-    {
-        let mut state = backend.task_state.lock();
-        state.push_session(retired.clone());
-        state.push_session(coordinator.clone());
-        state.push_session(completed.clone());
-        state.push_session(planning.clone());
-        state.push_session(employee.clone());
-        backend.task_store.save(&mut state).unwrap();
-    }
-    let mut journal = RotationJournal::load(&backend.boss_journal_path()).unwrap();
-    journal.active_session_id = Some(retired.id);
-    journal.begin(identity, retired.id, active, 1).unwrap();
-    journal.commit(2).unwrap();
-    journal.persist(&backend.boss_journal_path()).unwrap();
-    // Scoped callers may not clear — the chat is the human's surface.
-    assert!(
-        backend
-            .handle_boss_operation(Some(Uuid::new_v4()), BossOperation::Clear, &events)
-            .is_err()
-    );
-    let BossResult::Session {
-        session: cleared,
-        project,
-    } = backend
-        .handle_boss_operation(None, BossOperation::Clear, &events)
-        .unwrap()
-    else {
-        panic!("expected the fresh boss chat")
-    };
-    assert_ne!(cleared.id, active);
-    assert_eq!(cleared.provider, ProviderKind::Codex);
-    assert_eq!(cleared.model.as_deref(), Some("gpt-6.1-sol"));
-    assert!(cleared.boss_managed);
-    assert_eq!(cleared.project_id, identity);
-    assert_eq!(project.id, identity);
-    assert_eq!(backend.boss.document().session_id, Some(cleared.id));
-    publish_old_viewport();
-    backend.boss.record_chat_event(answer.clone()).unwrap();
-    let document = backend.boss.document();
-    assert!(document.chat_appearances.is_empty());
-    assert_eq!(document.chat_read_position, None);
-    backend
-        .post_boss_chat_message(
-            cleared.id,
-            answer.id,
-            MessageRole::Assistant,
-            "First result".into(),
-            None,
-        )
-        .unwrap();
-    assert!(!backend.boss_lineage_message_landed(cleared.id, answer.id));
-    assert_eq!(
-        backend.boss.chat_coordinator_status(coordinator.id),
-        Some(RequestStatus::Active)
-    );
-    let later = Uuid::new_v4();
-    for _ in 0..2 {
-        backend
-            .boss
-            .settle_chat_coordinator_turn(
-                coordinator.id,
-                later,
-                request_id,
-                3,
-                true,
-                Some("Later result".into()),
-            )
-            .unwrap();
-    }
-    let document = backend.boss.document();
-    assert_eq!(document.chat_appearances.len(), 1);
-    assert_eq!(document.chat_appearances[0].event_id, later);
-    {
-        let state = backend.task_state.lock();
-        assert!(
-            state
-                .sessions
-                .iter()
-                .any(|session| session.id == cleared.id)
-        );
-        for gone in [active, retired.id] {
-            assert!(
-                !state.sessions.iter().any(|session| session.id == gone),
-                "retired generation {gone} should be removed"
-            );
-        }
-        assert!(
-            state
-                .sessions
-                .iter()
-                .any(|session| session.id == planning.id)
-        );
-        assert!(
-            state
-                .sessions
-                .iter()
-                .any(|session| session.id == employee.id)
-        );
-    }
-    // The journal records the swap: the removed generations stay fenced by
-    // name and the fresh chat is the tracked owner.
-    let journal = RotationJournal::load(&backend.boss_journal_path()).unwrap();
-    assert_eq!(journal.active_session_id, Some(cleared.id));
-    let rotation = journal.rotations.last().expect("clear recorded a swap");
-    assert_eq!(rotation.old_session_id, active);
-    assert_eq!(rotation.new_session_id, cleared.id);
-    assert_eq!(rotation.diagnostics.cause, RotationCause::Requested);
-    assert!(backend.boss_fenced_chat(active));
-    assert!(!backend.boss_fenced_chat(cleared.id));
-    assert!(backend.boss.is_boss(cleared.id));
-    assert!(backend.boss_lineage_message_landed(cleared.id, report_id));
-    assert!(backend.boss_lineage_message_landed(cleared.id, queued_id));
-    assert!(!backend.boss_lineage_message_landed(cleared.id, work.id));
-    let stored = backend
-        .task_store
-        .load_session_detail(coordinator.id)
-        .unwrap()
-        .unwrap();
-    assert_eq!(stored.queued_messages[0].id, work.id);
-    assert_eq!(stored.queued_messages[0].attachments, work.attachments);
-    assert!(
-        backend
-            .task_store
-            .load_session_detail(completed.id)
-            .unwrap()
-            .is_some()
-    );
-    assert_eq!(
-        backend.boss.chat_coordinator_status(completed.id),
-        Some(RequestStatus::Completed)
-    );
-    // The chain survives bookkeeping: a second clear swaps again.
-    let BossResult::Session {
-        session: cleared_next,
-        ..
-    } = backend
-        .handle_boss_operation(None, BossOperation::Clear, &events)
-        .unwrap()
-    else {
-        panic!("expected the fresh boss chat")
-    };
-    assert_eq!(backend.boss.document().session_id, Some(cleared_next.id));
-    let persisted = reopen_boss_database(&backend).document();
-    assert_eq!(persisted.session_id, Some(cleared_next.id));
-    assert!(persisted.chat_appearances.is_empty());
-    assert_eq!(persisted.chat_read_position, None);
-    assert!(
-        persisted
-            .chat_requests
-            .iter()
-            .any(|request| request.id == request_id)
-    );
-    assert_eq!(
-        RotationJournal::load(&backend.boss_journal_path())
-            .unwrap()
-            .rotations
-            .len(),
-        3
-    );
-    {
-        let state = backend.task_state.lock();
-        assert!(
-            state
-                .sessions
-                .iter()
-                .any(|session| session.id == cleared_next.id)
-        );
-        assert!(
-            !state
-                .sessions
-                .iter()
-                .any(|session| session.id == cleared.id)
-        );
-    }
+    let id = open_test_boss(&backend);
+    assert!(backend.ensure_coordinator_available(id).is_err());
+    backend.clear_boss_chat().unwrap();
+    assert_eq!(open_test_boss(&backend), id);
+    assert!(backend.runtime_id_for(id).is_none());
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
 }
@@ -19589,12 +18689,12 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
 
     let root = std::env::temp_dir().join(format!("boss-missing-coordinator-{}", Uuid::new_v4()));
     let (backend, _) = surface_test_backend(&root);
-    let active = rotation_boss(&backend);
+    open_test_boss(&backend);
     let request_id = Uuid::new_v4();
     let missing = Uuid::new_v4();
     backend
         .boss
-        .record_live_chat_prompt(
+        .register_chat_prompt(
             Prompt {
                 id: request_id,
                 text: "Review these changes".into(),
@@ -19604,9 +18704,9 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
                 reply_appearance: None,
                 routing: Routing::Pending,
             },
-            active,
         )
         .unwrap();
+    backend.boss.route_chat_prompt(request_id, Routing::Routed { request_id }).unwrap();
     backend
         .boss
         .bind_chat_coordinator(request_id, missing, None)
@@ -19653,301 +18753,6 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
     );
     drop(backend);
     let _ = std::fs::remove_dir_all(root);
-}
-
-#[test]
-fn best_effort_boss_rotation_preserves_history_without_provider_qualification() {
-    use waku_boss::{boss_rotation::RotationJournal, rotation_continuity::ContinuityLedger};
-    let root = std::env::temp_dir().join(format!("boss-rotation-runtime-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let old = rotation_boss(&backend);
-    {
-        let mut state = backend.task_state.lock();
-        let source = state.session_mut(old).unwrap();
-        source.begin_turn("Keep supervising the release");
-        source.finish_active_turn(TurnStatus::Completed);
-        backend.task_store.save(&mut state).unwrap();
-    }
-    for event in [
-        DriverEvent::UsageUpdated {
-            context_tokens: Some(81),
-            context_window: None,
-        },
-        DriverEvent::UsageUpdated {
-            context_tokens: None,
-            context_window: Some(100),
-        },
-    ] {
-        record_boss_event(&backend.task_state, &backend.task_store, old, &event).unwrap();
-    }
-    assert!(
-        backend
-            .reconcile_boss_rotation(crate::model::unix_time())
-            .is_ok()
-    );
-    let next = backend.boss.identity_and_session().1.unwrap();
-    assert_ne!(old, next);
-    assert!(
-        backend
-            .task_state
-            .lock()
-            .session_mut(old)
-            .unwrap()
-            .archived_at
-            .is_some()
-    );
-    let journal = RotationJournal::load(&root.join("boss/rotation.json")).unwrap();
-    assert!(journal.intent.is_none());
-    assert_eq!(journal.rotations.len(), 1);
-    assert_eq!(
-        journal.rotations[0].mode,
-        waku_boss::boss_rotation::RotationMode::BestEffort
-    );
-    let ledger = ContinuityLedger::load(&root.join("boss/continuity.json")).unwrap();
-    assert!(ledger.frozen_coordinator.is_none());
-    assert!(!backend.boss_incident_fenced(next));
-    backend.ensure_coordinator_available(next).unwrap();
-    assert!(backend.ensure_coordinator_available(old).is_err());
-    drop(backend);
-    remove_tree(root);
-}
-
-/// Regression: the retired session's event pump holds its lifecycle gate
-/// across every delivered event, so retirement parks on it. The rotation's
-/// commit and the Boss operation lock must not wait behind that gate —
-/// while a stalled pump held it, every Boss chat prompt and boss command
-/// ran out the client request timeout.
-#[test]
-fn boss_rotation_pause_does_not_wait_on_predecessor_event_pump() {
-    let root = std::env::temp_dir().join(format!("boss-rotation-offlock-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let old = rotation_boss(&backend);
-    install_pending_boss_rotation(&backend, crate::model::unix_time());
-    {
-        let mut state = backend.task_state.lock();
-        state.session_mut(old).unwrap().context_usage = Some(crate::model::ContextUsage {
-            tokens: 81,
-            window: Some(100),
-        });
-        backend.task_store.save(&mut state).unwrap();
-    }
-    let lifecycle = backend.runtime_lifecycles.session(old);
-    let gate = lifecycle.lock();
-    assert!(
-        backend
-            .reconcile_boss_rotation(crate::model::unix_time())
-            .is_err()
-    );
-    assert_eq!(backend.boss.identity_and_session().1, Some(old));
-    assert!(
-        backend
-            .boss
-            .try_operation_guard(std::time::Duration::from_secs(1))
-            .is_some()
-    );
-    drop(gate);
-    drop(backend);
-    remove_tree(root);
-}
-
-#[test]
-fn boss_rotation_pause_preserves_the_persisted_composer_draft() {
-    let root = std::env::temp_dir().join(format!("boss-rotation-draft-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let mut settings = backend.settings.get();
-    settings.composer_drafts_experiment_enabled = true;
-    backend.settings.replace(settings).unwrap();
-    let old = rotation_boss(&backend);
-    install_pending_boss_rotation(&backend, crate::model::unix_time());
-    // The client's incremental write path, not a hand-built file.
-    backend
-        .composer_drafts
-        .apply_changes(vec![crate::persistence::ComposerDraftChange {
-            target: crate::persistence::ComposerDraftTarget::Session { session_id: old },
-            draft: Some(crate::persistence::ComposerDraft {
-                text: "hold the release until QA lands".into(),
-                attachments: vec![crate::persistence::ComposerDraftAttachment {
-                    path: PathBuf::from("/tmp/notes.md"),
-                    mention: "/tmp/notes.md".into(),
-                    name: "notes.md".into(),
-                    is_dir: false,
-                    is_image: false,
-                    blob_reference: None,
-                    pasted_text_preview: None,
-                    session_id: None,
-                }],
-                annotations: Vec::new(),
-                inline_atoms: Vec::new(),
-            }),
-        }])
-        .unwrap();
-    {
-        let mut state = backend.task_state.lock();
-        let session = state.session_mut(old).unwrap();
-        session.context_usage = Some(crate::model::ContextUsage {
-            tokens: 81,
-            window: Some(100),
-        });
-        backend.task_store.save(&mut state).unwrap();
-    }
-    assert!(
-        backend
-            .reconcile_boss_rotation(crate::model::unix_time())
-            .is_err()
-    );
-    let next = backend.boss.identity_and_session().1.unwrap();
-    assert_eq!(old, next);
-    let drafts = backend.composer_drafts.load().unwrap();
-    let carried = drafts
-        .get(crate::persistence::ComposerDraftKey::Session(next))
-        .expect("the draft stays on the paused current session");
-    assert_eq!(carried.text, "hold the release until QA lands");
-    assert_eq!(carried.attachments.len(), 1);
-    // The carried draft runs the ordinary lifecycle afterward — a client
-    // clearing the slot after submit (or discarding the draft) removes it.
-    backend
-        .composer_drafts
-        .apply_changes(vec![crate::persistence::ComposerDraftChange {
-            target: crate::persistence::ComposerDraftTarget::Session { session_id: next },
-            draft: None,
-        }])
-        .unwrap();
-    assert!(
-        backend
-            .composer_drafts
-            .load()
-            .unwrap()
-            .get(crate::persistence::ComposerDraftKey::Session(next))
-            .is_none()
-    );
-    drop(backend);
-    remove_tree(root);
-}
-
-#[test]
-fn boss_rotation_opt_out_and_exact_threshold_keep_the_current_chat() {
-    let root = std::env::temp_dir().join(format!("boss-rotation-opt-out-{}", Uuid::new_v4()));
-    let (backend, _) = surface_test_backend(&root);
-    let old = rotation_boss(&backend);
-    let mut settings = backend.settings.get();
-    assert!(!settings.boss_rotation_disabled);
-    assert!(
-        !serde_json::from_value::<crate::DaemonSettings>(json!({}))
-            .unwrap()
-            .boss_rotation_disabled
-    );
-    {
-        let mut state = backend.task_state.lock();
-        let session = state.session_mut(old).unwrap();
-        session.context_usage = Some(crate::model::ContextUsage {
-            tokens: 75,
-            window: Some(100),
-        });
-        backend.task_store.save(&mut state).unwrap();
-    }
-    backend
-        .reconcile_boss_rotation(crate::model::unix_time())
-        .unwrap();
-    assert_eq!(backend.boss.identity_and_session().1, Some(old));
-    settings.boss_rotation_disabled = true;
-    backend.settings.replace(settings.clone()).unwrap();
-    backend
-        .task_state
-        .lock()
-        .session_mut(old)
-        .unwrap()
-        .context_usage
-        .as_mut()
-        .unwrap()
-        .tokens = 76;
-    backend
-        .reconcile_boss_rotation(crate::model::unix_time())
-        .unwrap();
-    assert_eq!(backend.boss.identity_and_session().1, Some(old));
-    settings.boss_rotation_disabled = false;
-    backend.settings.replace(settings).unwrap();
-    assert!(
-        backend
-            .reconcile_boss_rotation(crate::model::unix_time())
-            .is_ok()
-    );
-    assert_ne!(backend.boss.identity_and_session().1, Some(old));
-    drop(backend);
-    remove_tree(root);
-}
-
-#[test]
-fn boss_rotation_recovery_blocks_each_unvalidated_publication_boundary() {
-    use crate::boss_rotation::RotationJournal;
-    for boundary in 0..3 {
-        let root = std::env::temp_dir().join(format!("boss-rotation-recovery-{}", Uuid::new_v4()));
-        let (backend, _) = surface_test_backend(&root);
-        let old = rotation_boss(&backend);
-        {
-            let mut state = backend.task_state.lock();
-            state
-                .session_mut(old)
-                .unwrap()
-                .push_message(MessageRole::System, "durable unfinished work");
-            backend.task_store.save(&mut state).unwrap();
-        }
-        let next = Uuid::new_v4();
-        let identity = backend.boss.identity_and_session().0;
-        let mut journal = RotationJournal {
-            active_session_id: Some(old),
-            ..Default::default()
-        };
-        let now = crate::model::unix_time();
-        journal.begin(identity.id, old, next, now).unwrap();
-        let intent = journal.intent.as_mut().unwrap();
-        intent.identity_digest = Some(backend.boss.identity_digest());
-        intent.provider = Some(format!("{:?}", ProviderKind::Codex));
-        intent.model = Some("gpt-6.1-sol".into());
-        journal.persist(&root.join("boss/rotation.json")).unwrap();
-        if boundary >= 1 {
-            let mut staged = AgentSession::new(identity.id, ProviderKind::Codex);
-            staged.id = next;
-            staged.boss_managed = true;
-            staged.model = Some("gpt-6.1-sol".into());
-            staged.push_message(MessageRole::System, "staged checkpoint");
-            staged.pending_provider_context = Some("unfinished work".into());
-            let mut state = backend.task_state.lock();
-            state.push_session(staged);
-            backend.task_store.save(&mut state).unwrap();
-        }
-        if boundary == 2 {
-            backend.boss.replace_session_id(old, next).unwrap();
-        }
-        drop(backend);
-        let backend = WakuBackend::new(
-            DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
-            StateStore::daemon(root.join("app.db")),
-        )
-        .unwrap();
-        for _ in 0..2 {
-            assert!(backend.reconcile_boss_rotation(now + 1).is_err());
-        }
-        assert_eq!(
-            backend.boss.identity_and_session().1,
-            Some(if boundary == 2 { next } else { old })
-        );
-        let journal = RotationJournal::load(&root.join("boss/rotation.json")).unwrap();
-        assert_eq!(journal.generation, 0);
-        assert!(journal.rotations.is_empty());
-        assert_eq!(journal.intent.unwrap().new_session_id, next);
-        assert!(
-            backend
-                .task_state
-                .lock()
-                .session_mut(old)
-                .unwrap()
-                .archived_at
-                .is_none()
-        );
-        assert!(backend.sessions.lock().is_empty());
-        drop(backend);
-        remove_tree(root);
-    }
 }
 
 #[test]
@@ -20094,8 +18899,9 @@ fn outcome_employee_fixture(
     finishes: bool,
     intent: Option<&str>,
 ) -> (WakuBackend, Uuid, Uuid, Uuid, Arc<CaptureDriver>) {
-    let (backend, supervisor) = surface_test_backend(root);
-    backend.boss.set_session_id(supervisor).unwrap();
+    let (backend, source) = surface_test_backend(root);
+    backend.boss.set_session_id(source).unwrap();
+    let supervisor = test_coordinator(&backend, source);
     let outcome = backend
         .boss
         .create_outcome(None, "Make transfers fail cleanly", criteria)
@@ -21886,24 +20692,16 @@ fn write_employee_final(backend: &WakuBackend, session_id: Uuid, message: &str) 
 /// whose content names a chain.
 fn chain_reports(backend: &WakuBackend, session_id: Uuid) -> Vec<String> {
     let mut state = backend.task_state.lock();
-    let session = state
-        .sessions
-        .iter_mut()
-        .find(|session| session.id == session_id)
-        .unwrap();
-    backend.task_store.hydrate(session).unwrap();
-    session
-        .queued_messages
-        .iter()
-        .map(|queued| queued.content.clone())
-        .chain(
-            session
-                .messages
-                .iter()
-                .map(|message| message.content.clone()),
-        )
-        .filter(|content| content.contains("Employee chain"))
-        .collect()
+    let requests = backend.boss.document().chat_requests;
+    let mut reports = Vec::new();
+    for session in state.sessions.iter_mut().filter(|session| session.id == session_id
+        || requests.iter().any(|request| request.coordinator_session == Some(session.id))) {
+        backend.task_store.hydrate(session).unwrap();
+        reports.extend(session.queued_messages.iter().map(|queued| &queued.content)
+            .chain(session.messages.iter().map(|message| &message.content))
+            .filter(|content| content.contains("Employee chain")).cloned());
+    }
+    reports
 }
 
 fn reopen_boss_database(backend: &WakuBackend) -> crate::boss::BossService {
@@ -21985,7 +20783,7 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
     ] {
         let root = std::env::temp_dir().join(format!("assistant-recovery-{}", Uuid::new_v4()));
         let (backend, boss, _) = chain_backend(&root);
-        assert_eq!(rotation_boss(&backend), boss);
+        assert_eq!(open_test_boss(&backend), boss);
         let mut session = AgentSession::new(
             backend.boss.identity_and_session().0.id,
             ProviderKind::Codex,
@@ -22001,7 +20799,7 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
         }
         backend
             .boss
-            .record_live_chat_prompt(
+            .register_chat_prompt(
                 Prompt {
                     id: question,
                     text: "Find the earlier card design".into(),
@@ -22011,9 +20809,9 @@ fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
                     reply_appearance: None,
                     routing: Routing::Pending,
                 },
-                boss,
             )
             .unwrap();
+        backend.boss.route_chat_prompt(question, waku_protocol::boss_chat::Routing::Routed { request_id: question }).unwrap();
         backend
             .boss
             .bind_chat_coordinator(question, owner, None)
@@ -22149,7 +20947,7 @@ fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
 
     let root = std::env::temp_dir().join(format!("waku-assistant-answer-{}", Uuid::new_v4()));
     let (backend, boss, _) = chain_backend(&root);
-    assert_eq!(rotation_boss(&backend), boss);
+    assert_eq!(open_test_boss(&backend), boss);
     let prompt_id = {
         let mut state = backend.task_state.lock();
         let session = state.session_mut(boss).unwrap();
@@ -22222,7 +21020,7 @@ fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
 fn chains_execute_in_order_sealing_handoffs_quietly() {
     let root = std::env::temp_dir().join(format!("waku-chain-order-{}", Uuid::new_v4()));
     let (backend, boss, head) = chain_backend(&root);
-    assert_eq!(rotation_boss(&backend), boss);
+    assert_eq!(open_test_boss(&backend), boss);
     let project = backend.task_state.lock().projects[0].id;
     let personas = backend.boss.document().personas.clone();
     let outcome = backend
@@ -22388,15 +21186,11 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
     assert!(chain_reports(&backend, boss).is_empty());
     backend.drive_chains();
     assert_eq!(completion_count(&backend, boss), 1, "redelivery dedupes");
-    let BossResult::Session { session: fresh, .. } = backend
-        .handle_boss_operation(None, BossOperation::Clear, &EventSink::detached())
-        .unwrap()
-    else {
-        panic!("fresh Boss chat expected")
-    };
+    backend.handle_boss_operation(None, BossOperation::Clear, &EventSink::detached()).unwrap();
+    assert_eq!(backend.boss.document().session_id, Some(boss));
     backend.drive_chains();
     assert_eq!(
-        completion_count(&backend, fresh.id),
+        completion_count(&backend, boss),
         0,
         "clear consumes old events"
     );
@@ -22404,7 +21198,7 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
     let backend = reopen_backend(&root);
     backend.drive_chains();
     assert_eq!(
-        completion_count(&backend, fresh.id),
+        completion_count(&backend, boss),
         0,
         "receipts survive restart"
     );
@@ -23144,11 +21938,8 @@ fn chain_worktree_bases_resolve_at_step_admission() {
     remove_tree(root);
 }
 
-/// The supervisor id recorded at Create goes stale when the boss session
-/// rotates — admission must fall back to the live session rather than
-/// strand the retry summoning under a dead caller.
 #[test]
-fn chain_retry_admission_survives_boss_rotation() {
+fn chain_retry_admission_survives_chat_clear() {
     let root = std::env::temp_dir().join(format!("waku-chain-rotate-{}", Uuid::new_v4()));
     let (backend, boss, head) = chain_backend(&root);
     let project = backend.task_state.lock().projects[0].id;
@@ -23195,13 +21986,10 @@ fn chain_retry_admission_survives_boss_rotation() {
         .reconciled_retry_revision
         .clone()
         .expect("retry base recorded");
-    // Rotation swaps the boss session — the stored supervisor id is dead
-    // now, but the retry still admits under the live one.
-    let rotated = Uuid::new_v4();
-    backend.boss.replace_session_id(boss, rotated).unwrap();
+    backend.clear_boss_chat().unwrap();
     backend
         .handle_boss_operation(
-            Some(rotated),
+            Some(boss),
             chain_control_op(
                 chain_id,
                 chain.revision,
@@ -23224,22 +22012,17 @@ fn chain_retry_admission_survives_boss_rotation() {
         Some(retry.session_id),
         chain.steps[0].attempts[1].employee_id
     );
-    assert_eq!(retry.supervisor_id, rotated);
+    assert_eq!(retry.supervisor_id, boss);
     remove_tree(root);
 }
 
-/// A chain exception whose report already reached the retired Boss chat
-/// must not re-deliver to the successor — the landed check spans the
-/// rotation lineage, so a refresh cannot turn one incident into a second
-/// wake on the fresh chat.
 #[test]
-fn chain_exception_report_dedupes_across_boss_rotation() {
-    use waku_boss::rotation_continuity::ContinuityLedger;
+fn chain_exception_report_dedupes_across_chat_clear() {
     let root = std::env::temp_dir().join(format!("waku-chain-rotate-report-{}", Uuid::new_v4()));
     let (backend, boss, head) = chain_backend(&root);
     // Open repairs the seeded row into a real Boss chat so the session
     // lineage exists for the journal to name.
-    assert_eq!(rotation_boss(&backend), boss);
+    assert_eq!(open_test_boss(&backend), boss);
     let project = backend.task_state.lock().projects[0].id;
     let personas = backend.boss.document().personas.clone();
     let outcome = backend
@@ -23286,24 +22069,24 @@ fn chain_exception_report_dedupes_across_boss_rotation() {
         1,
         "one exception per incident"
     );
+    let coordinator = backend.boss.document().chat_requests[0].coordinator_session.unwrap();
     let original_report = backend
         .task_state
         .lock()
         .sessions
         .iter()
-        .find(|s| s.id == boss)
+        .find(|s| s.id == coordinator)
         .unwrap()
         .messages
         .iter()
         .find(|m| m.content.contains("Employee chain"))
         .unwrap()
         .id;
-    // Settle the delivered report, then refresh under an incident. Its
-    // transcript identity must prevent another delivery on the successor.
+    // Clearing during an incident must preserve the delivery receipt.
     record_boss_event(
         &backend.task_state,
         &backend.task_store,
-        boss,
+        coordinator,
         &DriverEvent::TurnFinished {
             success: true,
             summary: None,
@@ -23311,19 +22094,9 @@ fn chain_exception_report_dedupes_across_boss_rotation() {
         },
     )
     .unwrap();
-    let now = crate::model::unix_time();
-    ContinuityLedger::update(&root.join("boss/continuity.json"), |ledger| {
-        ledger.record_compaction_incident(boss, now, "provider compaction");
-    })
-    .unwrap();
-    install_legacy_boss_rotation(&backend, now + 1).unwrap();
-    let successor = backend.boss.identity_and_session().1.unwrap();
-    assert_ne!(successor, boss);
-    // The predecessor already received the report. Lineage dedupe prevents
-    // repeated drive passes from waking the successor for the same incident.
+    backend.clear_boss_chat().unwrap();
     backend.drive_chains();
     backend.drive_chains();
-    assert!(chain_reports(&backend, successor).is_empty());
     assert_eq!(chain_reports(&backend, boss).len(), 1);
     assert!(
         backend
@@ -23331,7 +22104,7 @@ fn chain_exception_report_dedupes_across_boss_rotation() {
             .lock()
             .sessions
             .iter()
-            .find(|s| s.id == boss)
+            .find(|s| s.id == coordinator)
             .unwrap()
             .messages
             .iter()
@@ -23921,7 +22694,6 @@ fn automation_runs_wait_for_their_own_delivered_turns() {
             false,
             true,
             false,
-            &[session_id]
         )
         .unwrap(),
         PromptPersistence::Waiting
@@ -23971,7 +22743,6 @@ fn automation_runs_wait_for_their_own_delivered_turns() {
             backend.boss.clone(),
             backend.auto_prompts.clone(),
             backend.repo_maps.clone(),
-            backend.data_dir.clone(),
         );
     };
     settle();
@@ -24622,8 +23393,6 @@ fn plan_blocker_receipt_replays_once_without_employee_cli_authentication() {
 mod counsel;
 mod instruction_pins;
 mod plan_acceptance;
-mod rotation_oracle;
-mod rotation_status;
 mod summon_recovery;
 
 mod client_stop;
@@ -25617,7 +24386,6 @@ fn task_views_ordinary_runtime_records_output_without_a_desktop_observer() {
         backend.boss.clone(),
         backend.auto_prompts.clone(),
         backend.repo_maps.clone(),
-        root.clone(),
     );
     let mut restored = backend.task_store.load().unwrap();
     let session = restored

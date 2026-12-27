@@ -747,7 +747,6 @@ impl Waku {
         // File the composer under the overlay's target before returning it
         // to the covered task.
         if let Some(key) = self.big_picture.draft_key.take() {
-            let key = self.rotated_draft_key(key);
             if !self.draft_key_incognito(key) {
                 let draft = self.current_composer_draft(Some(key), cx);
                 if self.composer_drafts.set(key, draft) {
@@ -857,7 +856,6 @@ impl Waku {
                 .new_task_project
                 .map(ComposerDraftKey::NewSession),
         }
-        .map(|key| self.rotated_draft_key(key))
     }
 
     /// Point the docked composer at the draft its current target owns: stash
@@ -870,7 +868,6 @@ impl Waku {
             return;
         }
         if let Some(previous) = self.big_picture.draft_key {
-            let previous = self.rotated_draft_key(previous);
             // Incognito drafts never enter the store — the text dies with
             // the mounted composer like the main lane's gate.
             if !self.draft_key_incognito(previous) {
@@ -1845,8 +1842,6 @@ impl Waku {
             TranscriptRowKind::TurnFold(turn_id, failures) => {
                 self.render_card_turn_fold_row(session, turn_id, failures, &theme)
             }
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)

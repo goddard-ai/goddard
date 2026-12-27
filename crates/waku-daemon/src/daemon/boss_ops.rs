@@ -72,43 +72,11 @@ impl WakuBackend {
     /// full digest when the context router asked for one a steer-less or
     /// already-settled turn could not take.
     pub(super) fn boss_outbound_prompt(&self, session_id: Uuid, prompt: String) -> String {
-        // A rotated chat's first human prompt carries the same durable
-        // handoff as the daemon's queued-prompt path. It stays pending
-        // until provider transport acceptance — a `TurnStarted` — is
-        // recorded; submissions only mark the delivery attempted.
-        let handoff = if self.boss.is_boss(session_id)
-            && !super::prompt_delivery::boss_handoff_accepted(&self.boss, session_id)
-        {
-            self.task_state
-                .lock()
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .and_then(|session| session.pending_provider_context.clone())
-        } else {
-            None
-        };
-        let prompt = match handoff {
-            Some(context) if !prompt.contains(&context) => format!(
-                "{}\n\n{prompt}",
-                super::prompt_delivery::provider_context_block(&context)
-            ),
-            _ => prompt,
-        };
-        let answers = if self.boss.is_boss_principal(session_id) {
-            let document = self.boss.is_boss(session_id).then(|| self.boss.document());
-            let mut state = self.task_state.lock();
-            state.session_mut(session_id).and_then(|session| {
-                self.task_store.hydrate(session).ok()?;
-                let streamed = document.iter().flat_map(|state| {
-                    state.chat_appearances.iter().rev()
-                        .filter(|row| !row.repeated_context)
-                        .filter_map(|row| state.chat_timeline.messages.get(&row.event_id))
-                });
-                let legacy = session.messages.iter().rev().filter(|message| {
-                    !document.as_ref().is_some_and(|state| state.chat_timeline.messages.contains_key(&message.id))
-                });
-                let mut answers = streamed.chain(legacy)
+        let answers = if self.boss.is_chat_coordinator(session_id) {
+            let state = self.boss.document();
+            let mut answers = state.chat_appearances.iter().rev()
+                    .filter(|row| !row.repeated_context)
+                    .filter_map(|row| state.chat_timeline.messages.get(&row.event_id))
                     .filter_map(|message| {
                         let Some(crate::model::TranscriptNotice::BossAnswer { excerpt, .. }) =
                             &message.notice
@@ -127,8 +95,7 @@ impl WakuBackend {
                     .take(3)
                     .collect::<Vec<_>>();
                 answers.reverse();
-                (!answers.is_empty()).then(|| answers.join("\n\n"))
-            })
+            (!answers.is_empty()).then(|| answers.join("\n\n"))
         } else {
             None
         };
@@ -311,7 +278,7 @@ impl WakuBackend {
                                 .map(waku_protocol::projects::CanonicalProject::of);
                         }
                     }
-                    if caller.is_some_and(|id| !self.boss.is_boss(id)) {
+                    if caller.is_some_and(|id| !self.boss.can_manage_instruction_pins(id)) {
                         state.instruction_pins.clear();
                     }
                     if caller.is_some() {
@@ -816,22 +783,9 @@ impl WakuBackend {
                     }
                 }
             }
-            BossOperation::RetryRotation => {
-                anyhow::ensure!(
-                    caller.is_none(),
-                    "only the human can retry a Boss session refresh"
-                );
-                // No operation lock here — the reconciler takes it
-                // internally, and its own settle checks decide whether
-                // anything can move.
-                self.reconcile_boss_rotation(crate::model::unix_time())?;
-                Ok(BossResult::State {
-                    state: self.boss.document(),
-                })
-            }
             BossOperation::Clear => {
                 anyhow::ensure!(caller.is_none(), "only the human can clear the Boss chat");
-                self.clear_boss_chat_and_retire_sessions()
+                self.boss.with_operation_lock(|| self.clear_boss_chat())
             }
             BossOperation::TaskHandoffs => {
                 anyhow::ensure!(caller.is_none(), "only a human can inspect task handoffs");

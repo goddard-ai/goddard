@@ -395,10 +395,7 @@ impl WakuBackend {
             checkpoint_capture_locks: Mutex::new(HashMap::new()),
             checkout_history: checkout_history::CheckoutHistoryCache::default(),
             agent: Arc::new(crate::agent::AgentState::default()),
-            runtime_lifecycles: Arc::new(RuntimeLifecycles {
-                admission: idle_shutdown,
-                ..RuntimeLifecycles::default()
-            }),
+            runtime_lifecycles: Arc::new(RuntimeLifecycles::default()),
             #[cfg(test)]
             runtime_test_start: None,
             #[cfg(test)]
@@ -1246,7 +1243,7 @@ impl WakuBackend {
             let mut state = self.task_state.lock();
             let now = crate::model::unix_time();
             for id in session_ids {
-                // The active Boss chat is continuous; only rotation retires it.
+                // The chat surface persists independently of request tasks.
                 if self.boss.is_boss(*id) {
                     continue;
                 }

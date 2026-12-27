@@ -121,3 +121,17 @@ Add UI when it helps the user identify the work, reply in context, or resume
 reading. Judge a change by whether users can catch up and act from Boss Chat
 alone, whether important results reach them without a backward search, and
 whether new prompts can proceed while earlier work runs.
+
+## Conversation and execution
+
+The Boss Chat catalog row supplies a stable navigation ID, workspace and
+composer settings. It cannot launch a provider or issue scoped commands.
+Submit user messages through SubmitChatPrompt. Each independent request
+owns a coordinator task. Follow-ups reuse the request’s coordinator.
+Approved Counsel instructions and background notifications also use request
+tasks. Provider compaction keeps the same task and restores instructions
+and work context on the next prompt.
+
+Clear advances the conversation’s event stream generation in place. Keep
+request ownership, accepted payloads, delivery receipts and employee tasks
+intact. Do not restore cleared appearances from task transcripts.

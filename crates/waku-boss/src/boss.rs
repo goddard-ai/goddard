@@ -375,36 +375,9 @@ impl BossService {
         (state.identity.clone(), state.session_id)
     }
 
-    /// The service's durable root — the directory holding `boss.json`, the
-    /// rotation journal, and the continuity ledger.
+    /// The service’s durable root.
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    /// The authorization-bearing identity revision for rotation binding:
-    /// the coordinator's identity, its canonical persona record, the shipped
-    /// persona-default provenance, and the resource grant policy. Employee
-    /// roster churn deliberately stays out — assignments are durable work,
-    /// not identity. A rotation revalidates this digest before publishing
-    /// the successor so a persona or grant change mid-refresh can never
-    /// activate stale authorization.
-    pub fn identity_digest(&self) -> String {
-        let state = self.state.lock();
-        let material = serde_json::json!({
-            "identity": state.identity,
-            "personaId": state.persona_id,
-            "persona": state
-                .personas
-                .iter()
-                .find(|persona| persona.id == state.persona_id),
-            "employeePersonaId": state.employee_persona_id,
-            "specialistPersonaIds": state.specialist_persona_ids,
-            "personaDefaults": state.persona_defaults,
-            "requireVerifiedEmployees": state.require_verified_employees,
-            "resourcePolicy": state.resource_policy,
-            "planningScopes": state.planning,
-        });
-        format!("{:x}", Sha256::digest(material.to_string().as_bytes()))
     }
 
     pub fn set_session_id(&self, session_id: Uuid) -> anyhow::Result<()> {
@@ -469,45 +442,15 @@ impl BossService {
         }
     }
 
-    /// Publish the Boss chat's live rotation position. The reconciler is
-    /// the only writer; `update` skips the write when nothing moved.
-    pub fn set_rotation_status(
-        &self,
-        status: Option<waku_protocol::boss::BossRotationStatus>,
-    ) -> anyhow::Result<()> {
-        self.update(|state| {
-            state.rotation = status;
-            Ok(())
-        })
-    }
-
-    /// Publish a staged chat only if the session it replaces is still active.
-    pub fn replace_session_id(&self, old: Uuid, next: Uuid) -> anyhow::Result<()> {
-        self.update(|state| {
-            anyhow::ensure!(
-                state.session_id == Some(old),
-                "Boss session changed during rotation"
-            );
-            state.session_id = Some(next);
-            Ok(())
-        })
-    }
-
-    pub fn clear_chat_session(&self, expected: Option<Uuid>, next: Uuid) -> anyhow::Result<()> {
+    pub fn clear_chat(&self) -> anyhow::Result<()> {
         let mut viewport = self.chat_viewport.lock();
         self.update(|state| {
-            anyhow::ensure!(
-                state.session_id == expected,
-                "Boss session changed during clear"
-            );
-            state.session_id = Some(next);
             // Keep the requests and event IDs for in-flight work and replay
             // deduplication. Only appearances belong to the cleared timeline.
             state.chat_appearances.clear();
-            let mut cleared = waku_protocol::model::Message::new(
+            let cleared = waku_protocol::model::Message::new(
                 waku_protocol::model::MessageRole::System, "Boss session cleared.",
             );
-            cleared.id = next;
             state.chat_timeline = waku_protocol::boss_chat::Timeline {
                 generation: state.chat_timeline.generation.checked_add(1)
                     .context("Boss Chat generation exhausted")?,
@@ -700,6 +643,10 @@ impl BossService {
 
     pub fn chat_recovery_origin(&self, coordinator: Uuid, id: Uuid) -> Option<Uuid> {
         crate::boss_chat::recovery_origin(&self.state.lock(), coordinator, id)
+    }
+
+    pub fn is_chat_submission(&self, id: Uuid) -> bool {
+        self.state.lock().chat_submissions.iter().any(|submission| submission.id == id)
     }
 
     pub fn chat_prompt_status(&self, id: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
@@ -1800,7 +1747,7 @@ impl BossService {
     /// delivered; entries from the review-gated model may persist for
     /// the settings surface.
     fn prepend_persona_default_notice(&self, session: Uuid, prompt: String) -> String {
-        if !self.is_boss(session) {
+        if !self.is_boss(session) && !self.is_chat_coordinator(session) {
             return prompt;
         }
         let pending = self
@@ -1976,7 +1923,7 @@ impl BossService {
                 self.root.join("files").display()
             )
         };
-        let pin_guidance = if self.is_boss(session) {
+        let pin_guidance = if self.can_manage_instruction_pins(session) {
             "\nTemporary user obligations: capture instructions governing future turns before acknowledging them, with a scope and retirement condition. Keep unknown release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
         } else {
             ""
@@ -2468,7 +2415,6 @@ impl BossService {
             | BossOperation::Control { .. }
             | BossOperation::Resume { .. }
             | BossOperation::RetryPlanReview { .. }
-            | BossOperation::RetryRotation
             | BossOperation::Clear
             | BossOperation::ReportBlocker { .. }
             | BossOperation::InspectEmployee { .. }
@@ -2557,7 +2503,7 @@ impl BossService {
                 if caller.is_some_and(|id| !self.is_counsel(id)) {
                     state.counsel = Default::default();
                 }
-                if caller.is_some_and(|id| !self.is_boss(id)) {
+                if caller.is_some_and(|id| !self.can_manage_instruction_pins(id)) {
                     // User obligations are private to the main Boss chat,
                     // including when an employee has coordination authority.
                     state.instruction_pins.clear();
@@ -4923,7 +4869,6 @@ fn fresh_state() -> BossState {
         persona_defaults,
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas,
         employees: Vec::new(),
         retired_employees: Default::default(),
@@ -4969,7 +4914,6 @@ fn disabled_state() -> BossState {
         persona_defaults: PersonaDefaultsState::default(),
         persona_default_notice: None,
         session_id: None,
-        rotation: None,
         personas: Vec::new(),
         employees: Vec::new(),
         retired_employees: Default::default(),

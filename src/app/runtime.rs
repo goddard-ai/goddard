@@ -4458,13 +4458,8 @@ impl Waku {
                         self.cancel_session_turn(session_id, cx);
                     }
                     self.watch_unstarted_turn(session_id, unstarted_turn, cx);
-                    let selected_before_refresh = self.state.selected_session;
-                    self.reconcile_boss_chat_refresh(cx);
-                    let refreshed = selected_before_refresh != self.state.selected_session;
-                    if !refreshed && self.transcript_session_id() == Some(session_id) {
+                    if self.transcript_session_id() == Some(session_id) {
                         if let Some(previous) = boss_rows {
-                            // Attaching the successor's runtime is data arrival,
-                            // not a second landing after an in-place refresh.
                             self.splice_transcript_rows_after_visibility_change(&previous);
                         } else if detail_arrived {
                             self.reset_transcript_after_refresh(session_id, cx);
@@ -5707,22 +5702,6 @@ impl Waku {
         if !self.pending_queue_drains.contains(&session_id) {
             self.pending_queue_drains.push(session_id);
         }
-    }
-
-    /// A Boss rotation re-keyed the chat's session id: its parked follow-ups
-    /// carried to the successor, but the swap emits no settle of its own —
-    /// nothing would ever arm the drain a `TurnFinished` fires. Re-key the
-    /// armed drain (and drop the retired chat's stale cancel drain) and arm
-    /// the successor's so carried follow-ups dequeue on the now-idle chat
-    /// instead of parking forever. The drain itself re-checks the session's
-    /// own gates — busy, checkpoint pending, cancel settling — before
-    /// anything sends, and daemon-owned chips stay for the daemon's drain.
-    pub(super) fn migrate_boss_queue_drain(&mut self, from: Uuid, to: Uuid) {
-        self.pending_queue_drains.retain(|pending| *pending != from);
-        self.deferred_steers.remove(&from);
-        self.cancel_drains.remove(&from);
-        self.defer_queue_drain(to);
-        signal_event_pump(&self.event_wake_tx);
     }
 
     /// Queues the newest finished turn's checkpoint for capture.
@@ -7519,7 +7498,7 @@ impl Waku {
             self.submit_routed_boss_chat(key, session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session.id);
+        let session_id = session.id;
         let (is_background, is_busy) = self
             .state
             .sessions
@@ -7621,7 +7600,6 @@ impl Waku {
             self.restore_composer_submission(session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session_id);
         if self
             .state
             .sessions
@@ -7759,7 +7737,6 @@ impl Waku {
             self.submit_routed_boss_chat(key, session_id, submission, cx);
             return;
         }
-        let session_id = self.resolve_boss_chat_session(session_id);
         if submission.boss_reply.is_some() {
             self.enqueue_follow_up_submission(session_id, submission, cx);
             return;
@@ -7878,7 +7855,6 @@ impl Waku {
             && self.runtimes.get(&session_id).is_some_and(|runtime| {
                 runtime.pending_events.is_empty() && runtime.events.is_empty()
             })
-            && self.resolve_boss_chat_session(session_id) == session_id
             && !deferred.iter().any(|steer| {
                 self.pending_desktop_queue_removals
                     .contains(&steer.queued_id)
@@ -8286,7 +8262,6 @@ impl Waku {
         persist_follow_up: bool,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
         self.capture_submission_configuration(session_id, &mut submission);
         submission.prompt = submission.prompt.trim().to_owned();
         if submission.prompt.is_empty() {
@@ -8827,17 +8802,11 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id)
         else {
-            // An armed drain can fire before the catalog push that carries
-            // the session — a rotated Boss chat's drain is armed by the
-            // state swap while its successor's row is still in flight.
-            // Keep the arm for the row's arrival instead of dropping it.
+            // Keep the drain armed until the catalog row arrives.
             self.defer_queue_drain(session_id);
             return;
         };
-        // A catalog skeleton's queue reads empty whether or not follow-ups
-        // are parked — they land with the session detail (a rotation's
-        // carried chips only exist there). Fetch it and stay armed; the
-        // hydration completion re-runs this drain.
+        // Queued prompts arrive with session detail. Hydration retries the drain.
         if !self.session_detail_is_ready(session) {
             self.ensure_session_loaded(session_id, cx);
             self.defer_queue_drain(session_id);
@@ -8922,7 +8891,6 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
         // This intent supersedes the older one held by a sign-in terminal.
         self.sandbox_pending_submissions.remove(&session_id);
         if let Some(check) = self.runtime_submission_checks.get_mut(&session_id) {
@@ -9325,7 +9293,6 @@ impl Waku {
         allow_window: bool,
         cx: &mut Context<Self>,
     ) {
-        let session_id = self.resolve_boss_chat_session(session_id);
         if self
             .state
             .sessions

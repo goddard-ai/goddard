@@ -16,7 +16,11 @@ fn fixture(root: &Path) -> (WakuBackend, Uuid, Arc<CaptureDriver>, Arc<AtomicUsi
     let launches = Arc::new(AtomicUsize::new(0));
     let driver = capture.clone();
     let count = launches.clone();
-    backend.runtime_test_start = Some(Arc::new(move |_, _, _| {
+    let service = backend.boss.clone();
+    backend.runtime_test_start = Some(Arc::new(move |_, options, _| {
+        if options.agent.as_ref().is_some_and(|agent| service.is_chat_coordinator(agent.task_id)) {
+            return Ok(DriverHandle::from_control(Arc::new(CaptureDriver::default())));
+        }
         count.fetch_add(1, Ordering::SeqCst);
         Ok(DriverHandle::from_control(driver.clone()))
     }));

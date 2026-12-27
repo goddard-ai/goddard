@@ -112,17 +112,6 @@ fn audit_completion_delivery_retries_with_the_same_message_identity() {
         .unwrap();
     let report_id = completion.report_id.unwrap();
     let report = backend.boss.pending_completion_reports().pop().unwrap();
-    let continuity = backend.boss_continuity_path();
-    let previous = std::fs::read(&continuity).ok();
-    std::fs::create_dir_all(continuity.parent().unwrap()).unwrap();
-    std::fs::write(&continuity, "invalid receipt store").unwrap();
-    assert!(backend.deliver_completion_report(report.clone()).is_err());
-    assert_eq!(backend.boss.pending_completion_reports().len(), 1);
-    if let Some(previous) = previous {
-        std::fs::write(&continuity, previous).unwrap();
-    } else {
-        std::fs::remove_file(&continuity).unwrap();
-    }
     let database = rusqlite::Connection::open(backend.task_store.path()).unwrap();
     database
         .execute_batch(

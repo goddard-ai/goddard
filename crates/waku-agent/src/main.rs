@@ -3450,7 +3450,6 @@ fn print_view_section(state: &waku_protocol::boss::BossState, section: &str) -> 
             "employeePersonaId": state.employee_persona_id,
             "specialistPersonaIds": state.specialist_persona_ids,
             "sessionId": state.session_id,
-            "rotation": state.rotation,
             "personaDefaultNotice": state.persona_default_notice,
             "goalsViewedAt": state.goals_viewed_at,
             "nextSequence": state.next_sequence,

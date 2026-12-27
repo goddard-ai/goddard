@@ -88,6 +88,138 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "getChatPage"
+            },
+            "cursor": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BossChatCursor"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "getChatChanges"
+            },
+            "cursor": {
+              "$ref": "#/definitions/BossChatCursor"
+            }
+          },
+          "required": [
+            "type",
+            "cursor"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "submitChatPrompt"
+            },
+            "prompt": {
+              "$ref": "#/definitions/BossChatPrompt"
+            },
+            "presentation": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/PromptPresentation"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "attachments": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/MessageAttachment"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "prompt",
+            "attachments"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "stopChatRequest"
+            },
+            "requestId": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedVersion": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            }
+          },
+          "required": [
+            "type",
+            "requestId",
+            "expectedVersion"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "routeChatPrompt"
+            },
+            "prompt": {
+              "$ref": "#/definitions/BossChatPrompt"
+            }
+          },
+          "required": [
+            "type",
+            "prompt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "chatViewport"
+            },
+            "viewport": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/BossChatViewport"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "duo"
             },
             "action": {
@@ -258,18 +390,6 @@
           "required": [
             "type",
             "action"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "type": "object",
-          "properties": {
-            "type": {
-              "const": "retryRotation"
-            }
-          },
-          "required": [
-            "type"
           ],
           "additionalProperties": false
         },
@@ -2739,6 +2859,242 @@
         }
       ]
     },
+    "BossChatCursor": {
+      "type": "object",
+      "properties": {
+        "epoch": {
+          "type": "string"
+        },
+        "generation": {
+          "type": "integer"
+        },
+        "revision": {
+          "type": "integer"
+        },
+        "first": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "hasMore": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "epoch",
+        "generation",
+        "revision",
+        "first",
+        "hasMore"
+      ],
+      "additionalProperties": false
+    },
+    "BossChatPrompt": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "submittedAt": {
+          "type": "integer"
+        },
+        "projectId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replyTo": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "replyAppearance": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "routing": {
+          "$ref": "#/definitions/BossChatRouting"
+        }
+      },
+      "required": [
+        "id",
+        "text",
+        "submittedAt",
+        "projectId",
+        "replyTo",
+        "replyAppearance",
+        "routing"
+      ],
+      "additionalProperties": false
+    },
+    "BossChatRouting": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "pending"
+            }
+          },
+          "required": [
+            "state"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "retry"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "routed"
+            },
+            "requestId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "requestId"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "clarify"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "message"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "state": {
+              "const": "classified"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "intent": {
+              "$ref": "#/definitions/BossChatIntent"
+            }
+          },
+          "required": [
+            "state",
+            "requestId",
+            "intent"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "BossChatIntent": {
+      "anyOf": [
+        {
+          "const": "request"
+        },
+        {
+          "const": "question"
+        },
+        {
+          "const": "followUp"
+        },
+        {
+          "const": "status"
+        },
+        {
+          "const": "decision"
+        },
+        {
+          "const": "cancel"
+        }
+      ]
+    },
+    "BossChatViewport": {
+      "type": "object",
+      "properties": {
+        "first": {
+          "type": "string"
+        },
+        "last": {
+          "type": "string"
+        },
+        "readPosition": {
+          "$ref": "#/definitions/BossChatReadPosition"
+        }
+      },
+      "required": [
+        "first",
+        "last"
+      ],
+      "additionalProperties": false
+    },
+    "BossChatReadPosition": {
+      "type": "object",
+      "properties": {
+        "firstUnread": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "firstUnread"
+      ],
+      "additionalProperties": false
+    },
     "BossPersonaUpsert": {
       "type": "object",
       "properties": {
@@ -4098,6 +4454,65 @@
         }
       ]
     },
+    "MessageAttachment": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "mention": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "is_dir": {
+          "type": "boolean"
+        },
+        "is_image": {
+          "type": "boolean"
+        },
+        "blob_reference": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "pasted_text_preview": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "path",
+        "mention",
+        "name",
+        "is_dir",
+        "is_image"
+      ],
+      "additionalProperties": true
+    },
     "ModelLimit": {
       "type": "object",
       "properties": {
@@ -4434,6 +4849,90 @@
       "required": [],
       "additionalProperties": false
     },
+    "PromptPresentation": {
+      "type": "object",
+      "properties": {
+        "bossReply": {
+          "$ref": "#/definitions/BossChatReplyTarget"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "displayContent": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "atoms": {
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/MessageAtom"
+          },
+          "default": []
+        },
+        "fromDurableQueue": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [],
+      "additionalProperties": true
+    },
+    "BossChatReplyTarget": {
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string"
+        },
+        "appearanceId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "eventId",
+        "appearanceId"
+      ],
+      "additionalProperties": false
+    },
+    "MessageAtom": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "payload": {
+          "type": "string"
+        },
+        "session_id": {
+          "anyOf": [
+            {
+              "type": "string",
+              "format": "uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "label",
+        "payload"
+      ],
+      "additionalProperties": true
+    },
     "ProviderKind": {
       "anyOf": [
         {
@@ -4581,6 +5080,53 @@
     },
     "BossResult": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "chatPage"
+            },
+            "state": {
+              "protocolType": "BossState"
+            },
+            "cursor": {
+              "$ref": "#/definitions/BossChatCursor"
+            },
+            "reset": {
+              "type": "boolean"
+            },
+            "positions": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              }
+            }
+          },
+          "required": [
+            "type",
+            "state",
+            "cursor",
+            "reset",
+            "positions"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "chatRouting"
+            },
+            "routing": {
+              "$ref": "#/definitions/BossChatRouting"
+            }
+          },
+          "required": [
+            "type",
+            "routing"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {

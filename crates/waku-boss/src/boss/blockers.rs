@@ -229,7 +229,7 @@ mod tests {
         // Only a live employee flags its own job, with a bounded message.
         let prompt_id = Uuid::new_v4();
         service
-            .record_live_chat_prompt(
+            .seed_chat_request(
                 waku_protocol::boss_chat::Prompt {
                     id: prompt_id,
                     text: "Review the change".into(),

@@ -1738,7 +1738,6 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == id)
-                .or_else(|| self.boss_history_session(id).map(|entry| &entry.session))
         });
         // The strip the tab joins: the session itself, or a side chat's
         // parent — a side-chat surface only renders inside it. Any other

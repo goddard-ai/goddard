@@ -8568,8 +8568,6 @@ impl Waku {
             TranscriptRowKind::TurnFold(turn_id, failures) => {
                 self.render_side_chat_turn_fold_row(session_id, session, turn_id, failures, &theme, cx)
             }
-            TranscriptRowKind::BossHistory(..)
-            | TranscriptRowKind::BossHistoryBoundary(_)
             | TranscriptRowKind::BossChatDeliverable(_)
             | TranscriptRowKind::BossChatContext(_)
             | TranscriptRowKind::BossUnreadDivider(_)
