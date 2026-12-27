@@ -1,3 +1,4 @@
+import { autoCatalog } from './auto-route'
 import { ModelPickerControl } from './model-picker-control'
 import { modelTraits } from './model-traits'
 import { ModelTraitsMenu } from './model-traits-menu'
@@ -214,7 +215,8 @@ export function ModelOptions({
       return
     void update({ [field]: value }, field)
   }
-  const { slots, windows, recent } = useContext(DesktopFavorites)
+  const { slots, windows, recent, routing } = useContext(DesktopFavorites)
+  const allowAuto = draft && routing === true
   const providerLocked = !!target && !target.draft && sessionProviderLocked(task)
   const [catalogs, setCatalogs] = useState<{
     client: WakuClient
@@ -251,7 +253,9 @@ export function ModelOptions({
       active = false
     }
   }, [cycleEnabled, slots, recent, task.provider, providerLocked, client])
-  const pickFavorite = useRef<((item: ModelFavorite, fillDefault: boolean) => void) | null>(null)
+  const pickFavorite = useRef<
+    ((item: ModelFavorite | 'auto', fillDefault: boolean) => void) | null
+  >(null)
   const latest = useRef({ target, onChange, terminalFocused, saving })
   useLayoutEffect(() => {
     latest.current = { target, onChange, terminalFocused, saving }
@@ -290,10 +294,6 @@ export function ModelOptions({
       if (slot === 'prefix') return
       const favorite = slots[slot]
       if (!favorite) return
-      if (favorite === 'auto') {
-        setError('Automatic model routing is unavailable in this preview.')
-        return
-      }
       pickFavorite.current?.(favorite, true)
     }
     pickFavorite.current = (favorite, fillDefault) => {
@@ -304,15 +304,24 @@ export function ModelOptions({
       pending = true
       setSaving(true)
       setError(null)
-      void resolveFavorite(
-        client,
-        task,
-        owner?.draft ?? true,
-        favorite,
-        windows,
-        current,
-        fillDefault,
-      )
+      const selection =
+        favorite === 'auto'
+          ? (async () => {
+              if (!allowAuto || task.auto_route) return
+              const catalog = await autoCatalog(client, task, current)
+              if (!catalog.size) throw new Error('No installed providers can run this task.')
+              return { latest: task, patch: { auto_route: true, route_decision: null } }
+            })()
+          : resolveFavorite(
+              client,
+              task,
+              owner?.draft ?? true,
+              favorite,
+              windows,
+              current,
+              fillDefault,
+            )
+      void selection
         .then(async (result) => {
           if (!result || !current() || !client?.connected) return
           const { latest: session, patch } = result
@@ -346,6 +355,7 @@ export function ModelOptions({
     }
   }, [
     slots,
+    allowAuto,
     pickerEnabled,
     windows,
     client,
@@ -498,10 +508,17 @@ export function ModelOptions({
         value={
           <>
             <ModelPickerControl
-              key={JSON.stringify([task.id, task.provider, task.model, accessScope, providerLocked])}
+              key={JSON.stringify([
+                task.id,
+                task.provider,
+                task.model,
+                accessScope,
+                providerLocked,
+              ])}
               client={client}
               task={task}
               models={models}
+              allowAuto={allowAuto}
               locked={providerLocked}
               terminalFocused={terminalFocused}
               disabled={!pickerEnabled || saving}

@@ -71,7 +71,7 @@ function fixture(
   let saved: AgentSession | undefined
   let current = true
   let claimed = false
-  let prompt: { turnId: string; messageId: string; prompt: string } | undefined
+  let prompt: { turnId: string; messageId: string; prompt: string; configuration: { provider: string } } | undefined
   const client = {
     connected: true,
     async request(command: any) {
@@ -85,6 +85,20 @@ function fixture(
               (change === 'movedDuringAttach' && calls.includes('attachSession')) ? '/moved' : '/repo' }],
             sessions: saved ? [saved] : [],
           }
+        case 'getSettings':
+          return { type: 'settings', settings: {
+            eval: { provider: 'typeSafe' },
+            inference: { typeSafe: { credentialConfigured: true } },
+            disabled_providers: [],
+          } }
+        case 'probeProvider':
+          return { type: 'providerProbe', probe: {
+            provider: command.provider, installed: command.provider === 'claude', models: [],
+          } }
+        case 'routeTask':
+          return { type: 'routeDecision', decision: {
+            target: { provider: 'claude', model: 'alpha' }, reason: 'class-map',
+          } }
         case 'saveTaskState':
           saved = command.sessions[0]
           return { type: 'taskStateSaved', sessions: [saved] }
@@ -133,6 +147,7 @@ function fixture(
   const task = newTask('p')
   if (worktree) task.workspace = { kind: 'newWorktree', baseBranch: 'topic' }
   return {
+    task,
     calls,
     send: (path = '/repo', worktreeCreated?: (path: string) => void) =>
       startRemoteTask(
@@ -278,4 +293,24 @@ test('moving the project during runtime attachment blocks the first provider req
   await expect(f.send()).rejects.toThrow('project checkout changed')
   expect(f.calls).toContain('attachSession')
   expect(f.calls).not.toContain('promptWithConfiguration')
+})
+
+test('remote Auto registers and prompts on the same route and abandons stale decisions', async () => {
+  const routed = fixture()
+  routed.task.auto_route = true
+  await routed.send()
+  expect(routed.calls.indexOf('routeTask')).toBeLessThan(routed.calls.indexOf('saveTaskState'))
+  const { saved, prompt } = routed.read()
+  expect(saved?.route_decision?.target.provider).toBe('claude')
+  expect(saved?.provider).toBe('claude')
+  expect(saved?.auto_route).toBe(false)
+  expect(prompt?.configuration.provider).toBe('claude')
+  expect(prompt?.turnId).toBe(saved?.turns[0]?.id)
+
+  const stale = fixture('routeTask')
+  stale.task.auto_route = true
+  await expect(stale.send()).rejects.toThrow('remote draft changed')
+  expect(stale.read().claimed).toBe(false)
+  expect(stale.calls).not.toContain('saveTaskState')
+  expect(stale.calls).not.toContain('promptWithConfiguration')
 })

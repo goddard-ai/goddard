@@ -1,3 +1,6 @@
+import { discoverPickerModels } from './model-discovery'
+import { routingReady } from './auto-route'
+import { supportsRouteEnvironment } from './execution-environment'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { VirtualListHandle } from 'one'
 import { Dialog, Input, Popover, Tooltip, VirtualList } from 'one/ui'
@@ -12,7 +15,6 @@ import { AccessIcon } from './workspace-keyboard-picker'
 import { PickerIcon } from './picker-icon'
 import { zapMark } from './provider-marks'
 import {
-  discoverPickerModels,
   filterModels,
   modelLabel,
   modelPickerKeys,
@@ -35,6 +37,7 @@ export function ModelPickerControl({
   task,
   models,
   locked,
+  allowAuto,
   disabled,
   terminalFocused,
   choose,
@@ -42,24 +45,37 @@ export function ModelPickerControl({
   client: WakuClient | null
   task: AgentSession
   models: ProviderModel[]
+  allowAuto: boolean
   locked: boolean
   disabled: boolean
   terminalFocused?: () => boolean
-  choose: (favorite: ModelFavorite) => void
+  choose: (favorite: ModelFavorite | 'auto') => void
 }) {
   const locale = useContext(DesktopLanguage)
   const { slots, recent, saveSlots } = useContext(DesktopFavorites)
+  type PickerRow =
+    | ModelRow
+    | {
+        key: 'auto'
+        combo: 'auto'
+        label: string
+        subtitle: string
+        selected: boolean
+        favorite?: number
+        detail?: never
+      }
   const [surface, setSurface] = useState<'panel' | 'modal' | null>(null)
   const [query, setQuery] = useState('')
   const [active, setActive] = useState<string | null>(null)
   const [catalog, setCatalog] = useState(new Map<ProviderKind, ProviderModel[]>())
+  const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [parked, setParked] = useState(new Map<string, { combo: ModelFavorite; index: number }>())
   const [profile, setProfile] = useState<{ hint?: string; hints: Map<number, string> }>()
   const list = useRef<VirtualListHandle>(null)
   const input = useRef<HTMLInputElement>(null)
-  const stepped = useRef<ModelRow | null>(null)
+  const stepped = useRef<PickerRow | null>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const drag = useRef<{
     pointer: number
@@ -83,7 +99,35 @@ export function ModelPickerControl({
     () => (surface ? modelRows(locale, task, catalog, slots, recent, parked) : []),
     [surface, locale, task, catalog, slots, recent, parked],
   )
-  const rows = useMemo(() => filterModels(all, query), [all, query])
+  const auto =
+    allowAuto && ready && [...catalog.keys()].some((kind) => supportsRouteEnvironment(task, kind))
+  const rows = useMemo<PickerRow[]>(() => {
+    const result: PickerRow[] = filterModels(all, query)
+    const label = desktopText(locale, 'models.auto')
+    if (
+      auto &&
+      query
+        .toLowerCase()
+        .trim()
+        .split(/\s+/)
+        .every((token) => (label + ' Auto Jev').toLowerCase().includes(token))
+    ) {
+      const index = slots.indexOf('auto')
+      const position =
+        index < 0
+          ? 0
+          : result.filter((row) => row.favorite !== undefined && row.favorite < index).length
+      result.splice(position, 0, {
+        key: 'auto',
+        combo: 'auto',
+        label,
+        subtitle: desktopText(locale, 'models.auto_hint'),
+        selected: !!trigger.auto,
+        favorite: index < 0 ? undefined : index,
+      })
+    }
+    return result
+  }, [all, query, locale, auto, slots, trigger.auto])
   const sections = [...new Set(all.map((row) => row.section))]
   const selected = rows.find((row) => row.selected)
   const highlight = active ?? (surface === 'modal' && !query ? selected?.key : undefined)
@@ -96,6 +140,7 @@ export function ModelPickerControl({
     setParked(new Map())
     setError('')
     stepped.current = null
+    setReady(false)
     setCatalog(new Map())
     setLoading(!!next)
     setSurface(next)
@@ -110,6 +155,7 @@ export function ModelPickerControl({
       (kind, models) => {
         setCatalog((current) => new Map(current).set(kind, models))
       },
+      (settings) => setReady(routingReady(settings)),
     )
       .catch((cause) => {
         if (live) setError(String(cause))
@@ -128,7 +174,7 @@ export function ModelPickerControl({
     if (surface && (blocked || lastClient.current !== client)) open(null)
     lastClient.current = client
   }, [blocked, surface, client])
-  function pick(row: ModelRow) {
+  function pick(row: PickerRow) {
     if (blocked) return
     open(null)
     choose(row.combo)
@@ -244,12 +290,26 @@ export function ModelPickerControl({
       window.removeEventListener('blur', blur)
     }
   })
-  function toggle(row: ModelRow) {
+  function toggle(row: PickerRow) {
     if (!saveSlots) return
+    if (row.combo === 'auto') {
+      try {
+        saveSlots(
+          slots.includes('auto') ? slots.filter((item) => item !== 'auto') : [...slots, 'auto'],
+        )
+        setError('')
+      } catch (cause) {
+        setError(String(cause))
+      }
+      return
+    }
     const next = togglePickerFavorite(slots, row.combo, catalog)
     const pinned = new Map(parked)
     if (row.favorite !== undefined)
-      pinned.set(row.key, { combo: row.combo, index: all.indexOf(row) })
+      pinned.set(row.key, {
+        combo: row.combo,
+        index: all.findIndex((item) => item.key === row.key),
+      })
     else pinned.delete(row.key)
     try {
       saveSlots(next)
@@ -280,7 +340,7 @@ export function ModelPickerControl({
     drag.current = null
     setPreview(null)
   }
-  function renderRow(row: ModelRow) {
+  function renderRow(row: PickerRow) {
     const starred = row.favorite !== undefined
     const shortcut = starred ? profile?.hints.get(row.favorite!) : undefined
     return (
@@ -352,7 +412,7 @@ export function ModelPickerControl({
             <span className={keyboard.name}>
               <span className={keyboard.truncate}>{row.label}</span>
               {row.detail && <span className={keyboard.trait}>{row.detail}</span>}
-              {row.combo.fast && (
+              {row.combo !== 'auto' && row.combo.fast && (
                 <svg
                   role="img"
                   aria-label={desktopText(locale, 'keyboard_options.fast')}
@@ -368,7 +428,11 @@ export function ModelPickerControl({
               )}
             </span>
             <span className={keyboard.provider}>
-              <ProviderMark name={providers[row.combo.provider].icon} size={12} />
+              {row.combo === 'auto' ? (
+                <AccessIcon icon="provider-typesafe" size={12} />
+              ) : (
+                <ProviderMark name={providers[row.combo.provider].icon} size={12} />
+              )}
               {row.subtitle}
             </span>
           </span>

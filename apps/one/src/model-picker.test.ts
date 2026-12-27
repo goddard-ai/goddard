@@ -1,8 +1,8 @@
+import { discoverPickerModels } from './model-discovery'
 import { expect, test } from 'bun:test'
 import type { ProviderModel, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
 import {
-  discoverPickerModels,
   filterModels,
   modelLabel,
   modelPickerKeys,

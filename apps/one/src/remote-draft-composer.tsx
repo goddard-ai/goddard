@@ -1,3 +1,4 @@
+import { DesktopFavorites } from './model-favorites'
 import { resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences } from './access-mode'
 import { cleanupDraftCheckout } from './draft-worktree-cleanup'
@@ -8,7 +9,7 @@ import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { chooseDraftWorkspace, workspacePreference, type WorkspacePreferences } from './workspace-picker'
 import type { PendingSubmission } from './remote-submission'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { useRemoteSubmission } from './remote-submission-recovery'
 import {
   browserComposerPreferenceStorage,
@@ -85,6 +86,7 @@ export function RemoteDraftComposer({
     return workspaceBaseMemory(scope, { project_id: projectId, incognito: !!incognitoId })
       .initial(workspacePreferences, !projectless)
   }
+  const { routing } = useContext(DesktopFavorites)
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
@@ -344,9 +346,12 @@ export function RemoteDraftComposer({
           )}
           send={async (task, text, attachments, _steer, annotations) => {
             if (!client || !current() || operation.current ||
+                !!latestDraft.current.auto_route !== !!task.auto_route ||
                 !sameSessionRuntimeOptions(latestDraft.current, task) ||
                 JSON.stringify(latestDraft.current.workspace) !== JSON.stringify(task.workspace))
               throw new Error('The remote draft or its workspace changed.')
+            if (task.auto_route && !routing)
+              throw new Error('Automatic routing is disabled. Choose a model before sending.')
             const recovery = journal()
             const version = store.drafts[composerDraftTarget(task, projectId).id]?.version
             if (version === undefined || pending !== null)
@@ -358,7 +363,8 @@ export function RemoteDraftComposer({
               const resolved = await resolveDraftEnvironment(client, task, remoteScope)
               await startRemoteTask(
                 client,
-                current,
+                () => current() && !!latestDraft.current.auto_route === !!task.auto_route &&
+                  sameSessionRuntimeOptions(latestDraft.current, task),
                 resolved,
                 path,
                 text,

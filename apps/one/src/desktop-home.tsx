@@ -1,3 +1,4 @@
+import { routeDraft } from './auto-route'
 import { readPickerFavorites } from './model-picker'
 import { importEnvironment, resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences, importAccessDefaults } from './access-mode'
@@ -458,6 +459,7 @@ function DesktopWorkspace() {
   }, [recentKey])
   const [modelWindows, setModelWindows] = useState(() => new Map<string, string | null>())
   const [desktopPreferences, setDesktopPreferences] = useState({
+    routing: true,
     favorites: [] as FavoriteSlot[],
     workspace: workspaceDefaults,
     locale: 'en' as DesktopLocale,
@@ -497,6 +499,7 @@ function DesktopWorkspace() {
   const favoriteKey = 'one.modelFavorites.' + desktopPreferencesOwner
   const favorites = useMemo(
     () => ({
+      routing: desktopPreferences.routing,
       slots: desktopPreferences.favorites,
       saveSlots(slots: FavoriteSlot[]) {
         localStorage.setItem(favoriteKey, JSON.stringify(slots))
@@ -520,7 +523,7 @@ function DesktopWorkspace() {
         })
       },
     }),
-    [desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
+    [desktopPreferences.routing, desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
   )
   const githubInboxDelivery = useMemo(
     () => createMacGithubInboxDelivery(daemonIdentity),
@@ -8231,7 +8234,7 @@ function DesktopWorkspace() {
                     throw new Error('The daemon connection changed.')
                   const current = localCatalog.current.draftTasks[task.id]
                   if (!current || movingDraft.current === task.id || current.project_id !== task.project_id ||
-                      !!current.incognito !== !!task.incognito || !sameSessionRuntimeOptions(current, task) ||
+                      !!current.incognito !== !!task.incognito || !!current.auto_route !== !!task.auto_route || !sameSessionRuntimeOptions(current, task) ||
                       JSON.stringify(current.workspace ?? null) !== JSON.stringify(task.workspace ?? null))
                     throw new Error('The draft workspace changed. Check it before sending.')
                   if (!task.incognito) drafts$.checkFirstPrompt(task.project_id)
@@ -8254,8 +8257,12 @@ function DesktopWorkspace() {
                   if (!project) throw new Error('The task project is unavailable.')
                   const resolved = await resolveDraftEnvironment(connectedClient, task, selectionScope)
                   checkDraft()
+                  if (resolved.auto_route && !desktopPreferences.routing)
+                    throw new Error('Automatic routing is disabled. Choose a model before sending.')
+                  const routed = await routeDraft(connectedClient, resolved, text, project.name, checkDraft)
+                  checkDraft()
                   prepared = {
-                    ...prepareNewTask(resolved, text, attachments, annotations),
+                    ...prepareNewTask(routed, text, attachments, annotations),
                     expectedProjectPath: project.path,
                     worktreeOptions: desktopPreferences.workspace,
                     saved: false,

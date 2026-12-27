@@ -1,4 +1,4 @@
-import type { AgentSession, ProviderKind, ProviderModel, WakuClient } from '@waku/client'
+import type { AgentSession, ProviderKind, ProviderModel } from '@waku/client'
 import { desktopText, requestText, type DesktopLocale } from './desktop-language'
 import { modelAndEffort, providers } from './sidebar-model-detail'
 import {
@@ -224,51 +224,6 @@ export function providerQuery(query: string, provider: ProviderKind) {
   })
   if (!inserted) result.push(token)
   return result.join(' ')
-}
-
-export async function discoverPickerModels(
-  client: WakuClient,
-  locked: ProviderKind | undefined,
-  current: () => boolean,
-  accept: (provider: ProviderKind, models: ProviderModel[]) => void,
-) {
-  const settings = await client.request({ type: 'getSettings' })
-  if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
-  const overrides = settings.settings.provider_binary_overrides
-  const remaining = locked
-    ? [locked]
-    : kinds.filter((kind) => !settings.settings.disabled_providers.includes(kind))
-  async function worker() {
-    while (client.connected && current()) {
-      const provider = remaining.shift()
-      if (!provider) return
-      try {
-        const response = await client.request(
-          {
-            type: 'probeProvider',
-            provider,
-            binaryOverride: overrides?.[provider] ?? null,
-            discoverModels: true,
-            probeVersion: false,
-          },
-          undefined,
-          undefined,
-          { timeoutMs: 15000 },
-        )
-        if (
-          current() &&
-          client.connected &&
-          response.type === 'providerProbe' &&
-          response.probe.provider === provider &&
-          response.probe.installed
-        )
-          accept(provider, response.probe.models)
-      } catch {
-        /* One unavailable provider cannot block the rest of the list. */
-      }
-    }
-  }
-  await Promise.all([worker(), worker(), worker()])
 }
 
 export function modelPickerKeys(bytes?: ArrayBuffer) {

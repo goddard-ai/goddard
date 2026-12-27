@@ -28,6 +28,10 @@ const sandbox = new Set<ProviderKind>([
   'pi',
 ])
 const cloud = new Set<ProviderKind>(['claude', 'codex', 'copilot', 'cursor', 'devin', 'droid'])
+export function supportsRouteEnvironment(task: AgentSession, provider: ProviderKind) {
+  const environment = taskEnvironment(task)
+  return environment === 'cloud' ? cloud.has(provider) : environment !== 'sandbox' || sandbox.has(provider)
+}
 const remembered = new Map<string, Environment>()
 
 export function importEnvironment(scope: string, raw: unknown) {

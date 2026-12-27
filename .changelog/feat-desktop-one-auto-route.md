@@ -1,0 +1,1 @@
+- In One, choose Auto on a new local or remote task to let its daemon select a model with Jev for the first prompt.
