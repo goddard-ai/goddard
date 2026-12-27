@@ -24,7 +24,23 @@ export function createDaemonServices(identity: string, options: Options) {
   const transcript = createTranscriptStore()
   const queueSaveJournal = createQueueSaveJournal(identity)
   const drafts = createComposerDraftStore(null, queueSaveJournal)
-  const live = createLiveRuntimeStore(() => options.changed(identity))
+  const live: ReturnType<typeof createLiveRuntimeStore> = createLiveRuntimeStore(
+    () => options.changed(identity),
+    undefined,
+    (taskId, id) => {
+      const item = followUps.queues[taskId]?.find((entry) => entry.id === id) ??
+        followUps.previews[taskId]?.find((entry) => entry.id === id)
+      if (!item) return
+      return {
+        id,
+        content: item.content,
+        created_at: item.created_at,
+        display_content: item.display_content,
+        attachments: item.attachments?.map((attachment) => ({ ...attachment })),
+        atoms: item.atoms?.map((atom) => ({ ...atom })),
+      }
+    },
+  )
   const unseen = createUnseenReplies()
   const checkpoints = createCheckpointCoordinator((message) =>
     options.checkpointError(identity, message),

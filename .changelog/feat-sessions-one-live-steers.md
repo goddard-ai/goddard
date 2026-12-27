@@ -1,0 +1,1 @@
+- In the One desktop preview, show accepted follow-ups in the current conversation immediately, preserving their attachments and original display text.

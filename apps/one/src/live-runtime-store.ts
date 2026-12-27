@@ -1,4 +1,5 @@
 import { createBackgroundWork, type BackgroundWork } from './background-work'
+import type { SteerLookup } from './live-steer'
 import { retireInput } from './input-draft'
 import { planMeter } from './plan-usage'
 import { updatePreviews, type Preview } from './computer-preview'
@@ -103,7 +104,11 @@ export function bindAttention(live: ReturnType<typeof createLiveRuntimeStore>, c
 }
 
 /** Selected-task runtime state; snapshots and deltas are scoped to one visit. */
-export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs = 15_000) {
+export function createLiveRuntimeStore(
+  onSettled: () => void,
+  presenceIntervalMs = 15_000,
+  steerLookup?: SteerLookup,
+) {
   let visit = 0
   let snapshotGeneration = 0
   let observer: ReturnType<typeof createTaskObserver> | undefined
@@ -644,7 +649,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             hidden.get(client)?.delete(task.id)
             state$.previews = []
           }
-          const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
+          const { transcript, result } = applyLiveTranscriptEvent(state$.live, next, steerLookup)
           if (kind === 'permission' && !result.permission && !result.daemonRequest) return 'defer'
           if (kind === 'userInputRequested' && !result.userInput) return 'defer'
           state$.live = ref(transcript)

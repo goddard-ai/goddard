@@ -1,3 +1,4 @@
+import { acceptLiveSteer, type SteerLookup } from './live-steer'
 import { observeWait, type CompactionWait } from './compaction-wait'
 import {
   reduceRuntimeEvent,
@@ -100,6 +101,7 @@ function sandboxSetup(current: LiveTranscript, event: SequencedEvent) {
 export function applyLiveTranscriptEvent(
   current: LiveTranscript,
   event: SequencedEvent,
+  steerLookup?: SteerLookup,
 ): { transcript: LiveTranscript; result: RuntimeEventResult } {
   if (event.sessionId !== current.session.id)
     throw new Error('The runtime event belongs to another task.')
@@ -122,6 +124,8 @@ export function applyLiveTranscriptEvent(
   }
   const compactionWait = observeWait(current.compactionWait, current.session, event, performance.now())
   const result = reduceRuntimeEvent(current.session, event)
+  if (event.event.kind === 'steerAccepted')
+    acceptLiveSteer(result.session, event.event.payload, steerLookup)
   const setup = result.removeRuntime || result.settled || result.error
     ? undefined : sandboxSetup(current, event)
   return { transcript: { ...current, session: result.session, sandboxSetup: setup, compactionWait }, result }
