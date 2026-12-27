@@ -14,6 +14,7 @@ import { missingShellHandler } from './terminal-relaunch'
 import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
 import { terminalHistory } from './terminal-history.macos'
 import { createTerminalHistoryBinding } from './terminal-history-binding'
+import type { FindResult } from './desktop-language'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -101,11 +102,11 @@ export function TerminalView({
       .evaluateJavaScript('window.terminalSetFontSize?.(' + terminalFontSize + ')')
       .catch(() => callbacks.current.onError('Could not resize terminal text.'))
   }, [view, rendererReady, terminalFontSize])
-  const [find, setFind] = useState<{ query: string; count: string } | null>(null)
+  const [find, setFind] = useState<{ query: string; result?: FindResult } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
   const finding = find !== null
   function search(text: string, step: number) {
-    if (!step) setFind({ query: text, count: text ? 'Searching…' : '' })
+    if (!step) setFind((previous) => previous?.query === text ? previous : { query: text })
     void view
       ?.evaluateJavaScript('window.terminalFind?.(' + JSON.stringify(text) + ',' + step + ')')
       .catch(() => callbacks.current.onError('Could not search the terminal.'))
@@ -346,7 +347,7 @@ export function TerminalView({
                   }
                   if (body.type === 'findOpen') {
                     setFindFocus((value) => value + 1)
-                    setFind((previous) => previous ?? { query: '', count: '' })
+                    setFind((previous) => previous ?? { query: '' })
                     return
                   }
                   if (
@@ -356,12 +357,15 @@ export function TerminalView({
                     'total' in body &&
                     'limited' in body
                   ) {
-                    const count =
-                      typeof body.current === 'number' && typeof body.total === 'number'
-                        ? String(body.current + 1) + ' of ' + body.total + (body.limited ? '+' : '')
-                        : 'No results'
+                    const { current, total, limited, query } = body
+                    if (
+                      typeof total !== 'number' || typeof limited !== 'boolean' ||
+                      (current !== null && typeof current !== 'number')
+                    ) return
                     setFind((previous) =>
-                      previous && previous.query === body.query ? { ...previous, count } : previous,
+                      previous && previous.query === query
+                        ? { query, result: { current, total, limited } }
+                        : previous,
                     )
                     return
                   }

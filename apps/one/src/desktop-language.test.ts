@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { desktopMessages } from '../scripts/desktop-messages'
-import { desktopLocale, desktopText, requestText } from './desktop-language'
+import { desktopLocale, desktopText, findStatus, requestText } from './desktop-language'
 import messages from './desktop-messages.json'
 
 test('the bundled desktop strings match the Rust catalogs', async () => {
@@ -58,4 +58,14 @@ test('commit prompts preserve model names and distinguish the staged and all-fil
   expect(desktopText('zh-CN', 'git_panel.commit_all', { count: 12 })).toBe('提交所有更改（12 个文件）')
   expect(desktopText('en', 'git_panel.commit_all_one')).toBe('Commit all changes (1 file)')
   expect(desktopText('ja', 'commit.include_unstaged')).toBe('ステージしていない変更を含める')
+})
+
+test('Find renders the active locale from the same live search state', () => {
+  const result = { current: 1, total: 42, limited: true }
+  expect(findStatus('en', '', result)).toBe('')
+  expect(findStatus('ja', 'query')).toBe('検索中…')
+  expect(findStatus('zh-CN', 'query', { current: null, total: 0, limited: false })).toBe('无结果')
+  expect(findStatus('en', 'query', result)).toBe('2 of 42+')
+  expect(findStatus('ja', 'query', result)).toBe('42+ 件中 2 件目')
+  expect(findStatus('zh-CN', 'query', { ...result, limited: false })).toBe('2 / 42')
 })

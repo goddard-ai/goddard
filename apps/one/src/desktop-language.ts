@@ -34,6 +34,19 @@ export function desktopText(locale: DesktopLocale, key: Key, params: Params = {}
   return format(messages[key][locale], params, messages[key].en)
 }
 
+export type FindResult = { current: number | null; total: number; limited: boolean }
+
+// The terminal worker, file scan and transcript pages all use zero-based indexes.
+export function findStatus(locale: DesktopLocale, query: string, result?: FindResult) {
+  if (!query) return ''
+  if (!result) return desktopText(locale, 'find.searching')
+  if (!result.total || result.current === null) return desktopText(locale, 'find.no_results')
+  return desktopText(locale, 'find.result_count', {
+    current: result.current + 1,
+    total: String(result.total) + (result.limited ? '+' : ''),
+  })
+}
+
 export function requestText(
   locale: DesktopLocale,
   wire: WireTranslation | undefined,

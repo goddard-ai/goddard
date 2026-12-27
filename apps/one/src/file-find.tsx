@@ -1,6 +1,8 @@
 import { Input } from 'one/ui'
+import { DesktopLanguage, desktopText, findStatus } from './desktop-language'
 import { createButton } from 'onyxia/pandacss'
 import {
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -65,6 +67,7 @@ export function FileFind({
   getSnapshot: () => object
   close: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLInputElement>(null)
   const bar = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState(seed || memory.query)
@@ -406,15 +409,15 @@ export function FileFind({
   const count = replacing
     ? 'Replacing…'
     : replaceError ||
-      (!query
-        ? ''
-        : !valid
-          ? 'Searching…'
+      (query && valid && scan.error
+        ? scan.error === 'Invalid regular expression.'
+          ? desktopText(locale, 'find.bad_pattern')
           : scan.error
-            ? scan.error
-            : !matches.length
-              ? 'No results'
-              : `${Math.min(index, matches.length - 1) + 1} of ${matches.length}${scan.limited ? '+' : ''}`)
+        : findStatus(locale, query, valid ? {
+            current: Math.min(index, matches.length - 1),
+            total: matches.length,
+            limited: scan.limited,
+          } : undefined))
   return (
     <div
       ref={bar}
@@ -469,7 +472,7 @@ export function FileFind({
     >
       <Button
         type="button"
-        aria-label="Toggle replace"
+        aria-label={desktopText(locale, 'find.toggle_replace')}
         aria-expanded={replaceOpen}
         disabled={!editable}
         onClick={() => setReplaceOpen(!replaceOpen)}
@@ -482,8 +485,8 @@ export function FileFind({
             <Input
               ref={input}
               className={styles.input}
-              aria-label="Find"
-              placeholder="Find"
+              aria-label={desktopText(locale, 'input.find')}
+              placeholder={desktopText(locale, 'input.find')}
               value={query}
               onValueChange={(value) => {
                 cancelReplacement()
@@ -493,7 +496,7 @@ export function FileFind({
             />
             <Button
               type="button"
-              aria-label="Match case"
+              aria-label={desktopText(locale, 'find.match_case', { shortcut: '⌥⌘C' })}
               aria-pressed={matchCase}
               onClick={() => {
                 cancelReplacement()
@@ -505,7 +508,7 @@ export function FileFind({
             </Button>
             <Button
               type="button"
-              aria-label="Match whole word"
+              aria-label={desktopText(locale, 'find.match_whole_word', { shortcut: '⌥⌘W' })}
               aria-pressed={wholeWord}
               onClick={() => {
                 cancelReplacement()
@@ -517,7 +520,7 @@ export function FileFind({
             </Button>
             <Button
               type="button"
-              aria-label="Use regular expression"
+              aria-label={desktopText(locale, 'find.use_regex', { shortcut: '⌥⌘R' })}
               aria-pressed={useRegex}
               onClick={() => {
                 cancelReplacement()
@@ -533,7 +536,7 @@ export function FileFind({
           </span>
           <Button
             type="button"
-            aria-label="Previous match"
+            aria-label={desktopText(locale, 'find.previous_match')}
             disabled={!matches.length}
             onClick={() => move(-1)}
           >
@@ -541,14 +544,14 @@ export function FileFind({
           </Button>
           <Button
             type="button"
-            aria-label="Next match"
+            aria-label={desktopText(locale, 'find.next_match')}
             disabled={!matches.length}
             onClick={() => move(1)}
           >
             <FileFindIcon name="down" />
           </Button>
           <span className={styles.spacer} />
-          <Button type="button" aria-label="Close search" onClick={close}>
+          <Button type="button" aria-label={desktopText(locale, 'find.close')} onClick={close}>
             <FileFindIcon name="close" />
           </Button>
         </div>
@@ -557,8 +560,8 @@ export function FileFind({
             <div className={styles.inputBox}>
               <Input
                 className={styles.input}
-                aria-label="Replace"
-                placeholder="Replace"
+                aria-label={desktopText(locale, 'input.replace')}
+                placeholder={desktopText(locale, 'input.replace')}
                 value={replacement}
                 onValueChange={(value) => {
                   cancelReplacement()
@@ -575,7 +578,7 @@ export function FileFind({
             </div>
             <Button
               type="button"
-              aria-label="Replace match"
+              aria-label={desktopText(locale, 'find.replace')}
               disabled={!selected || replacing}
               onClick={replaceOne}
             >
@@ -583,7 +586,7 @@ export function FileFind({
             </Button>
             <Button
               type="button"
-              aria-label="Replace all matches"
+              aria-label={desktopText(locale, 'find.replace_all', { shortcut: '⌥⌘Enter' })}
               disabled={!matches.length || replacing}
               onClick={() => void replaceAll()}
             >

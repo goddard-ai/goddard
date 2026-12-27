@@ -1,22 +1,24 @@
 import { Input } from 'one/ui'
+import { DesktopLanguage, desktopText, findStatus, type FindResult } from './desktop-language'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef } from 'react'
 import styles from './terminal-find.style'
 
 const Button = createButton(styles.button)
 export function TerminalFind({
   query,
   focusRequest,
-  count,
+  result,
   search,
   close,
 }: {
   query: string
   focusRequest: number
-  count: string
+  result?: FindResult
   search: (text: string, step: number) => void
   close: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
     input.current?.focus()
@@ -44,19 +46,19 @@ export function TerminalFind({
         ref={input}
         autoFocus
         className={styles.input}
-        aria-label="Find"
-        placeholder="Find"
+        aria-label={desktopText(locale, 'input.find')}
+        placeholder={desktopText(locale, 'input.find')}
         value={query}
         onValueChange={(text) => search(text, 0)}
       />
       <span role="status" className={styles.count}>
-        {count}
+        {findStatus(locale, query, result)}
       </span>
-      {(['Previous match', 'Next match', 'Close search'] as const).map((label, index) => (
+      {(['find.previous_match', 'find.next_match', 'find.close'] as const).map((label, index) => (
         <Button
           key={label}
           type="button"
-          aria-label={label}
+          aria-label={desktopText(locale, label)}
           onClick={() => (index === 2 ? close() : search(query, index === 0 ? -1 : 1))}
         >
           <svg

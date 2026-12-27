@@ -1,0 +1,1 @@
+- Find in terminals, files and task transcripts uses the desktop language for search fields, match counts and navigation controls.

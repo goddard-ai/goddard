@@ -4,6 +4,16 @@
     "ja": "ファイルを読み込み中…",
     "zh-CN": "正在加载文件…"
   },
+  "input.find": {
+    "en": "Find",
+    "ja": "検索",
+    "zh-CN": "查找"
+  },
+  "input.replace": {
+    "en": "Replace",
+    "ja": "置換",
+    "zh-CN": "替换"
+  },
   "input.go_to_line": {
     "en": "Line or line:column",
     "ja": "行番号または 行:列",
@@ -854,10 +864,70 @@
     "ja": "ファイルを削除",
     "zh-CN": "删除文件"
   },
+  "find.bad_pattern": {
+    "en": "Bad pattern",
+    "ja": "無効なパターン",
+    "zh-CN": "表达式无效"
+  },
+  "find.no_results": {
+    "en": "No results",
+    "ja": "結果なし",
+    "zh-CN": "无结果"
+  },
+  "find.searching": {
+    "en": "Searching…",
+    "ja": "検索中…",
+    "zh-CN": "正在搜索…"
+  },
+  "find.result_count": {
+    "en": "%{current} of %{total}",
+    "ja": "%{total} 件中 %{current} 件目",
+    "zh-CN": "%{current} / %{total}"
+  },
+  "find.match_case": {
+    "en": "Match case (%{shortcut})",
+    "ja": "大文字と小文字を区別（%{shortcut}）",
+    "zh-CN": "区分大小写（%{shortcut}）"
+  },
+  "find.match_whole_word": {
+    "en": "Match whole word (%{shortcut})",
+    "ja": "単語単位で検索（%{shortcut}）",
+    "zh-CN": "全字匹配（%{shortcut}）"
+  },
+  "find.use_regex": {
+    "en": "Use regular expression (%{shortcut})",
+    "ja": "正規表現を使用（%{shortcut}）",
+    "zh-CN": "使用正则表达式（%{shortcut}）"
+  },
+  "find.previous_match": {
+    "en": "Previous match (⇧Enter)",
+    "ja": "前の一致項目（⇧Enter）",
+    "zh-CN": "上一个匹配项（⇧Enter）"
+  },
+  "find.next_match": {
+    "en": "Next match (Enter)",
+    "ja": "次の一致項目（Enter）",
+    "zh-CN": "下一个匹配项（Enter）"
+  },
   "find.close": {
     "en": "Close (Esc)",
     "ja": "閉じる（Esc）",
     "zh-CN": "关闭（Esc）"
+  },
+  "find.replace": {
+    "en": "Replace (Enter)",
+    "ja": "置換（Enter）",
+    "zh-CN": "替换（Enter）"
+  },
+  "find.replace_all": {
+    "en": "Replace all (%{shortcut})",
+    "ja": "すべて置換（%{shortcut}）",
+    "zh-CN": "全部替换（%{shortcut}）"
+  },
+  "find.toggle_replace": {
+    "en": "Toggle replace",
+    "ja": "置換欄の表示を切り替える",
+    "zh-CN": "展开或收起替换栏"
   },
   "go_to_line.count": {
     "en": "of %{total} lines",

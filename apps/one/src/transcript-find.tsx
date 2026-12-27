@@ -1,6 +1,7 @@
 import type { TranscriptFindCursor, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { DesktopLanguage, desktopText, findStatus } from './desktop-language'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { findLegacyTranscript } from './legacy-transcript-find'
 import { createTranscriptFindRefresh, retainedTranscriptMatch } from './transcript-find-refresh'
 import type { LiveTranscript } from './live-transcript'
@@ -33,6 +34,7 @@ export function TranscriptFind({
   onOutputFind: (find: OutputFind | null) => void
   onClose: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [query, setQuery] = useState(initialQuery)
   useEffect(() => {
     if (initialQuery) inputRef.current?.select()
@@ -232,25 +234,23 @@ export function TranscriptFind({
         ref={inputRef}
         autoFocus
         className={styles.input}
-        aria-label="Find in task"
-        placeholder="Find in task…"
+        aria-label={desktopText(locale, 'input.find')}
+        placeholder={desktopText(locale, 'input.find')}
         value={query}
         onValueChange={setQuery}
       />
       <span className={styles.count} role="status">
         {error ??
-          (!query
-            ? ''
-            : loading && !matches.length
-              ? 'Searching…'
-              : !matches.length
-                ? 'No results'
-                : `${selected + 1} of ${matches.length}${complete ? '' : '+'}`)}
+          findStatus(locale, query, loading && !matches.length ? undefined : {
+            current: selected,
+            total: matches.length,
+            limited: !complete,
+          })}
       </span>
       <button
         type="button"
         className={styles.button}
-        aria-label="Previous match"
+        aria-label={desktopText(locale, 'find.previous_match')}
         disabled={!matches.length}
         onClick={() => move(-1)}
       >
@@ -272,7 +272,7 @@ export function TranscriptFind({
       <button
         type="button"
         className={styles.button}
-        aria-label="Next match"
+        aria-label={desktopText(locale, 'find.next_match')}
         disabled={!matches.length}
         onClick={() => move(1)}
       >
@@ -291,7 +291,7 @@ export function TranscriptFind({
           <path d="m19 12-7 7-7-7" />
         </svg>
       </button>
-      <button type="button" className={styles.button} aria-label="Close search" onClick={onClose}>
+      <button type="button" className={styles.button} aria-label={desktopText(locale, 'find.close')} onClick={onClose}>
         <svg
           width="14"
           height="14"
