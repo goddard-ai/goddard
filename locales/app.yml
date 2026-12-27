@@ -8264,6 +8264,12 @@ boss.request_updated:
   en: Updating work
 boss.request_resumed:
   en: Resuming work
+boss.request_delegated:
+  en: Delegated work
+boss.request_did_update:
+  en: Updated work
+boss.request_did_resume:
+  en: Resumed work
 boss.outcome_started:
   en: Outcome started
 boss.open_request:
@@ -8292,8 +8298,8 @@ boss.chat_approved:
   en: Approved
 boss.chat_replied:
   en: Replied
-boss.chat_resolved:
-  en: Resolved
+boss.chat_unblocked:
+  en: Unblocked
 boss.chat_update:
   en: Update
 boss.chat_permission:

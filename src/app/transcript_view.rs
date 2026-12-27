@@ -5999,7 +5999,8 @@ impl Waku {
         let reader = &self.boss_ui.chat_reading;
         let request = reader.request_turns.get(&prompt.id).and_then(|&i| state.chat_requests.get(i));
         let saved = state.chat_timeline.notices.get(&prompt.id).copied();
-        let label = match request_notice_kind(prompt, request, saved)? {
+        let notice = request_notice_kind(prompt, request, saved)?;
+        let label = match notice {
             RequestNotice::Started => tr!("boss.request_started"),
             RequestNotice::Resumed => tr!("boss.request_resumed"),
             RequestNotice::Updated => tr!("boss.request_updated"),
@@ -6063,6 +6064,11 @@ impl Waku {
             let summary = match &project {
                 Some(project) => format!("{title} · {project}"),
                 None => title.clone(),
+            };
+            let label = match notice {
+                RequestNotice::Started => tr!("boss.request_delegated"),
+                RequestNotice::Resumed => tr!("boss.request_did_resume"),
+                RequestNotice::Updated => tr!("boss.request_did_update"),
             };
             let disclosure = self.boss_card_disclosure(
                 prompt.id,
@@ -6322,17 +6328,18 @@ impl Waku {
                 tr!("boss.decision_card"),
                 theme.text_secondary,
             ),
-            EventContent::Blocker { text, urgent } if reader.settled_cards.contains(&event.id) => {
+            EventContent::Blocker { text, .. } if reader.settled_cards.contains(&event.id) => {
                 let summary = reader.replies.get(&event.id)
                     .and_then(|&index| state.chat_prompts.get(index))
                     .map_or(text, |reply| &reply.text);
-                let tag = if *urgent {
-                    ("icons/circle-alert.svg", tr!("boss.chat_urgent"))
-                } else {
-                    ("icons/circle-help.svg", tr!("boss.chat_blocker"))
-                };
                 return Some(self.boss_card_disclosure(
-                    event.id, kind, tag, Some(tr!("boss.chat_resolved")), summary, theme, cx,
+                    event.id,
+                    kind,
+                    ("icons/circle-check.svg", tr!("boss.chat_unblocked")),
+                    None,
+                    summary,
+                    theme,
+                    cx,
                 ));
             }
             EventContent::Blocker { urgent, .. } => {
