@@ -1,12 +1,22 @@
 import { FileHandle, FileManager, NSURL } from 'one/macos/Foundation'
-import { composerShortcuts, keybindingsLimit } from './composer-shortcuts'
+import {
+  annotationShortcuts,
+  type AnnotationContext,
+  composerShortcuts,
+  keybindingsLimit,
+} from './composer-shortcuts'
 
 let cached:
-  | { desktop: ReturnType<typeof composerShortcuts>; preview: ReturnType<typeof composerShortcuts> }
+  | {
+      desktop: ReturnType<typeof composerShortcuts>
+      preview: ReturnType<typeof composerShortcuts>
+      Transcript: ReturnType<typeof annotationShortcuts>
+      FileEditorPane: ReturnType<typeof annotationShortcuts>
+    }
   | undefined
 
 // Read the local desktop profile once, even when the selected task is remote.
-export function desktopComposerShortcuts(context?: 'WireframePreview') {
+function profile() {
   if (!cached) {
     let saved: ArrayBuffer | undefined
     try {
@@ -24,8 +34,18 @@ export function desktopComposerShortcuts(context?: 'WireframePreview') {
     }
     cached = {
       desktop: composerShortcuts(saved),
+      Transcript: annotationShortcuts(saved, 'Transcript'),
+      FileEditorPane: annotationShortcuts(saved, 'FileEditorPane'),
       preview: composerShortcuts(saved, 'WireframePreview'),
     }
   }
-  return context ? cached.preview : cached.desktop
+  return cached
+}
+
+export function desktopComposerShortcuts(context?: 'WireframePreview') {
+  return context ? profile().preview : profile().desktop
+}
+
+export function desktopAnnotationShortcuts(context: AnnotationContext) {
+  return profile()[context]
 }

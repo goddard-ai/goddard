@@ -6,7 +6,16 @@ import {
   type AnnotationPassage,
   type TranscriptSelection,
 } from './transcript-annotation'
+import { composerMatcher } from './composer-shortcuts'
+import { desktopAnnotationShortcuts } from './composer-shortcuts.macos'
 import styles from './annotation-offer.style'
+
+// With no eligible selection the desktop handler must focus the composer
+// even when its global shortcut is different or unbound.
+const forwardFocus = new WeakSet<Event>()
+export function annotationFocusRequested(event: Event) {
+  return forwardFocus.has(event)
+}
 
 const Offer = createButton(() => styles.offer)
 type Passage = AnnotationPassage
@@ -37,6 +46,22 @@ export function AnnotationOffer({
   const [editor, setEditor] = useState<Anchor | null>(null)
   const [comment, setComment] = useState('')
   const card = useRef<HTMLDivElement>(null)
+  const context = read ? 'FileEditorPane' : 'Transcript'
+  const shortcut = useRef<ReturnType<typeof composerMatcher> | null>(null)
+  useEffect(() => {
+    if (editor) return
+    function reset() {
+      shortcut.current = composerMatcher(desktopAnnotationShortcuts(context), () =>
+        !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+      )
+    }
+    reset()
+    document.addEventListener('focusout', reset, true)
+    return () => {
+      document.removeEventListener('focusout', reset, true)
+      shortcut.current = null
+    }
+  }, [context, editor, owner])
   function open(anchor: Anchor) {
     setComment(anchor.passage.editing?.comment ?? '')
     setEditor(anchor)
@@ -81,11 +106,20 @@ export function AnnotationOffer({
     }
     function key(event: Event) {
       const e = event as KeyboardEvent
-      if (!e.defaultPrevented && !e.repeat && !e.isComposing && e.metaKey &&
-          !e.altKey && !e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'l' &&
-          !document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'))
-        update(event)
       if (e.key === 'Escape') setOffer(null)
+      if (e.defaultPrevented || e.repeat || e.isComposing) return
+      const active = document.activeElement
+      const root = owner.current
+      if (!active || !root?.contains(active)) return
+      if (!read && !active.closest('[data-annotation-transcript]')) return
+      const match = shortcut.current?.(e, context)
+      if (match === 'prefix') {
+        e.preventDefault()
+        e.stopPropagation()
+      } else if (match === 'focus') {
+        update(event)
+        if (!e.defaultPrevented) forwardFocus.add(event)
+      }
     }
     const hide = () => setOffer(null)
     document.addEventListener('pointerup', update)

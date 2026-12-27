@@ -140,7 +140,7 @@ import type { DaemonOwner } from './daemon-routing'
 import type { FindMatch } from './live-transcript-find'
 import type { OutputFind } from './transcript-output-find'
 import { TranscriptFind } from './transcript-find'
-import { AnnotationOffer } from './annotation-offer'
+import { AnnotationOffer, annotationFocusRequested } from './annotation-offer'
 import {
   appendPassageToDraft,
   selectedTranscriptQuery,
@@ -3714,7 +3714,7 @@ function DesktopWorkspace() {
       )
         return
       if (!selectedTerminalId && (remoteSelected || selectedTask)) {
-        const match = matchComposer.current?.(event, pageScope)
+        const match = annotationFocusRequested(raw) ? 'focus' : matchComposer.current?.(event, pageScope)
         if (match) {
           event.preventDefault()
           if (match === 'prefix' || event.repeat) return

@@ -22,9 +22,22 @@ function stroke(parts: unknown) {
 
 type Stroke = NonNullable<ReturnType<typeof stroke>>
 
-// The global catalog entry has no context. Context-specific additions
-// apply only in their own surface, including the native WebKit editor.
+export type AnnotationContext = 'Transcript' | 'FileEditorPane'
+
 export function composerShortcuts(bytes?: ArrayBuffer, context?: 'WireframePreview'): Stroke[][] {
+  return resolve(bytes, 'workspace.focus_composer', context)
+}
+
+export function annotationShortcuts(bytes: ArrayBuffer | undefined, context: AnnotationContext) {
+  return resolve(bytes, 'workspace.add_to_chat', context, 'Transcript || FileEditorPane')
+}
+
+function resolve(
+  bytes: ArrayBuffer | undefined,
+  command: string,
+  context?: string,
+  catalogContext?: string,
+): Stroke[][] {
   const defaults = [[stroke(['secondary', 'l'])!]]
   if (!bytes || bytes.byteLength > keybindingsLimit) return defaults
   const replacements: Stroke[][] = []
@@ -44,11 +57,17 @@ export function composerShortcuts(bytes?: ArrayBuffer, context?: 'WireframePrevi
         !['add', 'replace', 'unbind'].includes(item.operation)
       )
         return defaults
-      if (item.command_id !== 'workspace.focus_composer') continue
+      if (item.command_id !== command) continue
       const platforms = item.platforms === undefined ? ['all'] : item.platforms
       if (!Array.isArray(platforms) || !platforms.some((p) => p === 'macos' || p === 'all'))
         continue
-      if (item.context != null && (item.operation !== 'add' || item.context !== context)) continue
+      // Replace and unbind target the catalog row. Add can also name a single pane.
+      if (
+        item.context != null &&
+        item.context !== catalogContext &&
+        (item.operation !== 'add' || item.context !== context)
+      )
+        continue
       if (item.semantics !== undefined && item.semantics !== 'logical') continue
       if (item.operation === 'unbind') {
         suppressed = true

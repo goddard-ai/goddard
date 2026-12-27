@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { composerMatcher, composerShortcuts, keybindingsLimit } from './composer-shortcuts'
+import {
+  annotationShortcuts,
+  composerMatcher,
+  composerShortcuts,
+  keybindingsLimit,
+} from './composer-shortcuts'
 
 function profile(overrides: unknown[], schema_version = 1) {
   return new TextEncoder().encode(JSON.stringify({ schema_version, overrides }))
@@ -90,4 +95,43 @@ test('an open menu cannot begin or finish a composer chord', () => {
   expect(match(key('k'), 'local')).toBe('prefix')
   blocked = true
   expect(match(key('j', false, true), 'local')).toBeUndefined()
+})
+
+const annotation = { command_id: 'workspace.add_to_chat', context: 'Transcript || FileEditorPane' }
+
+test('Add to Chat has its own catalog row and remains usable without global focus', () => {
+  const data = profile([unbind, { ...chord, ...annotation }])
+  expect(composerShortcuts(data)).toEqual([])
+  for (const context of ['Transcript', 'FileEditorPane'] as const) {
+    const match = composerMatcher(annotationShortcuts(data, context))
+    expect(match(key('l'), context)).toBeUndefined()
+    expect(match(key('k'), context)).toBe('prefix')
+    expect(match(key('j', false, true), context)).toBe('focus')
+  }
+})
+
+test('a pane-only addition survives catalog unbinding without affecting the other pane', () => {
+  const data = profile([
+    { ...annotation, operation: 'unbind' },
+    {
+      ...annotation,
+      operation: 'add',
+      context: 'FileEditorPane',
+      sequence: [['cmd', 'j']],
+    },
+  ])
+  expect(annotationShortcuts(data, 'Transcript')).toEqual([])
+  const match = composerMatcher(annotationShortcuts(data, 'FileEditorPane'))
+  expect(match(key('l'), 'file')).toBeUndefined()
+  expect(match(key('j'), 'file')).toBe('focus')
+  expect(composerMatcher(composerShortcuts(data))(key('l'), 'file')).toBe('focus')
+})
+
+test('global focus replacements leave Add to Chat on its default in both panes', () => {
+  const data = profile([chord, { ...annotation, operation: 'unbind', platforms: ['windows'] }])
+  for (const context of ['Transcript', 'FileEditorPane'] as const) {
+    const match = composerMatcher(annotationShortcuts(data, context))
+    expect(match(key('l'), context)).toBe('focus')
+    expect(match(key('k'), context)).toBeUndefined()
+  }
 })
