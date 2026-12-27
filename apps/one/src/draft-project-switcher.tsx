@@ -92,6 +92,7 @@ export function useDraftProjectSwitcher(selectedKey: string | null, temporary: (
   }
   return {
     binding,
+    cancel: () => finish(),
     history,
     open,
     overlay: (

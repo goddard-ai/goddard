@@ -1,0 +1,97 @@
+import type { AgentSession } from '@waku/client'
+import { desktopTaskCanRestore } from './desktop-task-selection'
+import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
+
+const key = (scope: string) => 'goddard.one.recent-tasks.v1:' + encodeURIComponent(scope)
+
+export function recentTasks(
+  storage: Pick<Storage, 'getItem'>,
+  scope: string,
+  legacy?: () => unknown,
+) {
+  const raw = storage.getItem(key(scope))
+  const state = raw === null ? legacy?.() : null
+  const ids: unknown =
+    raw !== null
+      ? JSON.parse(raw)
+      : state &&
+          typeof state === 'object' &&
+          'app_state_version' in state &&
+          state.app_state_version === 1 &&
+          'recent_sessions' in state
+        ? state.recent_sessions
+        : []
+  return Array.isArray(ids)
+    ? [...new Set(ids.filter((id): id is string => typeof id === 'string'))]
+    : []
+}
+
+export function saveRecentTasks(
+  storage: Pick<Storage, 'setItem'>,
+  scope: string,
+  recent: string[],
+  tasks: readonly AgentSession[],
+) {
+  const allowed = new Set(
+    tasks
+      .filter((task) => !task.boss_managed && desktopTaskCanRestore(task))
+      .map((task) => task.id),
+  )
+  storage.setItem(key(scope), JSON.stringify(recent.filter((id) => allowed.has(id))))
+}
+
+export type TaskCursor = { ids: string[]; index: number; original: string | null }
+
+export function switchable(task: AgentSession, dormant: (task: AgentSession) => boolean) {
+  return !task.boss_managed && sidebarTaskVisible(task) && !dormant(task)
+}
+
+export function taskCursor(
+  tasks: readonly AgentSession[],
+  dormant: (task: AgentSession) => boolean,
+  recent: string[],
+  original: string | null,
+  reverse: boolean,
+): TaskCursor | null {
+  const candidates = tasks.filter((task) => switchable(task, dormant))
+  const available = new Set(candidates.map((task) => task.id))
+  const ids: string[] = []
+  function add(id: string) {
+    if (ids.length < 10 && available.delete(id)) ids.push(id)
+  }
+  if (original) add(original)
+  for (const id of recent) {
+    if (ids.length === 10) break
+    add(id)
+  }
+  if (ids.length < 10) {
+    candidates.sort((a, b) => sidebarTaskTimestamp(b) - sidebarTaskTimestamp(a))
+    for (const task of candidates) add(task.id)
+  }
+  if (!ids.length) return null
+  const index = reverse ? ids.length - 1 : ids[0] === original && ids.length > 1 ? 1 : 0
+  return { ids, index, original }
+}
+
+export function moveTaskCursor(cursor: TaskCursor, key: string, shift: boolean) {
+  const count = cursor.ids.length
+  const reverse = key === 'ArrowUp' || key === 'ArrowLeft' || (key === 'Tab' && shift)
+  const index =
+    key === 'Home'
+      ? 0
+      : key === 'End'
+        ? count - 1
+        : (cursor.index + (reverse ? count - 1 : 1)) % count
+  return { ...cursor, index }
+}
+
+export function confirmTask(
+  cursor: TaskCursor,
+  current: string | null,
+  tasks: readonly AgentSession[],
+  dormant: (task: AgentSession) => boolean,
+  pointer = false,
+) {
+  if (!pointer && current !== cursor.original) return
+  return tasks.find((task) => task.id === cursor.ids[cursor.index] && switchable(task, dormant))?.id
+}

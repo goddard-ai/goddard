@@ -2,6 +2,7 @@ import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-
 import { trackStandaloneTerminals } from './remote-terminals'
 import { terminalFileRoot } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
+import { TaskSwitcher } from './task-switcher'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
@@ -7948,6 +7949,37 @@ function DesktopWorkspace() {
       </PlanApprovalContext.Provider>
       </ProjectMenuContext.Provider>
       {draftSwitcher.overlay}
+      <TaskSwitcher
+        scope={desktopSelectionReady && connectedClient && taskState ? selectionScope : null}
+        location={JSON.stringify([selectedTerminalId, remoteSelected, selectedTaskId])}
+        current={remoteSelected || selectedTerminalId ? null : viewedTask?.id ?? null}
+        tasks={taskState?.sessions ?? []}
+        legacy={daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined}
+        blocked={!!(imageViewerOpen || terminalToClose || projectPickerOpen)}
+        dormant={isDormant}
+        project={task => {
+          const project = projectsById.get(task.project_id)
+          return project && !isProjectlessPath(project.path, taskState?.projectlessRoot) ? project.name : undefined
+        }}
+        unread={task => hasUnseenReply(task, unseen$.watermarks)}
+        open={() => {
+          draftSwitcher.cancel()
+          setCommandPaletteOpen(false)
+          setFinderProjectPickerOpen(false)
+          setFileFinderOpen(false)
+          setRemoteFinderOpen(false)
+        }}
+        select={id => {
+          if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
+          navigationVersion.current++
+          setDaemonSettings(null)
+          setCustomCommandsPage(null)
+          if (focusedProject && !taskState?.sessions.some(task => task.id === id && inFocusedProject(task)))
+            setFocusedProjectId(null)
+          setSelectedTaskId(id)
+        }}
+        error={setWorkspaceError}
+      />
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}
