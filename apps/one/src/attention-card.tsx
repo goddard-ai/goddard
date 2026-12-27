@@ -1,11 +1,21 @@
 import styles from './attention-card.style'
 import type { PendingPermission, PendingUserInput, UserInputAnswer } from '@waku/client'
-import { TextArea } from 'one/ui'
+import { Input } from 'one/ui'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
-import { finishInputDraft, readInputDraft, saveInputDraft, type InputDraft } from './input-draft'
+import {
+  answerEnter,
+  inputAnswers,
+  questionAnswer,
+  finishInputDraft,
+  readInputDraft,
+  saveInputDraft,
+  type InputDraft,
+} from './input-draft'
 
 const Button = createButton(styles.button)
+const Option = createButton(() => styles.option)
+const Action = createButton(() => styles.action)
 
 export function PermissionCard({
   permission,
@@ -125,8 +135,7 @@ export function UserInputCard({
   const [error, setError] = useState<string | null>(null)
   const question = input.questions[index]
   if (!question) return null
-  const selected = selections[question.id] ?? []
-  const answer = custom[question.id] ?? ''
+  const { selected, answer } = questionAnswer(question.id, { custom, selections })
   const canContinue = Boolean(answer.trim() || selected.length)
   const last = index === input.questions.length - 1
   function select(label: string) {
@@ -149,15 +158,7 @@ export function UserInputCard({
     setBusy(true)
     setError(null)
     try {
-      await onSubmit(
-        input.requestId,
-        input.questions.map((item) => ({
-          questionId: item.id,
-          answers: custom[item.id]?.trim()
-            ? [custom[item.id]!.trim()]
-            : (selections[item.id] ?? []),
-        })),
-      )
+      await onSubmit(input.requestId, inputAnswers(input.questions, { custom, selections }))
       finishInputDraft(drafts, draftKey, input)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not send answers.')
@@ -181,87 +182,129 @@ export function UserInputCard({
       <section className={styles.surface}>
         <div className={styles.questionHeader}>
           {question.header}
-          {input.questions.length > 1 && `  ${index + 1} / ${input.questions.length}`}
+          {input.questions.length > 1 && (
+            <span className={styles.progress}>
+              {index + 1} of {input.questions.length}
+            </span>
+          )}
         </div>
         <div className={styles.question}>{question.question}</div>
-        <div className={styles.options} role={question.multiSelect ? 'group' : 'radiogroup'}>
-          {question.options.map((option) => (
-            <Button
-              key={option.label}
-              type="button"
-              role={question.multiSelect ? 'checkbox' : 'radio'}
-              aria-checked={selected.includes(option.label)}
-              onClick={() => select(option.label)}
-            >
-              {option.label}
-              {selected.includes(option.label) && (
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M20 6 9 17l-5-5" />
-                </svg>
-              )}
-              {option.description && (
-                <span className={styles.optionDescription}>{option.description}</span>
-              )}
-            </Button>
-          ))}
+        {question.options.length > 0 && (
+          <div
+            className={styles.options}
+            role={question.multiSelect ? 'group' : 'radiogroup'}
+            aria-label={question.question}
+          >
+            {question.options.map((option) => (
+              <Option
+                key={option.label}
+                type="button"
+                role={question.multiSelect ? 'checkbox' : 'radio'}
+                aria-checked={selected.includes(option.label)}
+                disabled={busy}
+                onClick={() => select(option.label)}
+              >
+                <span className={styles.optionLabel}>
+                  {option.label}
+                  {option.description && (
+                    <span className={styles.optionDescription}>{option.description}</span>
+                  )}
+                </span>
+                {selected.includes(option.label) && (
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d="M20 6 9 17l-5-5" />
+                  </svg>
+                )}
+              </Option>
+            ))}
+          </div>
+        )}
+        <div
+          className={styles.answerRow}
+          data-custom={!!answer.trim()}
+          data-options={!!question.options.length}
+        >
+          <svg
+            width="11"
+            height="11"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m15 5 4 4M3 21l5-1L21 7a2.83 2.83 0 0 0-4-4L4 16z" />
+          </svg>
+          <Input
+            aria-label="Your answer"
+            value={answer}
+            disabled={busy}
+            placeholder="Type another answer"
+            onKeyDown={(event) => {
+              const action = answerEnter(
+                event,
+                event.nativeEvent.isComposing,
+                process.env.ONE_PLATFORM === 'macos',
+                answer,
+              )
+              if (!action) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (action === 'advance') void advance()
+            }}
+            onValueChange={(value) => {
+              setCustom((current) => ({ ...current, [question.id]: value }))
+              if (value.trim()) setSelections((current) => ({ ...current, [question.id]: [] }))
+            }}
+            className={styles.answer}
+          />
         </div>
-        <TextArea
-          aria-label="Other answer"
-          value={answer}
-          placeholder="Other…"
-          onValueChange={(value) => {
-            setCustom((current) => ({ ...current, [question.id]: value }))
-            if (value.trim()) setSelections((current) => ({ ...current, [question.id]: [] }))
-          }}
-          className={styles.answer}
-        />
-        <div className={styles.actions}>
+        <div className={styles.questionActions}>
+          {index > 0 && (
+            <Action type="button" disabled={busy} onClick={() => setIndex(index - 1)}>
+              Back
+            </Action>
+          )}
           {supportsActions && (
-            <Button
+            <Action
               type="button"
               disabled={busy}
-              onClick={() => {
-                void act(() => onDismiss(input.requestId))
-              }}
+              onClick={() => void act(() => onDismiss(input.requestId))}
             >
               Dismiss
-            </Button>
+            </Action>
           )}
-          {index > 0 && (
-            <Button type="button" onClick={() => setIndex(index - 1)}>
-              Back
-            </Button>
-          )}
+          <span className={styles.spacer} />
           {supportsActions && (
-            <Button
+            <Action
               type="button"
+              data-action="clarify"
               disabled={busy || !answer.trim()}
-              onClick={() => {
-                void act(() => onClarify(input.requestId, answer))
-              }}
+              onClick={() => void act(() => onClarify(input.requestId, answer))}
             >
               Clarify
-            </Button>
+            </Action>
           )}
-          <Button
+          <Action
             type="button"
+            data-action="advance"
             disabled={!canContinue || busy}
-            onClick={() => {
-              void advance()
-            }}
+            onClick={() => void advance()}
           >
-            {last ? 'Submit' : 'Continue'}
-          </Button>
+            {last ? 'Submit' : 'Next'}
+          </Action>
         </div>
         {error && <div role="alert">{error}</div>}
       </section>

@@ -1,0 +1,1 @@
+- One now advances and submits typed answers with Enter and follows the desktop question card’s tab order.
