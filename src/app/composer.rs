@@ -1739,7 +1739,7 @@ impl Waku {
         // brand the chip with the router's mark instead of that provider's.
         let chip = MenuChip::new(controls.chip_id("composer-provider-model")).compact();
         let chip = if auto_route {
-            chip.icon("icons/provider-typesafe-padded.svg", theme.text_secondary)
+            chip.icon("icons/provider-typesafe.svg", theme.text_secondary)
                 .label(selected_model_name)
                 .suffix("Jev")
         } else {

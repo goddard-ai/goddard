@@ -1128,12 +1128,7 @@ pub(super) fn picker_search_edited(
 pub(super) fn policy_row_parts(id: PolicyRowId, theme: &Theme) -> (AnyElement, String, String) {
     match id {
         PolicyRowId::Auto | PolicyRowId::AutoFavorite(_) => (
-            icon(
-                "icons/provider-typesafe-padded.svg",
-                12.0,
-                theme.text_tertiary,
-            )
-            .into_any_element(),
+            icon("icons/provider-typesafe.svg", 12.0, theme.text_tertiary).into_any_element(),
             tr!("models.auto"),
             "Jev".to_owned(),
         ),
