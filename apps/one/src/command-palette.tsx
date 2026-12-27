@@ -30,7 +30,7 @@ import { Input } from 'one/ui'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import type { TerminalActions } from './terminal-checkout'
-import { panelShortcutHint, type terminalShortcuts } from './terminal-shortcuts'
+import { workspaceShortcutHint, type terminalShortcuts } from './terminal-shortcuts'
 import { terminalPaletteCommands } from './terminal-palette-commands'
 import styles from './command-palette.style'
 
@@ -448,7 +448,7 @@ export function CommandPalette({
         add(
           'sync-branch',
           desktopText(locale, 'command_palette.sync_branch'),
-          undefined,
+          workspaceShortcutHint(terminalBindings, 'save'),
           0,
           () => setSyncPicker(syncContext()),
           'sync branch pull rebase merge upstream tracking checkout update git',
@@ -558,12 +558,12 @@ export function CommandPalette({
           onClose()
           onMoveToWorktree()
         }, 'transfer workspace checkout task')
-      add('toggle-sidebar', 'Toggle sidebar', panelShortcutHint(terminalBindings, 'sidebar'), 0, () => {
+      add('toggle-sidebar', 'Toggle sidebar', workspaceShortcutHint(terminalBindings, 'sidebar'), 0, () => {
         onClose()
         onToggleSidebar()
       }, 'show hide workspace navigation sidebar')
       if (rightPanel)
-        add('toggle-right-panel', rightPanel.open ? 'Hide right panel' : 'Show right panel', panelShortcutHint(terminalBindings, 'right'), 0, () => {
+        add('toggle-right-panel', rightPanel.open ? 'Hide right panel' : 'Show right panel', workspaceShortcutHint(terminalBindings, 'right'), 0, () => {
           onClose()
           rightPanel.toggle()
         }, 'toggle show hide right panel files diff review changes')
@@ -588,7 +588,7 @@ export function CommandPalette({
           setSelectedId(choices.find((row) => row.selected)?.id ?? null)
         }, 'remove delete project workspace repository repo folder')
       if (onRunProjectScript)
-        add('run-project-script', desktopText(locale, 'command_palette.run_script'), '⌘R', 0, () => {
+        add('run-project-script', desktopText(locale, 'command_palette.run_script'), workspaceShortcutHint(terminalBindings, 'run-script'), 0, () => {
           setSelectedId('run-project-script')
           onRunProjectScript()
         }, 'package make just terminal')

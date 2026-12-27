@@ -37,6 +37,7 @@ test('the focused pane owns both splits, scrollback and all three checkout actio
     'zh-CN',
     terminalShortcuts(bytes.buffer as ArrayBuffer),
     {
+      restoreFocus: () => calls.push('focus'),
       split: (down) => calls.push(down ? 'down' : 'right'),
       copyScrollback: () => calls.push('copy'),
       navigate: (target) => calls.push(target),

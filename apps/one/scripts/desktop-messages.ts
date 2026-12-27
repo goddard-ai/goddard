@@ -159,6 +159,8 @@ const keys = [
   'files.workspace_files',
   'files.loading',
   'files.loading_file',
+  'files.could_not_save_opening',
+  'files.could_not_save_read_only',
   'files.file_unavailable',
   'files.preview_image',
   'files.preview_markdown',

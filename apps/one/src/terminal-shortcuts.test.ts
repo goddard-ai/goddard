@@ -2,7 +2,7 @@ import { closeBindings, closeMatcher } from './close-shortcuts'
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
 import {
-  panelShortcutHint,
+  workspaceShortcutHint,
   terminalShortcutMatcher,
   terminalShortcuts,
   workspacePushBindings,
@@ -210,8 +210,8 @@ test('unbound and conflicting Enter bindings cannot activate the destructive clo
 
 test('workspace and WebKit panel toggles recognize physical Option letters and ignore repeats', () => {
   const bindings = terminalShortcuts()
-  expect(panelShortcutHint(bindings, 'right')).toBe('⌘⌥B')
-  expect(panelShortcutHint(bindings, 'sidebar')).toBe('⌘B')
+  expect(workspaceShortcutHint(bindings, 'right')).toBe('⌘⌥B')
+  expect(workspaceShortcutHint(bindings, 'sidebar')).toBe('⌘B')
   const { match } = terminalShortcutMatcher(bindings)
   for (const terminal of [false, true]) {
     const right = { ...cmd('∫'), code: 'KeyB', altKey: true }
@@ -238,8 +238,8 @@ test('workspace and WebKit use the same saved panel keys, hints and conflict rul
     { command_id: 'app.toggle_git_panel', operation: 'add', sequence: [['cmd', 'd']] },
     { command_id: 'app.toggle_git_panel', operation: 'add', sequence: [['cmd', 't']] },
   )
-  expect(panelShortcutHint(bindings, 'sidebar')).toBeUndefined()
-  expect(panelShortcutHint(bindings, 'right')).toBe('⌘U ⌘P')
+  expect(workspaceShortcutHint(bindings, 'sidebar')).toBeUndefined()
+  expect(workspaceShortcutHint(bindings, 'right')).toBe('⌘U ⌘P')
   for (const terminal of [false, true]) {
     const matcher = terminalShortcutMatcher(JSON.parse(JSON.stringify(bindings)))
     expect(matcher.match(cmd('b'), terminal)).toBeNull()
@@ -281,5 +281,39 @@ test('palette and finder bindings follow overrides inside their own overlay and 
     }
     expect(matcher.match(cmd('u'), terminal)).toBe('prefix')
     expect(matcher.match(cmd('f'), terminal, 'palette')).toBeNull()
+  }
+})
+
+test('save and project scripts use the desktop profile across workspace and terminal scopes', () => {
+  const defaults = terminalShortcutMatcher(terminalShortcuts())
+  const custom = terminalShortcutMatcher(
+    profile(
+      {
+        command_id: 'app.save_file',
+        operation: 'replace',
+        context: '',
+        sequence: [
+          ['cmd', 'e'],
+          ['cmd', 's'],
+        ],
+      },
+      { command_id: 'app.run_script', operation: 'unbind' },
+    ),
+  )
+  expect(workspaceShortcutHint(defaults.bindings, 'save')).toBe('⌘S')
+  expect(workspaceShortcutHint(defaults.bindings, 'run-script')).toBe('⌘R')
+  expect(workspaceShortcutHint(custom.bindings, 'save')).toBe('⌘E ⌘S')
+  expect(workspaceShortcutHint(custom.bindings, 'run-script')).toBeUndefined()
+  for (const terminal of [true, false]) {
+    expect(defaults.match(cmd('r'), terminal)).toBe('run-script')
+    expect(defaults.match(cmd('s'), terminal)).toBe('save')
+    expect(defaults.match({ ...cmd('s'), shiftKey: true }, terminal)).toBeNull()
+    expect(defaults.match({ ...cmd('s'), repeat: true }, terminal)).toBe('prefix')
+    expect(defaults.match(cmd('s'), terminal, 'palette')).toBeNull()
+    expect(defaults.match(cmd('r'), terminal, 'finder')).toBeNull()
+    expect(custom.match(cmd('r'), terminal)).toBeNull()
+    expect(custom.match(cmd('s'), terminal)).toBeNull()
+    expect(custom.match(cmd('e'), terminal)).toBe('prefix')
+    expect(custom.match(cmd('s'), terminal)).toBe('save')
   }
 })

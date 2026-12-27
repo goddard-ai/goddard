@@ -118,7 +118,7 @@ export function TerminalView({
   const commandOwner = useRef({ commandTask, shell, active, locale })
   commandOwner.current = { commandTask, shell, active, locale }
   const [menu, setMenu] = useState<ReturnType<typeof terminalMenu>>(null)
-  const [menuFocus, setMenuFocus] = useState(0)
+  const [restoreFocusRequest, setRestoreFocusRequest] = useState(0)
   const finding = find !== null || bar !== null
   useEffect(() => {
     if (!active) {
@@ -185,6 +185,7 @@ export function TerminalView({
   useEffect(() => {
     if (!view || !rendererReady || !active) return
     terminalActions.set(id, {
+      restoreFocus: () => setRestoreFocusRequest(value => value + 1),
       split: (down) => callbacks.current.onShortcut(down ? 'split-down' : 'split'),
       navigate: (target) =>
         currentBridge.current?.navigate(target, () =>
@@ -229,7 +230,7 @@ export function TerminalView({
     return () => {
       cancelled = true
     }
-  }, [view, active, focusPane, focusRequest, finding, menuFocus])
+  }, [view, active, focusPane, focusRequest, finding, restoreFocusRequest])
 
   useEffect(() => {
     setView(null)
@@ -535,7 +536,7 @@ export function TerminalView({
             menu={menu}
             close={restore => {
               setMenu(null)
-              if (restore) setMenuFocus(value => value + 1)
+              if (restore) setRestoreFocusRequest(value => value + 1)
             }}
           />
         )}

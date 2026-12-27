@@ -262,12 +262,20 @@ export function GitFilePreview({
     field.focus()
     revealEditorRange(field, offset, offset)
   }, [target.position?.id, sourceMounted, editor])
-  useEffect(
+  useLayoutEffect(
     () =>
-      registerSavePreview(() => {
-        if (target.source === 'worktree') void editor.save()
+      registerSavePreview((report) => {
+        const current = editor.getSnapshot()
+        if (target.source === 'worktree' && current.base !== null) {
+          void editor.save()
+          return
+        }
+        const opening = showImage ? !image : current.loading
+        report(desktopText(locale, opening ? 'files.could_not_save_opening' : 'files.could_not_save_read_only', {
+          path: target.path,
+        }))
       }),
-    [editor, target.source],
+    [editor, target.source, target.path, locale, showImage, image],
   )
   function openLineJump() {
     const field = input.current
@@ -614,18 +622,6 @@ export function GitFilePreview({
                 value={state.text}
                 onFocus={() => void editor.reloadIfClean()}
                 onValueChange={editor.edit}
-                onKeyDown={(event) => {
-                  if (
-                    event.key.toLowerCase() === 's' &&
-                    event.metaKey &&
-                    !event.altKey &&
-                    !event.ctrlKey
-                  ) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    void editor.save()
-                  }
-                }}
               />
               <button
                 type="button"

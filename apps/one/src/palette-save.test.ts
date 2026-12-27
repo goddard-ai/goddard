@@ -76,3 +76,55 @@ test('palette draft actions only run for the original unambiguous composer', () 
   commands?.view()
   expect(actions).toEqual(['create', 'view'])
 })
+
+test('a plan suppresses sync except when the composer owns Save', () => {
+  const actions: string[] = []
+  let focused = false
+  const unregister = registerSaveComposer({
+    focused: () => focused,
+    saveIfPopulated: () => false,
+  })
+  const press = () => routeSaveShortcut(() => actions.push('sync'), { plan: true })
+  try {
+    press()
+    expect(actions).toEqual([])
+    focused = true
+    press()
+    expect(actions).toEqual(['sync'])
+  } finally {
+    unregister()
+  }
+})
+
+test('a terminal Save ignores stale DOM focus and targets the visible file or sync', () => {
+  const actions: string[] = []
+  const unregister = registerSaveComposer({
+    focused: () => true,
+    saveIfPopulated: () => {
+      actions.push('draft')
+      return true
+    },
+  })
+  const close = registerSavePreview(() => actions.push('file'))
+  const press = () => routeSaveShortcut(() => actions.push('sync'), { terminal: true })
+  try {
+    press()
+    close()
+    press()
+    expect(actions).toEqual(['file', 'sync'])
+  } finally {
+    close()
+    unregister()
+  }
+})
+
+test('an unavailable preview explains why Save was refused without opening sync', () => {
+  const actions: string[] = []
+  const close = registerSavePreview((report) => report('still opening'))
+  try {
+    routeSaveShortcut(() => actions.push('sync'), { report: (message) => actions.push(message) })
+    expect(actions).toEqual(['still opening'])
+  } finally {
+    close()
+  }
+})

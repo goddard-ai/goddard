@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { applyTerminalShellEvent, initialTerminalShell } from './terminal-shell-state'
-import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
+import { captureTerminalFocus, TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 
 function fixture(path = "/root/it's here", remote: string | null = 'release') {
   const calls: unknown[] = []
@@ -118,4 +118,17 @@ test('only a confirmed checkout survives renderer replacement as the previous wo
   await f.navigate('previous')
   expect(f.calls.at(-1)).toMatchObject({ cwd: '/release/sub' })
   expect(f.writes.slice(-3)).toEqual(['\x03', "cd -- '/main'", '\r'])
+})
+
+test('picker dismissal only restores the same terminal renderer', () => {
+  const calls: string[] = []
+  const panes = new Map([['split', { restoreFocus: () => calls.push('original') }]])
+  const restore = captureTerminalFocus(panes, 'split')
+  restore()
+  panes.set('split', { restoreFocus: () => calls.push('replacement') })
+  restore()
+  const later = captureTerminalFocus(panes, 'split')
+  panes.clear()
+  later()
+  expect(calls).toEqual(['original'])
 })

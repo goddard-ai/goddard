@@ -1,0 +1,1 @@
+- Save and Run Script now honor custom shortcuts in One, including from terminals. Save leaves plan documents alone unless the composer has focus.

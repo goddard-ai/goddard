@@ -1,4 +1,4 @@
-import { isPanelShortcut, type TerminalShortcut } from './terminal-shortcuts'
+import { isWorkspaceShortcut, type TerminalShortcut } from './terminal-shortcuts'
 import { encodeUtf8 } from './utf8'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { CustomCommand, WakuClient } from '@waku/client'
@@ -209,7 +209,7 @@ export class TerminalBridge {
     }
     if (
       message.type === 'shortcut' &&
-      (isPanelShortcut(message.shortcut) ||
+      (isWorkspaceShortcut(message.shortcut) ||
         message.shortcut === 'close' ||
         message.shortcut === 'cycle' ||
         message.shortcut === 'maximize' ||

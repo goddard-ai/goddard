@@ -1,5 +1,11 @@
+import { useEffect, useState } from 'react'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
-import { terminalShortcuts, workspacePushBindings } from './terminal-shortcuts'
+import {
+  terminalShortcuts,
+  workspacePushBindings,
+  workspaceShortcutHint,
+  type WorkspaceShortcut,
+} from './terminal-shortcuts'
 import { FileHandle, FileManager, NSURL } from 'one/macos/Foundation'
 import {
   annotationShortcuts,
@@ -66,6 +72,12 @@ export function desktopShortcutProfile() {
 
 export function desktopTerminalShortcuts() {
   return profile().terminal
+}
+
+export function useWorkspaceShortcutHint(action: WorkspaceShortcut) {
+  const [hint, setHint] = useState<string>()
+  useEffect(() => setHint(workspaceShortcutHint(desktopTerminalShortcuts(), action)), [action])
+  return hint
 }
 
 export function desktopPushBindings() {

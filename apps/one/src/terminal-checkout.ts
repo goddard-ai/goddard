@@ -24,9 +24,21 @@ export const checkoutCommands = [
 ] as const
 export type CheckoutTarget = (typeof checkoutCommands)[number][0]
 export type TerminalActions = {
+  restoreFocus(): void
   copyScrollback(): void
   navigate(target: CheckoutTarget): void
   split(down: boolean): void
+}
+
+// A reconnect can reuse the pane ID for a different native renderer.
+export function captureTerminalFocus(
+  panes: ReadonlyMap<string, Pick<TerminalActions, 'restoreFocus'>>,
+  id: string,
+) {
+  const origin = panes.get(id)
+  return () => {
+    if (origin && panes.get(id) === origin) origin.restoreFocus()
+  }
 }
 
 async function resolveCheckout(

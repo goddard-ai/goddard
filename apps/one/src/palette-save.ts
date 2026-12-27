@@ -1,6 +1,7 @@
 type Composer = { viewDrafts?: () => void; focused: () => boolean; saveIfPopulated: () => boolean }
 const composers = new Set<Composer>()
-const previews = new Set<() => void>()
+type SavePreview = (report: (message: string) => void) => void
+const previews = new Set<SavePreview>()
 
 export function registerSaveComposer(composer: Composer) {
   composers.add(composer)
@@ -9,7 +10,7 @@ export function registerSaveComposer(composer: Composer) {
   }
 }
 
-export function registerSavePreview(save: () => void) {
+export function registerSavePreview(save: SavePreview) {
   previews.add(save)
   return () => {
     previews.delete(save)
@@ -17,15 +18,30 @@ export function registerSavePreview(save: () => void) {
 }
 
 // The focused composer owns Save even when a file remains open behind it.
-export function routeSaveShortcut(openSync: () => void) {
-  for (const composer of composers) {
-    if (!composer.focused()) continue
-    if (!composer.saveIfPopulated()) openSync()
-    return
-  }
+export function routeSaveShortcut(
+  openSync: () => void,
+  {
+    plan = false,
+    terminal = false,
+    report = () => {},
+  }: {
+    plan?: boolean
+    terminal?: boolean
+    report?: (message: string) => void
+  } = {},
+) {
+  // WKWebView can own the native first responder while the DOM still
+  // reports the composer as active.
+  if (!terminal)
+    for (const composer of composers) {
+      if (!composer.focused()) continue
+      if (!composer.saveIfPopulated()) openSync()
+      return
+    }
+  if (plan) return
   if (!previews.size) return openSync()
   // Never choose an arbitrary editor while switching between mounted surfaces.
-  if (previews.size === 1) previews.forEach((save) => save())
+  if (previews.size === 1) previews.forEach((save) => save(report))
 }
 
 export function draftCommands() {

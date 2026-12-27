@@ -287,9 +287,9 @@ import { saveResolutionDraft } from './git-sync'
 import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
-import type { TerminalActions } from './terminal-checkout'
+import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher, isPanelShortcut, type PanelShortcut } from './terminal-shortcuts'
+import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
@@ -391,7 +391,7 @@ function DesktopWorkspace() {
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
   const scriptHistory = useRef<ReturnType<typeof readScriptHistory>>([])
   const [scriptPicker, setScriptPicker] = useState<{
-    client: WakuClient; visit: number; focus: HTMLElement | null; recent: string[]
+    client: WakuClient; visit: number; restoreFocus: () => void; recent: string[]
   } | null>(null)
   const [resumePicker, setResumePicker] = useState<{ sources: ProviderResumeSource[]; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
@@ -934,7 +934,7 @@ function DesktopWorkspace() {
   const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync' | NonNullable<PaletteGit['commit']>>(false)
   const commandPaletteOpen = Boolean(paletteMode)
-  const syncPreviousFocus = useRef<HTMLElement | null>(null)
+  const syncPreviousFocus = useRef<(() => void) | null>(null)
   const [transcriptFind, setTranscriptFind] = useState<{
     initialQuery: string
     revision: number
@@ -4758,17 +4758,24 @@ function DesktopWorkspace() {
     }
   }
 
-  function openProjectScripts() {
+  function captureShortcutFocus(terminalId?: string) {
+    if (terminalId) return captureTerminalFocus(terminalActions.current, terminalId)
+    const focus = document.activeElement as HTMLElement | null
+    return () => {
+      if (focus && !focus.closest('[role="dialog"]') && document.body?.contains(focus)) focus.focus()
+    }
+  }
+
+  function openProjectScripts(terminalId?: string) {
     if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected || !allOrdinaryProjects.length) {
       pushNotice(desktopText(desktopPreferences.locale, 'command_palette.run_script_remote'))
       return
     }
-    const focus = document.activeElement as HTMLElement | null
     setScriptPicker({
       recent: recentTaskIds(),
       client: connectedClient,
       visit: navigationVersion.current,
-      focus: focus?.closest('[role="dialog"]') ? null : focus,
+      restoreFocus: captureShortcutFocus(terminalId),
     })
   }
   useEffect(() => {
@@ -5979,14 +5986,23 @@ function DesktopWorkspace() {
       taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
     }))
   }
-  function panelShortcut(action: PanelShortcut) {
+  function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
     if (commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
     if (action === 'sidebar') return toggleSidebar()
-    if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
-        !panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length)) return
-    toggleTaskPanel(action)
+    if (fileFinderOpen || remoteFinderOpen) return
+    if (action === 'run-script') return openProjectScripts(terminalId)
+    if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
+    if (action === 'save') {
+      return routeSaveShortcut(() => {
+        syncPreviousFocus.current = captureShortcutFocus(terminalId)
+        setPaletteTerminalId(terminalId ?? null)
+        setCommandPaletteOpen('sync')
+      }, { plan: planVisible, terminal: !!terminalId, report: pushNotice })
+    }
+    if (panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length))
+      toggleTaskPanel(action)
   }
 
   function toggleTaskPanel(next: TaskPanel) {
@@ -6142,9 +6158,10 @@ function DesktopWorkspace() {
         if (action === 'prefix') event.preventDefault()
         return
       }
-      if (isPanelShortcut(action)) {
+      if (isWorkspaceShortcut(action)) {
         event.preventDefault()
-        return panelShortcut(action)
+        return workspaceShortcut(action, (remoteSelected && !selectedTerminalId
+          ? remoteTerminalFocused.current : focusedTerminalId) || undefined)
       }
       if (action) {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
@@ -6197,38 +6214,11 @@ function DesktopWorkspace() {
         else createAnotherTerminal(true)
         return
       }
-      if (!event.metaKey || event.ctrlKey) return
-      if (!event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r' &&
-          !document.querySelector('[role="dialog"], [role="menu"]')) {
+      if (event.metaKey && !event.ctrlKey && event.altKey && !event.shiftKey &&
+          event.code === 'KeyT' && !focusedTerminalId && !selectedTerminalId &&
+          !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {
         event.preventDefault()
-        if (!event.repeat) openProjectScripts()
-        return
-      }
-      if (event.altKey) {
-        if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
-            !selectedTerminalId && !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {
-          event.preventDefault()
-          if (!event.repeat) openSavePromptTemplate()
-          return
-        }
-        return
-      }
-      if (!event.shiftKey && event.key.toLowerCase() === 's') {
-        if (
-          daemonSettings ||
-          fileFinderOpen ||
-          remoteFinderOpen ||
-          document.querySelector('[role="dialog"], [role="menu"]')
-        )
-          return
-        event.preventDefault()
-        if (!event.repeat)
-          routeSaveShortcut(() => {
-            syncPreviousFocus.current = document.activeElement as HTMLElement | null
-            setPaletteTerminalId(focusedTerminalId)
-            setCommandPaletteOpen('sync')
-          })
-        return
+        if (!event.repeat) openSavePromptTemplate()
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -7001,7 +6991,7 @@ function DesktopWorkspace() {
             onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
-            panelShortcut={panelShortcut}
+            workspaceShortcut={workspaceShortcut}
             openFinder={() => { if (canToggleFileFinder()) toggleFileFinder() }}
             openPalette={(id) => {
               setPaletteTerminalId(id)
@@ -7373,7 +7363,7 @@ function DesktopWorkspace() {
                   }
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
-                    if (isPanelShortcut(shortcut)) return panelShortcut(shortcut)
+                    if (isWorkspaceShortcut(shortcut)) return workspaceShortcut(shortcut, terminal.id)
                     if (shortcut === 'close') {
                       if (selectedTerminalId || showSideTerminal) requestCloseGroup(terminal.id)
                       else requestCloseTerminal(terminal.id)
@@ -8906,7 +8896,7 @@ function DesktopWorkspace() {
           focusedProject={focusedProject?.id ?? null}
           onClose={() => {
             setCommandPaletteOpen(false)
-            if (paletteMode === 'sync') syncPreviousFocus.current?.focus()
+            if (paletteMode === 'sync') syncPreviousFocus.current?.()
             syncPreviousFocus.current = null
           }}
           onSelectTask={(id, messageId) => {
@@ -9038,7 +9028,7 @@ function DesktopWorkspace() {
           close={() => {
             setScriptPicker(null)
             setCommandPaletteOpen(false)
-            if (scriptPicker.focus && document.body?.contains(scriptPicker.focus)) scriptPicker.focus.focus()
+            scriptPicker.restoreFocus()
           }}
           run={(project, script, location) => void runProjectScript(project, script, location)}
         />

@@ -1,14 +1,20 @@
 import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
 import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-export type PanelShortcut = 'sidebar' | 'right' | 'git'
+export type WorkspaceShortcut = 'save' | 'run-script' | 'sidebar' | 'right' | 'git'
 
-export function isPanelShortcut(action: unknown): action is PanelShortcut {
-  return action === 'sidebar' || action === 'right' || action === 'git'
+export function isWorkspaceShortcut(action: unknown): action is WorkspaceShortcut {
+  return (
+    action === 'save' ||
+    action === 'run-script' ||
+    action === 'sidebar' ||
+    action === 'right' ||
+    action === 'git'
+  )
 }
 
 export type TerminalShortcut =
-  | PanelShortcut
+  | WorkspaceShortcut
   | 'finder'
   | 'palette'
   | 'new'
@@ -26,6 +32,8 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
       bindings.push({ action, keys: sequence })
   }
   // These commands must also work while a WebKit PTY owns keyboard focus.
+  add('save', 'app.save_file', ['secondary', 's'])
+  add('run-script', 'app.run_script', ['secondary', 'r'])
   add('palette', 'app.command_palette', ['secondary', 'k'])
   add('finder', 'app.file_finder', ['secondary', 'p'])
   add('sidebar', 'app.toggle_sidebar', ['secondary', 'b'])
@@ -45,9 +53,9 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
   return bindings
 }
 
-export function panelShortcutHint(
+export function workspaceShortcutHint(
   bindings: Binding<TerminalShortcut>[] | undefined,
-  action: PanelShortcut,
+  action: WorkspaceShortcut,
 ) {
   const keys = bindings?.findLast((binding) => binding.action === action)?.keys
   if (!keys) return undefined

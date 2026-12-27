@@ -1,3 +1,4 @@
+import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
 import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
 import type { GitFileTarget } from './git-file-content'
@@ -60,7 +61,8 @@ function FileTabButton({
     () => fileEditors.pending(id),
     () => false,
   )
-  const hint = 'Unsaved changes — ⌘S to save'
+  const shortcut = useWorkspaceShortcutHint('save')
+  const hint = shortcut ? 'Unsaved changes — ' + shortcut + ' to save' : 'Unsaved changes'
   return (
     <Tooltip.Root>
       <Tooltip.Trigger

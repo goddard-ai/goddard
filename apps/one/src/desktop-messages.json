@@ -1424,6 +1424,16 @@
     "ja": "このバックグラウンド処理は利用できなくなりました。",
     "zh-CN": "此后台工作已不可用。"
   },
+  "files.could_not_save_opening": {
+    "en": "Could not save %{path}: still opening",
+    "ja": "%{path} を保存できませんでした：まだ開いています",
+    "zh-CN": "无法保存 %{path}：文件仍在打开"
+  },
+  "files.could_not_save_read_only": {
+    "en": "Could not save %{path}: file is not editable",
+    "ja": "%{path} を保存できませんでした：このファイルは編集できません",
+    "zh-CN": "无法保存 %{path}：文件不可编辑"
+  },
   "files.preview_markdown": {
     "en": "Preview markdown",
     "ja": "Markdown をプレビュー",
