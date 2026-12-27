@@ -287,6 +287,7 @@ fn record_event_locked(
             ));
         }
         DriverEvent::RichActivity(item) => {
+            waku_protocol::streaming::discard_retried_assistant_text(session, item);
             activity = Some(item.clone());
         }
         DriverEvent::GoalUpdated(goal) => {
@@ -741,6 +742,91 @@ fn checkpoint_stream(
         }
     }
     result
+}
+
+#[test]
+fn codex_retry_keeps_completed_text_and_excludes_stream_fragments_after_reload() {
+    use crate::model::MessageRole;
+
+    let root = std::env::temp_dir().join(format!("codex-retry-{}", Uuid::new_v4()));
+    let store = StateStore::daemon(root.join("app.db"));
+    let mut state = PersistedState::fresh(root.join("repo"));
+    let session = &mut state.sessions[0];
+    session.provider = ProviderKind::Codex;
+    let id = session.id;
+    let turn = session.begin_turn("Check dev for matching commits");
+    store.save(&mut state).unwrap();
+    let state = Mutex::new(state);
+
+    let mut projection = crate::driver::NativeEventProjection::default();
+    projection.set_codex_thread(Some("thread".into()));
+    let delta = |id: &str, text: &str| {
+        serde_json::json!({
+            "method": "item/agentMessage/delta",
+            "params": {"threadId": "thread", "turnId": "turn", "itemId": id, "delta": text}
+        })
+    };
+    let complete = |id: &str, text: &str| {
+        serde_json::json!({
+            "method": "item/completed",
+            "params": {"threadId": "thread", "turnId": "turn",
+                "item": {"type": "agentMessage", "id": id, "text": text}}
+        })
+    };
+    let retry = |thread: &str| {
+        serde_json::json!({
+            "method": "error",
+            "params": {"threadId": thread, "turnId": "turn", "willRetry": true,
+                "error": {"message": "Reconnecting"}}
+        })
+    };
+    let answer = "I’ll check dev for matching commits.";
+    for notification in [
+        complete("commentary", "I’m opening the repository."),
+        delta("attempt-1", "I’ll check"),
+        retry("thread"),
+        delta("attempt-2", "I’ll check dev"),
+        retry("thread"),
+        delta("attempt-2", answer),
+        retry("child"),
+        complete("attempt-2", answer),
+    ] {
+        for event in projection.project(ProviderKind::Codex, &notification) {
+            record_boss_event(&state, &store, id, &event).unwrap();
+        }
+    }
+    record_boss_event(
+        &state,
+        &store,
+        id,
+        &DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        },
+    )
+    .unwrap();
+    drop(state);
+
+    let saved = store.load_session_detail(id).unwrap().unwrap();
+    let visible: Vec<_> = saved
+        .messages
+        .iter()
+        .filter(|message| message.role == MessageRole::Assistant && !message.hidden)
+        .map(|message| message.content.as_str())
+        .collect();
+    assert_eq!(visible, ["I’m opening the repository.", answer]);
+    assert_eq!(
+        saved.messages.iter().filter(|message| {
+            message.role == MessageRole::Assistant && message.hidden
+        }).count(),
+        2
+    );
+    assert_eq!(
+        super::boss_chat_routing::chat_turn_response(&saved, turn).as_deref(),
+        Some(answer)
+    );
+    std::fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

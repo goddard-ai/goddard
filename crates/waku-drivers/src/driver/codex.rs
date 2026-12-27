@@ -3060,6 +3060,18 @@ fn handle_codex_message(
                 .and_then(Value::as_str);
             if let Some(message) = message {
                 if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+                    if params
+                        .get("threadId")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| thread_id.lock().as_deref() != Some(id))
+                        || params
+                            .get("turnId")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| turn_id.lock().as_deref() != Some(id))
+                    {
+                        return;
+                    }
+                    stream_state.citation_buffer.clear();
                     let detail = params
                         .pointer("/error/additionalDetails")
                         .and_then(Value::as_str)

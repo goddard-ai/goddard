@@ -125,6 +125,31 @@ pub fn push_reasoning_delta(content: &mut String, pending_newlines: &mut usize, 
     content.push_str(delta);
 }
 
+/// Codex retries a disconnected stream inside the same turn. Its reconnect
+/// activity ends the open draft before a replacement item starts streaming.
+pub fn discard_retried_assistant_text(
+    session: &mut crate::model::AgentSession,
+    activity: &crate::model::ActivityItem,
+) {
+    use crate::model::{MessageRole, ProviderKind};
+
+    if session.provider == ProviderKind::Codex
+        && activity
+            .source_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("codex-retry:"))
+        && let Some(turn) = session.active_turn_id()
+        && let Some(message) = session.messages.last_mut()
+        && message.turn_id == Some(turn)
+        && message.role == MessageRole::Assistant
+        && message.streaming
+    {
+        // Preserve message positions used by transcript activity anchors.
+        message.hidden = true;
+        message.streaming = false;
+    }
+}
+
 /// Provider IDs are scoped to the active turn. Anonymous streams can only
 /// extend the open tail until an activity closes it.
 pub fn apply_assistant_text(

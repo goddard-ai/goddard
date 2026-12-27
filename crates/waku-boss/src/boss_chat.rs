@@ -951,11 +951,7 @@ impl BossService {
             let text = if success {
                 text.filter(|_| !delegated)
             } else {
-                let failure = "The Boss coordinator could not finish this turn.";
-                Some(match text.filter(|text| !text.trim().is_empty()) {
-                    Some(partial) => format!("{failure}\n\nPartial response:\n{partial}"),
-                    None => failure.into(),
-                })
+                Some("The Boss coordinator could not finish this turn.".into())
             };
             if let Some(text) = text {
                 let event = Event {
@@ -1754,7 +1750,7 @@ mod tests {
         assert!(saved.chat_requests[0].delegated_prompts.contains(&request));
         assert!(saved.chat_events.iter().any(|event| {
             event.parent_id == Some(follow_up)
-                && matches!(&event.content, EventContent::Outcome { text } if text == "The Boss coordinator could not finish this turn.\n\nPartial response:\nCould not finish")
+                && matches!(&event.content, EventContent::Outcome { text } if text == "The Boss coordinator could not finish this turn.")
         }));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();

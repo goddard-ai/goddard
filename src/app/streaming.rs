@@ -833,6 +833,9 @@ impl Waku {
                         let _ = update_transcript_activity(session, item);
                     }
                 } else if transcript_card || self.accepts_turn_output(session_id) {
+                    if let Some(session) = self.state.session_mut(session_id) {
+                        waku_protocol::streaming::discard_retried_assistant_text(session, &item);
+                    }
                     let refresh_branch =
                         should_refresh_branch_after_activity(item.kind, item.complete)
                             && self.state.selected_session == Some(session_id);

@@ -3258,7 +3258,7 @@ mod tests {
             (
                 failed,
                 failed_coordinator,
-                "The Boss coordinator could not finish this turn.\n\nPartial response:\nPartial result",
+                "The Boss coordinator could not finish this turn.",
             ),
             (
                 empty_failure,
