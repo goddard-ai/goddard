@@ -1,12 +1,14 @@
 import { One } from 'one'
 import { ContextMenu } from 'one/ui'
-import { useMemo, useState, type ReactElement } from 'react'
+import { useContext, useMemo, useState, type ReactElement } from 'react'
+import { FriendMessages } from './friend-message-provider'
 import { searchUrl } from './browser-tabs'
 import { messageCode } from './message-copy'
 import styles from './workspace-menu.style'
 
 export function MessageMenu({
   children,
+  assistant,
   selection,
   text,
   onCompose,
@@ -15,6 +17,7 @@ export function MessageMenu({
   forking,
 }: {
   children: ReactElement
+  assistant: boolean
   selection?: () => string
   text?: string
   onCompose?: (text: string) => void
@@ -22,6 +25,7 @@ export function MessageMenu({
   onFork?: () => void
   forking: boolean
 }) {
+  const friends = useContext(FriendMessages)
   const code = useMemo(() => messageCode(text ?? ''), [text])
   const [error, setError] = useState('')
   // Keep the trigger mounted even on partial rows. Adding a wrapper when
@@ -87,6 +91,41 @@ export function MessageMenu({
           <ContextMenu.Item className={styles.menuItem} onClick={() => void copy(code)}>
             Copy Code
           </ContextMenu.Item>
+        )}
+        {assistant && !!text && friends && (
+          <>
+            <ContextMenu.Separator className={styles.menuSeparator} />
+            <ContextMenu.SubmenuRoot>
+              <ContextMenu.SubmenuTrigger className={styles.menuItem}>
+                Send to Friend
+                <svg
+                  className={styles.submenuArrow}
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d="m9 6 6 6-6 6" />
+                </svg>
+              </ContextMenu.SubmenuTrigger>
+              <ContextMenu.Popup className={styles.menu}>
+                {friends.recipients.map((friend) => (
+                  <ContextMenu.Item
+                    key={friend.nodeId}
+                    className={styles.menuItem}
+                    onClick={() => friends.choose(friend, text)}
+                  >
+                    {friend.name}
+                  </ContextMenu.Item>
+                ))}
+              </ContextMenu.Popup>
+            </ContextMenu.SubmenuRoot>
+          </>
         )}
         {!!text && (onRewind || onFork) && (
           <ContextMenu.Separator className={styles.menuSeparator} />

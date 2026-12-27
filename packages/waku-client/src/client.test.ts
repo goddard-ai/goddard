@@ -156,6 +156,21 @@ describe("WakuClient", () => {
     await expect(response).resolves.toEqual({ type: "ack" });
   });
 
+  test("delivers friends snapshots until the subscriber leaves", async () => {
+    const { client, sockets } = fixture();
+    const connected = client.connect();
+    const socket = sockets[0]!;
+    socket.open();
+    socket.receive({ type: "hello", protocolVersion: PROTOCOL_VERSION, daemonVersion: "test" });
+    await connected;
+    const seen: string[] = [];
+    const stop = client.subscribeFriends((state) => seen.push(state.displayName));
+    socket.receive({ type: "friendsChanged", state: { displayName: "first" } });
+    stop();
+    socket.receive({ type: "friendsChanged", state: { displayName: "second" } });
+    expect(seen).toEqual(["first"]);
+  });
+
   test("surfaces daemon errors", async () => {
     const { client, sockets } = fixture();
     const socket = sockets[0] ?? new FakeSocket();

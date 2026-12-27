@@ -863,6 +863,7 @@ export function TranscriptView({
           ) : row.message.role !== 'user' || content.trim() ? (
             <MessageMenu
               selection={hasSelection ? readSelection : undefined}
+              assistant={row.message.role === 'assistant'}
               text={copyText}
               onCompose={row.message.role === 'user' && !rewindEdit ? onComposeMessage : undefined}
               onRewind={beginRewind}

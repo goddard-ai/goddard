@@ -60,6 +60,7 @@ import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
+import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
 import { saveModelSettings } from './model-settings'
@@ -386,6 +387,7 @@ function DesktopWorkspace() {
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
     gitPanel: false,
+    friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
     dormantAfterDays: 7 as number | null,
@@ -6324,6 +6326,7 @@ function DesktopWorkspace() {
         ) : [],
         choose: chooseSurface,
       }}>
+      <FriendMessageProvider client={desktopPreferences.friendsEnabled ? connectedClient : null} report={pushNotice}>
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
@@ -7384,6 +7387,7 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
+      </FriendMessageProvider>
       {taskPanel === 'chooser' && taskPanelAvailable && <SurfaceChooser />}
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />

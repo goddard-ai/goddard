@@ -3,6 +3,7 @@ import {
   type ClientMessage,
   type Command,
   type DaemonSettings,
+  type FriendsState,
   type PairingState,
   type ReplayCursor,
   type ResponsePayload,
@@ -157,6 +158,7 @@ export class WakuClient {
   private replayUnfilteredFromStart = false;
   private taskStateListeners = new Set<(revision: number) => void>();
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
+  private friendsListeners = new Set<(state: FriendsState) => void>();
   private pairingListeners = new Set<(state: PairingState) => void>();
   private bossSpeechListeners = new Set<(request: BossSpeechRequest) => void>();
   private wireframePreviewListeners = new Set<(session: string, path: string) => void>();
@@ -505,6 +507,11 @@ export class WakuClient {
     return () => this.settingsListeners.delete(listener);
   }
 
+  subscribeFriends(listener: (state: FriendsState) => void): () => void {
+    this.friendsListeners.add(listener);
+    return () => this.friendsListeners.delete(listener);
+  }
+
   /** Every `pairingChanged` the daemon broadcasts — pair requests arriving
    * or resolving, paired clients being revoked — lands here as the
    * authoritative document. */
@@ -638,6 +645,10 @@ export class WakuClient {
     }
     if (message.type === "settingsChanged") {
       for (const listener of this.settingsListeners) listener(message.settings);
+      return;
+    }
+    if (message.type === "friendsChanged") {
+      for (const listener of this.friendsListeners) listener(message.state);
       return;
     }
     if (message.type === "pairingChanged") {

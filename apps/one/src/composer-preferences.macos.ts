@@ -35,6 +35,7 @@ export function readMacDesktopPreferences(): {
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
+  friendsEnabled: boolean
   gitPanel: boolean
   githubInbox: boolean
   githubReferences: boolean
@@ -71,6 +72,7 @@ export function readMacDesktopPreferences(): {
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
+    friendsEnabled: development,
     gitPanel: development,
     githubInbox: false,
     githubReferences: development,
@@ -116,6 +118,7 @@ export function readMacDesktopPreferences(): {
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
       github_task_pull_requests_enabled?: unknown
+      friends_enabled?: unknown
       git_panel_enabled?: unknown
       github_enabled?: unknown
       github_inbox_enabled?: unknown
@@ -174,6 +177,7 @@ export function readMacDesktopPreferences(): {
         typeof value.github_task_pull_requests_enabled === 'boolean'
           ? value.github_task_pull_requests_enabled
           : value.github_enabled === true,
+      friendsEnabled: typeof value.friends_enabled === 'boolean' ? value.friends_enabled : development,
       gitPanel: gitPanelEnabled(value.git_panel_enabled, development),
       githubInbox:
         typeof value.github_inbox_enabled === 'boolean'
