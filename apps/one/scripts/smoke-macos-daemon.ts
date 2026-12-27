@@ -29,6 +29,7 @@ import {
 } from '../src/git-landing-recovery'
 import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
+import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
@@ -590,11 +591,13 @@ async function checkBaseChange(
   repository: string,
   project: Project,
   existingTask: AgentSession,
+  reconnect: () => Promise<WakuClient>,
+  directory: string,
 ) {
   const destination = 'smoke-new-base'
   const branch = 'smoke-base-change'
-  const baseCheckout = join(data, 'new-base')
-  const worktree = join(data, 'base-change')
+  const baseCheckout = join(directory, 'new-base')
+  const worktree = join(directory, 'base-change')
   git(repository, 'worktree', 'add', '-b', destination, baseCheckout, 'main')
   await writeFile(join(baseCheckout, 'base.txt'), 'new base content\n')
   git(baseCheckout, 'add', '--', 'base.txt')
@@ -610,6 +613,17 @@ async function checkBaseChange(
     status: 'failed' as const,
     workspace: { kind: 'worktree' as const, path: worktree, name: branch, branch, baseBranch: 'main' },
   }))
+  const queuedPath = join(directory, 'queued-landing')
+  const queuedBranch = 'smoke-queued-landing'
+  git(repository, 'worktree', 'add', '-b', queuedBranch, queuedPath, 'main')
+  git(queuedPath, 'commit', '--allow-empty', '-m', 'Must stay on the queued branch')
+  const queued: AgentSession = {
+    ...prepareNewTask(newTask(project.id), 'Queued landing').task,
+    status: 'failed',
+    workspace: {
+      kind: 'worktree', path: queuedPath, name: queuedBranch, branch: queuedBranch, baseBranch: 'main',
+    },
+  }
   const [owner, peer] = linked
   if (!owner || !peer) throw new Error('Could not build the linked-task fixture.')
   const current = await client.request({ type: 'hydrateSession', sessionId: existingTask.id })
@@ -618,8 +632,8 @@ async function checkBaseChange(
   const seed = await client.request({
     type: 'saveTaskState',
     projects: [project],
-    sessions: [current.session, ...linked],
-    liveSessionIds: [current.session.id, owner.id, peer.id],
+    sessions: [current.session, ...linked, queued],
+    liveSessionIds: [current.session.id, owner.id, peer.id, queued.id],
     sessionTails: [],
   })
   if (seed.type !== 'taskStateSaved') throw new Error('Could not seed the base-change fixture.')
@@ -808,6 +822,145 @@ async function checkBaseChange(
       git(baseCheckout, 'rev-parse', 'HEAD') !== baseHead || git(worktree, 'status', '--porcelain'))
     throw new Error('Aborting the merge failed to restore the original worktree and base.')
 
+  // Keep the history divergent but remove the conflicting addition. Hold the
+  // real rebase until a second connection has resumed the progress receipt.
+  git(baseCheckout, 'rm', 'topic.txt')
+  git(baseCheckout, 'commit', '-m', 'Remove the competing change')
+  const hooks = join(directory, 'landing-hooks')
+  await mkdir(hooks)
+  const hook = join(hooks, 'pre-rebase')
+  await writeFile(hook, `#!/bin/sh
+gate=$(dirname "$0")
+touch "$gate/started"
+for i in $(seq 1 600); do
+  test ! -e "$gate/release" || exit 0
+  sleep 0.05
+done
+exit 1
+`, { mode: 0o755 })
+  git(repository, 'config', 'core.hooksPath', hooks)
+  try {
+    return await checkLandingReconnect(reconnect, owner.id, peer.id, queued.id, conflictBase, baseCheckout, hooks)
+  } finally {
+    await writeFile(join(hooks, 'release'), '')
+    git(repository, 'config', '--unset', 'core.hooksPath')
+  }
+}
+
+async function checkLandingReconnect(
+  reconnect: () => Promise<WakuClient>,
+  ownerId: string,
+  peerId: string,
+  queuedId: string,
+  base: string,
+  baseCheckout: string,
+  hooks: string,
+) {
+  const first = await reconnect()
+  async function hydrate(client: WakuClient, sessionId: string) {
+    const reply = await client.request({ type: 'hydrateSession', sessionId })
+    if (reply.type !== 'session' || !reply.session)
+      throw new Error('Could not read a landing fixture task.')
+    return reply.session
+  }
+  const task = await hydrate(first, ownerId)
+  if (task.workspace?.kind !== 'worktree' || task.workspace.baseBranch !== base)
+    throw new Error('The landing fixture lost its worktree or target.')
+  const cwd = task.workspace.path
+  const entries = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => { entries.set(key, value) },
+    removeItem: (key: string) => { entries.delete(key) },
+  } as Storage
+  const progress = landingProgress(first, task)
+  const initial = landTask(first, task, 'local', storage, () => first.connected,
+    () => {}, () => {}).then(() => 'finished', () => 'interrupted')
+  async function waitFor(condition: () => boolean | Promise<boolean>, failure: string) {
+    const deadline = Date.now() + 8000
+    while (!await condition()) {
+      if (Date.now() >= deadline) throw new Error(failure)
+      await Bun.sleep(25)
+    }
+  }
+  async function persisted(sessionId: string, messageId: string, label: string) {
+    const task = await hydrate(first, sessionId)
+    return task.messages.some(row => row.id === messageId && row.content === label && !row.notice)
+  }
+  const label = 'Landing onto ' + base + '…'
+  await waitFor(() => existsSync(join(hooks, 'started')) && progress.message?.content === label &&
+    persisted(ownerId, progress.message.id, label),
+    'The running landing did not persist its transcript progress.')
+  const id = progress.message!.id
+  const queued = await hydrate(first, queuedId)
+  if (queued.workspace?.kind !== 'worktree') throw new Error('Missing queued worktree.')
+  const queuedPath = queued.workspace.path
+  const queuedHead = git(queuedPath, 'rev-parse', 'HEAD')
+  const mainHead = git(queuedPath, 'rev-parse', 'main')
+  const waiting = landingProgress(first, queued)
+  const second = landTask(first, queued, 'local', storage, () => first.connected,
+    () => {}, () => {}).then(() => 'finished', () => 'interrupted')
+  await waitFor(() => waiting.message?.content === 'Queued · next' &&
+    persisted(queuedId, waiting.message.id, 'Queued · next'),
+    'The second worktree did not queue behind the gated rebase.')
+  const waitingId = waiting.message!.id
+  first.disconnect()
+  if ((await Promise.all([initial, second])).some(result => result !== 'interrupted'))
+    throw new Error('Landing finished before the reconnect fixture.')
+  const next = await reconnect()
+  const restored = await hydrate(next, ownerId)
+  if (!restored.messages.some(row => row.id === id && row.content === label && !row.notice))
+    throw new Error('The daemon did not retain the running landing receipt.')
+  const resumed = landingProgress(next, restored)
+  const stop = resumeLandingProgress(next, restored, 'local', storage, () => next.connected)
+  const queuedTask = await hydrate(next, queuedId)
+  const pending = landingProgress(next, queuedTask)
+  const stopQueued = resumeLandingProgress(next, queuedTask, 'local', storage, () => next.connected)
+  try {
+    await waitFor(() => resumed.message?.id === id && resumed.message.content === label,
+      'The replacement connection did not observe the running job.')
+    if (resumed.cancel) throw new Error('A running landing offered cancellation.')
+    await waitFor(() => pending.message?.id === waitingId && !!pending.cancel,
+      'The queued landing did not recover its Cancel action.')
+    pending.cancel?.()
+    await waitFor(() => pending.message?.content === 'Landing canceled' && entries.size === 1,
+      'Cancel did not settle only the queued receipt.')
+    const canceled = await hydrate(next, queuedId)
+    const canceledRows = canceled.messages.filter(row => row.id === waitingId)
+    if (canceledRows.length !== 1 || canceledRows[0]?.content !== 'Landing canceled' ||
+        canceledRows[0]?.notice || canceled.landed_at != null || resumed.message?.content !== label)
+      throw new Error('Canceling one job disturbed the running landing or its own transcript.')
+    await writeFile(join(hooks, 'release'), '')
+    await waitFor(() => resumed.message?.notice?.type === 'landed' && !entries.size,
+      'The reattached landing did not settle its transcript receipts.')
+    if (git(queuedPath, 'rev-parse', 'HEAD') !== queuedHead ||
+        git(queuedPath, 'rev-parse', 'main') !== mainHead || git(queuedPath, 'status', '--porcelain'))
+      throw new Error('The canceled landing changed its worktree or base.')
+    const head = git(cwd, 'rev-parse', 'HEAD').trim()
+    if (git(baseCheckout, 'rev-parse', 'HEAD').trim() !== head)
+      throw new Error('The resumed landing did not fast-forward the intended checkout.')
+    async function checkHistory(client: WakuClient) {
+      const queued = await hydrate(client, queuedId)
+      const status = queued.messages.filter(message => message.id === waitingId)
+      if (status.length !== 1 || status[0]?.content !== 'Landing canceled' || status[0]?.notice)
+        throw new Error('The canceled task lost its settled landing receipt.')
+      for (const sessionId of [ownerId, peerId]) {
+        const session = await hydrate(client, sessionId)
+        const receipts = session.messages.filter(row => row.id === id || row.notice?.type === 'landed')
+        const [row] = receipts
+        if (receipts.length !== 1 || !row || (row.id === id) !== (sessionId === ownerId) ||
+            row.notice?.type !== 'landed' || row.notice.base !== base || row.notice.commits[0]?.sha !== head ||
+            session.landed_at == null)
+          throw new Error('Landing did not leave exactly one correct notice and marker per linked task.')
+      }
+    }
+    await checkHistory(next)
+    return checkHistory
+  } finally {
+    stopQueued?.()
+    stop?.()
+    next.disconnect()
+  }
 }
 
 async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) {
@@ -1668,11 +1821,14 @@ try {
           throw new Error('SSH rewind changed the sibling worktree.')
 
         await checkRemoteCodeBlock(client, {}, rewindTask.id, rewindCheckout, reconnect)
+        await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, landing reconnect and cancellation, retained search before and after rewind, command terminal reattachment, and cleanup checks.')
   }
   await checkWorktreeCommit(second, repository)
-  await checkBaseChange(second, repository, project, task)
+  const checkLandingHistory = await checkBaseChange(
+    second, repository, project, task, () => connect(restarted), data,
+  )
   await checkRewind(second, task, repository)
   const templateDirectory = join(data, '.config/goddard/commands')
   await mkdir(templateDirectory, { recursive: true })
@@ -1690,6 +1846,7 @@ try {
   const afterRewind = makeDaemon()
   const third = await connect(afterRewind)
   await checkRepairedCheckpoint(third, parkedTask, checkpointRevision)
+  await checkLandingHistory(third)
   const rewound = await third.request({ type: 'hydrateSession', sessionId: task.id })
   if (
     rewound.type !== 'session' || rewound.session?.id !== task.id ||
@@ -1739,6 +1896,7 @@ try {
     const rollback = makeDaemon(data, previousExecutable)
     const previous = await connect(rollback)
     await checkLegacyTask(previous, legacy)
+    await checkLandingHistory(previous)
     await checkUpgradeDrafts(previous, legacy.task, updatedTaskDraft)
     const catalog = await previous.request({ type: 'loadTaskState' })
     const parked = await previous.request({ type: 'hydrateSession', sessionId: parkedTask.id })
@@ -1750,9 +1908,9 @@ try {
       throw new Error('The GPUI daemon could not read the workspace after preview rollback.')
     previous.disconnect()
     await rollback.stop()
-    console.log('The GPUI daemon read the upgraded project, tasks, parked transcript, draft setting, edited task draft and untouched new-task draft.')
+    console.log('The GPUI daemon read the upgraded project, tasks, landing history, parked transcript, draft setting, edited task draft and untouched new-task draft.')
   }
-  console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, rewind, and terminal checks.')
+  console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, landing reconnect and cancellation, rewind, and terminal checks.')
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {

@@ -45,6 +45,10 @@ repository root. It starts the bundled daemon with temporary data, writes
 a test project, task, transcript, and draft, then verifies that they survive
 a daemon restart. It also checks staged-only commits in a disposable
 worktree, checkpoint rewind of a fixture turn, and terminal reconnect.
+During a landing, it reconnects the client, cancels a second queued
+landing, and checks that only the intended base advances. After restart,
+each linked task must show one landing notice and the canceled task must
+retain its cancellation message.
 The check runs without opening the app or starting a provider session.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
@@ -58,7 +62,8 @@ GODDARD_ONE_SMOKE_SSH=1 bun apps/one/scripts/smoke-macos-preview.ts ./Goddard-On
 
 This starts a temporary loopback SSH server with fixture keys and data.
 It checks release installation, checksum rejection, bundled-daemon upload
-fallback, passphrase prompts, reconnect, and cleanup.
+fallback, passphrase prompts, reconnect, and cleanup. It also repeats the
+landing and cancellation checks over the SSH connection.
 
 To check daemon upgrade and rollback on fixture data, point the smoke test at an
 installed Rust desktop app:
@@ -70,7 +75,8 @@ GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/sm
 The Rust desktop's daemon first writes a task and a message to the
 temporary workspace. The One daemon reads them and runs the smoke
 workflows. After One stops, the older daemon reads the original task and
-message along with the project, tasks, and saved transcript from One.
+message along with the project, tasks, saved transcript, and landing
+history from One.
 
 To obtain a CI preview, run the **One desktop** workflow manually and
 download its macOS artifact. The workflow verifies and smoke tests the app
