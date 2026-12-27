@@ -150,6 +150,7 @@ fn unread_divider(theme: &Theme) -> Div {
         .child(rule())
 }
 
+const BOSS_EVENT_TAG_OUTDENT: f32 = 3.;
 const CHANGED_FILES_PREVIEW_LIMIT: usize = 3;
 /// Keep one virtualized transcript row bounded even when a generator touches
 /// hundreds of files. The full immutable list remains one click away in the
@@ -5954,24 +5955,25 @@ impl Waku {
             Some(label) => format!("{tag_label} · {label} · {summary}"),
             None => format!("{tag_label} · {summary}"),
         };
+        let overhang = px(8.);
         div()
             .id(SharedString::from(control.clone()))
             .debug_selector(move || control.clone())
             .track_focus(&focus)
             .tab_index(0)
-            .w_full()
+            // Stretch past both ends without shrinking the heading.
+            .ml(-overhang - px(BOSS_EVENT_TAG_OUTDENT))
+            .mr(-overhang)
             .min_w_0()
             .flex()
             .items_center()
             .gap(px(8.0))
-            .px(px(6.0))
-            .bg(theme.event_background.opacity(0.5))
-            .py(px(5.0))
-            .rounded(px(6.0))
+            .px(overhang - hairline())
+            .py(px(5.) - hairline())
+            .raised_card(theme, Card::File)
             .ui_text(TextRole::Compact)
             .text_color(theme.text_secondary)
             .cursor_pointer()
-            .hover(|style| style.bg(theme.overlay_strong))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .aria_label(aria)
             .on_activation(cx, move |this, _, cx| {
@@ -6539,7 +6541,7 @@ impl Waku {
     ) -> AnyElement {
         let has_both = context.project.is_some() && context.outcome.is_some();
         div()
-            .ml(px(-3.))
+            .ml(px(-BOSS_EVENT_TAG_OUTDENT))
             .min_w_0()
             .flex()
             .items_center()
