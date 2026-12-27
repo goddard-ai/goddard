@@ -34,8 +34,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
-import { classifyComposerPaste } from './composer-paste'
-import { markedPaste } from './composer-paste-submit'
+import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
 import { prepareAnnotationSubmission, type AnnotationSubmission } from './annotation-submission'
@@ -509,7 +508,7 @@ function EditableComposer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
-  async function submit(steer = false, attachmentReady = false) {
+  async function submit(steer = false) {
     const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
@@ -522,7 +521,7 @@ function EditableComposer({
       uncertain ||
       sending ||
       checkingDelivery ||
-      (pickingRef.current && !attachmentReady)
+      pickingRef.current
     )
       return
     const version = slot.version
@@ -622,16 +621,16 @@ function EditableComposer({
       store.endSend(task.id)
     }
   }
-  const submitRef = useRef(submit)
-  submitRef.current = submit
-  function submitMarkedPaste(advance: (() => void) | undefined, attachmentReady = false) {
-    void submitRef.current(false, attachmentReady).then((sent) => {
-      if (sent && mounted.current && currentClient.current === client) advance?.()
-    })
+  function editText(text: string) {
+    store.edit(draftTarget, text)
+    if (timer.current !== undefined) clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      timer.current = undefined
+      void store.save(draftTarget).catch(() => {})
+    }, 500)
   }
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
-    onUnchangedDraft?: () => void,
   ) {
     if (!editable || !client?.connected || pickingRef.current) return
     const visit = attachmentVisit.capture()
@@ -639,7 +638,7 @@ function EditableComposer({
     pickingRef.current = true
     setPicking(true)
     setSendError(null)
-    void importComposerAttachments(client, store, draftTarget, current, load, onUnchangedDraft)
+    void importComposerAttachments(client, store, draftTarget, current, load)
       .catch((cause) => {
         if (current()) setSendError(cause instanceof Error ? cause.message : 'Could not attach files.')
       })
@@ -852,41 +851,38 @@ function EditableComposer({
                 return
               }
             }
-            if (!client?.connected || pickingRef.current) return
-            if (
-              pasteSubmitWords !== null && !sendBlocked && !sending && !uncertain &&
+            const field = input.current as HTMLTextAreaElement | null
+            if (!field || !text) return
+            const connected = client?.connected && !pickingRef.current
+            const allowSubmit = connected && !sendBlocked && !sending && !uncertain &&
               !checkingDelivery && !state.queueRecoveryError && !transitioningRef.current
-            ) {
-              const marked = markedPaste(text, pasteSubmitWords)
-              const field = input.current as HTMLTextAreaElement | null
-              if (marked !== null && field) {
-                event.preventDefault()
-                const advance = capturePasteAdvance?.()
-                const paste = classifyComposerPaste(marked)
-                if (paste.kind === 'attachment') {
-                  attachPasted(
-                    async (client, current) => [await importPastedText(client, paste.text, paste.bytes, current)],
-                    () => submitMarkedPaste(advance, true),
-                  )
-                  return
-                }
-                if (paste.text) {
-                  const value = store.drafts[draftTarget.id]?.draft.text ?? ''
-                  const start = field.selectionStart ?? value.length
-                  const end = field.selectionEnd ?? start
-                  store.edit(draftTarget, value.slice(0, start) + paste.text + value.slice(end))
-                }
-                submitMarkedPaste(advance)
-                return
-              }
-            }
-            const paste = classifyComposerPaste(text)
+            const paste = composerPasteEdit(text, allowSubmit ? pasteSubmitWords : null, field)
+            if (paste.kind === 'native') return
             if (paste.kind === 'attachment') {
+              if (!connected) return
               event.preventDefault()
               attachPasted(async (client, current) => [
                 await importPastedText(client, paste.text, paste.bytes, current),
               ])
+              return
             }
+            event.preventDefault()
+            if (field.value !== (store.drafts[draftTarget.id]?.draft.text ?? '')) {
+              setSendError('The draft changed. Paste again to use the current selection.')
+              return
+            }
+            if (paste.kind === 'insert') {
+              editText(paste.value)
+              setTimeout(() => {
+                if (input.current === field && field.value === paste.value)
+                  field.setSelectionRange(paste.cursor, paste.cursor)
+              }, 0)
+              if (!paste.submit) return
+            }
+            const advance = capturePasteAdvance?.()
+            void submit().then((sent) => {
+              if (sent && mounted.current && currentClient.current === client) advance?.()
+            })
           }}
           onKeyDown={(event) => {
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
@@ -904,14 +900,7 @@ function EditableComposer({
             }
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
-          onValueChange={(text) => {
-            store.edit(draftTarget, text)
-            if (timer.current !== undefined) clearTimeout(timer.current)
-            timer.current = setTimeout(() => {
-              timer.current = undefined
-              void store.save(draftTarget).catch(() => {})
-            }, 500)
-          }}
+          onValueChange={editText}
           className={styles.input}
         />
         {message && (

@@ -37,9 +37,11 @@ function fixture() {
 test('attachment imports preserve current draft edits for the same visit', async () => {
   const f = fixture()
   const result = importComposerAttachments(f.client, f.store, f.target, f.visit.capture(), f.load)
+  f.store.drafts.draft!.version++
+  f.store.drafts.draft!.draft.text = 'new text'
   f.finish()
   expect(await result).toBe(true)
-  expect(f.store.drafts.draft!.draft.text).toBe('typed while selecting')
+  expect(f.store.drafts.draft!.draft.text).toBe('new text')
   expect(f.store.drafts.draft!.draft.attachments).toEqual([attachment])
   expect(f.saved()).toBe(1)
 })
@@ -53,20 +55,6 @@ test('switching away and back fences a delayed attachment result', async () => {
   expect(await result).toBe(false)
   expect(f.store.drafts.draft!.draft.attachments).toEqual([])
   expect(f.saved()).toBe(0)
-})
-
-test.each([false, true])('attachment auto-submit requires the same draft revision (changed: %s)', async (changed) => {
-  const f = fixture()
-  let submitted = false
-  const result = importComposerAttachments(f.client, f.store, f.target, f.visit.capture(), f.load, () => {
-    expect(f.store.drafts.draft!.draft.attachments).toEqual([attachment])
-    submitted = true
-  })
-  if (changed) f.store.drafts.draft!.version++
-  f.finish()
-  expect(await result).toBe(true)
-  expect(submitted).toBe(!changed)
-  expect(f.store.drafts.draft!.draft.attachments).toEqual([attachment])
 })
 
 test('a disconnect and reconnect on the same client fences an import', async () => {
