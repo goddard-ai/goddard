@@ -35,10 +35,11 @@ export function PermissionCard({
     }
   }
   return (
-    <div className={pinned ? styles.anchor : styles.card}>
+    <div className={pinned ? styles.anchor : styles.permissionLane}>
       <section
         aria-label={permission.title}
-        className={pinned ? styles.pinned : styles.surface}
+        className={styles.permission}
+        data-pinned={pinned}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           const deny = permission.options.find((option) => !option.allow)

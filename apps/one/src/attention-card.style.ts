@@ -16,11 +16,13 @@ export default {
     },
   }),
   anchor: css({ position: 'relative', flexShrink: 0, height: 0, zIndex: 8 }),
-  pinned: css({
-    position: 'absolute',
-    top: '8px',
-    left: '20px',
-    right: '20px',
+  permission: css({
+    '&[data-pinned=true]': {
+      position: 'absolute',
+      top: '8px',
+      left: '20px',
+      right: '20px',
+    },
     maxWidth: '720px',
     marginInline: 'auto',
     padding: '12px',
@@ -49,6 +51,7 @@ export default {
       _hover: { opacity: 0.9, color: 'var(--on-inverse)' },
     },
   }),
+  permissionLane: css({ padding: '0 20px 8px' }),
   card: css({ width: '100%', maxWidth: '800px', marginInline: 'auto', padding: '0 20px 8px' }),
   surface: css({
     padding: '12px',

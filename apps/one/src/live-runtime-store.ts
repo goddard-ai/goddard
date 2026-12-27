@@ -1,3 +1,4 @@
+import { computerAppGrant, hasComputerGrant, rememberComputerGrant } from './computer-approval'
 import type {
   AgentSession,
   PendingPermission,
@@ -308,6 +309,41 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     }
   }
 
+  // A permission replay may be followed by settlement in the same snapshot.
+  // Never answer after the request, runtime, or owning connection changes.
+  let checking: PendingPermission | null = null
+
+  function receivePermission(permission: PendingPermission | null) {
+    checking = null
+    const target = connection
+    const grant = permission && computerAppGrant(permission)
+    if (!permission || !target || !grant) {
+      state$.permission = permission
+      return
+    }
+    checking = permission
+    state$.permission = null
+    const current = () => connection === target && checking === permission
+    void hasComputerGrant(target.client, grant)
+      .then(async (allowed) => {
+        if (!allowed || !current() || !target.client.connected) return
+        const response = await target.client.request(
+          { type: 'respond', requestId: permission.requestId, optionId: 'task' },
+          target.taskId,
+          target.runtimeId,
+        )
+        if (current() && response.type === 'ack') checking = null
+      })
+      .catch(() => {
+        // If settings or approval are unavailable, leave the decision to the user.
+      })
+      .finally(() => {
+        if (!current()) return
+        checking = null
+        state$.permission = permission
+      })
+  }
+
   async function respondPermission(requestId: string, optionId: string) {
     const target = connection
     if (
@@ -315,6 +351,11 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       (state$.permission?.requestId !== requestId && state$.daemonRequest?.requestId !== requestId)
     )
       throw new Error('This permission request is no longer active.')
+    const permission = state$.permission
+    const grant =
+      optionId === 'always' && permission?.requestId === requestId
+        ? computerAppGrant(permission)
+        : null
     const response = await target.client.request(
       { type: 'respond', requestId, optionId },
       target.taskId,
@@ -325,6 +366,14 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     if (connection !== target) return
     if (state$.permission?.requestId === requestId) state$.permission = null
     if (state$.daemonRequest?.requestId === requestId) state$.daemonRequest = null
+    if (grant) {
+      try {
+        await rememberComputerGrant(target.client, grant, () => connection === target)
+      } catch {
+        if (connection === target)
+          state$.error = 'The request was accepted, but the app grant could not be saved.'
+      }
+    }
   }
 
   async function respondUserInput(requestId: string, answers: UserInputAnswer[]) {
@@ -365,6 +414,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
   }
 
   function clear() {
+    checking = null
     visit++
     presence?.stop()
     presence = undefined
@@ -478,7 +528,9 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
           }
           const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
           state$.live = ref(transcript)
-          if (result.permission !== undefined) state$.permission = result.permission
+          if (result.permission !== undefined) receivePermission(result.permission)
+          if (result.settledRequestId && result.settledRequestId === checking?.requestId)
+            checking = null
           if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
           if (result.userInput !== undefined) state$.userInput = result.userInput
           if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
