@@ -14,6 +14,21 @@ struct ToolLabelShimmer {
     highlight: Hsla,
 }
 
+#[track_caller]
+fn shimmering_tool_text(text: SharedString, base: Hsla, highlight: Hsla) -> AnyElement {
+    motion::pulse(Duration::from_secs(2), move |phase| {
+        ToolLabelShimmer {
+            text: gpui::StyledText::new(text),
+            phase,
+            base,
+            highlight,
+        }
+        .into_any_element()
+    })
+    .every(2)
+    .into_any_element()
+}
+
 impl gpui::Element for ToolLabelShimmer {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -5147,7 +5162,7 @@ impl Waku {
             .and_then(|_| markdown_preview_runs(&header_title));
         let header_palette = MarkdownPalette::from_theme(theme);
         let header_fonts = crate::fonts::current(cx);
-        let header_label = move |color: Hsla, shimmer: Option<(f32, Hsla)>| {
+        let header_label = move |color: Hsla, shimmer: Option<Hsla>| {
             let text = if let Some(runs) = header_runs {
                 let flat = md::render::flatten(
                     &runs,
@@ -5160,14 +5175,8 @@ impl Waku {
                 gpui::StyledText::new(flat.text)
                     .with_runs(flat.runs)
                     .into_any_element()
-            } else if let Some((phase, highlight)) = shimmer {
-                ToolLabelShimmer {
-                    text: gpui::StyledText::new(header_title),
-                    phase,
-                    base: color,
-                    highlight,
-                }
-                .into_any_element()
+            } else if let Some(highlight) = shimmer {
+                shimmering_tool_text(header_title.into(), color, highlight)
             } else {
                 SharedString::from(header_title).into_any_element()
             };
@@ -5189,12 +5198,7 @@ impl Waku {
                 .every(2)
                 .into_any_element()
             } else {
-                let highlight = theme.text;
-                motion::pulse(Duration::from_secs(2), move |phase| {
-                    header_label(base, Some((phase, highlight)))
-                })
-                .every(2)
-                .into_any_element()
+                header_label(base, Some(theme.text))
             }
         } else {
             header_label(base, None)
@@ -5359,6 +5363,8 @@ impl Waku {
             let item_focus = self.transcript_control_focus(format!("activity-item-{id}"), cx);
             let live = reasoning_live
                 || (active && reasoning.is_none() && !activity.complete && !activity.failed);
+            let shimmer_command =
+                live && activity.kind == ActivityKind::Command && !cx.reduce_motion();
             let mut item = div()
                 .w_full()
                 .min_w_0()
@@ -5402,12 +5408,18 @@ impl Waku {
                                 .child(SharedString::from(action_label)),
                         )
                         .when(!row_detail.is_empty(), |element| {
+                            let text = SharedString::from(row_detail);
+                            let text = if shimmer_command {
+                                shimmering_tool_text(text, theme.text_secondary, theme.text)
+                            } else {
+                                text.into_any_element()
+                            };
                             let detail = div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
                                 .text_color(theme.text_secondary)
-                                .child(SharedString::from(row_detail.clone()));
+                                .child(text);
                             element.child(match &open_file_path {
                                 Some(path) => file_link(
                                     detail.id(SharedString::from(format!("activity-detail-{id}"))),
