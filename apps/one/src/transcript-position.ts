@@ -22,9 +22,10 @@ export function positionIndex(
   revision?: number,
 ): number | undefined {
   if (!position || position.kind === 'tail') return undefined
-  // Message keys contain stable message IDs. Block keys can contain positional
+  // Message and fold keys contain stable IDs. Block keys can contain positional
   // indexes, so they are only safe to restore against the same revision.
-  if (position.revision !== revision && !position.key.startsWith('message-')) return undefined
+  if (position.revision !== revision && !position.key.startsWith('message-') &&
+      !position.key.startsWith('fold-')) return undefined
   const index = keys.indexOf(position.key)
   return index < 0 ? undefined : index
 }

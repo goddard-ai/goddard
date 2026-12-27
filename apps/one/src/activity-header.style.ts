@@ -20,6 +20,19 @@ const button = {
 } as const
 
 export default {
+  fold: css({ ...row, height: '24px', gap: '10px' }),
+  divider: css({ height: '1px', flex: 1, background: 'var(--hairline)' }),
+  foldButton: css({
+    ...button,
+    height: '24px',
+    padding: '0 2px',
+    gap: '5px',
+    flexShrink: 0,
+    fontSize: 'calc(13.5px * var(--ui-font-scale, 1))',
+    lineHeight: 'calc(18px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+    color: 'var(--text-tertiary)',
+  }),
   group: css({
     ...button,
     width: '100%',

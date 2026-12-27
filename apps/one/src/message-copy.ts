@@ -1,6 +1,7 @@
 import {
   assistantResponseFooters,
   atomVisibleText,
+  isContextCompaction,
   turnAnswerStart,
   type Message,
 } from '@waku/client'
@@ -90,7 +91,13 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
   if (data.kind === 'legacy') {
     const rowsByTurn = new Map<string, Array<Message | null>>()
     const blocksByAnchor = new Map<number, typeof data.session.transcript_blocks>()
-    for (const block of data.session.transcript_blocks) {
+    const transcript_blocks = data.session.transcript_blocks.filter(
+      ({ content }) =>
+        content.kind !== 'activities' ||
+        !content.data.length ||
+        !content.data.every(isContextCompaction),
+    )
+    for (const block of transcript_blocks) {
       if (!block.turn_id) continue
       const anchor = Math.min(block.after_message, data.session.messages.length)
       const blocks = blocksByAnchor.get(anchor) ?? []
@@ -110,7 +117,10 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
         rowsByTurn.set(message.turn_id, rows)
       }
     }
-    for (const [index, footer] of assistantResponseFooters(data.session)) {
+    for (const [index, footer] of assistantResponseFooters({
+      ...data.session,
+      transcript_blocks,
+    })) {
       const message = data.session.messages[index]
       if (!message?.turn_id) continue
       const rows = rowsByTurn.get(message.turn_id) ?? []
@@ -135,7 +145,7 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
     group.lastIndex = index
     if (entry.data.kind === 'message' && entry.data.message.role === 'user') group.hasPrompt = true
     if (
-      entry.data.kind === 'activity' ||
+      (entry.data.kind === 'activity' && !isContextCompaction(entry.data.activity)) ||
       (entry.data.kind === 'message' &&
         entry.data.message.role === 'assistant' &&
         !entry.data.message.hidden)

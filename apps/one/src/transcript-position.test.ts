@@ -38,3 +38,10 @@ test('activity anchors use stable entry IDs across windows', () => {
     entries: [{ data: { kind: 'activity', activity: { id: 'old-activity' } } }],
   })).toBeUndefined()
 })
+
+test('a work divider follows its stable turn across transcript revisions', () => {
+  const position = { kind: 'row', key: 'fold-t', entryId: 'work', revision: 1, viewOffset: -2 } as const
+  expect(positionIndex(['message-prompt', 'fold-t', 'message-answer'], position, 2)).toBe(1)
+  expect(positionIndex(['message-prompt', 'message-answer'], position, 2)).toBeUndefined()
+  expect(missingTranscriptEntry(position, { hasMoreBefore: true, entries: [] })).toBe('work')
+})

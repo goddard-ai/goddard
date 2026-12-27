@@ -1,5 +1,6 @@
 import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
-import { ActivityGroupHeader, ActivityHeader } from './activity-header'
+import { foldLabel, turnFolds, visibleTranscript, type DisplayRow } from './transcript-folds'
+import { ActivityGroupHeader, ActivityHeader, TurnFoldHeader } from './activity-header'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
 import type { ReferenceContext } from '@waku/client'
@@ -24,7 +25,7 @@ import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
 import { Tooltip, VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
-import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
+import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
 import type { CustomCommand, QueuedMessage } from '@waku/client'
 import { utf8Length } from './utf8'
@@ -318,7 +319,19 @@ export function TranscriptView({
       })
     return result
   }, [sourceRows, steerPreviews, landingMessage])
-  const keys = useMemo(() => rows.map((row) => row.key), [rows])
+  const folds = useMemo(() => {
+    const turns = live?.session.turns ?? (data.kind === 'window' ? data.window.turns : data.session.turns)
+    const window = live?.window ?? (data.kind === 'window' ? data.window : undefined)
+    return turnFolds(rows, turns, window?.hasMoreAfter ? window.entries.at(-1)?.turnId : null)
+  }, [rows, live, data])
+  const [openTurns, setOpenTurns] = useState(() => {
+    const key = revealActivityRow ?? revealMessageRow ??
+      (initialPosition?.kind === 'row' ? initialPosition.key : undefined)
+    const owner = key && folds.owners.get(key)
+    return new Set(owner ? [owner] : [])
+  })
+  const visibleRows = useMemo(() => visibleTranscript(rows, folds, openTurns), [rows, folds, openTurns])
+  const keys = useMemo(() => visibleRows.map((row) => row.key), [visibleRows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
   const initialIndex = positionIndex(keys, initial.current, revision)
@@ -335,6 +348,28 @@ export function TranscriptView({
   savePosition.current = onSavePosition
   const frames = useRef(new Map<string, number>())
   const scroll = useRef({ first: 0, y: 0, followingEnd: true })
+  const foldAnchor = useRef<{ key: string; fallback: string; offset: number } | null>(null)
+  const toggleTurn = useCallback((id: string, fallback: string) => {
+    const { first, y } = scroll.current
+    const key = keys[first] ?? fallback
+    foldAnchor.current = { key, fallback, offset: (frames.current.get(key) ?? y) - y }
+    setFollowTail(false)
+    setOpenTurns((previous) => {
+      const next = new Set(previous)
+      if (!next.delete(id)) next.add(id)
+      return next
+    })
+  }, [keys])
+  useEffect(() => {
+    const anchor = foldAnchor.current
+    if (!anchor) return
+    foldAnchor.current = null
+    const index = keys.indexOf(anchor.key)
+    const target = index >= 0 ? index : keys.indexOf(anchor.fallback)
+    if (target >= 0) list.current?.scrollToIndex({
+      index: target, animated: false, viewOffset: index >= 0 ? anchor.offset : 0,
+    })
+  }, [keys])
   const previousRevision = useRef(revision)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(() => () => {
@@ -347,8 +382,7 @@ export function TranscriptView({
       restore.current = 'done'
       setFollowTail(true)
       const saved = position.current
-      const index =
-        saved.kind === 'row' && saved.key.startsWith('message-') ? keys.indexOf(saved.key) : -1
+      const index = positionIndex(keys, saved, revision) ?? -1
       if (saved.kind === 'row' && index >= 0) {
         position.current = { ...saved, revision }
         list.current?.scrollToIndex({ index, animated: false, viewOffset: saved.viewOffset })
@@ -381,16 +415,17 @@ export function TranscriptView({
       revision,
     )
     if (!next) return
-    const row = rows[first]
+    const row = visibleRows[first]
     const entryId = row?.kind === 'message' ? row.message.id
-      : row?.kind === 'activity-group' ? row.items[0]?.activity.id : undefined
+      : row?.kind === 'activity-group' ? row.items[0]?.activity.id
+      : row?.kind === 'turn-fold' ? row.entryId : undefined
     position.current = next.kind === 'row' ? { ...next, entryId } : next
     if (saveTimer.current !== null) clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
       saveTimer.current = null
       savePosition.current(position.current)
     }, 250)
-  }, [keys, revision, rows])
+  }, [keys, revision, visibleRows])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
@@ -544,10 +579,10 @@ export function TranscriptView({
     () => ({ done: false }),
     [outputFind?.entryId, outputFind?.active, outputFind?.query, liveFindLanding?.key],
   )
-  const lastLiveFindLanding = useRef<string | null>(null)
+  const lastLiveFindLanding = useRef<{ visit: string; row: string; folded: boolean } | null>(null)
   const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
-  const liveFindRows = useRef(rows)
-  liveFindRows.current = rows
+  const liveFindRows = useRef(visibleRows)
+  liveFindRows.current = visibleRows
   useEffect(() => () => {
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
   }, [])
@@ -558,8 +593,11 @@ export function TranscriptView({
       liveFindTimer.current = undefined
       return
     }
-    if (lastLiveFindLanding.current === liveFindLanding.key) return
-    const findRow = (items: TranscriptRow[]) => items.findIndex((row) =>
+    // A live hit can become hidden when its turn settles. Reveal it once
+    // at that boundary without reopening a fold the user then closes.
+    const last = lastLiveFindLanding.current
+    if (last?.visit === liveFindLanding.key && (last.folded || !folds.owners.has(last.row))) return
+    const findRow = (items: DisplayRow[]) => items.findIndex((row) =>
       liveFindLanding.activityId
         ? row.kind === 'activity-group' &&
           row.items.some(({ activity }) => activity.id === liveFindLanding.activityId)
@@ -567,7 +605,9 @@ export function TranscriptView({
     )
     const index = findRow(rows)
     if (index < 0 || !list.current) return
-    lastLiveFindLanding.current = liveFindLanding.key
+    const owner = folds.owners.get(rows[index]!.key)
+    if (owner) setOpenTurns((previous) => new Set([...previous, owner]))
+    lastLiveFindLanding.current = { visit: liveFindLanding.key, row: rows[index]!.key, folded: !!owner }
     if (liveFindLanding.activityId) {
       const activityId = liveFindLanding.activityId
       setExpanded((previous) => new Set([...previous, rows[index]!.key, `item-${activityId}`]))
@@ -579,15 +619,15 @@ export function TranscriptView({
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
     liveFindTimer.current = setTimeout(() => {
       liveFindTimer.current = undefined
-      if (lastLiveFindLanding.current !== liveFindLanding.key) return
+      if (lastLiveFindLanding.current?.visit !== liveFindLanding.key) return
       const next = findRow(liveFindRows.current)
       if (next >= 0) list.current?.scrollToIndex({ index: next, animated: false, viewOffset: 0 })
     }, 0)
-  }, [live, liveFindLanding, rows])
+  }, [live, liveFindLanding, rows, folds])
   const attemptedActivityPayloads = useRef(new Set<string>())
   useEffect(() => {
     if (disablePaging || refreshing || loadingPayload !== null) return
-    for (const row of rows) {
+    for (const row of visibleRows) {
       if (row.kind !== 'activity-group' || !groupOpen(expanded, row)) continue
       for (const item of row.items) {
         if (!itemOpen(expanded, row, item)) continue
@@ -604,9 +644,18 @@ export function TranscriptView({
         }
       }
     }
-  }, [rows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
+  }, [visibleRows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
   const renderRow = useCallback(
-    (row: TranscriptRow) => {
+    (row: DisplayRow) => {
+      if (row.kind === 'turn-fold')
+        return (
+          <TurnFoldHeader
+            open={openTurns.has(row.turn.id)}
+            onToggle={() => toggleTurn(row.turn.id, row.key)}
+          >
+            {foldLabel(row.turn)}
+          </TurnFoldHeader>
+        )
       if (row.kind === 'activity-group') {
         const isGroupOpen = groupOpen(expanded, row)
         return (
@@ -1029,6 +1078,8 @@ export function TranscriptView({
     },
     [
       expanded,
+      openTurns,
+      toggleTurn,
       landingMessage,
       progress,
       client,
@@ -1157,7 +1208,7 @@ export function TranscriptView({
       )}
       <VirtualList
         ref={list}
-        items={rows}
+        items={visibleRows}
         itemKey={(row) => row.key}
         renderItem={renderRow}
         estimatedRowHeight={80}
@@ -1192,6 +1243,8 @@ export function TranscriptView({
             restore.current = 'done'
             setFollowTail(true)
           }
+          if (!followTail && event.userInitiated &&
+            event.content.height - event.viewport.height - event.offset.y <= 0.5) setFollowTail(true)
           scroll.current.y = event.offset.y
           scroll.current.followingEnd = event.followingEnd
           capture()

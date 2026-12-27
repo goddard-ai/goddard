@@ -1,5 +1,6 @@
 import {
   activityGroupIsLive,
+  isContextCompaction,
   type ActivityItem,
   type Message,
   type PayloadDescriptor,
@@ -19,11 +20,12 @@ export type TranscriptRow =
   | {
       kind: 'activity-group'
       key: string
+      turnId?: string | null
       live?: boolean
       liveReasoningId?: string
       items: Array<{ activity: ActivityItem; payloads: PayloadDescriptor[] }>
     }
-  | { kind: 'reasoning'; key: string; content: string }
+  | { kind: 'reasoning'; turnId?: string | null; key: string; content: string }
 
 export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
   if (data.kind === 'window') {
@@ -37,7 +39,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
         const previous = rows.at(-1)
         const item = { activity: entry.data.activity, payloads: entry.data.payloads }
         if (previous?.kind === 'activity-group' && previous.key === key) previous.items.push(item)
-        else rows.push({ kind: 'activity-group', key, items: [item] })
+        else rows.push({ kind: 'activity-group', turnId: entry.turnId, key, items: [item] })
         continue
       }
       const { message, payloads } = entry.data
@@ -62,7 +64,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
     ) {
       markLive(rows.at(-1), data.window.sessionHeader?.status)
     }
-    return rows
+    return withoutCompaction(rows)
   }
   return sessionRows(data.session)
 }
@@ -103,12 +105,14 @@ function sessionRows(
       if (block.content.kind === 'reasoning')
         rows.push({
           kind: 'reasoning',
+          turnId: block.turn_id,
           key: `reasoning-${blockIndex}`,
           content: block.content.data.content,
         })
       else if (block.content.data.length)
         rows.push({
           kind: 'activity-group',
+          turnId: block.turn_id,
           key:
             blockKeys?.get(block.content.data[0]!.id) ??
             (blockKeys ? `live-block-${blockIndex}` : `block-${blockIndex}`),
@@ -146,7 +150,7 @@ function sessionRows(
   ) {
     markLive(rows.at(-1), session.status)
   }
-  return rows
+  return withoutCompaction(rows)
 }
 
 type ActivityGroup = Extract<TranscriptRow, { kind: 'activity-group' }>
@@ -208,5 +212,15 @@ export function hasActivityDetail({ activity, payloads }: Item, sectionCount: nu
     if (field === 'arguments' || field === 'output' || field === 'detail')
       return !payload.available || utf8Length(activity[field] ?? '') < payload.bytes
     return false
+  })
+}
+
+// Filter after marking the live tail and assigning block keys. A bookkeeping-only
+// block must not accidentally promote an older block to live status.
+function withoutCompaction(rows: TranscriptRow[]) {
+  return rows.filter((row) => {
+    if (row.kind !== 'activity-group') return true
+    row.items = row.items.filter(({ activity }) => !isContextCompaction(activity))
+    return row.items.length > 0
   })
 }

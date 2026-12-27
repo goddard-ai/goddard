@@ -8,6 +8,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { ReactNode } from 'react'
 import styles from './activity-header.style'
 
+const FoldButton = createButton(() => styles.foldButton)
 const GroupButton = createButton(() => styles.group)
 const LinkedButton = createButton(() => styles.linkedToggle)
 const ItemButton = createButton(() => styles.toggle)
@@ -110,6 +111,19 @@ export function ActivityHeader({
         ) : (
           !activity.complete && <span role="img" aria-label="Running" className={styles.running} />
         ))}
+    </div>
+  )
+}
+
+export function TurnFoldHeader({ open, onToggle, children }: Props) {
+  return (
+    <div className={styles.fold}>
+      <div className={styles.divider} />
+      <FoldButton type="button" aria-expanded={open} onClick={onToggle}>
+        {children}
+        <Icon name={open ? 'down' : 'right'} size={11.5} />
+      </FoldButton>
+      <div className={styles.divider} />
     </div>
   )
 }

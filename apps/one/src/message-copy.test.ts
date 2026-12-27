@@ -24,7 +24,7 @@ test('copies the complete settled answer, excluding earlier work, and rejects in
       payloads: [{ field: 'content', bytes }],
     },
   })
-  const activity = { turnId: 't', data: { kind: 'activity' } }
+  const activity = { turnId: 't', data: { kind: 'activity', activity: { id: 'tool' } } }
   const entries = [
     msg('prompt', 'question', 'user'),
     msg('work', 'thinking'),
