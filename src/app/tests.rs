@@ -14529,6 +14529,33 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn queued_follow_up_edit_before_ack_preserves_existing_draft(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, window, cx| {
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.incognito = false;
+            session.begin_turn("active prompt");
+            session.status = SessionStatus::Working;
+            daemon.sessions.lock()[0] = session.clone();
+            *daemon.response_hook.lock() = None;
+            waku.enqueue_follow_up_submission(
+                session_id,
+                ComposerSubmission::plain("edit me".into()),
+                cx,
+            );
+            let id = waku.pending_desktop_queue_writes[&session_id][0].id;
+            waku.composer.update(cx, |input, cx| input.set_content("keep me", cx));
+            waku.edit_queued_message(session_id, id, window, cx);
+            waku.edit_queued_message(session_id, id, window, cx);
+        });
+        wait_for(vcx, &view, |waku| !waku.queued_messages_visible());
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "edit me");
+            assert_eq!(waku.state.saved_drafts[0].draft.text, "keep me");
+        });
+    }
+
+    #[gpui::test]
     fn hidden_task_sends_queued_follow_up_after_natural_completion(cx: &mut gpui::TestAppContext) {
         cx.skip_drawing();
         let (_env, dir) = isolated_env();

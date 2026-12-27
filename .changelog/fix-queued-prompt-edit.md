@@ -1,0 +1,1 @@
+- Fixed clicks on queued prompts being ignored while they were still saving. Opening a saved queued prompt now keeps your existing composer text in Saved Drafts.

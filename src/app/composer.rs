@@ -6203,8 +6203,8 @@ impl Waku {
                 waku_protocol::model::atom_visible_text(message.visible_content())
             };
             let retryable = !session.is_busy() && message.durable;
-            let interactive = !agent_owned && !optimistic;
-            let steer_control = ((steerable || retryable) && interactive).then(|| {
+            let interactive = !agent_owned;
+            let steer_control = ((steerable || retryable) && interactive && !optimistic).then(|| {
                 div()
                     .id(SharedString::from(format!(
                         "queued-message-steer-{message_id}"

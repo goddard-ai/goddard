@@ -8507,8 +8507,15 @@ impl Waku {
                 if !has_more {
                     waku.pending_desktop_queue_writes.remove(&session_id);
                 }
+                let message_id = message.id;
+                let edit = waku.pending_desktop_queue_edits.remove(&message_id);
                 match result {
-                    Ok(()) => waku.append_queued_follow_up(session_id, message, false, false),
+                    Ok(()) => {
+                        waku.append_queued_follow_up(session_id, message, false, false);
+                        if edit {
+                            waku.request_desktop_queue_removal(session_id, message_id, true, cx);
+                        }
+                    }
                     Err(error) => {
                         let project_id = waku
                             .state
@@ -8640,13 +8647,51 @@ impl Waku {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.state.sessions.iter().any(|session| {
-            session.id == session_id
-                && session
-                    .queued_messages
-                    .iter()
-                    .any(|message| message.id == message_id && message.durable)
-        }) {
+        if self.pending_desktop_queue_edits.contains(&message_id)
+            || self.pending_desktop_queue_removals.contains(&message_id)
+        {
+            return;
+        }
+        let pending = self
+            .pending_desktop_queue_writes
+            .get(&session_id)
+            .and_then(|writes| writes.iter().find(|message| message.id == message_id));
+        let Some(message) = pending.or_else(|| {
+            self.state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)?
+                .queued_messages
+                .iter()
+                .find(|message| message.id == message_id)
+        }) else {
+            return;
+        };
+        if message.is_agent_owned() {
+            return;
+        }
+        let durable = message.durable;
+        let writing = pending.is_some();
+        // Park only the draft present at click time. Text typed while waiting
+        // for the daemon must stay in the composer.
+        if durable
+            && self.composer_draft_key()
+                == Some(crate::persistence::ComposerDraftKey::Session(session_id))
+            && !self.composer_is_empty(cx)
+        {
+            self.create_saved_draft(window, cx);
+            if !self.composer_is_empty(cx) {
+                return;
+            }
+        }
+        if writing {
+            // Removing before the write is acknowledged can leave a live
+            // follow-up behind. The write callback removes it before draining.
+            self.pending_desktop_queue_edits.insert(message_id);
+            self.focus_queued_message_composer(session_id, window, cx);
+            return;
+        }
+        if durable {
             self.request_desktop_queue_removal(session_id, message_id, true, cx);
             self.focus_queued_message_composer(session_id, window, cx);
             return;
@@ -8656,11 +8701,6 @@ impl Waku {
                 .queued_messages
                 .iter()
                 .position(|message| message.id == message_id)?;
-            // Daemon-owned entries are parked agent prompts — editing them
-            // here would fork the text away from what the sender wrote.
-            if session.queued_messages[index].is_agent_owned() {
-                return None;
-            }
             let message = session.queued_messages.remove(index);
             session.messages.retain(|stored| stored.id != message_id);
             Some(message)
@@ -8767,12 +8807,16 @@ impl Waku {
                             {
                                 waku.restore_composer_submission(session_id, submission, cx);
                             } else {
+                                let drafts = waku.state.saved_drafts.len();
                                 waku.recover_runtime_submissions(
                                     session_id,
                                     project_id,
                                     VecDeque::from([submission]),
                                     cx,
                                 );
+                                if waku.state.saved_drafts.len() > drafts {
+                                    waku.show_success_toast(tr!("drafts.saved_toast"));
+                                }
                             }
                         }
                     }

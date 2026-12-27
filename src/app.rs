@@ -4572,6 +4572,7 @@ pub struct Waku {
     /// the message picks them back up when it leaves the queue.
     queued_annotations: HashMap<Uuid, Vec<TranscriptAnnotation>>,
     pending_desktop_queue_writes: HashMap<Uuid, VecDeque<QueuedMessage>>,
+    pending_desktop_queue_edits: HashSet<Uuid>,
     pending_desktop_queue_removals: HashSet<Uuid>,
     paused_desktop_queue_sends: HashSet<Uuid>,
     desktop_queue_preparations: HashMap<Uuid, ComposerSubmission>,
@@ -8492,6 +8493,7 @@ impl Waku {
                 sent_annotations: HashMap::new(),
                 queued_annotations: HashMap::new(),
                 pending_desktop_queue_writes: HashMap::new(),
+                pending_desktop_queue_edits: HashSet::new(),
                 pending_desktop_queue_removals: HashSet::new(),
                 paused_desktop_queue_sends: HashSet::new(),
                 desktop_queue_preparations: HashMap::new(),
