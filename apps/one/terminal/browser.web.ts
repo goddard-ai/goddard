@@ -152,7 +152,7 @@ document.addEventListener(
       send({ type: 'fontSize', action: font })
       return
     }
-    const action = shortcuts.match(event)
+    const action = shortcuts.match(event, true)
     if (action) {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -200,14 +200,8 @@ document.addEventListener(
       selection.selectAllChildren(grid)
       return
     }
-    const shortcut =
-      event.shiftKey && key === 'enter'
-        ? 'maximize'
-        : !event.shiftKey && key === 'w'
-          ? 'close'
-          : !event.shiftKey && key === 'k'
-            ? 'palette'
-            : null
+    const shortcut = !event.shiftKey && key === 'w' ? 'close'
+      : !event.shiftKey && key === 'k' ? 'palette' : null
     if (!shortcut) return
     event.preventDefault()
     event.stopImmediatePropagation()

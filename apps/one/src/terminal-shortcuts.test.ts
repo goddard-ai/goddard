@@ -9,6 +9,14 @@ function profile(...overrides: unknown[]) {
   )
 }
 
+function shell(bindings: ReturnType<typeof terminalShortcuts>) {
+  const matcher = terminalShortcutMatcher(bindings)
+  return {
+    reset: matcher.reset,
+    match: (event: ReturnType<typeof cmd>) => matcher.match(event, true),
+  }
+}
+
 function cmd(key: string) {
   return {
     key,
@@ -25,7 +33,7 @@ function cmd(key: string) {
 const split = { ...cmd('∂'), code: 'KeyD', altKey: true }
 
 test('terminal defaults leave shell keys alone and recognize Option-D on macOS', () => {
-  const { match } = terminalShortcutMatcher(terminalShortcuts())
+  const { match } = shell(terminalShortcuts())
   expect(match(cmd('t'))).toBe('new')
   expect(match({ ...cmd('t'), shiftKey: true })).toBe('cycle')
   expect(match(cmd('j'))).toBe('focus')
@@ -59,7 +67,7 @@ test('terminal overrides survive WebKit serialization and stay scoped to normal 
   expect(html).not.toContain('</script>$&')
   const serialized = html.split('window.terminalShortcuts=')[1]!.split(';start()')[0]!
   expect(JSON.parse(serialized)).toEqual(bindings)
-  const { match } = terminalShortcutMatcher(JSON.parse(serialized))
+  const { match } = shell(JSON.parse(serialized))
   expect(match(cmd('t'))).toBeNull()
   expect(match(cmd('b'))).toBeNull()
   expect(match(cmd('j'))).toBeNull()
@@ -69,7 +77,7 @@ test('terminal overrides survive WebKit serialization and stay scoped to normal 
 })
 
 test('terminal chords cancel on blur or composition and conflicts never dispatch', () => {
-  const { match, reset } = terminalShortcutMatcher(
+  const { match, reset } = shell(
     profile(
       {
         command_id: 'terminal.split_down',
@@ -92,4 +100,30 @@ test('terminal chords cancel on blur or composition and conflicts never dispatch
   expect(match(cmd('d'))).toBeNull()
   match(prefix)
   expect(match(cmd('d'))).toBe('split-down')
+})
+
+test('maximize stays in terminal scope and cannot finish a chord after focus leaves', () => {
+  const enter = { ...cmd('Enter'), shiftKey: true }
+  const defaults = terminalShortcutMatcher(terminalShortcuts())
+  expect(defaults.match(enter, false)).toBeNull()
+  expect(defaults.match(enter, true)).toBe('maximize')
+  expect(defaults.match({ ...enter, repeat: true }, true)).toBe('prefix')
+  const custom = terminalShortcutMatcher(
+    profile({
+      command_id: 'terminal.maximize_restore',
+      operation: 'replace',
+      context: 'StandaloneTerminal || (RightPanel > Terminal)',
+      sequence: [
+        ['cmd', 'u'],
+        ['cmd', 'm'],
+      ],
+    }),
+  )
+  expect(custom.match(enter, true)).toBeNull()
+  expect(custom.match(cmd('u'), false)).toBeNull()
+  expect(custom.match(cmd('u'), true)).toBe('prefix')
+  expect(custom.match(cmd('m'), false)).toBeNull()
+  expect(custom.match(cmd('m'), true)).toBeNull()
+  expect(custom.match(cmd('u'), true)).toBe('prefix')
+  expect(custom.match(cmd('m'), true)).toBe('maximize')
 })

@@ -214,6 +214,11 @@ export function RemoteTerminalDock({
     },
     [focused],
   )
+  function expand(id: string) {
+    state.selected = id
+    state.zoom = state.zoom === id ? '' : id
+    state.focus++
+  }
   function command(action: RemoteTerminalCommand) {
     if (!git.current() || closing) return
     if (typeof action === 'object') {
@@ -224,9 +229,12 @@ export function RemoteTerminalDock({
         : [action.id])
     } else if (action === 'hide') hide()
     else if (action === 'new') dock.newTerminal(focused.current)
-    else if (action === 'split' || action === 'split-down') {
+    else if (action === 'split' || action === 'split-down' || action === 'maximize') {
       const pane = [focused.current, zoom, selected].find((id) => id && frames.has(id))
-      if (visible && pane) dock.open(pane, action === 'split-down')
+      if (visible && pane) {
+        if (action === 'maximize') expand(pane)
+        else dock.open(pane, action === 'split-down')
+      }
     } else if (action === 'cycle') {
       if (dock.cycle()) hide()
     } else if (!state.selected) dock.open()
@@ -307,11 +315,6 @@ export function RemoteTerminalDock({
           const pane = state.panes[index]!
           if (item.closing) return null
           const active = visible && frames.has(id) && (!side || !!layout?.showSideTerminal)
-          function expand() {
-            state.selected = id
-            state.zoom = state.zoom === id ? '' : id
-            state.focus++
-          }
           function exited() {
             pane.exited = true
             pane.shell.running = false
@@ -361,7 +364,7 @@ export function RemoteTerminalDock({
                     cwd={item.shell.workingDirectory}
                     projects={git.projects}
                     armed={armed.id === id}
-                    expand={expand}
+                    expand={() => expand(id)}
                     dismiss={hide}
                     actions={
                       <TerminalPaneMenu
@@ -370,7 +373,7 @@ export function RemoteTerminalDock({
                         maximized={zoom === id}
                         standalone={false}
                         split={(down) => dock.open(id, down)}
-                        toggle={expand}
+                        toggle={() => expand(id)}
                         moveOut={() => {
                           state.groups = removePane(state.groups, id)
                           dock.select(id)
@@ -460,7 +463,7 @@ export function RemoteTerminalDock({
                       reportTabs(true)
                     } else if (shortcut === 'split' || shortcut === 'split-down')
                       dock.open(id, shortcut === 'split-down')
-                    else if (shortcut === 'maximize') expand()
+                    else if (shortcut === 'maximize') expand(id)
                     else if (shortcut === 'palette') openPalette(id)
                     else if (shortcut === 'cycle') {
                       if (dock.cycle()) hide()

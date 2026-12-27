@@ -5373,7 +5373,9 @@ function DesktopWorkspace() {
         }
         return
       }
-      const action = terminalKeys.current?.match(event)
+      const terminalScope = selectedTerminalId ||
+        (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId)
+      const action = terminalKeys.current?.match(event, !!terminalScope)
       if (action) {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
             document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
@@ -5385,13 +5387,14 @@ function DesktopWorkspace() {
           if (action !== 'prefix') remoteTerminal.current?.(action === 'focus' ? 'toggle' : action)
           return
         }
-        if (action === 'split' || action === 'split-down') {
-          const target = [focusedTerminalId, zoomed, surface?.id]
+        if (action === 'split' || action === 'split-down' || action === 'maximize') {
+          const target = [focusedTerminalId, zoomed, paneFocus, surface?.id]
             .map((id) => id && terminals.find((item) => item.id === id && frames.has(id)))
             .find(Boolean)
           if (!target) return
           event.preventDefault()
-          splitTerminal(target, action === 'split-down')
+          if (action === 'maximize') toggleTerminalMaximize(target)
+          else splitTerminal(target, action === 'split-down')
           return
         }
         if (action === 'new' && !connectedClient?.connected) return
