@@ -665,7 +665,7 @@ function DesktopWorkspace() {
   )
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
-  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | null>(null)
+  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
@@ -6903,6 +6903,7 @@ function DesktopWorkspace() {
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
+          initialExperiments={daemonSettings === 'experiments'}
           add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}
           onCustomCommands={() => {
@@ -6991,7 +6992,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
-          onDaemonSettings={remoteWorkspace ? () => setDaemonSettings('hosts') : undefined}
+          onDaemonSettings={remoteWorkspace ? setDaemonSettings : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}
           terminalActions={

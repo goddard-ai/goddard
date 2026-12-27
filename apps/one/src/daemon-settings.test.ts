@@ -4,7 +4,9 @@ import {
   buildLabel,
   debugBuildRows,
   daemonSections,
-  keepAwake,
+  daemonSwitch,
+  experimentsAcknowledged,
+  showExperiments,
   listenerRows,
 } from './daemon-settings'
 
@@ -37,8 +39,8 @@ test('Keep awake reads the latest document before changing just that field', asy
         : { type: 'ack' }
     },
   } as unknown as WakuClient
-  expect(await keepAwake(client, false)).toBe(false)
-  expect(await keepAwake(client, true)).toBe(true)
+  expect(await daemonSwitch('keep_awake', client, false)).toBe(false)
+  expect(await daemonSwitch('keep_awake', client, true)).toBe(true)
   expect(calls).toEqual([
     { type: 'getSettings' },
     { type: 'getSettings' },
@@ -54,9 +56,9 @@ test('a retired settings page never writes and a missing acknowledgement is not 
       return { type: 'settings', settings: { keep_awake: false } }
     },
   } as unknown as WakuClient
-  await expect(keepAwake(client, true, () => false)).rejects.toThrow()
+  await expect(daemonSwitch('keep_awake', client, true, () => false)).rejects.toThrow()
   expect(writes).toEqual(['getSettings'])
-  await expect(keepAwake(client, true)).rejects.toThrow('Could not update')
+  await expect(daemonSwitch('keep_awake', client, true)).rejects.toThrow('Could not update')
 })
 
 test('debug build rows distinguish app and daemon revisions and disappear in release', () => {
@@ -82,4 +84,32 @@ test('listener search counts only rendered rows and inherits daemon keywords', (
   expect(hits('interfaces')).toEqual(['port'])
   expect(hits('local hostname')).toEqual(['details'])
   expect(hits('port')).toEqual(hits(''))
+})
+
+test('search cannot bypass the experiments warning and only explicit acknowledgements unlock it', () => {
+  expect(experimentsAcknowledged(null, { experiments_warning_acknowledged: 'true' })).toBe(false)
+  expect(experimentsAcknowledged(null, { experiments_warning_acknowledged: true })).toBe(true)
+  expect(experimentsAcknowledged('1', undefined)).toBe(true)
+  expect(showExperiments('', false)).toBe(true)
+  expect(showExperiments('Experiments', false)).toBe(false)
+  expect(showExperiments('composer drafts', false)).toBe(false)
+  expect(showExperiments('Sessions Attachments', true)).toBe(true)
+  expect(showExperiments('composer drafts', true)).toBe(true)
+  expect(showExperiments('websocket', true)).toBe(false)
+})
+
+test('the composer drafts switch preserves unrelated settings and skips redundant writes', async () => {
+  const writes: unknown[] = []
+  const settings = { keep_awake: true, composer_drafts_experiment_enabled: false, future: 3 }
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings') return { type: 'settings', settings }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const field = 'composer_drafts_experiment_enabled'
+  expect(await daemonSwitch(field, client, false)).toBe(false)
+  expect(await daemonSwitch(field, client, true)).toBe(true)
+  expect(writes).toEqual([{ type: 'updateSettings', settings: { ...settings, [field]: true } }])
 })

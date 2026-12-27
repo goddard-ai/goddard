@@ -119,7 +119,7 @@ export function CommandPalette({
   recentPrompts?: readonly ComposerDraft[]
   onRestoreRecentPrompt?: (draft: ComposerDraft) => void
   onAddRemoteHost?: () => void
-  onDaemonSettings?: () => void
+  onDaemonSettings?: (page: 'hosts' | 'experiments') => void
   onGoToInbox?: () => void
 }) {
   const [openedAt] = useState(() => performance.now())
@@ -626,9 +626,21 @@ export function CommandPalette({
           0,
           () => {
             onClose()
-            onDaemonSettings()
+            onDaemonSettings('hosts')
           },
           'settings preferences daemon server remote web network origin token port',
+        )
+      if (onDaemonSettings)
+        add(
+          'experiments-settings',
+          'Experiments',
+          'Settings',
+          0,
+          () => {
+            onClose()
+            onDaemonSettings('experiments')
+          },
+          'settings preferences experiments experimental beta opt in unfinished preview',
         )
       if (onAddRemoteHost)
         add(

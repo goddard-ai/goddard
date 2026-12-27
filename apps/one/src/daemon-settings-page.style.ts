@@ -67,7 +67,30 @@ export default {
     borderRadius: '10px',
     gap: '10px',
     fontSize: '13px',
-    background: 'var(--selected)',
+    '&[aria-current=page]': { background: 'var(--selected)' },
+    _hover: { background: 'var(--selected)' },
+  }),
+  daemonCards: css({
+    display: 'flex', flexDirection: 'column', gap: '12px', '&[hidden]': { display: 'none' },
+  }),
+  intro: css({
+    background: 'var(--raised)', borderRadius: '16px', padding: '14px 20px',
+    color: 'var(--text-secondary)', fontSize: '12.5px', lineHeight: '18px',
+  }),
+  group: css({ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '3px' }),
+  groupTitle: css({ paddingInline: '4px', fontSize: '11.5px', color: 'var(--text-tertiary)' }),
+  warning: css({
+    display: 'flex', flexDirection: 'column', padding: '16px 20px', borderRadius: '16px',
+    border: '1px solid color-mix(in srgb, var(--warning) 50%, transparent)',
+    background: 'var(--raised)', color: 'var(--text-secondary)', fontSize: '12.5px', lineHeight: '18px',
+  }),
+  warningTitle: css({
+    display: 'flex', alignItems: 'center', gap: '9px', marginBottom: '8px',
+    fontSize: '13px', fontWeight: 600, color: 'var(--text)', '& svg': { color: 'var(--warning)' },
+  }),
+  confirm: css({
+    ...focus, alignSelf: 'flex-start', height: '29px', paddingInline: '13px', marginTop: '12px',
+    borderRadius: '9px', fontWeight: 600, background: 'var(--text)', color: 'var(--on-inverse)',
   }),
   content: css({ flex: 1, minWidth: 0, overflowY: 'auto', padding: '48px 32px' }),
   inner: css({

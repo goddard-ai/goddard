@@ -1,6 +1,7 @@
 import { loadComposerDrafts, type AgentSession, type WakuClient } from '@waku/client'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget, saveTaskDraft } from '../src/composer-drafts'
+import { daemonSwitch } from '../src/daemon-settings'
 import { desktopDeepLink } from '../src/desktop-deep-link'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { bindRemoteDrafts } from '../src/remote-service-bindings'
@@ -8,15 +9,7 @@ import { remoteDraftStore } from '../src/remote-composer'
 import { createRemoteDaemons, type RemoteLinkFactory } from '../src/remote-daemons'
 
 export async function setFixtureDrafts(client: WakuClient, enabled: boolean) {
-  const settings = await client.request({ type: 'getSettings' })
-  if (settings.type !== 'settings') throw new Error('Could not read fixture daemon settings.')
-  if (settings.settings.composer_drafts_experiment_enabled !== enabled) {
-    const updated = await client.request({
-      type: 'updateSettings',
-      settings: { ...settings.settings, composer_drafts_experiment_enabled: enabled },
-    })
-    if (updated.type !== 'ack') throw new Error('Could not change draft persistence in the fixture daemon.')
-  }
+  await daemonSwitch('composer_drafts_experiment_enabled', client, enabled)
 }
 
 export async function checkDisabledDraft(client: WakuClient, settingsClient: WakuClient, task: AgentSession) {

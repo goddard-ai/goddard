@@ -1,6 +1,9 @@
 import type { WakuClient } from '@waku/client'
 
-export async function keepAwake(
+export type DaemonSwitch = 'keep_awake' | 'composer_drafts_experiment_enabled'
+
+export async function daemonSwitch(
+  field: DaemonSwitch,
   client: WakuClient,
   enabled?: boolean,
   current: () => boolean = () => true,
@@ -9,14 +12,25 @@ export async function keepAwake(
   // gesture so changes made since opening Settings are retained.
   const response = await client.request({ type: 'getSettings' })
   if (response.type !== 'settings' || !current()) throw new Error('Daemon settings unavailable.')
-  if (enabled === undefined || response.settings.keep_awake === enabled)
-    return response.settings.keep_awake
+  if (enabled === undefined || response.settings[field] === enabled)
+    return response.settings[field]
   const result = await client.request({
     type: 'updateSettings',
-    settings: { ...response.settings, keep_awake: enabled },
+    settings: { ...response.settings, [field]: enabled },
   })
-  if (result.type !== 'ack' || !current()) throw new Error('Could not update Keep awake.')
+  if (result.type !== 'ack' || !current()) throw new Error('Could not update daemon settings.')
   return enabled
+}
+
+export function experimentsAcknowledged(saved: string | null, legacy: unknown) {
+  return saved === '1' || (!!legacy && typeof legacy === 'object' &&
+    'experiments_warning_acknowledged' in legacy && legacy.experiments_warning_acknowledged === true)
+}
+
+export function showExperiments(query: string, acknowledged: boolean) {
+  if (!query.trim()) return true
+  const keywords = 'experiments experimental beta preview unfinished opt in early sessions & agents composer drafts save and restore unfinished composer text and attachments across sessions and devices'
+  return acknowledged && query.trim().toLowerCase().split(/\s+/).every((term) => keywords.includes(term))
 }
 
 function settingsMatcher(query: string) {
