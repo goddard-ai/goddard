@@ -19,6 +19,16 @@ const SUBMISSION = {
   messageId: '20000000-0000-4000-8000-000000000002',
 }
 
+test('provider start time excludes preparation and survives duplicate start events', () => {
+  const session = apply(runningSession(), 'turnStarted', null)
+  expect(session.turns[0]?.provider_started_at).toBe(200)
+  const repeated = reduceRuntimeEvent(session, event('turnStarted', null), {
+    ...clock,
+    nowSeconds: () => 230,
+  })
+  expect(repeated.session.turns[0]?.provider_started_at).toBe(200)
+})
+
 test('a remote Stop stays interrupted through its settle and the next prompt streams', () => {
   const stopped = reduceRuntimeEvent(runningSession(), event('turnCancelled', null), clock)
   expect(stopped.settled).toBe(false)

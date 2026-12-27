@@ -1,8 +1,10 @@
+import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
+import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
 import { displayMessage } from './message-display'
 import { StatusNotice } from './status-notice'
 import { noticeLayout } from './transcript-notice'
 import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
-import { foldLabel, turnFolds, visibleTranscript, type DisplayRow } from './transcript-folds'
+import { foldLabel, turnFolds, visibleTranscript } from './transcript-folds'
 import { ActivityGroupHeader, ActivityHeader, TurnFoldHeader } from './activity-header'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
@@ -287,27 +289,6 @@ export function TranscriptView({
   const rows = useMemo(() => {
     const result = sourceRows.slice()
     const ids = new Set(result.map((row) => row.key))
-    for (const preview of steerPreviews) {
-      const key = `message-${preview.id}`
-      if (preview.hidden || ids.has(key)) continue
-      ids.add(key)
-      result.push({
-        kind: 'message',
-        key,
-        partial: false,
-        message: {
-          id: preview.id,
-          turn_id: null,
-          role: 'user',
-          content: preview.content,
-          display_content: preview.display_content,
-          atoms: preview.atoms,
-          attachments: preview.attachments,
-          created_at: preview.created_at,
-          streaming: false,
-        },
-      })
-    }
     if (landingMessage && ids.has('message-' + landingMessage.id)) {
       const index = result.findIndex(row => row.key === 'message-' + landingMessage.id)
       const row = result[index]
@@ -321,7 +302,7 @@ export function TranscriptView({
         partial: false,
       })
     return result
-  }, [sourceRows, steerPreviews, landingMessage])
+  }, [sourceRows, landingMessage])
   const folds = useMemo(() => {
     const turns = live?.session.turns ?? (data.kind === 'window' ? data.window.turns : data.session.turns)
     const window = live?.window ?? (data.kind === 'window' ? data.window : undefined)
@@ -333,7 +314,20 @@ export function TranscriptView({
     const owner = key && folds.owners.get(key)
     return new Set(owner ? [owner] : [])
   })
-  const visibleRows = useMemo(() => visibleTranscript(rows, folds, openTurns), [rows, folds, openTurns])
+  const tailWindow = live?.window ?? (data.kind === 'window' ? data.window : undefined)
+  const tailSession = live?.session ?? (data.kind === 'legacy' ? data.session : null)
+  const tailTurn = (tailSession?.turns ?? tailWindow?.turns)?.at(-1)
+  const tailStatus = tailSession?.status ?? task.status
+  const hasMoreAfter = !!tailWindow?.hasMoreAfter
+  const activeWork = useMemo(
+    () => workingRow(task.id, tailStatus, tailTurn, live?.sandboxSetup),
+    [task.id, tailStatus, tailTurn, live?.sandboxSetup],
+  )
+  const indicator = useWorkingIndicator(task.id, activeWork, hasMoreAfter)
+  const tailQueue = tailSession?.queued_messages ?? tailWindow?.queuedMessages ?? task.queued_messages
+  const visibleRows = useMemo(() => transcriptTail(
+    visibleTranscript(rows, folds, openTurns), tailQueue ?? [], steerPreviews, indicator, hasMoreAfter,
+  ), [rows, folds, openTurns, tailQueue, steerPreviews, indicator, hasMoreAfter])
   const keys = useMemo(() => visibleRows.map((row) => row.key), [visibleRows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
@@ -600,7 +594,7 @@ export function TranscriptView({
     // at that boundary without reopening a fold the user then closes.
     const last = lastLiveFindLanding.current
     if (last?.visit === liveFindLanding.key && (last.folded || !folds.owners.has(last.row))) return
-    const findRow = (items: DisplayRow[]) => items.findIndex((row) =>
+    const findRow = (items: PresentedRow[]) => items.findIndex((row) =>
       liveFindLanding.activityId
         ? row.kind === 'activity-group' &&
           row.items.some(({ activity }) => activity.id === liveFindLanding.activityId)
@@ -649,7 +643,8 @@ export function TranscriptView({
     }
   }, [visibleRows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
   const renderRow = useCallback(
-    (row: DisplayRow) => {
+    (row: PresentedRow) => {
+      if (row.kind === 'working') return <WorkingIndicator row={row} />
       if (row.kind === 'turn-fold')
         return (
           <div className="transcript-activity">

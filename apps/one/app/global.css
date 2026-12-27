@@ -349,3 +349,124 @@ pre {
   width: 14px;
   height: 14px;
 }
+
+/* Match the desktop thinking mark's independent tracks in ui/thinking.rs. */
+@keyframes working-fade {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+
+@keyframes thinking-sway {
+  0% { transform: rotate(0deg); }
+  25% { transform: rotate(1.8deg); }
+  50% { transform: rotate(0deg); }
+  75% { transform: rotate(-1.8deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes thinking-rock {
+  0% { transform: rotate(0deg); }
+  50% { transform: rotate(3.2deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes thinking-head {
+  0% { transform: rotate(0deg); }
+  1% { transform: rotate(3.2deg); }
+  2.25% { transform: rotate(3.2deg); }
+  3.5% { transform: rotate(0deg); }
+  25% { transform: rotate(0deg); }
+  26% { transform: rotate(3.2deg); }
+  27.25% { transform: rotate(3.2deg); }
+  28.5% { transform: rotate(0deg); }
+  50% { transform: rotate(0deg); }
+  51% { transform: rotate(3.2deg); }
+  52.25% { transform: rotate(3.2deg); }
+  53.5% { transform: rotate(0deg); }
+  75% { transform: rotate(0deg); }
+  76% { transform: rotate(-3.2deg); }
+  77.25% { transform: rotate(-3.2deg); }
+  78.5% { transform: rotate(0deg); }
+  80% { transform: rotate(0deg); }
+  81% { transform: rotate(-3.2deg); }
+  82.25% { transform: rotate(-3.2deg); }
+  83.5% { transform: rotate(0deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes thinking-ear {
+  0% { transform: rotate(0deg); }
+  1.17% { transform: rotate(-6deg); }
+  2.33% { transform: rotate(2deg); }
+  3.67% { transform: rotate(0deg); }
+  25% { transform: rotate(0deg); }
+  26.17% { transform: rotate(-6deg); }
+  27.33% { transform: rotate(2deg); }
+  28.67% { transform: rotate(0deg); }
+  50% { transform: rotate(0deg); }
+  51.17% { transform: rotate(-6deg); }
+  52.33% { transform: rotate(2deg); }
+  53.67% { transform: rotate(0deg); }
+  75% { transform: rotate(0deg); }
+  76.17% { transform: rotate(-6deg); }
+  77.33% { transform: rotate(2deg); }
+  78.67% { transform: rotate(0deg); }
+  80.33% { transform: rotate(0deg); }
+  81.5% { transform: rotate(-6deg); }
+  82.67% { transform: rotate(2deg); }
+  84% { transform: rotate(0deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes thinking-ear-back {
+  0% { transform: rotate(0deg); }
+  1.17% { transform: rotate(6deg); }
+  2.33% { transform: rotate(-2deg); }
+  3.67% { transform: rotate(0deg); }
+  25% { transform: rotate(0deg); }
+  26.17% { transform: rotate(6deg); }
+  27.33% { transform: rotate(-2deg); }
+  28.67% { transform: rotate(0deg); }
+  50% { transform: rotate(0deg); }
+  51.17% { transform: rotate(6deg); }
+  52.33% { transform: rotate(-2deg); }
+  53.67% { transform: rotate(0deg); }
+  75% { transform: rotate(0deg); }
+  76.17% { transform: rotate(6deg); }
+  77.33% { transform: rotate(-2deg); }
+  78.67% { transform: rotate(0deg); }
+  80.33% { transform: rotate(0deg); }
+  81.5% { transform: rotate(6deg); }
+  82.67% { transform: rotate(-2deg); }
+  84% { transform: rotate(0deg); }
+  100% { transform: rotate(0deg); }
+}
+
+@keyframes thinking-blink {
+  0% { opacity: 0; }
+  18.4% { opacity: 0; }
+  18.8% { opacity: 1; }
+  18.95% { opacity: 1; }
+  19.45% { opacity: 0; }
+  38.4% { opacity: 0; }
+  38.8% { opacity: 1; }
+  38.95% { opacity: 1; }
+  39.45% { opacity: 0; }
+  58.4% { opacity: 0; }
+  58.8% { opacity: 1; }
+  58.95% { opacity: 1; }
+  59.45% { opacity: 0; }
+  78.4% { opacity: 0; }
+  78.8% { opacity: 1; }
+  78.95% { opacity: 1; }
+  79.45% { opacity: 0; }
+  94.9% { opacity: 0; }
+  95.3% { opacity: 1; }
+  95.45% { opacity: 1; }
+  95.95% { opacity: 0; }
+  96.95% { opacity: 0; }
+  97.35% { opacity: 1; }
+  97.5% { opacity: 1; }
+  98% { opacity: 0; }
+  100% { opacity: 0; }
+}

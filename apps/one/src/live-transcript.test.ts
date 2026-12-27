@@ -41,3 +41,43 @@ test('does not append live text to a truncated prior assistant message after an 
     'partial continues',
   )
 })
+
+test('sandbox launch progress clears on readiness and cannot leak into another runtime', () => {
+  const session = {
+    id: 'task',
+    provider: 'codex',
+    status: 'connecting',
+    turns: [],
+    messages: [],
+    transcript_blocks: [],
+  } as unknown as AgentSession
+  let live: LiveTranscript = {
+    session,
+    window: {} as TranscriptWindow,
+    entrySequences: new Map(),
+    payloads: new Map(),
+  }
+  let sequence = 0
+  function apply(payload: unknown, kind = 'sandboxSetup', epoch = 'original') {
+    live = applyLiveTranscriptEvent(live, {
+      sessionId: 'task',
+      runtimeId: 'runtime',
+      epoch,
+      sequence: ++sequence,
+      event: { kind, payload },
+    } as SequencedEvent).transcript
+    return live.sandboxSetup
+  }
+  expect(apply({ state: 'downloadingImage' })).toBe(
+    'Setting up the sandbox — downloading the VM image',
+  )
+  expect(apply({ state: 'buildingToolchain', toolchain: 'node@lts' })).toBe(
+    'Setting up the sandbox — installing node@lts',
+  )
+  expect(apply({ state: 'bootingVm' })).toBe('Setting up the sandbox — booting the VM')
+  expect(apply({ state: 'needsAuth' })).toBe('Sign in to Codex in the sandbox')
+  expect(apply(null, 'connected')).toBe('Sign in to Codex in the sandbox')
+  expect(apply({ state: 'ready' })).toBeUndefined()
+  apply({ state: 'bootingVm' })
+  expect(apply(null, 'connected', 'replacement')).toBeUndefined()
+})

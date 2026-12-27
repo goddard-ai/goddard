@@ -8,8 +8,10 @@ import {
   type TranscriptWindow,
 } from '@waku/client'
 import { utf8Length } from './utf8'
+import { providers } from './sidebar-model-detail'
 
 export type LiveTranscript = {
+  sandboxSetup?: string
   session: AgentSession
   window: TranscriptWindow
   entrySequences: Map<string, number>
@@ -70,6 +72,28 @@ export function materializeLiveTranscript(
   return { session, window, entrySequences, payloads }
 }
 
+// Launch progress belongs to one runtime. Never persist it in session history
+// or carry it into a replacement process after reconnecting.
+function sandboxSetup(current: LiveTranscript, event: SequencedEvent) {
+  const { kind, payload } = event.event
+  if (kind !== 'sandboxSetup') {
+    const cursor = current.session.runtime_event_cursor
+    return cursor?.runtime_id === event.runtimeId && cursor.epoch === event.epoch
+      ? current.sandboxSetup : undefined
+  }
+  if (!payload || typeof payload !== 'object' || !('state' in payload)) return
+  switch (payload.state) {
+    case 'downloadingImage': return 'Setting up the sandbox — downloading the VM image'
+    case 'buildingToolchain':
+      if ('toolchain' in payload && typeof payload.toolchain === 'string')
+        return 'Setting up the sandbox — installing ' + payload.toolchain
+      return
+    case 'bootingVm': return 'Setting up the sandbox — booting the VM'
+    case 'needsAuth': return 'Sign in to ' + providers[current.session.provider].name + ' in the sandbox'
+    case 'ready': return
+  }
+}
+
 /** Apply a live event to the materialized slice, leaving paging metadata intact. */
 export function applyLiveTranscriptEvent(
   current: LiveTranscript,
@@ -95,7 +119,9 @@ export function applyLiveTranscriptEvent(
     }
   }
   const result = reduceRuntimeEvent(current.session, event)
-  return { transcript: { ...current, session: result.session }, result }
+  const setup = result.removeRuntime || result.settled || result.error
+    ? undefined : sandboxSetup(current, event)
+  return { transcript: { ...current, session: result.session, sandboxSetup: setup }, result }
 }
 
 /** Prepend a fetched page without replacing output received while it loaded. */
@@ -137,6 +163,7 @@ export function prependLiveHistory(
     blocks.shift()
   }
   return {
+    sandboxSetup: current.sandboxSetup,
     session: {
       ...current.session,
       messages: [...prefix.session.messages, ...current.session.messages],

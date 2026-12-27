@@ -245,6 +245,7 @@ export function reduceRuntimeEvent(
       if (session.turns.at(-1)?.interruption === 'you') break
       const turn = activeTurn(session)
       if (turn) {
+        if (!turn.provider_turn_started) turn.provider_started_at = clock.nowSeconds()
         turn.provider_turn_started = true
         session.status = 'working'
       } else if (
