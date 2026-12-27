@@ -1,3 +1,5 @@
+import { WorkSections, useWorkItems, workSummary } from './background-work-view'
+import type { BackgroundWork, WorkItem } from './background-work'
 import { One } from 'one'
 import { Popover, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -69,10 +71,14 @@ function IdentifierRow({ item }: { item: TaskIdentifier }) {
 
 export function TaskEnvironment({
   task,
+  work,
+  onWork,
   git,
   onCommit,
   onReview,
 }: {
+  work?: BackgroundWork | null
+  onWork(runtimeId: string, item: WorkItem): void
   task: Pick<AgentSession, 'id' | 'provider_cursor'>
   git?: { daemon: string; client: WakuClient; cwd: string; current(): boolean }
   onCommit(checkout: string, taskId: string): void
@@ -80,7 +86,15 @@ export function TaskEnvironment({
 }) {
   const [open, setOpen] = useState(false)
   const locale = useContext(DesktopLanguage)
-  const label = desktopText(locale, 'environment.summary')
+  const items = useWorkItems(work, true)
+  const summary = workSummary(items, locale)
+  const label = summary || desktopText(locale, 'environment.summary')
+  useEffect(() => {
+    if (!work) return
+    work.refresh()
+    const timer = setInterval(work.refresh, 5000)
+    return () => clearInterval(timer)
+  }, [work])
   const checkout = git ? JSON.stringify([git.daemon, git.cwd]) : ''
   const pending = useSyncExternalStore(
     (listener) => watchGitOperation(checkout, listener),
@@ -103,6 +117,7 @@ export function TaskEnvironment({
             <circle cx="12" cy="12" r="10" />
             <path d="M12 16v-4m0-4h.01" />
           </svg>
+          {summary && <span className={styles.dot} aria-hidden="true" />}
         </Tooltip.Trigger>
         <Tooltip.Popup className={toolbar.tip} side="bottom">
           {label}
@@ -165,6 +180,19 @@ export function TaskEnvironment({
                   </svg>
                 </Action>
               </div>
+              <div className={styles.rule} />
+            </>
+          )}
+          {work && items.length > 0 && (
+            <>
+              <WorkSections
+                work={work}
+                items={items}
+                open={(item) => {
+                  setOpen(false)
+                  onWork(work.runtimeId, item)
+                }}
+              />
               <div className={styles.rule} />
             </>
           )}

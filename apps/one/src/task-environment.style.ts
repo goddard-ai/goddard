@@ -1,7 +1,19 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  dot: css({
+    position: 'absolute',
+    top: '4px',
+    right: '4px',
+    width: '5px',
+    height: '5px',
+    borderRadius: '50%',
+    background: 'var(--accent)',
+    animation: 'task-loading-pulse 1600ms ease-in-out infinite',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+  }),
   trigger: css({
+    position: 'relative',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',

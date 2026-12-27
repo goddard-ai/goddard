@@ -1,3 +1,4 @@
+import { createBackgroundWork, type BackgroundWork } from './background-work'
 import { retireInput } from './input-draft'
 import { planMeter } from './plan-usage'
 import { updatePreviews, type Preview } from './computer-preview'
@@ -35,6 +36,7 @@ import { noteIncognitoActivity } from './incognito-continuity'
 import { watchRuntimePresence } from './runtime-presence'
 
 type LiveState = {
+  work: BackgroundWork | null
   previews: Preview[]
   selectPreview(card: Preview, dismiss: boolean): void
   taskId: string | null
@@ -129,6 +131,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     return windows
   }
   const state$ = proxy<LiveState>({
+    work: null,
     previews: [],
     selectPreview(card, dismiss) {
       const current = state$.previews.find(item => item.instance === card.instance)
@@ -506,6 +509,8 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     handoff = undefined
     observer?.stop()
     observer = undefined
+    state$.work?.retire()
+    state$.work = null
     connection = undefined
     state$.taskId = null
     state$.runtimeId = null
@@ -524,6 +529,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
   async function open(client: WakuClient, task: AgentSession) {
     clear()
     const currentVisit = visit
+    let workCursor: RuntimeEventCursor | undefined
     let recoveryAttempts = 0
     state$.taskId = task.id
     if (!client.transcriptWindowsAvailable) return
@@ -565,6 +571,9 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       state$.loadingEarlier = false
       state$.loadingPayload = null
       if (connection?.runtimeId !== runtimeId) state$.previews = []
+      state$.work?.retire()
+      state$.work = ref(createBackgroundWork(client, task.id, runtimeId))
+      workCursor = taskView && { ...taskView }
       connection = { client, taskId: task.id, runtimeId }
       state$.runtimeId = runtimeId
       state$.permission = null
@@ -577,6 +586,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       function invalidateSnapshot(reason: string) {
         if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
         invalidated = true
+        state$.work?.retire()
         connection = undefined
         state$.runtimeId = null
         state$.live = null
@@ -616,6 +626,8 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             if (!daemonRequest) return
           }
           const { kind, payload } = next.event
+          if (!workCursor) applyWork(next)
+          if (kind === 'backgroundWork') return
           if (kind === 'planUsageUpdated' && payload && typeof payload === 'object' &&
               'windows' in payload && Array.isArray(payload.windows)) {
             planMeter(client, state$.live.session.provider).receive(payload as PlanUsage)
@@ -702,6 +714,17 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       })
     }
 
+    function applyWork({ event: { kind, payload } }: SequencedEvent) {
+      const work = state$.work
+      if (kind === 'backgroundWork') work?.receive(payload)
+      if (kind === 'turnCancelled') work?.settle('stopped')
+      if (kind === 'turnFinished') work?.settle(
+        payload && typeof payload === 'object' && 'success' in payload && payload.success === false
+          ? 'failed' : 'completed',
+      )
+      if (kind === 'processExited') work?.retire()
+    }
+
     function handleEvent(event: SequencedEvent) {
       if (visit !== currentVisit || event.sessionId !== task.id) return
       if (task.incognito) noteIncognitoActivity(client, task.id)
@@ -710,6 +733,15 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
           runtime_id: event.runtimeId, epoch: event.epoch, sequence: event.sequence,
         })
         return
+      }
+      // The daemon restores process output separately from transcript history.
+      // Its upserts and deltas may predate the transcript window's cursor.
+      if (workCursor && event.runtimeId === workCursor.runtime_id && event.epoch === workCursor.epoch) {
+        if (event.sequence > workCursor.sequence) {
+          workCursor.sequence = event.sequence
+          applyWork(event)
+        }
+        if (event.event.kind === 'backgroundWork') return
       }
       handoff?.accept(event)
     }
@@ -722,6 +754,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         snapshotGeneration++
         handoff?.stop()
         handoff = undefined
+        state$.work?.retire()
         connection = undefined
         state$.runtimeId = null
         state$.live = null
@@ -765,7 +798,11 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         return response.runtimeId
       },
       missing: () => reportMissingRuntime(client, task.id),
-      replaced: () => recover('The task runtime changed. Reconnecting…'),
+      replaced: () => {
+        if (visit !== currentVisit) return
+        state$.work?.retire()
+        recover('The task runtime changed. Reconnecting…')
+      },
     })
     try {
       const result = await observer.select(task.id)

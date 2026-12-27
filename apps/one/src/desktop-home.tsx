@@ -1,3 +1,4 @@
+import { BackgroundPanel } from './background-work-view'
 import { LandedActions } from './landed-push'
 import { LandingFollowUpAction } from './land-suggestion-chip'
 import { acceptArchive, landingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
@@ -45,7 +46,7 @@ import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -835,6 +836,7 @@ function DesktopWorkspace() {
       setPanelTabs(state => state.tabs.reduce((next, tab) =>
         tab.kind === 'pullRequest' ? closePanelTab(next, tab) : next, state))
   }, [desktopPreferences.sidebarPullRequests])
+  const backgroundVisible = activeTab?.kind === 'background' && !inboxOpen && !projectFile && !selectedTerminalId
   const pullRequestVisible = desktopPreferences.sidebarPullRequests && activeTab?.kind === 'pullRequest' && !inboxOpen && !projectFile && !selectedTerminalId
   const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
   useEffect(() => {
@@ -7011,7 +7013,7 @@ function DesktopWorkspace() {
         checkout={{ client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
         focusTask={focusPanelTask}
-        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
+        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !backgroundVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
           ? <TaskPanelToggles panel={null} toggle={toggleTaskPanel} /> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
         hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}
@@ -7024,6 +7026,7 @@ function DesktopWorkspace() {
             onReview={openTaskReview}
             pullControl={pullControl}
             onEnvironmentCommit={openEnvironmentCommit}
+            onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -7058,7 +7061,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
+            panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -7084,6 +7087,8 @@ function DesktopWorkspace() {
           )}
           {!remoteSelected && !selectedTerminalId && !inboxOpen && !projectFile && viewedTask && (
             <TaskEnvironment key={pageScope} task={activeLive?.session ?? viewedTask}
+              work={live.taskId === viewedTask.id ? live.work : null}
+              onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
               git={gitCwd && connectedClient && !viewedTask.boss_managed ? {
                 client: connectedClient, daemon: daemonIdentity, cwd: gitCwd,
                 current: () => connectedClientRef.current === connectedClient &&
@@ -7110,7 +7115,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
+            <TaskPanelToggles panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && !showTranscript && (
             <button
@@ -8226,6 +8231,11 @@ function DesktopWorkspace() {
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
+      {backgroundVisible && (
+        <BackgroundPanel key={activeTab.id} taskId={panelTask?.id} runtimeId={activeTab.runtimeId}
+          runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
+          expanded={activeTab.workId} expand={item => setPanelTabs(state => expandBackgroundTab(state, activeTab, item))} />
+      )}
       {pullRequestVisible && (
         <TaskPullRequestPanel key={activeTab.id} tab={activeTab}
           valid={() => remoteSelected
@@ -8893,7 +8903,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           rightPanel={taskPanelAvailable ? {
-            open: browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
+            open: browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
@@ -9124,7 +9134,7 @@ function DesktopWorkspace() {
       <ComputerOverlay
         runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
         taskId={selectedTerminalId || inboxOpen || projectFile ? null : panelTask?.id}
-        panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
+        panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
           ? terminalWidth
           : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0}
         focusComposer={focusPanelTask}

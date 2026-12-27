@@ -1019,6 +1019,196 @@
     "ja": "コマンドを生成できるエージェント CLI がありません",
     "zh-CN": "没有可用于生成命令的智能体 CLI"
   },
+  "background.title": {
+    "en": "Background",
+    "ja": "バックグラウンド",
+    "zh-CN": "后台工作"
+  },
+  "background.description": {
+    "en": "Inspect agent-started processes and subagents",
+    "ja": "エージェントが起動したプロセスとサブエージェントを確認します",
+    "zh-CN": "查看智能体启动的进程和子智能体"
+  },
+  "background.processes": {
+    "en": "Background processes",
+    "ja": "バックグラウンドプロセス",
+    "zh-CN": "后台进程"
+  },
+  "background.exited_processes": {
+    "en": "Exited processes",
+    "ja": "終了したプロセス",
+    "zh-CN": "已退出的进程"
+  },
+  "background.agents": {
+    "en": "Subagents",
+    "ja": "サブエージェント",
+    "zh-CN": "子智能体"
+  },
+  "background.process": {
+    "en": "Process",
+    "ja": "プロセス",
+    "zh-CN": "进程"
+  },
+  "background.monitor": {
+    "en": "Monitor",
+    "ja": "モニター",
+    "zh-CN": "监控"
+  },
+  "background.subagent": {
+    "en": "Subagent",
+    "ja": "サブエージェント",
+    "zh-CN": "子智能体"
+  },
+  "background.no_work": {
+    "en": "No background work",
+    "ja": "バックグラウンドの作業はありません",
+    "zh-CN": "暂无后台工作"
+  },
+  "background.no_work_description": {
+    "en": "Long-running commands and subagents will appear here.",
+    "ja": "長時間実行されるコマンドとサブエージェントがここに表示されます。",
+    "zh-CN": "长时间运行的命令和子智能体显示在这里。"
+  },
+  "background.view": {
+    "en": "View",
+    "ja": "表示",
+    "zh-CN": "查看"
+  },
+  "background.stop": {
+    "en": "Stop",
+    "ja": "停止",
+    "zh-CN": "停止"
+  },
+  "background.stop_named": {
+    "en": "Stop %{name}",
+    "ja": "%{name} を停止",
+    "zh-CN": "停止 %{name}"
+  },
+  "background.stop_all": {
+    "en": "Stop all",
+    "ja": "すべて停止",
+    "zh-CN": "全部停止"
+  },
+  "background.stop_not_running": {
+    "en": "The process is no longer running.",
+    "ja": "プロセスはすでに停止しています。",
+    "zh-CN": "该进程已不再运行。"
+  },
+  "background.output": {
+    "en": "Output",
+    "ja": "出力",
+    "zh-CN": "输出"
+  },
+  "background.no_output": {
+    "en": "No output yet",
+    "ja": "まだ出力はありません",
+    "zh-CN": "暂无输出"
+  },
+  "background.command": {
+    "en": "Command",
+    "ja": "コマンド",
+    "zh-CN": "命令"
+  },
+  "background.prompt": {
+    "en": "Prompt",
+    "ja": "プロンプト",
+    "zh-CN": "提示词"
+  },
+  "background.cwd": {
+    "en": "Working directory",
+    "ja": "作業ディレクトリ",
+    "zh-CN": "工作目录"
+  },
+  "background.role": {
+    "en": "Role",
+    "ja": "ロール",
+    "zh-CN": "角色"
+  },
+  "background.model": {
+    "en": "Model",
+    "ja": "モデル",
+    "zh-CN": "模型"
+  },
+  "background.latest_update": {
+    "en": "Latest update",
+    "ja": "最新の更新",
+    "zh-CN": "最新进展"
+  },
+  "background.exit_code": {
+    "en": "Exit code",
+    "ja": "終了コード",
+    "zh-CN": "退出码"
+  },
+  "background.output_truncated": {
+    "en": "Earlier output was truncated",
+    "ja": "以前の出力は省略されました",
+    "zh-CN": "较早的输出已截断"
+  },
+  "background.process_count": {
+    "en": "%{count} background processes",
+    "ja": "バックグラウンドプロセス %{count} 件",
+    "zh-CN": "%{count} 个后台进程"
+  },
+  "background.process_count_one": {
+    "en": "1 background process",
+    "ja": "バックグラウンドプロセス 1 件",
+    "zh-CN": "1 个后台进程"
+  },
+  "background.agent_count": {
+    "en": "%{count} subagents",
+    "ja": "サブエージェント %{count} 件",
+    "zh-CN": "%{count} 个子智能体"
+  },
+  "background.agent_count_one": {
+    "en": "1 subagent",
+    "ja": "サブエージェント 1 件",
+    "zh-CN": "1 个子智能体"
+  },
+  "background.status.starting": {
+    "en": "Starting",
+    "ja": "起動中",
+    "zh-CN": "正在启动"
+  },
+  "background.status.running": {
+    "en": "Running",
+    "ja": "実行中",
+    "zh-CN": "正在运行"
+  },
+  "background.status.monitoring": {
+    "en": "Monitoring",
+    "ja": "監視中",
+    "zh-CN": "正在监控"
+  },
+  "background.status.stopping": {
+    "en": "Stopping",
+    "ja": "停止中",
+    "zh-CN": "正在停止"
+  },
+  "background.status.completed": {
+    "en": "Completed",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "background.status.failed": {
+    "en": "Failed",
+    "ja": "失敗",
+    "zh-CN": "失败"
+  },
+  "background.status.stopped": {
+    "en": "Stopped",
+    "ja": "停止",
+    "zh-CN": "已停止"
+  },
+  "background.status.lost": {
+    "en": "Disconnected",
+    "ja": "切断",
+    "zh-CN": "已断开"
+  },
+  "background.unavailable": {
+    "en": "This work is no longer available.",
+    "ja": "このバックグラウンド処理は利用できなくなりました。",
+    "zh-CN": "此后台工作已不可用。"
+  },
   "files.preview_markdown": {
     "en": "Preview markdown",
     "ja": "Markdown をプレビュー",

@@ -19,6 +19,7 @@ import styles from './surface-chooser.style'
 
 const Card = createButton(styles.card)
 const paths = {
+  background: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M7 8l4 4-4 4m6 0h4',
   pullRequest: 'M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M13 6h3a2 2 0 0 1 2 2v7M6 9v12',
   paste: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
   browser: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',

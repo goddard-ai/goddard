@@ -1,3 +1,4 @@
+import type { WorkItem } from './background-work'
 import { TaskEnvironment } from './task-environment'
 import { TaskChangeButton } from './task-change-button'
 import home from './desktop-home.style'
@@ -99,6 +100,7 @@ export function RemoteTranscript({
   onWorkspaceFileLink,
   pullControl,
   onEnvironmentCommit,
+  onWork,
   onReview,
   positionNamespace,
   capturePasteAdvance,
@@ -125,6 +127,7 @@ export function RemoteTranscript({
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
   pullControl?: import('react').ReactNode
+  onWork(runtimeId:string,item:WorkItem):void
   onEnvironmentCommit(checkout: string, taskId: string): void
   onReview: (request: TaskReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
@@ -432,6 +435,7 @@ export function RemoteTranscript({
         )}
         {pullControl}
         <TaskEnvironment key={JSON.stringify([hostId, task.id])} task={activeLive?.session ?? task as AgentSession}
+          work={runtime.taskId === task.id ? runtime.work : null} onWork={onWork}
           git={git && !task.boss_managed ? {
             client: git.client, daemon: git.target.daemon, cwd: git.target.cwd, current: git.current,
           } : undefined}

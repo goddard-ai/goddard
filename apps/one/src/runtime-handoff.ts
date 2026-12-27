@@ -153,9 +153,14 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     const events = buffered
     buffered = []
     bufferedBytes = 0
+    let workSequence = -1
     for (const event of events) {
       if (phase !== 'live') break
-      deliver(event, replayControls)
+      // Unfiltered daemons also send runtime-only work absent from saved windows.
+      const work = event.event.kind === 'backgroundWork'
+      if (work && event.sequence <= workSequence) continue
+      if (work) workSequence = event.sequence
+      deliver(event, replayControls || work)
     }
   }
 

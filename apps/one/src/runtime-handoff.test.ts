@@ -134,3 +134,16 @@ test('a request awaiting its turn stays ordered with later settlement and replac
   handoff.install(null)
   expect(seen).toEqual([9, 10, 11])
 })
+
+test('unfiltered snapshots cover transcript text but never duplicate or swallow restored work', () => {
+  const { handoff, seen, failures } = fixture(undefined)
+  handoff.accept(event(4, 'backgroundWork'))
+  handoff.accept(event(5, 'textDelta'))
+  handoff.accept(event(6, 'backgroundWork'))
+  handoff.accept(event(6, 'backgroundWork'))
+  handoff.install(view)
+  handoff.accept(event(6, 'backgroundWork'))
+  handoff.accept(event(8, 'backgroundWork'))
+  expect(seen).toEqual([4, 6, 8])
+  expect(failures).toEqual([])
+})

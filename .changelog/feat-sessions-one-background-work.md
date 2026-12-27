@@ -1,0 +1,1 @@
+- In the One desktop preview, inspect background processes and subagents from task info, follow their output, and stop supported work.

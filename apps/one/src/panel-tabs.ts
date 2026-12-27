@@ -1,3 +1,4 @@
+import { workId, type WorkItem } from './background-work'
 import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
 import type { MessageAttachment, WakuClient } from '@waku/client'
@@ -28,6 +29,7 @@ export type PanelTab = {
 } & (
   | { kind: 'plan'; path: string; location?: PlanLocation }
   | { kind: 'planFile'; path: string; plan: string; location?: PlanLocation }
+  | { kind: 'background'; workId: string; runtimeId: string }
   | TaskPullRequestTab
   | PastedTextTab
   | { kind: 'browser'; url: string }
@@ -321,4 +323,26 @@ export function syncTerminalTabs(
     result = { ...result, selected: { ...result.selected, [scope]: active } }
   }
   return result
+}
+
+export function backgroundTab(scope: string, runtimeId: string, item: WorkItem): PanelTab {
+  const key = workId(item.key)
+  return {
+    kind: 'background',
+    scope,
+    id: JSON.stringify(['background', scope, runtimeId, key]),
+    label: item.title,
+    workId: key,
+    runtimeId,
+  }
+}
+
+export function expandBackgroundTab(state: PanelTabs, active: PanelTab, item: WorkItem): PanelTabs {
+  if (active.kind !== 'background' || state.selected[active.scope] !== active.id) return state
+  const next = backgroundTab(active.scope, active.runtimeId, item)
+  if (state.tabs.some((tab) => tab.id === next.id)) return openPanelTab(state, next)
+  return {
+    tabs: state.tabs.map((tab) => (tab.id === active.id ? next : tab)),
+    selected: { ...state.selected, [active.scope]: next.id },
+  }
 }

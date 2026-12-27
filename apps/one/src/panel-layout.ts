@@ -83,6 +83,7 @@ export function encodePanelLayout(
       tab.kind === 'browser' ||
       tab.kind === 'paste' ||
       tab.kind === 'pullRequest' ||
+      tab.kind === 'background' ||
       tab.kind === 'planFile' ||
       tab.kind === 'plan'
     )
