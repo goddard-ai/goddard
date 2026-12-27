@@ -159,6 +159,7 @@ import {
   loadComposerTarget,
   needsFollowUpQueue,
   PromptDeliveryUncertainError,
+  sendLocalComposerPrompt,
   sendPrompt,
 } from './send-prompt'
 import { restoreRewindDraft } from './restore-rewind-draft'
@@ -7745,7 +7746,7 @@ function DesktopWorkspace() {
                   : await followUps$.enqueue(current, text, attachments, annotations)
                 return current.incognito ? undefined : id
               }
-              await sendPrompt(
+              const receipt = await sendLocalComposerPrompt(
                 connectedClient,
                 task,
                 text,
@@ -7753,16 +7754,14 @@ function DesktopWorkspace() {
                   if (selectedTaskRef.current?.id === task.id)
                     await live$.open(connectedClient, task)
                 },
-                undefined,
-                undefined,
                 attachments,
-                false,
-                undefined,
                 annotations,
                 checkTarget,
+                drafts$.recordDirectPrompt,
               )
               refreshWorkspace.current?.()
               if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)
+              return receipt
             }}
           />
         )}

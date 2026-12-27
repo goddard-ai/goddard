@@ -1,0 +1,1 @@
+- The One desktop preview remembers unconfirmed messages in existing local tasks across restarts and checks the task before allowing another send. Incognito messages stay out of recovery storage.

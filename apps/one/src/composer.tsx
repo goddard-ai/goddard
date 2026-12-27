@@ -588,10 +588,10 @@ function EditableComposer({
             text,
           )
         : undefined
-      const queuedId = await send(task, text, attachments, steer, annotations)
+      const submissionId = await send(task, text, attachments, steer, annotations)
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
-      if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
+      if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
       if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
       return true
     } catch (cause) {
@@ -981,8 +981,8 @@ function EditableComposer({
               ? uncertain.steerTurnId
                 ? 'Checking the task will retry a saved steer on its original turn. '
                 : 'The follow-up may have been saved. Check the task before sending again. '
-              : uncertain.queuedSave
-                ? 'A follow-up may have been saved before the app closed. Check the task before sending this draft again. '
+              : uncertain.journaled
+                ? 'A message may have been accepted. Check the task before sending this draft again. '
                 : 'The message may have been accepted. Check the task before sending again. '}
             <button
               className="retry-button"
@@ -1008,14 +1008,14 @@ function EditableComposer({
                     if (response.type !== 'session' || response.session?.id !== task.id)
                       throw new Error('Could not check the task.')
                     found = response.session.messages.some((item) => item.id === uncertain.messageId) ||
-                      !!(uncertain.queuedSave && response.session.queued_messages?.some(
+                      !!(uncertain.journaled && response.session.queued_messages?.some(
                         (item) => item.id === uncertain.messageId,
                       ))
                   }
                   if (currentClient.current !== client || !client.connected)
                     throw new Error('The daemon connection changed while checking the task.')
                   if (!found) {
-                    if (!uncertain.queuedSave) throw new Error('Delivery is still uncertain. Check again later.')
+                    if (!uncertain.journaled) throw new Error('Delivery is still uncertain. Check again later.')
                     setMissingMessageId(uncertain.messageId)
                     return
                   }
@@ -1035,9 +1035,9 @@ function EditableComposer({
             >
               {checkingDelivery ? 'Checking…' : 'Check task'}
             </button>
-            {missingMessageId === uncertain.messageId && uncertain.queuedSave && (
+            {missingMessageId === uncertain.messageId && uncertain.journaled && (
               <span>
-                {' '}The follow-up could still arrive. Sending the draft again may duplicate it.{' '}
+                {' '}The message could still arrive. Sending the draft again may duplicate it.{' '}
                 <button
                   className="retry-button"
                   type="button"

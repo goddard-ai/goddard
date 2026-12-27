@@ -34,7 +34,7 @@ type DraftState = {
       draftVersion: number | null
       queuedMessage?: QueuedMessage
       steerTurnId?: string | null
-      queuedSave?: boolean
+      journaled?: boolean
     }
   >
   setClient(client: WakuClient | null): void
@@ -54,6 +54,7 @@ type DraftState = {
     queuedMessage?: QueuedMessage,
     steerTurnId?: string | null,
   ): void
+  recordDirectPrompt(taskId: string, messageId: string): void
   notePendingQueueSave(taskId: string, draftVersion: number): void
   finishQueueSave(task: Task, messageId: string): Promise<void>
   retryQueueRecovery(): void
@@ -73,13 +74,13 @@ export function createComposerDraftStore(
   let nextVersion = 0
   const saving = new Map<string, Promise<void>>()
   const unreadQueueSaves = new Map<string, { draftVersion: number | null; messageId?: string }>()
-  const recoveryError = 'Could not read follow-up recovery state. Retrying when storage is available.'
+  const recoveryError = 'Could not read message recovery state. Retrying when storage is available.'
   const restored: DraftState['uncertain'] = {}
   let queueRecoveryError: string | null = null
   if (queueSaveJournal) {
     try {
       for (const [taskId, entry] of queueSaveJournal.read())
-        restored[taskId] = { ...entry, draftVersion: null, queuedSave: true }
+        restored[taskId] = { ...entry, draftVersion: null, journaled: true }
     } catch {
       queueRecoveryError = recoveryError
     }
@@ -102,6 +103,10 @@ export function createComposerDraftStore(
     beginSend,
     endSend,
     markUncertain,
+    recordDirectPrompt(taskId, messageId) {
+      if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
+      queueSaveJournal.begin(taskId, { messageId })
+    },
     notePendingQueueSave,
     finishQueueSave,
     retryQueueRecovery,
@@ -130,7 +135,9 @@ export function createComposerDraftStore(
       draftVersion,
       queuedMessage,
       steerTurnId,
-      ...(queuedMessage ? { queuedSave: true } : {}),
+      ...(queuedMessage || queueSaveJournal?.attempted(taskId) === messageId
+        ? { journaled: true }
+        : {}),
     }
   }
 
@@ -138,7 +145,11 @@ export function createComposerDraftStore(
     if (!queueSaveJournal || state$.uncertain[taskId]) return
     try {
       const entry = queueSaveJournal.read().get(taskId)
-      if (entry) state$.uncertain[taskId] = { ...entry, draftVersion, queuedSave: true }
+      if (entry) {
+        // A previous window may own this receipt. Its message cannot clear our draft.
+        const ownAttempt = queueSaveJournal.attempted(taskId) === entry.messageId
+        state$.uncertain[taskId] = { ...entry, draftVersion: ownAttempt ? draftVersion : null, journaled: true }
+      }
     } catch {
       const messageId = queueSaveJournal.attempted(taskId)
       if (messageId) unreadQueueSaves.set(taskId, { draftVersion, messageId })
@@ -153,12 +164,12 @@ export function createComposerDraftStore(
       for (const [taskId, pending] of unreadQueueSaves) {
         const entry = entries.get(taskId)
         if (!entry || (pending.messageId && pending.messageId !== entry.messageId))
-          throw new Error('The follow-up recovery state changed.')
+          throw new Error('The message recovery state changed.')
       }
       for (const [taskId, entry] of entries) {
         const current = state$.uncertain[taskId]
         if (current && current.messageId !== entry.messageId)
-          throw new Error('A different follow-up needs recovery.')
+          throw new Error('A different message needs recovery.')
       }
       for (const [taskId, entry] of entries) {
         const current = state$.uncertain[taskId]
@@ -166,7 +177,7 @@ export function createComposerDraftStore(
           ...entry,
           ...current,
           draftVersion: current ? current.draftVersion : (unreadQueueSaves.get(taskId)?.draftVersion ?? null),
-          queuedSave: true,
+          journaled: true,
         }
       }
       unreadQueueSaves.clear()
@@ -182,7 +193,7 @@ export function createComposerDraftStore(
     try {
       entry = queueSaveJournal.read().get(task.id)
       if (!entry || entry.messageId !== messageId)
-        throw new Error('The follow-up recovery state changed. Check the task before continuing.')
+        throw new Error('The message recovery state changed. Check the task before continuing.')
       await save(task)
       if (
         state$.status !== 'disabled' &&
@@ -191,7 +202,7 @@ export function createComposerDraftStore(
       queueSaveJournal.remove(task.id, entry.messageId)
     } catch (cause) {
       if (entry && !state$.uncertain[task.id])
-        state$.uncertain[task.id] = { ...entry, draftVersion: null, queuedSave: true }
+        state$.uncertain[task.id] = { ...entry, draftVersion: null, journaled: true }
       if (!entry) {
         unreadQueueSaves.set(task.id, { draftVersion: null, messageId })
         state$.queueRecoveryError = recoveryError
@@ -208,7 +219,7 @@ export function createComposerDraftStore(
     const pending = state$.uncertain[task.id]
     if (!pending || pending.messageId !== messageId) return
     if (outcome === 'confirmed' && pending.draftVersion !== null) clearSubmitted(task, pending.draftVersion)
-    if (pending.queuedSave) await finishQueueSave(task, messageId)
+    if (pending.journaled) await finishQueueSave(task, messageId)
     if (state$.uncertain[task.id]?.messageId === messageId) delete state$.uncertain[task.id]
   }
 

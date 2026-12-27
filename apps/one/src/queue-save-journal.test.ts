@@ -250,3 +250,39 @@ test('a storage failure after a non-queued send does not permanently block sendi
   expect(store.queueRecoveryError).toBeNull()
   expect(store.beginSend('other')).toBe(true)
 })
+
+test('checking a receipt from another window cannot clear the current draft', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const values = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => values.get(key) ?? null,
+      setItem: (key: string, value: string) => values.set(key, value),
+    },
+  })
+  try {
+    const task = newTask('project')
+    const client = {
+      request: async () => ({
+        type: 'settings',
+        settings: { composer_drafts_experiment_enabled: false },
+      }),
+    } as unknown as WakuClient
+    const store = createComposerDraftStore(client, createQueueSaveJournal('shared'))
+    await store.load()
+    store.edit(task, 'other window draft')
+    const other = createQueueSaveJournal('shared')
+    other.begin(task.id, { messageId: 'previous' })
+    expect(() => store.recordDirectPrompt(task.id, 'new')).toThrow('previous')
+    store.notePendingQueueSave(task.id, store.drafts[task.id]!.version)
+    expect(store.beginSend(task.id)).toBe(false)
+    await store.resolveUncertain(task, 'previous')
+    expect(store.drafts[task.id]?.draft.text).toBe('other window draft')
+    expect(other.read().size).toBe(0)
+    expect(store.beginSend(task.id)).toBe(true)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})

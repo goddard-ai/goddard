@@ -1,6 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { loadComposerTarget, sendPrompt } from './send-prompt'
+import {
+  loadComposerTarget,
+  PromptDeliveryUncertainError,
+  sendLocalComposerPrompt,
+  sendPrompt,
+} from './send-prompt'
+import { createComposerDraftStore } from './composer-draft-store'
+import { createQueueSaveJournal } from './queue-save-journal'
 import { newTask, prepareNewTask } from './new-task'
 
 const replacement = { turnId: 'replacement-turn', messageId: 'replacement-message' }
@@ -282,5 +289,85 @@ test('a project switch restarts in the destination and consumes only the deliver
       presentation: { content: 'Continue', displayContent: 'Continue' },
     })
     expect(item.calls.includes('saveTaskState')).toBe(!movedAgain)
+  }
+})
+
+test('local prompt recovery records only the message identity before dispatch and survives restart', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const storage = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+    },
+  })
+  try {
+    for (const result of ['lost', 'unexpected', 'ack']) {
+      const { selected, client } = fixture(null)
+      const journal = createQueueSaveJournal(result)
+      const store = createComposerDraftStore(client, journal)
+      await store.load()
+      store.edit(selected, 'private draft text')
+      const version = store.drafts[selected.id]!.version
+      let sent = ''
+      let recordedBeforeDispatch = false
+      const dispatch = {
+        request(command: any) {
+          if (command.type !== 'promptWithConfiguration') return client.request(command)
+          sent = command.messageId
+          recordedBeforeDispatch = journal.read().get(selected.id)?.messageId === sent
+          if (result === 'lost') throw new Error('reply lost')
+          return { type: result }
+        },
+      } as unknown as WakuClient
+      const sending = sendLocalComposerPrompt(
+        dispatch, selected, 'private draft text', async () => {}, [], undefined,
+        () => {}, store.recordDirectPrompt,
+      )
+      if (result === 'ack') {
+        expect(await sending).toBe(sent)
+        expect(recordedBeforeDispatch).toBe(true)
+        store.clearSubmitted(selected, version)
+        await store.finishQueueSave(selected, sent)
+        expect(journal.read().size).toBe(0)
+        continue
+      }
+      try {
+        await sending
+        throw new Error('Expected an uncertain delivery')
+      } catch (cause) {
+        if (!(cause instanceof PromptDeliveryUncertainError)) throw cause
+        expect(cause.messageId).toBe(sent)
+        store.markUncertain(selected.id, sent, version)
+      }
+      expect(sent).toBeTruthy()
+      expect(recordedBeforeDispatch).toBe(true)
+      expect([...storage.values()].join('')).not.toContain('private draft text')
+      const restarted = createComposerDraftStore(client, createQueueSaveJournal(result))
+      expect(restarted.beginSend(selected.id)).toBe(false)
+      expect(restarted.uncertain[selected.id]?.messageId).toBe(sent)
+      store.edit(selected, 'new draft')
+      await store.resolveUncertain(selected, sent)
+      expect(store.drafts[selected.id]?.draft.text).toBe('new draft')
+      expect(journal.read().size).toBe(0)
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('failed local recovery storage prevents dispatch but incognito sends bypass storage', async () => {
+  for (const incognito of [false, true]) {
+    const { selected, client, calls } = fixture(null)
+    selected.incognito = incognito
+    const sending = sendLocalComposerPrompt(
+      client, selected, 'prompt', async () => {}, [], undefined, () => {},
+      () => { throw new Error('storage unavailable') },
+    )
+    if (incognito) expect(await sending).toBeUndefined()
+    else await expect(sending).rejects.toThrow('storage unavailable')
+    expect(calls.includes('promptWithConfiguration')).toBe(incognito)
   }
 })

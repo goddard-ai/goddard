@@ -57,7 +57,7 @@ export function sendPrompt(...args: Parameters<typeof submitPrompt>) {
   return withWorkspaceUse(args[1].id, () => submitPrompt(...args))
 }
 
-export type BeforeRemotePrompt = (ids: {
+export type BeforePrompt = (ids: {
   taskId: string
   turnId: string
   messageId: string
@@ -123,6 +123,30 @@ export async function loadComposerTarget(client: WakuClient, selected: AgentSess
   return reply.session
 }
 
+// Existing local tasks share the queue's identity-only recovery journal.
+// Keep the receipt until the composer has saved its cleared or newer draft.
+export async function sendLocalComposerPrompt(
+  client: WakuClient,
+  task: AgentSession,
+  text: string,
+  observe: () => Promise<void>,
+  attachments: MessageAttachment[],
+  annotations: AnnotationSubmission | undefined,
+  assertConnection: () => void,
+  record: (taskId: string, messageId: string) => void,
+) {
+  let receipt: string | undefined
+  await sendPrompt(
+    client, task, text, observe, undefined, undefined, attachments, false, undefined,
+    annotations, assertConnection,
+    task.incognito ? undefined : ({ taskId, messageId }) => {
+      record(taskId, messageId)
+      receipt = messageId
+    },
+  )
+  return receipt
+}
+
 export function sendRemotePrompt(
   client: WakuClient,
   task: AgentSession,
@@ -132,7 +156,7 @@ export function sendRemotePrompt(
   annotations: AnnotationSubmission | undefined,
   assertConnection: () => void,
   prepared?: PreparedPrompt,
-  beforePrompt?: BeforeRemotePrompt,
+  beforePrompt?: BeforePrompt,
 ) {
   return sendPrompt(client, task, text, observe, undefined, prepared, attachments, false, undefined, annotations, assertConnection, beforePrompt)
 }
@@ -155,7 +179,7 @@ async function submitPrompt(
   replacementIdentity?: { turnId: string; messageId: string },
   annotations?: AnnotationSubmission,
   assertConnection?: () => void,
-  beforePrompt?: BeforeRemotePrompt,
+  beforePrompt?: BeforePrompt,
   temporaryQueue = false,
   explicitCleanup = false,
 ) {
@@ -308,7 +332,7 @@ async function submitPrompt(
       : null
   assertConnection?.()
   if (beforePrompt && (task.incognito || task.project_id !== selected.project_id))
-    throw new Error('The remote task changed before submission.')
+    throw new Error('The task changed before submission.')
   beforePrompt?.({ taskId: task.id, turnId, messageId })
   try {
     response = await client.request(
@@ -349,7 +373,7 @@ async function submitPrompt(
     )
   }
   if (response.type !== 'ack') {
-    if (temporaryQueue)
+    if (temporaryQueue || beforePrompt)
       throw new PromptDeliveryUncertainError(
         'The daemon did not acknowledge the message. It may have been accepted; check the task before sending again.',
         messageId,
