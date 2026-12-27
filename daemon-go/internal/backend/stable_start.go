@@ -247,6 +247,8 @@ func (b *StableRuntimeBackend) startRuntime(ctx context.Context, taskID, runtime
 		_ = owner.Close()
 		return nil, errors.New("runtime is live but ownership requires reconciliation: " + err.Error())
 	}
+	// Match the session daemon's RuntimeEntry, which records the admitted cwd.
+	route.cwd = opts.CWD
 	if opts.BossAuthorize != nil && !opts.BossCoordinator {
 		route.composer = b.Start.AuthorizeComposer
 	}

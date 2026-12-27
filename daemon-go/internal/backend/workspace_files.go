@@ -30,6 +30,7 @@ type WorkspaceFileBackend struct {
 	integrations           repositoryIntegrationGate
 	landingQueue           *landingQueue
 	OnLandingActivity      func(error)
+	RecoverTaskWorkspace   func(context.Context, json.RawMessage) (json.RawMessage, error)
 	NoteRepoActivity       func()
 	NotifyReview           func(origin string, notes bool)
 	NotifyPush             func(origin string, branches []string)
@@ -93,6 +94,14 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		}()
 	}
 	switch action {
+	case "recoverTaskWorkspace":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		if b.RecoverTaskWorkspace == nil {
+			return nil, errors.New("task workspace recovery requires the session daemon")
+		}
+		return b.RecoverTaskWorkspace(ctx, fields["operation"])
 	case "createWorktreeFromCheckout", "resetWorktree", "removeWorktree", "ensureWorktree":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

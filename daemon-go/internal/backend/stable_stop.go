@@ -24,6 +24,7 @@ type stableStopRoute struct {
 	settingsGate chan struct{}
 	retired      chan struct{}
 	runtime      string
+	cwd          string
 	owner        stableStopper
 	pump         *runtimeEventPump
 	queuePump    *runtimeEventPump // guarded by StableRuntimeBackend.mu
