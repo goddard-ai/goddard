@@ -1568,9 +1568,13 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
   }
 }
 
-async function checkTerminal(client: WakuClient) {
-  const repository = join(data, 'terminal-repo')
-  const worktree = join(data, 'terminal-linked')
+async function checkTerminal(
+  client: WakuClient,
+  directory = data,
+  reconnect?: () => Promise<WakuClient>,
+) {
+  const repository = join(directory, 'terminal-repo')
+  const worktree = join(directory, 'terminal-linked')
   await createRepository(repository)
   git(repository, 'worktree', 'add', '-b', 'terminal-topic', worktree)
   const id = crypto.randomUUID()
@@ -1579,7 +1583,7 @@ async function checkTerminal(client: WakuClient) {
   let failure: string | undefined
   let messages = Promise.resolve()
   let cancelled = false
-  const terminal = new TerminalBridge(client, id, undefined, worktree, {
+  const renderer = (resume: boolean) => new TerminalBridge(client, id, undefined, worktree, {
     pendingMessages: () => messages,
     async write(base64) {
       output += decoder.decode(Buffer.from(base64, 'base64'), { stream: true })
@@ -1590,7 +1594,8 @@ async function checkTerminal(client: WakuClient) {
       if (message.includes('terminal input changed')) cancelled = true
       else failure = message
     },
-  })
+  }, resume)
+  let terminal = renderer(false)
   const write = (command: string, epoch = terminal.inputEpoch) =>
     terminal.receive({ type: 'input', data: command + '\n' }, epoch)
   async function waitFor(condition: () => boolean, message: string) {
@@ -1619,7 +1624,16 @@ async function checkTerminal(client: WakuClient) {
     const whileDisconnected = terminal.inputEpoch
     await writeFile(join(worktree, 'smoke-release'), '')
     await waitFor(() => existsSync(join(worktree, 'smoke-finished')), 'The shell stopped while disconnected.')
-    await client.connect()
+    if (reconnect) {
+      terminal.detach()
+      const replacement = await reconnect()
+      if (replacement === client) throw new Error('SSH did not replace the terminal client.')
+      client = replacement
+      terminal = renderer(true)
+      terminal.receive({ type: 'ready', cols: 91, rows: 37 })
+    } else {
+      await client.connect()
+    }
     // Simulate WebKit finishing earlier message reads after reattachment.
     write('smoke_terminal=stale', beforeDisconnect)
     write('smoke_terminal=offline', whileDisconnected)
@@ -2110,9 +2124,10 @@ async function runSmoke() {
         const recovered = await reconnect()
         await verifyRecovery(recovered)
         await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
+        await checkTerminal(await reconnect(), directory, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command terminal reattachment, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }
   await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)

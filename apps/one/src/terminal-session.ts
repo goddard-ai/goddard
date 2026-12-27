@@ -16,7 +16,9 @@ export class TerminalSession {
   private unsubscribeConnection: (() => void) | undefined
   private initialClaim = false
   private disconnected = false
-  private connectionEpoch = 0
+  // SSH reconnect can replace the entire client and renderer for the same
+  // daemon PTY. A session-local counter would reuse the old input token.
+  private connectionEpoch = Symbol()
   private size = { cols: 80, rows: 24 }
   private readonly replay = new TerminalReplay()
   private replayBuffer: Uint8Array[] | undefined
@@ -44,7 +46,7 @@ export class TerminalSession {
         if (this.disposed || this.exited) return
         if (state === 'disconnected') {
           this.disconnected = true
-          this.connectionEpoch++
+          this.connectionEpoch = Symbol()
           if (!this.opening) return
           this.initialClaim = false
           // A lost acknowledgement does not undo a daemon tail drain.
@@ -148,7 +150,7 @@ export class TerminalSession {
 
   // Capture at keypress time, before the bridge queues the write. A new
   // connection must never inherit input intended for the old screen.
-  get inputEpoch(): number | null {
+  get inputEpoch(): symbol | null {
     return this.disconnected || this.client.connected === false ? null : this.connectionEpoch
   }
 

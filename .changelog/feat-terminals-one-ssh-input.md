@@ -1,0 +1,1 @@
+- In the One desktop preview, a terminal reattached over SSH ignores delayed input from the previous connection.

@@ -417,3 +417,29 @@ test('checkout waits for WebKit messages and cancels only when queued input arri
   }
   await bridge.close()
 })
+
+test('replacement SSH renderer rejects a delayed input token from the prior client', async () => {
+  const writes: string[] = []
+  const renderer = (resume: boolean) => new TerminalBridge({
+    subscribe: () => () => {},
+    request: async () => ({ type: 'ack' }),
+    notify: async ({ data }: { data: string }) => { writes.push(atob(data)) },
+  } as unknown as WakuClient, 'same-pty', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: message => { throw new Error(message) },
+  }, resume)
+  const first = renderer(false)
+  first.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  const prior = first.inputEpoch
+  first.detach()
+  const replacement = renderer(true)
+  replacement.receive({ type: 'ready', cols: 80, rows: 24 })
+  replacement.receive({ type: 'input', data: 'old paste\r' }, prior)
+  replacement.receive({ type: 'input', data: 'fresh' })
+  await Bun.sleep(0)
+  await replacement.close()
+  expect(writes).toEqual(['fresh'])
+})
