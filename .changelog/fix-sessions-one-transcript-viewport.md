@@ -1,0 +1,1 @@
+- In the One desktop preview, transcript navigation and saved reading positions now start at the first visible row even when earlier messages are preloaded.

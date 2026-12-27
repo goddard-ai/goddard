@@ -48,7 +48,8 @@ import {
 } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
 import {
-  capturePosition, firstLiveTurnRow, positionIndex, transcriptFollowEnd, watchesLiveTurn, type TranscriptPosition,
+  capturePosition, firstLiveTurnRow, positionIndex, transcriptFollowEnd,
+  transcriptViewportTop, watchesLiveTurn, type TranscriptPosition,
 } from './transcript-position'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
@@ -360,7 +361,8 @@ export function TranscriptView({
     initialIndex === undefined ? { kind: 'tail' } : initial.current!,
   )
   const savePosition = useRef(onSavePosition)
-  const frames = useRef(new Map<string, number>())
+  const frames = useRef(new Map<string, { y: number; height: number }>())
+  const mountedRange = useRef({ first: 0, end: 0 })
   const scroll = useRef({ first: 0, y: 0, followingEnd: true })
   const liveTurn = activeWork ? tailTurn?.id : undefined
   const liveStart = useMemo(() => firstLiveTurnRow(visibleRows, liveTurn), [visibleRows, liveTurn])
@@ -368,7 +370,7 @@ export function TranscriptView({
     if (saved.kind === 'tail') return onSavePosition(saved)
     const { first, y } = scroll.current
     const tailWhileBusy = watchesLiveTurn(
-      liveStart, first, frames.current.get(keys[liveStart] ?? ''), y, rail.height,
+      liveStart, first, frames.current.get(keys[liveStart] ?? '')?.y, y, rail.height,
     )
     onSavePosition({ ...saved, tailWhileBusy })
   }
@@ -376,7 +378,7 @@ export function TranscriptView({
   const toggleTurn = useCallback((id: string, fallback: string) => {
     const { first, y } = scroll.current
     const key = keys[first] ?? fallback
-    foldAnchor.current = { key, fallback, offset: (frames.current.get(key) ?? y) - y }
+    foldAnchor.current = { key, fallback, offset: (frames.current.get(key)?.y ?? y) - y }
     setFollowTail(false)
     setOpenTurns((previous) => {
       const next = new Set(previous)
@@ -428,12 +430,15 @@ export function TranscriptView({
     }
   }, [keys])
   const capture = useCallback(() => {
-    if (restore.current !== 'done') return
-    const { first, y, followingEnd } = scroll.current
+    const { y, followingEnd } = scroll.current
+    const top = transcriptViewportTop(keys, frames.current, mountedRange.current, y, scroll.current.first)
+    if (top !== undefined) scroll.current.first = rail.first = top
+    if (restore.current !== 'done' || (top === undefined && !followingEnd)) return
+    const first = scroll.current.first
     const next = capturePosition(
       keys,
       first,
-      frames.current.get(keys[first] ?? ''),
+      frames.current.get(keys[first] ?? '')?.y,
       y,
       followingEnd,
       revision,
@@ -449,7 +454,7 @@ export function TranscriptView({
       saveTimer.current = null
       savePosition.current(position.current)
     }, 250)
-  }, [keys, revision, visibleRows])
+  }, [keys, revision, visibleRows, rail])
   const liveFindTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const returnToBottom = useCallback(() => {
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
@@ -479,7 +484,7 @@ export function TranscriptView({
       move(direction) {
         if (!list.current || refreshing || loadingEarlier || restore.current !== 'done') return
         const { first, y } = scroll.current
-        const top = frames.current.get(keys[first] ?? '')
+        const top = frames.current.get(keys[first] ?? '')?.y
         const target = turnDestination(direction, visibleRows, sourceRows, tailWindow,
           first, top === undefined ? 0 : y - top)
         if (!target) return
@@ -1307,15 +1312,14 @@ export function TranscriptView({
           estimatedRowHeight={80}
           initialIndex={initialIndex}
           followEnd={followTail && transcriptFollowEnd}
-          onRange={({ first }) => {
-            rail.first = first
-            scroll.current.first = first
+          onRange={({ first, end }) => {
+            mountedRange.current = { first, end }
             capture()
           }}
           onRowFrame={(index, frame) => {
             const key = keys[index]
             if (!key) return
-            frames.current.set(key, frame.y)
+            frames.current.set(key, { y: frame.y, height: frame.height })
             if (
               restore.current === 'pending' &&
               initial.current?.kind === 'row' &&
