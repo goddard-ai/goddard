@@ -292,7 +292,33 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		err = lease.CompleteActiveEmployeeStop(ctx, conn, task, validate)
 		return errors.Join(err, conn.Close())
 	}
+	var scheduler backend.BossSchedulerConfig
 	control := &backend.BossControlBackend{
+		Composer: func(ctx context.Context, task, submission, prompt, delivery string) error {
+			release, err := runtime.LockBossTaskLifecycles(ctx, task)
+			if err != nil {
+				return err
+			}
+			defer release()
+			lease, err := gate.TryObserve()
+			if err != nil {
+				return err
+			}
+			defer lease.Close()
+			conn, err := db.Conn(ctx)
+			if err != nil {
+				return err
+			}
+			queued, err := lease.QueueComposerPrompt(ctx, conn, task, submission, prompt, delivery)
+			err = errors.Join(err, conn.Close())
+			if queued {
+				lease.Close()
+				release()
+				defer wake()
+				return errors.Join(err, runtime.DispatchComposerEmployee(ctx, scheduler, task))
+			}
+			return err
+		},
 		Enabled:  func(context.Context) bool { return true },
 		Fallback: summon,
 		Stop: func(ctx context.Context, caller, task string) error {
@@ -490,7 +516,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		Snapshot: readState,
 		Fallback: control,
 	}
-	worker, err = runtime.StartBossDispatchScheduler(workerCtx, backend.BossSchedulerConfig{
+	scheduler = backend.BossSchedulerConfig{
 		DB: db, Gate: gate, Broker: broker,
 		Select: func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (string, bool, error) {
 			ticket, err := checkTicket(candidate.Record)
@@ -594,7 +620,8 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		},
 		NextCheck: func(context.Context) time.Duration { return time.Second },
 		Report:    func(err error) { fmt.Fprintln(stderr, "Boss scheduler:", err) },
-	})
+	}
+	worker, err = runtime.StartBossDispatchScheduler(workerCtx, scheduler)
 	if err != nil {
 		stop()
 		return nil, err

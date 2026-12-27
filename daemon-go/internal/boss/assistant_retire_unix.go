@@ -74,7 +74,7 @@ func (l *PromptAuthorityLease) RetireCompletedAssistant(ctx context.Context, con
 		}
 		return nil
 	}
-	return l.changeActiveEmployeeStop(ctx, conn, task, verify, func(_ map[string]json.RawMessage, employee map[string]json.RawMessage) (bool, error) {
+	return l.changeActiveEmployee(ctx, conn, task, verify, func(_ map[string]json.RawMessage, employee map[string]json.RawMessage) (bool, error) {
 		state, err := planStringDefault(employee, "state", "working")
 		if err != nil {
 			return false, err

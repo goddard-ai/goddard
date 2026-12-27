@@ -17,7 +17,7 @@ import (
 // the task lifecycle. The runtime link and broker reservation remain held
 // until the teardown completes. A retry returns the existing stop record.
 func (l *PromptAuthorityLease) BeginActiveEmployeeStop(ctx context.Context, conn *sql.Conn, task string, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) (json.RawMessage, error) {
-	return l.changeActiveEmployeeStop(ctx, conn, task, validate, func(_ map[string]json.RawMessage, employee map[string]json.RawMessage) (bool, error) {
+	return l.changeActiveEmployee(ctx, conn, task, validate, func(_ map[string]json.RawMessage, employee map[string]json.RawMessage) (bool, error) {
 		return prepareActiveEmployeeStop(employee)
 	})
 }
@@ -26,7 +26,7 @@ func (l *PromptAuthorityLease) BeginActiveEmployeeStop(ctx context.Context, conn
 // transaction. The lifecycle owner must first retire the runtime and release
 // its broker claims. A surviving stable link prevents settlement.
 func (l *PromptAuthorityLease) CompleteActiveEmployeeStop(ctx context.Context, conn *sql.Conn, task string, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error) error {
-	_, err := l.changeActiveEmployeeStop(ctx, conn, task, validate, func(state, employee map[string]json.RawMessage) (bool, error) {
+	_, err := l.changeActiveEmployee(ctx, conn, task, validate, func(state, employee map[string]json.RawMessage) (bool, error) {
 		id, err := continuityUUID(employee, "sessionId")
 		if err != nil {
 			return false, err
@@ -43,9 +43,9 @@ func (l *PromptAuthorityLease) CompleteActiveEmployeeStop(ctx context.Context, c
 	return err
 }
 
-func (l *PromptAuthorityLease) changeActiveEmployeeStop(ctx context.Context, conn *sql.Conn, task string, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error, change func(map[string]json.RawMessage, map[string]json.RawMessage) (bool, error)) (json.RawMessage, error) {
+func (l *PromptAuthorityLease) changeActiveEmployee(ctx context.Context, conn *sql.Conn, task string, validate func(context.Context, *sql.Conn, json.RawMessage, json.RawMessage) error, change func(map[string]json.RawMessage, map[string]json.RawMessage) (bool, error)) (json.RawMessage, error) {
 	if l == nil || ctx == nil || conn == nil || validate == nil {
-		return nil, errors.New("Boss active stop authority is unavailable")
+		return nil, errors.New("Boss employee authority is unavailable")
 	}
 	if !l.mu.TryRLock() {
 		return nil, storage.ErrAgentPromptAuthorityBusy
@@ -58,7 +58,7 @@ func (l *PromptAuthorityLease) changeActiveEmployeeStop(ctx context.Context, con
 	if err != nil {
 		return nil, err
 	}
-	var stopping json.RawMessage
+	var updated json.RawMessage
 	err = queueAttemptTransaction(ctx, conn, func() error {
 		if err := l.owner.ValidateBossConnection(ctx, conn); err != nil {
 			return err
@@ -95,11 +95,11 @@ func (l *PromptAuthorityLease) changeActiveEmployeeStop(ctx context.Context, con
 				return err
 			}
 			if !changed {
-				stopping = entry
+				updated = entry
 				return nil
 			}
-			stopping, _ = json.Marshal(employee)
-			employees[i] = stopping
+			updated, _ = json.Marshal(employee)
+			employees[i] = updated
 			state["employees"], _ = json.Marshal(employees)
 			if _, err = incrementEnqueueCounter(state, "revision"); err != nil {
 				return err
@@ -116,7 +116,7 @@ func (l *PromptAuthorityLease) changeActiveEmployeeStop(ctx context.Context, con
 	if err != nil {
 		return nil, err
 	}
-	return stopping, nil
+	return updated, nil
 }
 
 func prepareActiveEmployeeStop(employee map[string]json.RawMessage) (bool, error) {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -13,6 +14,7 @@ import (
 // daemon's lifecycle owner.
 type BossControlBackend struct {
 	Enabled  func(context.Context) bool
+	Composer func(ctx context.Context, task, submission, prompt, delivery string) error
 	StartNow func(context.Context, string, string) (BossSummonResult, error)
 	Stop     func(context.Context, string, string) error
 	Fallback transport.RequestBackend
@@ -26,6 +28,47 @@ func (b *BossControlBackend) Handle(ctx context.Context, request transport.Reque
 	var kind string
 	if err = json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "employeeComposerPrompt" {
+		if agent != "" {
+			return nil, errors.New("employee composer intent requires a human client")
+		}
+		fields, err = exactObject(request.Command, "type", "viewedEmployeeId", "submissionId", "prompt", "delivery")
+		if err != nil {
+			return nil, err
+		}
+		var target, submission, prompt, delivery string
+		if json.Unmarshal(fields["viewedEmployeeId"], &target) != nil || json.Unmarshal(fields["submissionId"], &submission) != nil || json.Unmarshal(fields["prompt"], &prompt) != nil || json.Unmarshal(fields["delivery"], &delivery) != nil {
+			return nil, errors.New("invalid employee composer request")
+		}
+		target, err = wireuuid.Normalize(target)
+		if err != nil {
+			return nil, err
+		}
+		session, err := wireuuid.Normalize(request.SessionID)
+		if err != nil || session != target {
+			return nil, errors.New("composer target differs from viewed employee")
+		}
+		submission, err = wireuuid.Normalize(submission)
+		if err != nil {
+			return nil, err
+		}
+		if delivery != "queue" && delivery != "interrupt" && delivery != "steer" {
+			return nil, errors.New("invalid employee prompt delivery")
+		}
+		if b.Enabled == nil || !b.Enabled(ctx) {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		if strings.TrimSpace(prompt) == "" {
+			return nil, errors.New("employee prompts cannot be empty")
+		}
+		if b.Composer == nil {
+			return nil, errors.New("employee composer is unavailable")
+		}
+		if err := b.Composer(ctx, target, submission, prompt, delivery); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"boss","result":{"type":"saved"}}}`), nil
 	}
 	if kind != "boss" {
 		return b.forward(ctx, request, agent)

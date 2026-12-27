@@ -51,7 +51,7 @@ func (g *PromptAuthorityGate) RunQueuedDispatchPass(
 		if !head.HasTicket {
 			continue
 		}
-		working, err := g.dispatchQueueCandidate(ctx, db, live, broker, head, prepare)
+		working, err := g.DispatchQueueCandidate(ctx, db, live, broker, head, prepare)
 		progressed = progressed || working
 		if err != nil {
 			failures = append(failures, fmt.Errorf("dispatch employee %s: %w", head.SessionID, err))
@@ -80,7 +80,9 @@ func (g *PromptAuthorityGate) readQueuedDispatchCandidates(ctx context.Context, 
 	return heads, err
 }
 
-func (g *PromptAuthorityGate) dispatchQueueCandidate(
+// DispatchQueueCandidate attempts one observed ticket under the same lifecycle,
+// broker and generation checks used by a full queue pass.
+func (g *PromptAuthorityGate) DispatchQueueCandidate(
 	ctx context.Context, db *sql.DB, live *storage.LiveSessions, broker *resourcebroker.Broker,
 	head QueuedEmployeeCandidate,
 	prepare func(context.Context, QueuedEmployeeCandidate) (*QueuedDispatchSession, error),

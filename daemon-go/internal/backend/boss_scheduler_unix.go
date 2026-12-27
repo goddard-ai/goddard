@@ -58,14 +58,38 @@ func (b *StableRuntimeBackend) StartBossDispatchScheduler(ctx context.Context, c
 		if err != nil || len(queued) == 0 {
 			return false, err
 		}
-		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
-			binary, chain, err := cfg.Select(ctx, candidate)
-			if err != nil {
-				return nil, err
-			}
-			return b.PrepareSavedBossDispatch(ctx, candidate, cfg.Broker, binary, chain, cfg.Validate, cfg.Settle)
-		})
+		return cfg.Gate.RunQueuedDispatchPass(ctx, cfg.DB, b.Sessions, cfg.Broker, b.prepareBossCandidate(cfg))
 	}, cfg.Finish, cfg.NextCheck, cfg.Report)
+}
+
+func (b *StableRuntimeBackend) prepareBossCandidate(cfg BossSchedulerConfig) func(context.Context, boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
+	return func(ctx context.Context, candidate boss.QueuedEmployeeCandidate) (*boss.QueuedDispatchSession, error) {
+		binary, chain, err := cfg.Select(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		return b.PrepareSavedBossDispatch(ctx, candidate, cfg.Broker, binary, chain, cfg.Validate, cfg.Settle)
+	}
+}
+
+// DispatchComposerEmployee attempts the addressed employee immediately.
+// Admission still goes through the broker, including its hardware wait order.
+func (b *StableRuntimeBackend) DispatchComposerEmployee(ctx context.Context, cfg BossSchedulerConfig, task string) error {
+	raw, _, err := boss.ReadSnapshot(ctx, cfg.DB)
+	if err != nil {
+		return err
+	}
+	candidates, err := boss.QueuedEmployeeCandidates(raw)
+	if err != nil {
+		return err
+	}
+	for _, candidate := range candidates {
+		if candidate.SessionID == task && candidate.HasTicket {
+			_, err = cfg.Gate.DispatchQueueCandidate(ctx, cfg.DB, b.Sessions, cfg.Broker, candidate, b.prepareBossCandidate(cfg))
+			return err
+		}
+	}
+	return nil
 }
 
 func (b *StableRuntimeBackend) reconcileBossDispatches(ctx context.Context, cfg BossSchedulerConfig) error {
