@@ -14,7 +14,6 @@ const target = {
   originUrl: 'origin',
   sessionId: 'session',
   peerName: 'A',
-  title: 'First',
 }
 function simulatedFeed(sessionId: string) {
   const snapshot = {
@@ -35,7 +34,9 @@ function simulatedFeed(sessionId: string) {
   const feed = {
     connected: true,
     subscribeConnectionState: () => () => {},
-    connect: async () => {},
+    connect: async () => {
+      feed.connected = true
+    },
     disconnect: () => {
       feed.connected = false
     },
@@ -164,7 +165,7 @@ test('a rejected viewer cannot unwatch a session held by another client', async 
 
 test('switching watches retains each subscription and stopping only drops its own row', () => {
   const client = {} as WakuClient
-  const other = { ...target, sessionId: 'second', title: 'Second' }
+  const other = { ...target, sessionId: 'second' }
   const first = selectWatch(undefined, client, target)!
   const both = selectWatch(first, client, other)!
   expect(both.selected).toBe(other)
@@ -188,4 +189,29 @@ test('session IDs cannot collide across shares and watches do not follow a daemo
   expect(selectWatch(first, client, second)).toBeUndefined()
   expect(selectWatch(first, client, { ...target, originUrl: 'different' })).toBeUndefined()
   expect(selectWatch(first, {} as WakuClient, second)?.targets).toEqual([second])
+})
+
+test('a denied second snapshot leaves the original watch live and can be retried', async () => {
+  const first = fixture('second')
+  await Promise.resolve()
+  first.accept()
+  await Bun.sleep(0)
+  const pending = first.start('second')
+  await Promise.resolve()
+  pending.deny()
+  await Bun.sleep(0)
+  expect(pending.failures()).toBe(1)
+  expect(pending.updates).toEqual([])
+  pending.stop()
+  first.emit('one', 1, ' after denial')
+  expect(first.updates.at(-1)?.session.messages[0]?.content).toBe('Start after denial')
+  expect(first.sent.map((c) => c.type)).toEqual(['watchFriendSession'])
+  const retry = first.start('second')
+  await Bun.sleep(0)
+  retry.accept()
+  await Bun.sleep(0)
+  expect(retry.updates.at(-1)?.session.id).toBe('second')
+  expect(retry.sent.map((c) => c.type)).toEqual(['watchFriendSession', 'watchFriendSession'])
+  retry.stop()
+  first.stop()
 })

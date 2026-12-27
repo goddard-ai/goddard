@@ -10,7 +10,6 @@ export type WatchTarget = {
   originUrl: string
   sessionId: string
   peerName: string
-  title: string
 }
 export type WatchSnapshot = { session: AgentSession; closed?: boolean }
 

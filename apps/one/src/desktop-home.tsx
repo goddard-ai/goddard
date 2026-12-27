@@ -782,6 +782,17 @@ function DesktopWorkspace() {
   const [watch, setWatch] = useState<WatchList>()
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
     ? watch : undefined
+  const [openingWatch, setOpeningWatch] = useState<{ client: WakuClient; target: WatchTarget }>()
+  const pendingWatch = daemonSettings && desktopPreferences.friendsEnabled &&
+    openingWatch?.client === connectedClient ? openingWatch : undefined
+  useEffect(() => {
+    if (openingWatch && !pendingWatch) setOpeningWatch(undefined)
+  }, [openingWatch, pendingWatch])
+  // Mount a pending feed alongside the accepted ones. Its key survives promotion,
+  // so accepting a snapshot does not issue another watch request.
+  const watchTargets = pendingWatch
+    ? [...(watching?.targets ?? []), pendingWatch.target]
+    : watching?.targets ?? []
   const showWatch = !!watching?.selected && !selectedTaskId && !selectedTerminalId && !remoteSelected
   useEffect(() => {
     if (watch && !watching) setWatch(undefined)
@@ -3916,7 +3927,7 @@ function DesktopWorkspace() {
     )
   }
 
-  function openWatch(target: WatchTarget) {
+  function openWatch(target: WatchTarget, accepted = false) {
     if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
     const next = selectWatch(watching, connectedClient, target)
     if (!next || (!watching?.targets.includes(next.selected) &&
@@ -3924,6 +3935,13 @@ function DesktopWorkspace() {
       pushNotice('This session ID is already in use by another task.')
       return
     }
+    if (!accepted && !watching?.targets.includes(next.selected)) {
+      if (pendingWatch?.target.sessionId !== target.sessionId) {
+        setOpeningWatch({ client: connectedClient, target })
+      }
+      return
+    }
+    setOpeningWatch(undefined)
     setDaemonSettings(null)
     navigationVersion.current++
     setFocusedProjectId(null)
@@ -6109,18 +6127,6 @@ function DesktopWorkspace() {
               </button>
             </div>
           )}
-          {watching?.targets.map(target => (
-            <button
-              key={target.sessionId}
-              className="task-row"
-              type="button"
-              aria-current={showWatch && watching.selected === target ? 'true' : undefined}
-              aria-label={target.peerName + ' — ' + target.title + ' (read-only)'}
-              onClick={() => openWatch(target)}
-            >
-              {target.title}
-            </button>
-          ))}
           {sidebarGrouping === 'date' && (
             <>
               {phase === 'connected' && (
@@ -6401,12 +6407,17 @@ function DesktopWorkspace() {
         ) : [],
         choose: chooseSurface,
       }}>
-      {watching?.targets.map(target => (
+      {connectedClient && watchTargets.map(target => (
         <FriendWatchView
           key={target.sessionId}
-          visible={showWatch && watching.selected === target && !inboxOpen}
+          visible={showWatch && watching?.selected === target && !inboxOpen}
           target={target}
-          client={watching.client}
+          client={connectedClient}
+          onOpen={pendingWatch?.target === target ? success => {
+            setOpeningWatch(undefined)
+            if (success) openWatch(target, true)
+            else pushNotice('Friend command failed: Could not open the shared session.')
+          } : undefined}
           stop={() => setWatch(current => removeWatch(current, target))}
         />
       ))}

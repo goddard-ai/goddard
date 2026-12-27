@@ -66,7 +66,7 @@ export function SharedSessions({
     <>
       {rows.map((row) => {
         const title = row.title || row.autoTitle || 'Untitled session'
-        const target = { nodeId, originUrl, peerName, sessionId: row.sessionId, title }
+        const target = { nodeId, originUrl, peerName, sessionId: row.sessionId }
         const watched = actions.targets.some((item) => sameWatch(item, target))
         return (
           <Session type="button" key={row.sessionId} onClick={() => actions.open(target)}>
@@ -90,11 +90,13 @@ export function FriendWatchView({
   client,
   target,
   visible,
+  onOpen,
   stop,
 }: {
   client: WakuClient
   target: WatchTarget
   visible: boolean
+  onOpen?: (success: boolean) => void
   stop(): void
 }) {
   const [snapshot, setSnapshot] = useState<WatchSnapshot>()
@@ -103,6 +105,10 @@ export function FriendWatchView({
     () => watchSession(client, target, setSnapshot, () => setFailed(true)),
     [client, target],
   )
+  const ready = !!snapshot
+  useLayoutEffect(() => {
+    if (ready || failed) onOpen?.(ready)
+  }, [ready, failed, onOpen])
   const task = snapshot?.session
   const data = useMemo(() => (task ? { kind: 'legacy' as const, session: task } : null), [task])
   if (!visible) return null
@@ -113,9 +119,7 @@ export function FriendWatchView({
       </header>
       <div className={styles.banner}>
         <span role="status" className={styles.label}>
-          {failed
-            ? 'Could not open the shared session.'
-            : watchLabel(target.peerName, snapshot?.closed)}
+          {watchLabel(target.peerName, snapshot?.closed)}
         </span>
         <Stop type="button" onClick={stop}>
           Stop watching
