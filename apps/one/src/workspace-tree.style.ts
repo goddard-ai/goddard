@@ -21,7 +21,11 @@ export default {
     color: 'var(--text-secondary)',
     fontSize: '12.5px',
   }),
+  folder: css({ flexShrink: 0, color: 'var(--text-tertiary)' }),
   title: css({
+    minWidth: 0,
+    flex: 1,
+    fontWeight: '500',
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',

@@ -171,6 +171,7 @@ import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
+import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { ProjectPicker } from './project-picker'
 import { CommandPalette } from './command-palette'
@@ -378,6 +379,7 @@ function DesktopWorkspace() {
     scope: string
     hostIdentity?: object
   } | null>(null)
+  const [remoteProjectCatalogs, setRemoteProjectCatalogs] = useState<ProjectCatalog[]>([])
   const [remoteFinderProjects, setRemoteFinderProjects] = useState<FinderProject[]>([])
   const [pickedFile, setProjectFile] = useState<{
     terminal?: {
@@ -746,9 +748,15 @@ function DesktopWorkspace() {
     const publishProjects = () => {
       terminalHosts.refresh(remotes, Object.keys(remotes.state.hosts))
       const found: FinderProject[] = []
+      const projectCatalogs: ProjectCatalog[] = []
       for (const [hostId, host] of Object.entries(remotes.state.hosts)) {
         const catalog = host.catalog
         if (!catalog) continue
+        projectCatalogs.push({
+          hostId,
+          projectlessRoot: catalog.projectlessRoot,
+          projects: catalog.projects.map(({ id, name, path }) => ({ id, name, path })),
+        })
         const recent = new Map<string, number>()
         for (const task of catalog.sessions)
           recent.set(task.project_id, Math.max(recent.get(task.project_id) ?? 0, task.last_reply_at ?? task.created_at))
@@ -762,6 +770,7 @@ function DesktopWorkspace() {
               recent: recent.get(project.id) ?? 0,
             })
       }
+      setRemoteProjectCatalogs(projectCatalogs)
       setRemoteFinderProjects(found)
     }
     const unsubscribeProjects = subscribe(remotes.state, publishProjects, true)
@@ -1829,6 +1838,12 @@ function DesktopWorkspace() {
   const allOrdinaryProjects = projects.filter(
     (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
+  const projectName = useMemo(() => projectDisplayNames([
+    { projects, projectlessRoot: taskState?.projectlessRoot },
+    ...(remoteWorkspace ? remoteProjectCatalogs : []),
+  ], desktopPreferences.locale), [
+    projects, taskState?.projectlessRoot, remoteWorkspace, remoteProjectCatalogs, desktopPreferences.locale,
+  ])
   const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
   const ordinaryProjectsRef = useRef(allOrdinaryProjects)
   ordinaryProjectsRef.current = allOrdinaryProjects
@@ -7842,6 +7857,7 @@ function DesktopWorkspace() {
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
         !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
+          projectName={projectName}
           key={JSON.stringify([taskPanel, activeTab?.id])}
           workspace={remoteWorkspace}
           onBackgroundWarning={reportGitWarning}
@@ -7870,6 +7886,9 @@ function DesktopWorkspace() {
               remoteFileRequest.privateTask,
             ])}
             client={remoteFileRequest.client}
+            projectName={remoteFileRequest.cwd === remoteTaskFileScope?.cwd
+              ? projectName(remoteFileRequest.draftProjectId ?? remoteRow?.task.project_id ?? '', remoteFileRequest.hostId)
+              : undefined}
             cwd={remoteFileRequest.cwd}
             daemon={remoteFinderEditorOwner(remoteFileRequest.identity)}
             treeOwner={remoteFinderEditorOwner(remoteFileRequest.identity)}
@@ -7920,6 +7939,7 @@ function DesktopWorkspace() {
           recoveryOnly={recoveryPanel(taskPanel)}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
+          projectName={projectName(selectedTask.project_id)}
           client={connectedClient}
           cwd={gitCwd}
           base={gitBase}
@@ -7978,6 +7998,7 @@ function DesktopWorkspace() {
             <SurfaceStrip />
             <GitFilePreview
               client={connectedClient}
+              projectName={standaloneFileCwd === gitCwd || !fileToOpen.standalone ? projectName(selectedTask.project_id) : undefined}
               cwd={standaloneFileCwd}
               daemon={daemonIdentity}
               taskId={selectedTask.id}
@@ -8213,6 +8234,9 @@ function DesktopWorkspace() {
             <GitFilePreview
               key={JSON.stringify([previewOwner.scope, projectFile.projectId, projectFile.cwd])}
               client={previewOwner.client}
+              projectName={!projectFile.terminal && finderProject
+                ? projectName(finderProject.id, finderProject.owner.kind === 'remote' ? finderProject.owner.hostId : undefined)
+                : undefined}
               cwd={projectFile.cwd}
               daemon={previewOwner.scope}
               taskId={previewOwner.taskId}

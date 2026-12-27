@@ -1,0 +1,1 @@
+- The One desktop Files tree shows project names across local and SSH worktrees, distinguishes projects with matching names, and uses the desktop language for tree controls.

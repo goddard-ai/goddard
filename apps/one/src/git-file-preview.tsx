@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { FileWireframes, FileWireframeView } from './file-wireframe-view'
 import { wireframePath } from './wireframe-requests'
 import { registerLineJump } from './palette-file'
@@ -34,6 +35,7 @@ import findStyles from './file-find.style'
 const LineJumpButton = createButton(findStyles.button)
 
 export function GitFilePreview({
+  projectName,
   client,
   cwd,
   daemon,
@@ -47,6 +49,7 @@ export function GitFilePreview({
   onClose,
   fileAnnotations,
 }: {
+  projectName?: string
   client: WakuClient
   cwd: string
   daemon: string
@@ -60,6 +63,7 @@ export function GitFilePreview({
   onClose: () => void
   fileAnnotations?: FileAnnotations
 }) {
+  const locale = useContext(DesktopLanguage)
   const key = editorKey(daemon, cwd, target)
   const editor = useMemo(() => fileEditors.acquire(client, daemon, cwd, target), [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
@@ -340,7 +344,7 @@ export function GitFilePreview({
               <button
                 type="button"
                 className={styles.treeToggle}
-                aria-label={treeOpen ? 'Hide file tree' : 'Show file tree'}
+                aria-label={desktopText(locale, treeOpen ? 'files.hide_tree' : 'files.show_tree')}
                 aria-pressed={treeOpen}
                 onClick={() => tree.setVisible(!treeOpen)}
               >
@@ -551,6 +555,7 @@ export function GitFilePreview({
         </div>
         {target.source !== 'base' && treeOpen && (
           <WorkspaceTree
+            projectName={projectName}
             key={JSON.stringify([owner, taskId, cwd])}
             client={client}
             root={cwd}

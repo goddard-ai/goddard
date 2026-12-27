@@ -60,6 +60,7 @@ export function useRemoteGit(workspace: RemoteWorkspace) {
 }
 
 export function RemoteGitPanel({
+  projectName,
   workspace,
   onClose,
   onFocus,
@@ -73,6 +74,7 @@ export function RemoteGitPanel({
   onFileOpenConsumed,
 }: {
   workspace: RemoteWorkspace
+  projectName: (id: string, hostId: string) => string | undefined
   onClose: () => void
   onFocus: () => void
   onBackgroundWarning: (message: string) => void
@@ -132,6 +134,7 @@ export function RemoteGitPanel({
     <GitPanel
       key={remoteGitPanelKey(target, task.id)}
       {...target}
+      projectName={projectName(task.project_id, hostId)}
       editorOwner={remoteFinderEditorOwner(git.identity)}
       treeScope={scope}
       remoteRecoveryScope={scope ?? undefined}

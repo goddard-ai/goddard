@@ -39,6 +39,11 @@
     "ja": "%{count} 日前",
     "zh-CN": "%{count} 天前"
   },
+  "project.no_project_name": {
+    "en": "No project",
+    "ja": "プロジェクトなし",
+    "zh-CN": "无项目"
+  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",
@@ -363,6 +368,31 @@
     "en": "Pushed changes",
     "ja": "変更をプッシュしました",
     "zh-CN": "已推送更改"
+  },
+  "files.show_tree": {
+    "en": "Show file tree",
+    "ja": "ファイルツリーを表示",
+    "zh-CN": "显示文件树"
+  },
+  "files.hide_tree": {
+    "en": "Hide file tree",
+    "ja": "ファイルツリーを隠す",
+    "zh-CN": "隐藏文件树"
+  },
+  "files.resize_tree": {
+    "en": "Resize file tree",
+    "ja": "ファイルツリーの幅を変更",
+    "zh-CN": "调整文件树宽度"
+  },
+  "files.loading": {
+    "en": "Loading files…",
+    "ja": "ファイルを読み込み中…",
+    "zh-CN": "正在加载文件…"
+  },
+  "files.workspace_files": {
+    "en": "Workspace files",
+    "ja": "ワークスペースのファイル",
+    "zh-CN": "工作区文件"
   },
   "files.open_in": {
     "en": "Open in %{app}",

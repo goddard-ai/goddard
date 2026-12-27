@@ -69,6 +69,7 @@ import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRe
 const PrimaryButton = createButton(() => styles.primary)
 
 type GitPanelProps = {
+  projectName?: string
   client: WakuClient
   checkoutCurrent?: (destination?: string) => boolean
   cwd: string
@@ -139,6 +140,7 @@ export function GitPanel(props: GitPanelProps) {
 }
 
 function ReadyGitPanel({
+  projectName,
   enabled,
   checkout,
   checkoutCurrent,
@@ -941,6 +943,7 @@ function ReadyGitPanel({
       <DesktopSidePanel aria-label="Git" tabIndex={-1} className={styles.panel}>
         {rightPanel && <SurfaceStrip />}
         <GitFilePreview
+          projectName={projectName}
           client={client}
           cwd={cwd}
           daemon={editorOwner ?? daemon}
@@ -1041,6 +1044,7 @@ function ReadyGitPanel({
           </button>
         </header>}
         <WorkspaceTree
+          projectName={projectName}
           key={JSON.stringify([treeOwner, task.id, files.root])}
           client={client}
           root={files.root}

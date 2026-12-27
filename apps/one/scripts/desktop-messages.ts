@@ -2,6 +2,12 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'common.close',
+  'project.no_project_name',
+  'files.show_tree',
+  'files.hide_tree',
+  'files.resize_tree',
+  'files.workspace_files',
+  'files.loading',
   'diff.no_changes',
   'diff.loading',
   'diff.expand_all_files',

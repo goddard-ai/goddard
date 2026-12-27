@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { KeyboardMenuPopup } from './git-row-menu'
 import { opensRowMenu } from './git-row-menu-keys'
 import { treeMenuTarget } from './workspace-menu-actions'
@@ -6,7 +7,7 @@ import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
 import type { VirtualListHandle } from 'one'
 import { VirtualList } from 'one/ui'
-import { useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
 import type { GitFileTarget } from './git-file-content'
 import { readWorkspaceTree } from './workspace-tree-data'
@@ -23,6 +24,7 @@ const TreeRow = createButton(() => styles.row)
 const emptyEntries: WorkingTreeEntry[] = []
 
 export function WorkspaceTree({
+  projectName,
   client,
   root,
   repository,
@@ -36,6 +38,7 @@ export function WorkspaceTree({
   persistence,
   revealSelection,
 }: {
+  projectName?: string
   client: WakuClient
   root: string
   repository: string | null
@@ -49,6 +52,7 @@ export function WorkspaceTree({
   persistence?: { scope: string | null; task: string; privateTask: boolean }
   revealSelection?: number
 }) {
+  const locale = useContext(DesktopLanguage)
   useWorkspaceTreePersistence(
     tree,
     persistence?.scope ?? null,
@@ -115,6 +119,7 @@ export function WorkspaceTree({
     }
   }, [scope, client, root, expanded, revision, workspaceRevision])
   const name =
+    projectName ||
     root
       .replace(/[\\/]+$/, '')
       .split(/[\\/]/)
@@ -223,11 +228,11 @@ export function WorkspaceTree({
     <aside
       className={styles.panel}
       style={{ width: standalone ? '100%' : `${displayedWidth}px` }}
-      aria-label="Project files"
+      aria-label={desktopText(locale, 'files.workspace_files')}
     >
       {!standalone && (
         <TreeResize
-          label="Resize file tree"
+          label={desktopText(locale, 'files.resize_tree')}
           minimum={TREE_MIN_WIDTH}
           maximum={treeWidthLimit(panelWidth)}
           displayedWidth={displayedWidth}
@@ -236,6 +241,7 @@ export function WorkspaceTree({
       )}
       <div className={styles.header}>
         <svg
+          className={styles.folder}
           width="13"
           height="13"
           viewBox="0 0 12 12"
@@ -257,7 +263,7 @@ export function WorkspaceTree({
         <p className={styles.status} role="alert">
           {error}
           <button type="button" onClick={() => setRevision((value) => value + 1)}>
-            Retry
+            {desktopText(locale, 'common.retry')}
           </button>
         </p>
       )}
@@ -268,14 +274,14 @@ export function WorkspaceTree({
       )}
       {loading && !entries.length && (
         <p className={styles.status} role="status">
-          Loading files…
+          {desktopText(locale, 'files.loading')}
         </p>
       )}
       <div
         ref={treeElement}
         className={styles.tree}
         role="tree"
-        aria-label="Files"
+        aria-label={desktopText(locale, 'git_panel.files')}
         tabIndex={0}
         aria-activedescendant={activeEntry ? rowId(activeIndex) : undefined}
         onFocus={(event) => {
