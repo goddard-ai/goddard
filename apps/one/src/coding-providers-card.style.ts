@@ -3,6 +3,8 @@ import card from './inference-settings-card.style'
 
 export default {
   ...card,
+  hidden: css({ display: 'none' }),
+
   step: css({ width: '56px', flexShrink: 0, fontSize: '12.5px', color: 'var(--text-secondary)' }),
   command: css({
     textAlign: 'left',
@@ -51,6 +53,7 @@ export default {
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
   editor: css({
+    '&[hidden]': { display: 'none' },
     display: 'flex',
     flexDirection: 'column',
     gap: '5px',

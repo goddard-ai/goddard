@@ -1,0 +1,1 @@
+- In One, run coding agent setup and updates in an interactive terminal inside local provider settings.

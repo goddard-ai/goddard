@@ -959,6 +959,11 @@
     "ja": "サインイン",
     "zh-CN": "登录"
   },
+  "providers.run_in_terminal": {
+    "en": "Run in terminal",
+    "ja": "ターミナルで実行",
+    "zh-CN": "在终端中运行"
+  },
   "providers.docs": {
     "en": "Docs",
     "ja": "ドキュメント",
@@ -969,10 +974,30 @@
     "ja": "または %{var} を設定",
     "zh-CN": "或设置 %{var}"
   },
+  "providers.setup_terminal_title": {
+    "en": "Set up %{provider}",
+    "ja": "%{provider} のセットアップ",
+    "zh-CN": "设置 %{provider}"
+  },
+  "providers.update": {
+    "en": "Update",
+    "ja": "更新",
+    "zh-CN": "更新"
+  },
+  "providers.updating": {
+    "en": "Updating…",
+    "ja": "更新中…",
+    "zh-CN": "更新中…"
+  },
   "providers.update_label": {
     "en": "Update",
     "ja": "更新",
     "zh-CN": "更新"
+  },
+  "providers.update_terminal_title": {
+    "en": "Update %{provider}",
+    "ja": "%{provider} を更新",
+    "zh-CN": "更新 %{provider}"
   },
   "inference.providers": {
     "en": "Inference providers",

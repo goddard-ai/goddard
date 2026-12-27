@@ -1,3 +1,6 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { maintenanceScript, type CodingTerminals, type Maintenance } from './coding-terminal'
+import { CodingTerminalView } from './coding-terminal-view'
 import { One } from 'one'
 import { setupSteps, setups } from './coding-setup'
 import hint from './goal-chip.style'
@@ -17,7 +20,69 @@ import styles from './coding-providers-card.style'
 const Action = createButton(() => styles.button)
 const Expand = createButton(() => styles.expand)
 
-function SetupSection({ kind, installed }: { kind: ProviderKind; installed: boolean }) {
+function RunButton({
+  kind,
+  installed,
+  action,
+  updating,
+  launch,
+}: {
+  kind: ProviderKind
+  installed: boolean
+  action: Maintenance
+  updating?: boolean
+  launch: (action: Maintenance) => void
+}) {
+  const locale = useContext(DesktopLanguage)
+  const script = maintenanceScript(kind, installed, action)
+  if (!script) return null
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger className={styles.button} onClick={() => launch(action)}>
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 24 24"
+          width="11"
+          height="11"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
+          <path
+            d={
+              action === 'update'
+                ? 'M12 3v12m-5-5 5 5 5-5M3 15v4a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-4'
+                : 'm4 17 6-6-6-6m8 14h8'
+            }
+          />
+        </svg>
+        {desktopText(
+          locale,
+          action === 'setup'
+            ? 'providers.run_in_terminal'
+            : updating
+              ? 'providers.updating'
+              : 'providers.update',
+        )}
+      </Tooltip.Trigger>
+      <Tooltip.Popup className={hint.tooltip} side="top">
+        {script}
+      </Tooltip.Popup>
+    </Tooltip.Root>
+  )
+}
+
+function SetupSection({
+  kind,
+  installed,
+  launch,
+}: {
+  kind: ProviderKind
+  installed: boolean
+  launch?: (action: Maintenance) => void
+}) {
   const locale = useContext(DesktopLanguage)
   const [copied, setCopied] = useState<string>()
   const [failure, setFailure] = useState<string>()
@@ -71,6 +136,7 @@ function SetupSection({ kind, installed }: { kind: ProviderKind; installed: bool
         )
       })}
       <div className={styles.field}>
+        {launch && <RunButton kind={kind} installed={installed} action="setup" launch={launch} />}
         <Action
           type="button"
           onClick={() => {
@@ -143,6 +209,8 @@ export function CodingProvidersCard({
   pending,
   save,
   external,
+  terminals,
+  visible,
 }: {
   client: WakuClient
   kinds: ProviderKind[]
@@ -150,9 +218,15 @@ export function CodingProvidersCard({
   pending: boolean
   save: (edit: CodingEdit) => void
   external: boolean
+  terminals: CodingTerminals
+  visible: boolean
 }) {
   const locale = useContext(DesktopLanguage)
-  const [expanded, setExpanded] = useState<ProviderKind>()
+  const { runs, checks } = useSnapshot(terminals.state)
+  const checkKey = JSON.stringify(checks)
+  const [expanded, setExpanded] = useState<ProviderKind | undefined>(() =>
+    providerKinds.find((kind) => runs[kind]),
+  )
   const [revision, refresh] = useState(0)
   const [checking, setChecking] = useState(true)
   const [results, setResults] = useState<Results>({})
@@ -160,6 +234,7 @@ export function CodingProvidersCard({
     client: WakuClient
     revision: number
     paths: CodingValues['paths']
+    checks: typeof checks
     results: Results
   } | null>(null)
   const { paths } = values
@@ -171,7 +246,9 @@ export function CodingProvidersCard({
     const reuse = last?.client === client && last.revision === revision
     const next: Results = reuse ? { ...last.results } : {}
     const targets = reuse
-      ? providerKinds.filter((kind) => last.paths[kind] !== paths[kind])
+      ? providerKinds.filter(
+          (kind) => last.paths[kind] !== paths[kind] || last.checks[kind] !== checks[kind],
+        )
       : providerKinds
     if (reuse) {
       for (const kind of targets) delete next[kind]
@@ -188,7 +265,7 @@ export function CodingProvidersCard({
       },
     ).then(() => {
       if (active) {
-        previous.current = { client, revision, paths, results: next }
+        previous.current = { client, revision, paths, checks, results: next }
         setResults(next)
         setChecking(false)
       }
@@ -196,9 +273,9 @@ export function CodingProvidersCard({
     return () => {
       active = false
     }
-  }, [client, revision, pathKey])
+  }, [client, revision, pathKey, checkKey])
   return (
-    <section className={styles.card}>
+    <section className={kinds.length ? styles.card : styles.hidden}>
       <div className={styles.header}>
         <AccessIcon icon="bot" size={16} />
         <div className={shared.info}>
@@ -213,11 +290,19 @@ export function CodingProvidersCard({
         </Action>
       </div>
       <div>
-        {kinds.map((kind) => {
+        {providerKinds.map((kind) => {
+          const run = runs[kind]
+          const show = kinds.includes(kind)
+          if (!show && !run) return null
           const [provider, command] = agents[kind]
           const result = results[kind]
           const probe = result?.probe
           const installed = probe?.installed
+          function launch(action: Maintenance) {
+            if (installed === undefined || external || !visible) return
+            setExpanded(kind)
+            void terminals.launch(kind, installed, action, locale)
+          }
           const enabled = !values.disabled.includes(kind)
           const count = probe?.models.length ?? 0
           const path = values.paths[kind] ?? ''
@@ -257,7 +342,7 @@ export function CodingProvidersCard({
                   ? desktopText(locale, 'providers.detected_at', { path: probe.path })
                   : desktopText(locale, 'providers.searches_path', { command })
           return (
-            <div key={kind} className={styles.row}>
+            <div key={kind} className={show ? styles.row : styles.hidden}>
               <div className={styles.line}>
                 <div className={styles.mark}>
                   <ProviderMark name={providers[kind].icon} size={24} />
@@ -271,6 +356,15 @@ export function CodingProvidersCard({
                   {result?.version && <span className={styles.status}> v{result.version}</span>}
                   <div className={shared.description}>{detail}</div>
                 </div>
+                {installed && !external && (
+                  <RunButton
+                    kind={kind}
+                    installed
+                    action="update"
+                    updating={run?.action === 'update'}
+                    launch={launch}
+                  />
+                )}
                 {installed === false && (
                   <Action type="button" onClick={() => setExpanded(kind)}>
                     {desktopText(locale, 'providers.set_up')}
@@ -306,9 +400,24 @@ export function CodingProvidersCard({
                   </button>
                 )}
               </div>
-              {open && (
-                <div className={styles.editor}>
-                  {installed !== undefined && <SetupSection kind={kind} installed={installed} />}
+              {(open || run) && (
+                <div hidden={!open} className={styles.editor}>
+                  {installed !== undefined && (
+                    <SetupSection
+                      kind={kind}
+                      installed={installed}
+                      launch={external ? undefined : launch}
+                    />
+                  )}
+                  {run && (
+                    <CodingTerminalView
+                      key={run.id}
+                      client={client}
+                      kind={kind}
+                      terminals={terminals}
+                      visible={visible && show && open}
+                    />
+                  )}
                   <div className={shared.label}>{desktopText(locale, 'providers.binary_path')}</div>
                   <div className={shared.description}>
                     {desktopText(locale, 'providers.binary_path_description', {

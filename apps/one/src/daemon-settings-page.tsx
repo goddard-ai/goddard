@@ -1,4 +1,5 @@
 import { InferenceSettingsCard } from './inference-settings-card'
+import type { CodingTerminals } from './coding-terminal'
 import { CodingProvidersCard } from './coding-providers-card'
 import { codingValues, matchingCoding, saveCodingProvider, type CodingEdit, type CodingValues } from './coding-providers'
 import { inferenceDraft, inferenceValues, matchingInference, saveInference, type InferenceEdit, type InferenceValues } from './inference-settings'
@@ -264,6 +265,7 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  providerTerminals,
   onDisabled,
   preferencesOwner,
   notificationPreferences,
@@ -291,6 +293,7 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  providerTerminals: CodingTerminals
   onDisabled(disabled: CodingValues['disabled']): void
   preferencesOwner: string
   notificationPreferences: TaskNotificationPreferences
@@ -409,6 +412,11 @@ export function DaemonSettingsPage({
   const inferenceRows = matchingInference(locale, query)
   const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
+  const [visitedProviders, setVisitedProviders] = useState(false)
+  useEffect(() => {
+    if (active === 'providers') setVisitedProviders(true)
+  }, [active])
+  useEffect(() => () => providerTerminals.dismissUnstarted(), [providerTerminals, client])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
   useEffect(() => {
@@ -547,8 +555,8 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'providers' ? desktopText(locale, 'settings.providers') : active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'providers' && (
-                <>
+              {(active === 'providers' || visitedProviders) && (
+                <div hidden={active !== 'providers'} className={styles.daemonCards}>
                   {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
                     <button type="button" className={styles.retry} onClick={() => void switches.update()}>
                       Could not confirm provider settings. Reload
@@ -556,15 +564,16 @@ export function DaemonSettingsPage({
                   )}
                   {client && switches.values ? (
                     <>
-                    {codingRows.length > 0 && <CodingProvidersCard kinds={codingRows} client={client}
+                    <CodingProvidersCard kinds={codingRows} client={client}
+                      terminals={providerTerminals} visible={active === 'providers'}
                       external={external} values={switches.values.coding} pending={switches.pending}
-                      save={edit => void switches.update(edit)}/>}
+                      save={edit => void switches.update(edit)}/>
                     {inferenceRows.length > 0 && <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
                       draft={staged} save={remove => void switches.update({ draft: staged, remove })}
                       pending={switches.pending} revision={switches.inferenceRevision}/>}
                     </>
                   ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
-                </>
+                </div>
               )}
               {active === 'jev' && (
                 <>

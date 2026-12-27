@@ -1,3 +1,4 @@
+import { codingTerminals } from './coding-terminal'
 import { moveDisabledDefault, moveDisabledDrafts } from './coding-providers'
 import { routingDefaults, type RoutingMode } from './routing-defaults'
 import { routeDraft } from './auto-route'
@@ -585,6 +586,11 @@ function DesktopWorkspace() {
   const [connectedClient, setConnectedClient] = useState<WakuClient | null>(null)
   const terminalClient = useRef<WakuClient | null>(null)
   if (connectedClient) terminalClient.current = connectedClient
+  const maintenanceClient = terminalClient.current
+  const providerTerminals = useMemo(
+    () => codingTerminals(maintenanceClient, daemonConfig.kind !== 'unconfigured'),
+    [maintenanceClient],
+  )
   const terminalCloseQueue = useMemo(createTerminalCloseQueue, [])
   const terminalCloseIntents = useRef(new Set<string>())
   useEffect(() => {
@@ -8924,6 +8930,7 @@ function DesktopWorkspace() {
             return true
           }}
           workspacePreferences={desktopPreferences.workspace}
+          providerTerminals={providerTerminals}
           onDisabled={disabled => {
             if (connectedClientRef.current !== connectedClient) return
             moveDisabledDefault(browserComposerPreferenceStorage(), desktopPreferencesOwner, disabled)
