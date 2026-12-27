@@ -1,0 +1,1 @@
+- Boss Chat keeps request cards visible when a refresh changes the order of stored prompts.

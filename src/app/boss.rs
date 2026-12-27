@@ -1330,6 +1330,22 @@ impl Waku {
                 })
                 .map(|employee| employee.session_id)
                 .collect());
+            // Merged pages are sorted by time, but a reset can return storage
+            // order at the same revision. Cached offsets then point at other
+            // prompts or events even though the appearance count still matches.
+            let reader = &mut self.boss_ui.chat_reading;
+            if reader.indexed_state == Some((key, state.revision, state.chat_appearances.len()))
+                && let Some(previous) = self.boss_ui.states.get(&key)
+                && (previous.chat_prompts.iter().map(|p| p.id)
+                        .ne(state.chat_prompts.iter().map(|p| p.id))
+                    || previous.chat_events.iter().map(|e| e.id)
+                        .ne(state.chat_events.iter().map(|e| e.id))
+                    || previous.chat_requests.iter().map(|r| r.id)
+                        .ne(state.chat_requests.iter().map(|r| r.id)))
+            {
+                reader.indexed_state = None;
+                self.transcript_row_kinds_fingerprint.set(None);
+            }
             self.boss_ui.states.insert(key, state);
             for plan in planning {
                 self.ensure_plan_doc(key, plan.session_id, &plan.plan_file, true, cx);

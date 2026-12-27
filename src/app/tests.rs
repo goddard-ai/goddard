@@ -16073,12 +16073,26 @@ mod live_employee_approvals {
             waku.refresh_boss_states(cx);
         });
         wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.request_turns.contains_key(&follow_up));
-        update_app(vcx, &view, |waku, window, cx| {
+        let card = selector(format!("boss-request-{follow_up}"));
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds(card).is_some());
+        update_app(vcx, &view, |waku, _, cx| {
             let rows = waku.selected_transcript_row_kinds();
-            assert!(rows.contains(&TranscriptRowKind::Message(0)));
-            assert!(!rows.contains(&TranscriptRowKind::BossChatContext(request)));
+            assert!(rows.contains(&TranscriptRowKind::BossChatContext(request)));
             assert!(rows.contains(&TranscriptRowKind::BossChatContext(follow_up)));
             waku.state.session_mut(ids.boss).unwrap().messages.clear();
+            // A reset can restore storage order after the client sorted a
+            // merged page by submission time, without changing the revision.
+            let mut snapshot = daemon.boss.lock();
+            snapshot.chat_prompts.reverse();
+            waku.boss_tx.send((DaemonKey::Local, snapshot.clone())).unwrap();
+            drop(snapshot);
+            waku.drain_boss_events(cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        assert!(vcx.debug_bounds(card).is_some());
+        update_app(vcx, &view, |waku, window, cx| {
             waku.open_transcript_search(window, cx);
             assert!(waku.transcript_search_open());
         });
@@ -16095,7 +16109,7 @@ mod live_employee_approvals {
             waku.boss_ui.reply_drafts.get(&DaemonKey::Local)
                 .is_some_and(|(target, _)| target.event_id == follow_up)
         });
-        click(vcx, selector(format!("boss-request-{follow_up}")));
+        click(vcx, card);
         wait_for(vcx, &view, |waku| {
             waku.state.selected_session == Some(ids.boss)
                 && waku.active_right_panel_surface() == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
