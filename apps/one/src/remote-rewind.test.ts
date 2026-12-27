@@ -39,7 +39,8 @@ test('remote rewind holds follow-ups through preflight and releases them after n
     },
   } as unknown as WakuClient
   const drafts = {
-    beginSend: () => {
+    beginSend: (id: string, kind: string) => {
+      expect([id, kind]).toEqual(['task', 'rewind'])
       calls.push('beginSend')
       return true
     },

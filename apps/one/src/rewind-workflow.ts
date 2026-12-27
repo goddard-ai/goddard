@@ -19,6 +19,19 @@ export type RewindOutcome =
   | { kind: 'complete'; session: AgentSession; warning: string | null }
   | { kind: 'uncertain'; phase: PendingRewind['phase']; message: string }
 
+/** Keep provider and filesystem error details in the current view only. */
+export function rewindRecoveryNotice(phase: PendingRewind['phase'], error?: string | null) {
+  if (error) return error
+  switch (phase) {
+    case 'rewinding':
+      return 'The rewind may have completed. The replacement message was not sent.'
+    case 'rewound':
+      return 'The task was rewound. The replacement message was not sent.'
+    case 'sending':
+      return 'The task was rewound. The replacement message may have been sent.'
+  }
+}
+
 function validAttachment(value: unknown): value is MessageAttachment {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false
   const attachment = value as Record<string, unknown>

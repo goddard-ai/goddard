@@ -42,6 +42,7 @@ import type { WakuClient } from '@waku/client'
 import type { AgentSession } from '@waku/client'
 import { forkableTurns, supportsConversationHistoryEditing } from './response-fork'
 import { RewindEditor } from './rewind-editor'
+import { rewindRecoveryNotice, type PendingRewind } from './rewind-workflow'
 import { watchRewindableTurns, type RewindTarget } from './rewind-preflight'
 import { WorkItemReferenceChips } from './work-item-reference-chips'
 import { composerWorkItemRevision } from './composer-work-items'
@@ -224,7 +225,7 @@ export function TranscriptView({
   onChangeRewind: (text: string) => void
   onCancelRewind: () => void
   onSubmitRewind: () => void
-  rewindPending?: { prompt: string; phase: string; attachments: readonly unknown[] } | null
+  rewindPending?: Pick<PendingRewind, 'prompt' | 'phase' | 'attachments'> | null
   rewindReplacementRecorded: boolean
   onClearRewind: () => void
   onRestoreRewind: () => void
@@ -751,7 +752,11 @@ export function TranscriptView({
             }
           />
         )
-      const content = atomVisibleText(row.message.display_content ?? row.message.content)
+      const edit = rewindEdit?.target.messageId === row.message.id ? rewindEdit : undefined
+      // Only project the edit into this bubble. The daemon still owns the original
+      // message until it confirms the rewind and the replacement submission.
+      const replacement = edit?.busy ? edit.text.trim() : undefined
+      const content = replacement ?? atomVisibleText(row.message.display_content ?? row.message.content)
       const rewindTurn = row.message.turn_id
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined
@@ -768,11 +773,11 @@ export function TranscriptView({
           data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
           className={`transcript-row transcript-row-${row.message.role}`}
         >
-          {rewindEdit?.target.messageId === row.message.id ? (
+          {edit && !edit.busy ? (
             <RewindEditor
-              text={rewindEdit.text}
-              busy={rewindEdit.busy || Boolean(rewindPending)}
-              error={rewindEdit.error}
+              text={edit.text}
+              busy={Boolean(rewindPending)}
+              error={rewindPending ? null : edit.error}
               onChange={onChangeRewind}
               onCancel={onCancelRewind}
               onSubmit={onSubmitRewind}
@@ -855,7 +860,7 @@ export function TranscriptView({
               !row.payload?.truncated) ||
               responseCopies.has(row.message.id)) && (
               <CopyMessage
-                content={responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
+                content={replacement ?? responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
               />
             )}
           {row.message.role === 'user' && (
@@ -1020,10 +1025,10 @@ export function TranscriptView({
   return (
     <div className="transcript-surface" data-annotation-transcript tabIndex={-1}>
       {linkError && <div role="alert">{linkError}</div>}
-      {rewindPending && (
+      {rewindPending && !rewindEdit?.busy && (
         <div className="transcript-status" role="alert">
-          The rewind or replacement message may have completed. Check the task and workspace before
-          retrying.
+          {rewindRecoveryNotice(rewindPending.phase, rewindEdit?.error)}{' '}
+          Check the task and workspace before retrying.
           {rewindReplacementRecorded &&
             ' The replacement is recorded in the transcript; provider delivery may still be uncertain.'}
           {rewindPending.attachments.length > 0 &&

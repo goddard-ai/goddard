@@ -4,6 +4,7 @@ import {
   createRewindWorkflow,
   inspectRewindReplacement,
   rewindMessageVersion,
+  rewindRecoveryNotice,
 } from './rewind-workflow'
 
 function fixture() {
@@ -448,4 +449,14 @@ test('rewind rechecks daemon support after preflight and after history changes',
     }
     expect(sent).toBe(false)
   }
+})
+
+test('rewind recovery surfaces the daemon error and distinguishes unsent from uncertain edits', () => {
+  const detail = 'Could not restore the worktree. Safety snapshot: refs/waku/safety-fixture'
+  expect(rewindRecoveryNotice('rewinding', detail)).toBe(detail)
+  expect(rewindRecoveryNotice('rewinding')).toContain('was not sent')
+  expect(rewindRecoveryNotice('rewound')).toBe(
+    'The task was rewound. The replacement message was not sent.',
+  )
+  expect(rewindRecoveryNotice('sending')).toContain('may have been sent')
 })

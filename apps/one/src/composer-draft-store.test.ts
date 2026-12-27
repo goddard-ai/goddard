@@ -386,3 +386,16 @@ test('live draft settings fence stale loads and retain edits until synchronizati
   store.setClient(null)
   expect(listeners.size).toBe(0)
 })
+
+test('rewind progress belongs to its task and excludes another submission until settled', () => {
+  const store = createComposerDraftStore()
+  expect(store.beginSend('first', 'rewind')).toBe(true)
+  expect(store.beginSend('first')).toBe(false)
+  expect(store.beginSend('second')).toBe(true)
+  expect(snapshot(store).sending).toEqual({ first: 'rewind', second: 'prompt' })
+  store.endSend('first')
+  expect(snapshot(store).sending).toEqual({ second: 'prompt' })
+  expect(store.beginSend('first')).toBe(true)
+  expect(store.beginSend('first', 'rewind')).toBe(false)
+  expect(snapshot(store).sending.first).toBe('prompt')
+})

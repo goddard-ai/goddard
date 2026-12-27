@@ -70,6 +70,10 @@ export default {
     margin: '0',
     background: 'var(--raised)',
   }),
+  spinner: css({
+    animation: 'spin 1.5s linear infinite',
+    '@media (prefers-reduced-motion: reduce)': { animation: 'none' },
+  }),
   sendButton: cva({
     base: {
       border: '1px solid var(--hairline)',

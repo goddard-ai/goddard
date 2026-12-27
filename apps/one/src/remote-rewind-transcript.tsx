@@ -163,7 +163,7 @@ export function RemoteRewindTranscript({
               setEdit({
                 ...edit,
                 busy: false,
-                error: 'Check the task and workspace before retrying; the edited message is saved.',
+                error: result.message,
               })
             }
           })

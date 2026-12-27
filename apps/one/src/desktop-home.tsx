@@ -4152,7 +4152,7 @@ function DesktopWorkspace() {
       forkingTasks.current.has(taskId)
     )
       return
-    if (!drafts$.beginSend(taskId)) return
+    if (!drafts$.beginSend(taskId, 'rewind')) return
     if (!followUps$.beginExclusive(taskId)) {
       drafts$.endSend(taskId)
       setWorkspaceError('Wait for the current follow-up to finish before rewinding.')
@@ -4215,7 +4215,7 @@ function DesktopWorkspace() {
           [taskId]: {
             ...edit,
             busy: false,
-            error: 'Check the task and workspace before retrying; the edited message is saved.',
+            error: result.message,
           },
         }))
         if (selectedTaskRef.current?.id === taskId) setRewindPending(rewindFlow.pending(taskId))

@@ -26,7 +26,7 @@ type DraftState = {
   error: string | null
   queueRecoveryError: string | null
   drafts: Record<string, Slot>
-  sending: Record<string, boolean>
+  sending: Record<string, 'prompt' | 'rewind'>
   uncertain: Record<
     string,
     {
@@ -45,7 +45,7 @@ type DraftState = {
   clearAnnotations(task: Task, version: number): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
-  beginSend(taskId: string): boolean
+  beginSend(taskId: string, kind?: 'prompt' | 'rewind'): boolean
   endSend(taskId: string): void
   markUncertain(
     taskId: string,
@@ -108,9 +108,9 @@ export function createComposerDraftStore(
     resolveUncertain,
   })
 
-  function beginSend(taskId: string): boolean {
+  function beginSend(taskId: string, kind: 'prompt' | 'rewind' = 'prompt'): boolean {
     if (state$.sending[taskId] || state$.uncertain[taskId] || state$.queueRecoveryError) return false
-    state$.sending[taskId] = true
+    state$.sending[taskId] = kind
     return true
   }
 

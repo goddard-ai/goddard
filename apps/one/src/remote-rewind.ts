@@ -54,7 +54,7 @@ export function createRemoteRewind(
     async execute(edit: { target: RewindTarget; originalMessageVersion: string; text: string }) {
       assertCurrent()
       const id = edit.target.taskId
-      if (!drafts.beginSend(id)) throw new Error('A message is already being sent.')
+      if (!drafts.beginSend(id, 'rewind')) throw new Error('A message is already being sent.')
       if (!fence(id)) {
         drafts.endSend(id)
         throw new Error('Wait for the current follow-up to finish before rewinding.')

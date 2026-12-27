@@ -138,6 +138,7 @@ function EditableComposer({
 }) {
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
+  const rewinding = state.sending[task.id] === 'rewind'
   const [sendError, setSendError] = useState<string | null>(null)
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
@@ -257,11 +258,12 @@ function EditableComposer({
       if (promptHandle.current === handle) promptHandle.current = null
     }
   })
-  const busy =
+  const busy = !rewinding && (
     task.status === 'connecting' ||
     task.status === 'working' ||
     task.status === 'waiting' ||
     task.status === 'background'
+  )
   const [goalEditor, setGoalEditor] = useState<GoalEditor | null>(null)
   const picker = useCommandPicker(
     editable &&
@@ -347,7 +349,7 @@ function EditableComposer({
     githubReferences ? mentionContext : null, input, slot?.draft.text ?? '', acceptMention,
   )
   async function stopCurrent() {
-    if (!client?.connected || stopPending.current) return
+    if (!client?.connected || stopPending.current || store.sending[task.id] === 'rewind') return
     stopPending.current = true
     setStopping(true)
     setEscapeArmed(false)
@@ -1036,6 +1038,7 @@ function EditableComposer({
           )}
           <SendButton
             type="button"
+            aria-label={rewinding ? 'Rewinding…' : undefined}
             disabled={
               transitioning ||
               !['ready', 'disabled', 'offline'].includes(state.status) ||
@@ -1052,7 +1055,12 @@ function EditableComposer({
               void submit()
             }}
           >
-            {sending ? 'Sending…' : 'Send'}
+            {rewinding ? (
+              <svg className={styles.spinner} width="18" height="18" viewBox="0 0 24 24"
+                fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-9-9" />
+              </svg>
+            ) : sending ? 'Sending…' : 'Send'}
           </SendButton>
         </div>
         {(state.status === 'error' || slot?.error) && (
