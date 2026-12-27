@@ -1062,6 +1062,8 @@ function DesktopWorkspace() {
     if (!style) return
     style.setProperty('--ui-font-scale', String(fonts.uiFontSize / 14))
     style.setProperty('--code-font-size', `${fonts.codeFontSize}px`)
+    style.setProperty('--diff-gutter-width', `${Math.round(fonts.codeFontSize * 3 + 14)}px`)
+    style.setProperty('--diff-row-height', `${Math.round(fonts.codeFontSize * 1.5)}px`)
   }, [fonts.uiFontSize, fonts.codeFontSize])
 
   useEffect(() => {

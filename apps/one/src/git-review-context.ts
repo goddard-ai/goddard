@@ -12,6 +12,13 @@ export type ReviewGap = {
 export type ReviewRow = ReviewLine | ReviewGap
 export type ExpansionDirection = 'start' | 'end' | 'both' | 'all'
 
+export function gapAction(
+  direction: Exclude<ExpansionDirection, 'all'>,
+  shiftKey: boolean,
+): ExpansionDirection {
+  return shiftKey ? 'all' : direction
+}
+
 const lineRow = (lines: readonly DiffLine[], index: number): ReviewLine => ({
   kind: 'line',
   key: `line:${index}`,

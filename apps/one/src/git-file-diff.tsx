@@ -1,9 +1,15 @@
+import { DiffCodeRow } from './diff-code-row'
 import { ReviewFileLink } from './git-review-links'
 import { createButton } from 'onyxia/pandacss'
-import { VirtualList } from 'one/ui'
+import { Tooltip, VirtualList } from 'one/ui'
 import { useEffect, useState, useRef, useMemo } from 'react'
 import type { VirtualListHandle } from 'one'
-import { type ExpansionDirection, type ReviewGap, type ReviewRow } from './git-review-context'
+import {
+  gapAction,
+  type ExpansionDirection,
+  type ReviewGap,
+  type ReviewRow,
+} from './git-review-context'
 import {
   expandDiffFile,
   diffFilePage,
@@ -24,9 +30,8 @@ import {
 import type { ReviewFile } from './workspace-review-data'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './git-file-diff.style'
+import toolbar from './workspace-review-toolbar.style'
 
-const GapButton = createButton(() => styles.gapButton)
-const GapLabel = createButton(() => styles.gapLabel)
 const PageButton = createButton(() => styles.pageButton)
 
 function FileHeader({ file }: { file: DiffFile }) {
@@ -336,47 +341,63 @@ export function DiffRow({
   row: ReviewRow
   expand: (gap: ReviewGap, direction: ExpansionDirection) => void
 }) {
-  function gapControl(gap: ReviewGap, direction: ExpansionDirection) {
+  function gapEvents(gap: ReviewGap, direction: Exclude<ExpansionDirection, 'all'>) {
+    return {
+      onClick: (event: React.MouseEvent) => expand(gap, gapAction(direction, event.shiftKey)),
+      onKeyDown: (event: React.KeyboardEvent) => {
+        if (event.nativeEvent.isComposing || (event.key !== 'Enter' && event.key !== ' ')) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) expand(gap, gapAction(direction, event.shiftKey))
+      },
+    }
+  }
+  function gapControl(gap: ReviewGap, direction: Exclude<ExpansionDirection, 'all'>) {
     const title =
       direction === 'start'
-        ? 'Expand downward'
+        ? 'Show 100 lines below · Shift-click for all'
         : direction === 'end'
-          ? 'Expand upward'
-          : 'Expand context'
+          ? 'Show 100 lines above · Shift-click for all'
+          : 'Expand unmodified lines · Shift-click for all'
     return (
-      <GapButton
-        type="button"
-        aria-label={title}
-        onClick={(event) => expand(gap, event.shiftKey ? 'all' : direction)}
-      >
-        <svg
-          width="11"
-          height="11"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      <Tooltip.Root key={direction}>
+        <Tooltip.Trigger
+          className={styles.gapButton}
+          aria-label={title}
+          {...gapEvents(gap, direction)}
         >
-          {direction === 'start' ? (
-            <path d="m6 9 6 6 6-6" />
-          ) : direction === 'end' ? (
-            <path d="m18 15-6-6-6 6" />
-          ) : (
-            <>
-              <path d="m7 15 5 5 5-5" />
-              <path d="m7 9 5-5 5 5" />
-            </>
-          )}
-        </svg>
-      </GapButton>
+          <svg
+            width="11"
+            height="11"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+          >
+            {direction === 'start' ? (
+              <path d="m6 9 6 6 6-6" />
+            ) : direction === 'end' ? (
+              <path d="m18 15-6-6-6 6" />
+            ) : (
+              <>
+                <path d="m7 15 5 5 5-5" />
+                <path d="m7 9 5-5 5 5" />
+              </>
+            )}
+          </svg>
+        </Tooltip.Trigger>
+        <Tooltip.Popup className={toolbar.tip} side="bottom">
+          {title}
+        </Tooltip.Popup>
+      </Tooltip.Root>
     )
   }
   if (row.kind === 'gap') {
     const count = row.missing ?? row.end - row.start
-    const directions: ExpansionDirection[] =
+    const directions: Exclude<ExpansionDirection, 'all'>[] =
       row.position === 'leading'
         ? ['end']
         : row.position === 'trailing'
@@ -387,63 +408,22 @@ export function DiffRow({
     return (
       <div className={styles.gap}>
         <div className={styles.gapControls}>
-          {!row.missing &&
-            directions.map((direction) => (
-              <span key={direction}>{gapControl(row, direction)}</span>
-            ))}
+          {!row.missing && directions.map((direction) => gapControl(row, direction))}
         </div>
         {row.missing ? (
-          <span className={styles.gapUnavailable}>
-            {count} unmodified {count === 1 ? 'line' : 'lines'} unavailable
-          </span>
+          <span className={styles.gapUnavailable}>{count} unmodified lines</span>
         ) : (
-          <GapLabel type="button" onClick={() => expand(row, 'all')}>
-            {count} unmodified {count === 1 ? 'line' : 'lines'}
-          </GapLabel>
+          <Tooltip.Root>
+            <Tooltip.Trigger className={styles.gapLabel} {...gapEvents(row, 'both')}>
+              {count} unmodified lines
+            </Tooltip.Trigger>
+            <Tooltip.Popup className={toolbar.tip} side="bottom">
+              Expand unmodified lines · Shift-click for all
+            </Tooltip.Popup>
+          </Tooltip.Root>
         )}
       </div>
     )
   }
-  const line = row.line
-  return (
-    <div
-      role={openLine ? 'link' : undefined}
-      tabIndex={openLine ? 0 : undefined}
-      onClick={
-        openLine
-          ? (event) => {
-              if (event.detail === 2) openLine()
-            }
-          : undefined
-      }
-      onKeyDown={
-        openLine
-          ? (event) => {
-              if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                event.preventDefault()
-                event.stopPropagation()
-                openLine()
-              }
-            }
-          : undefined
-      }
-      className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : ''}`}
-    >
-      <span className={styles.gutter} aria-hidden="true">
-        {line.newLine ?? line.oldLine ?? ''}
-      </span>
-      <span
-        className={styles.text}
-        aria-label={
-          line.kind === 'add'
-            ? `Added: ${line.text}`
-            : line.kind === 'remove'
-              ? `Removed: ${line.text}`
-              : undefined
-        }
-      >
-        {line.text}
-      </span>
-    </div>
-  )
+  return <DiffCodeRow line={row.line} openLine={openLine} />
 }

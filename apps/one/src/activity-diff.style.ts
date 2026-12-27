@@ -26,16 +26,5 @@ export default {
   }),
   additions: css({ color: 'var(--diff-add)' }),
   deletions: css({ color: 'var(--diff-remove)' }),
-  row: css({ display: 'flex', minWidth: 'max-content', whiteSpace: 'pre', lineHeight: '18px' }),
-  gutter: css({
-    width: '52px',
-    flexShrink: 0,
-    paddingRight: '8px',
-    textAlign: 'right',
-    color: 'var(--text-tertiary)',
-  }),
-  text: css({ paddingRight: '12px' }),
-  added: css({ background: 'var(--diff-add-bg)' }),
-  removed: css({ background: 'var(--diff-remove-bg)' }),
   note: css({ padding: '4px 12px', color: 'var(--text-tertiary)' }),
 }

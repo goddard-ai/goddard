@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { DiffLine } from './diff-presentation'
-import { collapseReviewContext, expandReviewGap, type ReviewGap } from './git-review-context'
+import {
+  gapAction,
+  collapseReviewContext,
+  expandReviewGap,
+  type ReviewGap,
+} from './git-review-context'
 
 function fixture(count: number, changes: number[]): DiffLine[] {
   const lines: DiffLine[] = [
@@ -61,4 +66,21 @@ test('marks context omitted by the daemon as unavailable rather than expandable'
   expect(gaps.map((gap) => gap.missing)).toEqual([4, 14])
   expect(expandReviewGap(rows, lines, gaps[0]!.key, 'all')).toEqual(rows)
   expect(await collapseReviewContext(lines, true, () => false)).toBeNull()
+})
+
+test('the gap label reveals 100 lines per edge and Shift requests all remaining rows', async () => {
+  const lines = fixture(520, [2, 519])
+  const rows = (await collapseReviewContext(lines, true, () => true))!
+  const gap = rows.find((row): row is ReviewGap => row.kind === 'gap')!
+  const expanded = expandReviewGap(rows, lines, gap.key, gapAction('both', false))
+  expect(expanded.find((row) => row.kind === 'gap')).toEqual({
+    ...gap,
+    start: gap.start + 100,
+    end: gap.end - 100,
+  })
+  for (const direction of ['start', 'end', 'both'] as const) {
+    const all = expandReviewGap(expanded, lines, gap.key, gapAction(direction, true))
+    expect(all.some((row) => row.kind === 'gap')).toBe(false)
+    expect(all.flatMap((row) => (row.kind === 'line' ? [row.line] : []))).toEqual(lines.slice(1))
+  }
 })

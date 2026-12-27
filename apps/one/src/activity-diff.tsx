@@ -1,3 +1,4 @@
+import { DiffCodeRow } from './diff-code-row'
 import type { ActivityFileChange } from '@waku/client'
 import { useMemo } from 'react'
 import { parseUnifiedDiff } from './diff-presentation'
@@ -28,28 +29,7 @@ export function ActivityDiff({ changes }: { changes: ActivityFileChange[] }) {
             </div>
           )}
           {lines.map((line, index) => (
-            <div
-              key={index}
-              className={`${styles.row} ${line.kind === 'add' ? styles.added : line.kind === 'remove' ? styles.removed : ''}`}
-            >
-              <span className={styles.gutter} aria-hidden="true">
-                {line.newLine ??
-                  line.oldLine ??
-                  (line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : '')}
-              </span>
-              <span
-                className={styles.text}
-                aria-label={
-                  line.kind === 'add'
-                    ? `Added: ${line.text}`
-                    : line.kind === 'remove'
-                      ? `Removed: ${line.text}`
-                      : undefined
-                }
-              >
-                {line.kind === 'gap' ? `${line.hiddenLines ?? 0} unmodified lines` : line.text}
-              </span>
-            </div>
+            <DiffCodeRow key={index} line={line} markerFallback />
           ))}
           {truncated && <div className={styles.note}>Additional diff lines omitted.</div>}
         </div>
