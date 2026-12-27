@@ -1,3 +1,4 @@
+import { measuredViewportTop } from './list-viewport'
 import { emptyTaskGreeting } from './task-placeholder'
 import { TranscriptBottom } from './transcript-bottom'
 import { TranscriptRail, railViewport } from './transcript-rail'
@@ -49,7 +50,7 @@ import {
 import { createButton } from 'onyxia/pandacss'
 import {
   capturePosition, firstLiveTurnRow, positionIndex, transcriptFollowEnd,
-  transcriptViewportTop, watchesLiveTurn, type TranscriptPosition,
+  watchesLiveTurn, type TranscriptPosition,
 } from './transcript-position'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
@@ -431,7 +432,7 @@ export function TranscriptView({
   }, [keys])
   const capture = useCallback(() => {
     const { y, followingEnd } = scroll.current
-    const top = transcriptViewportTop(keys, frames.current, mountedRange.current, y, scroll.current.first)
+    const top = measuredViewportTop(keys, frames.current, mountedRange.current, y, scroll.current.first)
     if (top !== undefined) scroll.current.first = rail.first = top
     if (restore.current !== 'done' || (top === undefined && !followingEnd)) return
     const first = scroll.current.first

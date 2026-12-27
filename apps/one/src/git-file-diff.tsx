@@ -1,3 +1,4 @@
+import { measuredViewportTop, type ListRowBounds } from './list-viewport'
 import { DiffCodeRow } from './diff-code-row'
 import { ReviewFileLink } from './git-review-links'
 import { createButton } from 'onyxia/pandacss'
@@ -16,13 +17,13 @@ import {
   diffStack,
   preparePagedDiffFile,
   prepareDiffFiles,
-  reviewViewportTop,
   REVIEW_LINE_LIMIT,
   stickyFile,
   type DiffFile,
 } from './git-diff-stack'
 import {
-  anchorFileIndex,
+  reviewAnchor,
+  reviewLanding,
   anchorRowIndex,
   pageStartAnchor,
   type ReviewScrollAnchor,
@@ -202,7 +203,7 @@ function PagedWorkspaceRows({
         jump={jump}
         onTruncated={onTruncated}
         fileIndex={fileIndex}
-        rawOffset={page * (REVIEW_LINE_LIMIT - 1)}
+        pageOffset={page * (REVIEW_LINE_LIMIT - 1)}
         initialAnchor={initialAnchor}
         onAnchorChange={onAnchorChange}
       />
@@ -216,7 +217,7 @@ function WorkspaceRows({
   jump,
   onTruncated,
   fileIndex,
-  rawOffset = 0,
+  pageOffset = 0,
   initialAnchor,
   onAnchorChange,
 }: {
@@ -225,7 +226,7 @@ function WorkspaceRows({
   jump: number
   onTruncated?: () => void
   fileIndex?: number
-  rawOffset?: number
+  pageOffset?: number
   initialAnchor?: ReviewScrollAnchor | null
   onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
@@ -234,41 +235,38 @@ function WorkspaceRows({
   useEffect(() => {
     if (files.some((file) => file.truncated)) onTruncated?.()
   }, [files, onTruncated])
-  const frames = useMemo(() => new Map<number, number>(), [stack])
+  const frames = useMemo(() => new Map<string, ListRowBounds>(), [stack])
   const list = useRef<VirtualListHandle>(null)
-  const position = useRef({ first: 0, y: 0 })
+  const range = useRef({ first: 0, end: 0 })
+  const position = useRef({ top: 0, y: 0, scrolled: false })
   const [sticky, setSticky] = useState<ReturnType<typeof stickyFile>>(null)
   const handled = useRef(jump)
-  const [initialIndex] = useState(() => {
-    if (!initialAnchor) return stack.headers[selected]
-    const index =
-      fileIndex === undefined
-        ? anchorFileIndex(files, initialAnchor)
-        : initialAnchor.index === fileIndex && initialAnchor.label === files[0]?.label
-          ? 0
-          : -1
-    if (index < 0) return stack.headers[selected]
-    const header = stack.headers[index]
-    if (header === undefined) return stack.headers[selected]
-    const rawIndex = initialAnchor.raw && initialAnchor.raw.index - rawOffset
-    if (rawIndex !== undefined && files[index]?.rawLines?.[rawIndex] === initialAnchor.raw?.text)
-      return header + rawIndex + 1
-    const row = anchorRowIndex(files[index]!, initialAnchor)
-    return row === null ? header : header + row + 1
-  })
+  const [landing] = useState(() =>
+    reviewLanding(files, stack.headers, selected, initialAnchor, fileIndex, pageOffset),
+  )
+  const restore = useRef(landing.viewOffset !== 0)
   useEffect(() => {
     if (handled.current === jump) return
     handled.current = jump
+    restore.current = false
     const index = stack.headers[selected]
     if (index !== undefined)
       list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 })
   }, [jump, selected, stack])
-  function updateSticky() {
-    const { first, y } = position.current
-    const next = stickyFile(stack, frames, first, y)
+  function updateViewport() {
+    const state = position.current
+    const top = measuredViewportTop(stack.items, frames, range.current, state.y, state.top)
+    if (top === undefined) return
+    state.top = top
+    const next = stickyFile(stack, frames, top, state.y)
     setSticky((previous) =>
       previous?.index === next?.index && previous?.offset === next?.offset ? previous : next,
     )
+    if (!state.scrolled || !onAnchorChange) return
+    state.scrolled = false
+    const item = stack.items[top]!
+    const offset = frames.get(item.key)!.y - state.y
+    onAnchorChange(reviewAnchor(files[item.index]!, item, offset, fileIndex, pageOffset))
   }
   function expand(index: number, gap: ReviewGap, direction: ExpansionDirection) {
     setFiles((current) => expandDiffFile(current, index, gap.key, direction))
@@ -279,42 +277,29 @@ function WorkspaceRows({
         ref={list}
         style={styles.virtualList}
         items={stack.items}
-        initialIndex={initialIndex}
+        initialIndex={landing.index}
         itemKey={(item) => item.key}
         estimatedRowHeight={18}
         onRowFrame={(index, frame) => {
-          frames.set(index, frame.y)
-          updateSticky()
+          const item = stack.items[index]
+          if (!item) return
+          frames.set(item.key, { y: frame.y, height: frame.height })
+          if (restore.current && index === landing.index && list.current) {
+            restore.current = false
+            list.current.scrollToIndex({ index, animated: false, viewOffset: landing.viewOffset })
+          }
+          updateViewport()
         }}
-        onRange={({ first }) => {
-          position.current.first = first
-          updateSticky()
+        onRange={({ first, end }) => {
+          range.current = { first, end }
+          updateViewport()
         }}
         onScroll={(event) => {
+          if (event.phase !== 'scroll') return
+          if (event.userInitiated) restore.current = false
           position.current.y = event.offset.y
-          updateSticky()
-          const top = reviewViewportTop(stack, frames, position.current.first, event.offset.y)
-          if (!frames.has(top) || !onAnchorChange) return
-          const item = stack.items[top]
-          if (!item) return
-          const file = files[item.index]!
-          const line =
-            typeof item.row === 'object' && item.row.kind === 'line' ? item.row.line : null
-          const lineIndex =
-            line && typeof item.row === 'object' ? Number(item.row.key.slice(5)) : null
-          const rawIndex =
-            item.row === 'raw' ? Number(item.key.slice(item.key.lastIndexOf(':') + 1)) : -1
-          onAnchorChange({
-            label: file.label,
-            index: fileIndex ?? item.index,
-            line: line
-              ? { kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine }
-              : null,
-            ...(lineIndex !== null && Number.isSafeInteger(lineIndex) ? { lineIndex } : {}),
-            ...(item.row === 'raw' && Number.isSafeInteger(rawIndex) && item.raw !== undefined
-              ? { raw: { index: rawOffset + rawIndex, text: item.raw } }
-              : {}),
-          })
+          position.current.scrolled = !restore.current
+          updateViewport()
         }}
         renderItem={({ index, row, raw }) => {
           const file = files[index]!

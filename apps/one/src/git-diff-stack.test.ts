@@ -1,3 +1,4 @@
+import { measuredViewportTop } from './list-viewport'
 import { expect, test } from 'bun:test'
 import {
   expandDiffFile,
@@ -16,21 +17,27 @@ test('workspace headers pin after scrolling and slide away as the next file arri
     () => true,
   )
   const stack = diffStack(files!)
-  const frames = new Map([
-    [0, 0],
-    [1, 36],
-    [2, 100],
-    [3, 136],
-  ])
+  const frames = new Map(stack.items.map((item, index) => [
+    item.key, { y: [0, 36, 100, 136][index]!, height: item.row === 'header' ? 36 : 64 },
+  ]))
   expect(stack.headers).toEqual([0, 2])
-  expect(stickyFile(stack, frames, 0, 0)).toBeNull()
-  expect(stickyFile(stack, frames, 0, 1)).toEqual({ index: 0, offset: 0 })
-  expect(stickyFile(stack, frames, 0, 64)).toEqual({ index: 0, offset: 0 })
-  expect(stickyFile(stack, frames, 1, 80)).toEqual({ index: 0, offset: -16 })
-  expect(stickyFile(stack, frames, 0, 100)).toBeNull()
-  expect(stickyFile(stack, frames, 2, 120)).toEqual({ index: 1, offset: 0 })
-  expect(stickyFile(stack, frames, 3, 156)).toEqual({ index: 1, offset: 0 })
-  expect(stickyFile(stack, frames, 2, 55)).toEqual({ index: 0, offset: 0 })
+  function sticky(previous: number, y: number) {
+    const top = measuredViewportTop(stack.items, frames, { first: 0, end: 4 }, y, previous)
+    expect(top).toBeDefined()
+    return stickyFile(stack, frames, top!, y)
+  }
+  expect(sticky(0, 0)).toBeNull()
+  expect(sticky(0, 1)).toEqual({ index: 0, offset: 0 })
+  expect(sticky(0, 64)).toEqual({ index: 0, offset: 0 })
+  expect(sticky(1, 80)).toEqual({ index: 0, offset: -16 })
+  expect(sticky(0, 100)).toBeNull()
+  expect(sticky(2, 120)).toEqual({ index: 1, offset: 0 })
+  expect(sticky(3, 156)).toEqual({ index: 1, offset: 0 })
+  expect(sticky(2, 55)).toEqual({ index: 0, offset: 0 })
+  frames.set(stack.items[2]!.key, { y: 100, height: 40 })
+  expect(sticky(0, 80)).toEqual({ index: 0, offset: -20 })
+  frames.delete(stack.items[1]!.key)
+  expect(measuredViewportTop(stack.items, frames, { first: 0, end: 4 }, 80)).toBeUndefined()
 })
 
 test('large selected files retain every diff row across bounded pages', async () => {

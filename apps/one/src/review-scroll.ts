@@ -1,5 +1,5 @@
 import type { DiffLine } from './diff-presentation'
-import type { DiffFile } from './git-diff-stack'
+import type { DiffFile, diffStack } from './git-diff-stack'
 import type { ReviewFile } from './workspace-review-data'
 
 /** A content-based position, kept in memory within a review owner and source. */
@@ -7,6 +7,8 @@ export type ReviewScrollAnchor = {
   label: string
   index: number
   line: Pick<DiffLine, 'kind' | 'text' | 'oldLine' | 'newLine'> | null
+  viewOffset?: number
+  pageHeader?: boolean
   lineIndex?: number
   raw?: { index: number; text: string }
 }
@@ -78,4 +80,64 @@ export function anchorRowIndex(file: DiffFile, anchor: ReviewScrollAnchor): numb
     else return mid
   }
   return null
+}
+
+export function reviewLanding(
+  files: DiffFile[],
+  headers: readonly number[],
+  selected: number,
+  anchor?: ReviewScrollAnchor | null,
+  fileIndex?: number,
+  pageOffset = 0,
+) {
+  const fallback = { index: headers[selected], viewOffset: 0 }
+  if (!anchor) return fallback
+  const index = fileIndex === undefined
+    ? anchorFileIndex(files, anchor)
+    : anchor.index === fileIndex && anchor.label === files[0]?.label ? 0 : -1
+  const header = headers[index]
+  const file = files[index]
+  if (header === undefined || !file) return fallback
+  const viewOffset = anchor.viewOffset ?? 0
+  if (anchor.raw) {
+    const row = anchor.raw.index - pageOffset
+    if (file.rawLines?.[row] === anchor.raw.text)
+      return { index: anchor.pageHeader ? header : header + row + 1, viewOffset }
+  } else if (anchor.line) {
+    const row = anchorRowIndex(file, anchor)
+    if (row !== null) return { index: anchor.pageHeader ? header : header + row + 1, viewOffset }
+  } else return { index: header, viewOffset }
+  return { index: header, viewOffset: 0 }
+}
+
+export function reviewAnchor(
+  file: DiffFile,
+  item: ReturnType<typeof diffStack>['items'][number],
+  viewOffset: number,
+  fileIndex = item.index,
+  pageOffset = 0,
+): ReviewScrollAnchor {
+  const anchor = { label: file.label, index: fileIndex, viewOffset, line: null }
+  if (item.row === 'header') {
+    if (!pageOffset) return anchor
+    // A paged file repeats its header. Validate the first line on this
+    // page before returning to that copy of the header after a refresh.
+    const start = pageStartAnchor(file, fileIndex, 0, file.rows.length)
+    if (!start) return anchor
+    if (start.raw) start.raw.index += pageOffset
+    return { ...start, pageHeader: true, viewOffset }
+  }
+  if (item.row === 'raw') {
+    const row = Number(item.key.slice(item.key.lastIndexOf(':') + 1))
+    return { ...anchor, raw: { index: pageOffset + row, text: item.raw! } }
+  }
+  const lineIndex = item.row.kind === 'line' ? Number(item.row.key.slice(5))
+    : item.row.start < item.row.end ? item.row.start : -1
+  const line = file.lines[lineIndex]
+  if (!line) return { ...anchor, viewOffset: 0 }
+  return {
+    ...anchor,
+    lineIndex,
+    line: { kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine },
+  }
 }

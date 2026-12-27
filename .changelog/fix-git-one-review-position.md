@@ -1,0 +1,1 @@
+- In the One desktop preview, refreshing a worktree diff preserves your place within an unchanged line, and pinned file headers follow the visible rows.

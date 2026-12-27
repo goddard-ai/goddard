@@ -1,3 +1,4 @@
+import type { ListRowBounds } from './list-viewport'
 import { reviewPath, type ReviewFile } from './workspace-review-data'
 import type { DiffLine } from './diff-presentation'
 import { parseGitReviewDiff } from './git-review-diff'
@@ -146,30 +147,17 @@ export function diffStack(files: DiffFile[], collapsed: ReadonlySet<number> = ne
   return { items, headers }
 }
 
-// The range can include overscan. Advance through measured rows to find the viewport top.
-export function reviewViewportTop(
-  stack: ReturnType<typeof diffStack>,
-  frames: ReadonlyMap<number, number>,
-  first: number,
-  y: number,
-) {
-  let top = first
-  while (top > 0 && (frames.get(top) ?? y) > y && frames.has(top - 1)) top--
-  while ((frames.get(top + 1) ?? Infinity) <= y) top++
-  return top
-}
-
 export function stickyFile(
   stack: ReturnType<typeof diffStack>,
-  frames: ReadonlyMap<number, number>,
-  first: number,
+  frames: ReadonlyMap<string, ListRowBounds>,
+  top: number,
   y: number,
 ) {
-  const top = reviewViewportTop(stack, frames, first, y)
   const item = stack.items[top]
   if (!item || y <= 0) return null
-  if (item.row === 'header' && (frames.get(top) ?? y) >= y) return null
+  if (item.row === 'header' && (frames.get(item.key)?.y ?? y) >= y) return null
   const next = stack.headers[item.index + 1]
-  const offset = next === undefined ? 0 : Math.min(0, (frames.get(next) ?? Infinity) - y - 36)
+  const frame = next === undefined ? undefined : frames.get(stack.items[next]!.key)
+  const offset = frame ? Math.min(0, frame.y - y - frame.height) : 0
   return { index: item.index, offset }
 }

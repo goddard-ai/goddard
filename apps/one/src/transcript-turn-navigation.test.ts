@@ -1,6 +1,7 @@
+import { measuredViewportTop } from './list-viewport'
 import { expect, test } from 'bun:test'
 import type { Message, TranscriptWindow } from '@waku/client'
-import { capturePosition, transcriptViewportTop } from './transcript-position'
+import { capturePosition } from './transcript-position'
 import type { TranscriptRow } from './transcript-rows'
 import {
   firstTranscriptMatch,
@@ -216,7 +217,7 @@ test('Find, turn shortcuts and saved offsets start at the viewport inside a prel
   const keys = source.map(row => row.key)
   const frames = new Map(keys.map((key, i) => [key, { y: i * 100, height: 100 }]))
   const range = { first: 0, end: keys.length }
-  const first = transcriptViewportTop(keys, frames, range, 212, 0)!
+  const first = measuredViewportTop(keys, frames, range, 212, 0)!
   expect(first).toBe(2)
   expect(capturePosition(keys, first, frames.get(keys[first]!)?.y, 212, false, 7)).toEqual({
     kind: 'row', key: 'message-b', viewOffset: -12, revision: 7,
@@ -224,8 +225,8 @@ test('Find, turn shortcuts and saved offsets start at the viewport inside a prel
   expect(firstTranscriptMatch([{ entryId: 'a' }, { entryId: 'b' }], source, source, new Map(), first)).toBe(1)
   expect(turnDestination(previous, source, source, undefined, first, 12)).toEqual({ kind: 'row', index: 2 })
   expect(turnDestination(next, source, source, undefined, first, 12)).toEqual({ kind: 'row', index: 4 })
-  expect(transcriptViewportTop(keys, frames, range, 200, 1)).toBe(2)
-  expect(transcriptViewportTop(keys, frames, range, 199.5, 2)).toBe(1)
+  expect(measuredViewportTop(keys, frames, range, 200, 1)).toBe(2)
+  expect(measuredViewportTop(keys, frames, range, 199.5, 2)).toBe(1)
 })
 
 test('viewport anchors wait for matching measurements after a jump or prepend', () => {
@@ -236,10 +237,10 @@ test('viewport anchors wait for matching measurements after a jump or prepend', 
     ['next', { y: 520, height: 50 }],
   ])
   const range = { first: 0, end: 4 }
-  expect(transcriptViewportTop(keys, frames, range, 5)).toBe(0)
-  expect(transcriptViewportTop(keys, frames, range, 100)).toBeUndefined()
-  expect(transcriptViewportTop(keys, frames, { first: 0, end: 3 }, 525, 3)).toBeUndefined()
+  expect(measuredViewportTop(keys, frames, range, 5)).toBe(0)
+  expect(measuredViewportTop(keys, frames, range, 100)).toBeUndefined()
+  expect(measuredViewportTop(keys, frames, { first: 0, end: 3 }, 525, 3)).toBeUndefined()
   frames.set('reply', { y: 100, height: 420 })
-  expect(transcriptViewportTop(keys, frames, range, 519)).toBe(2)
-  expect(transcriptViewportTop(['older', ...keys], frames, { first: 2, end: 5 }, 519, 2)).toBe(3)
+  expect(measuredViewportTop(keys, frames, range, 519)).toBe(2)
+  expect(measuredViewportTop(['older', ...keys], frames, { first: 2, end: 5 }, 519, 2)).toBe(3)
 })
