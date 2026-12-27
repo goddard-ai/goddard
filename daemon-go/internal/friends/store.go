@@ -14,6 +14,7 @@ import (
 )
 
 type Store struct {
+	LinksDir         string
 	transfers        []transfer
 	probes           map[string]probe
 	Dir, DefaultName string
@@ -223,5 +224,14 @@ func (s *Store) SetNickname(peer, nickname string) (string, error) {
 		d.Friends[peer] = f
 		return nil
 	})
+	if err == nil && s.LinksDir != "" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, item := range s.transfers {
+			if item.PeerID == peer {
+				syncTransferLink(s.LinksDir, label, item)
+			}
+		}
+	}
 	return label, err
 }

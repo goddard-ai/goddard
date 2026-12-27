@@ -97,6 +97,10 @@ func friendProject(ctx context.Context, conn *sql.Conn, dir string, now uint64) 
 }
 
 func (s *LiveSessions) ReceiveFriendChat(ctx context.Context, dir, peer, sender, title, text string) (string, error) {
+	return s.receiveFriendDelivery(ctx, dir, peer, sender, title, []string{text}, nil)
+}
+
+func (s *LiveSessions) receiveFriendDelivery(ctx context.Context, dir, peer, sender, title string, texts []string, notice map[string]any) (string, error) {
 	if err := s.RenameFriendSessions(ctx, peer, sender); err != nil {
 		return "", err
 	}
@@ -126,12 +130,12 @@ func (s *LiveSessions) ReceiveFriendChat(ctx context.Context, dir, peer, sender,
 	if err != nil {
 		return "", err
 	}
-	message, err := wireuuid.New()
-	if err != nil {
-		return "", err
+	mode := "autoAcceptEdits"
+	if notice != nil {
+		mode = "fullAccess"
 	}
 	config, err := json.Marshal(map[string]any{"type": "configuration", "auto_route": false, "configuration": map[string]any{"provider": defaults.Provider, "options": map[string]any{
-		"mode": "autoAcceptEdits", "model": defaults.Model, "reasoningEffort": defaults.Effort, "serviceTier": defaults.Tier, "contextWindow": defaults.Window,
+		"mode": mode, "model": defaults.Model, "reasoningEffort": defaults.Effort, "serviceTier": defaults.Tier, "contextWindow": defaults.Window,
 	}}})
 	if err != nil {
 		return "", err
@@ -145,8 +149,21 @@ func (s *LiveSessions) ReceiveFriendChat(ctx context.Context, dir, peer, sender,
 	}
 	delete(shell, "detail_loaded")
 	shell["turns"] = []any{map[string]any{"id": turn, "turn_count": 1, "status": "completed", "started_at": now, "completed_at": now, "provider_turn_started": false, "checkpoint": nil}}
-	shell["messages"] = []any{map[string]any{"id": message, "role": "assistant", "content": text, "turn_id": turn, "created_at": now, "streaming": false}}
-	shell["pending_provider_context"] = friendContext(sender, []string{text})
+	messages := make([]map[string]any, len(texts))
+	for i, text := range texts {
+		message, err := wireuuid.New()
+		if err != nil {
+			return "", err
+		}
+		messages[i] = map[string]any{"id": message, "role": "assistant", "content": text, "turn_id": turn, "created_at": now, "streaming": false}
+	}
+	if notice != nil {
+		messages[len(messages)-1]["notice"] = notice
+		shell["environment"] = "sandbox"
+		shell["quarantined"] = true
+	}
+	shell["messages"] = messages
+	shell["pending_provider_context"] = friendContext(sender, texts)
 	raw, err := json.Marshal(shell)
 	if err != nil {
 		return "", err

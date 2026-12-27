@@ -11,6 +11,9 @@ import (
 )
 
 type Network struct {
+	ReceiveFile func(context.Context, string, string, string, string, *string, uint64) (string, error)
+	downloads   sync.WaitGroup
+
 	ReceiveChat   func(context.Context, string, string, string, string) (string, error)
 	Cleanup       func(context.Context, IntegrationCleanup) error
 	Repositories  func(context.Context) []Repository
@@ -37,10 +40,12 @@ func NewNetwork(ctx context.Context, store *Store, binary string) *Network {
 func (n *Network) Close() {
 	n.cancel()
 	n.start.Lock()
-	defer n.start.Unlock()
-	if n.ep != nil {
-		<-n.ep.done
+	ep := n.ep
+	n.start.Unlock()
+	if ep != nil {
+		<-ep.done
 	}
+	n.downloads.Wait()
 }
 
 func (n *Network) Start() error {
@@ -98,6 +103,8 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		return "Ack"
 	}
 	var requestBody struct {
+		Offer        *offer
+		TransferDone *struct{ Ticket string }
 		Chat         *chat
 		SyncDisabled *struct {
 			Origin string `json:"origin_url"`
@@ -110,6 +117,12 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 	}
 	if json.Unmarshal(msg.Body, &requestBody) != nil {
 		return nil
+	}
+	if requestBody.Offer != nil {
+		return n.receiveOffer(ctx, msg.Peer, *requestBody.Offer)
+	}
+	if requestBody.TransferDone != nil {
+		return n.receiveDone(msg.Peer, requestBody.TransferDone.Ticket)
 	}
 	if requestBody.Chat != nil {
 		return n.receiveChat(ctx, msg.Peer, *requestBody.Chat)

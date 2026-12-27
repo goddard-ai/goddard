@@ -42,12 +42,12 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One peer: endpoint + blob store + protocol router + LAN address lookup.
 /// In the daemon this is a singleton; the spike runs two in one process.
-pub struct ShareNode {
+pub struct ShareNode<D = MdnsAddressLookup> {
     router: Router,
     store: FsStore,
     /// Kept alive so the endpoint keeps announcing itself on the LAN;
     /// `subscribe()` feeds "nearby endpoints" surfaces.
-    mdns: MdnsAddressLookup,
+    mdns: D,
 }
 
 impl ShareNode {
@@ -84,6 +84,27 @@ impl ShareNode {
             .address_lookup()
             .context("endpoint has no address lookup registry")?
             .add(mdns.clone());
+        Self::on_endpoint(dir, endpoint, friends, link, mdns).await
+    }
+
+    /// Stream of LAN discovery events — which endpoints are announcing
+    /// themselves nearby right now.
+    pub async fn nearby(&self) -> impl StreamExt<Item = iroh_mdns_address_lookup::DiscoveryEvent> {
+        self.mdns.subscribe().await
+    }
+}
+
+impl<D> ShareNode<D> {
+    /// Attach the blob protocol and a Friends handler to an already bound
+    /// endpoint. The caller retains its discovery guard for the node lifetime.
+    pub async fn on_endpoint(
+        dir: &Path,
+        endpoint: Endpoint,
+        friends: impl iroh::protocol::ProtocolHandler,
+        link: Option<link::LinkProtocol>,
+        mdns: D,
+    ) -> anyhow::Result<Self> {
+        tokio::fs::create_dir_all(dir.join("blobs")).await?;
         let store = FsStore::load(dir.join("blobs")).await?;
         let blobs = BlobsProtocol::new(&store, None);
         let mut router = Router::builder(endpoint)
@@ -115,12 +136,6 @@ impl ShareNode {
     /// Wait for relay/discovery so tickets carry a reachable address.
     pub async fn wait_online(&self) {
         let _ = self.router.endpoint().online().await;
-    }
-
-    /// Stream of LAN discovery events — which endpoints are announcing
-    /// themselves nearby right now.
-    pub async fn nearby(&self) -> impl StreamExt<Item = iroh_mdns_address_lookup::DiscoveryEvent> {
-        self.mdns.subscribe().await
     }
 
     /// Import `path` and return the ticket, the temp tag that keeps the

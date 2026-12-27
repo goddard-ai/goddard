@@ -215,8 +215,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	friendStore := &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
+	friendStore := &friends.Store{LinksDir: friends.TransferLinksDirectory(home), Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
 	peers := friends.NewNetwork(ctx, friendStore, filepath.Join(filepath.Dir(executable), "goddard-iroh"))
+	peers.ReceiveFile = func(ctx context.Context, peer, sender, title, path string, note *string, total uint64) (string, error) {
+		id, err := state.Live.ReceiveFriendFile(ctx, friendStore.Dir, peer, sender, title, path, note, total)
+		if err == nil {
+			hub.BroadcastTaskStateChanged(nil)
+		}
+		return id, err
+	}
 	peers.ReceiveChat = func(ctx context.Context, peer, sender, title, text string) (string, error) {
 		id, err := state.Live.ReceiveFriendChat(ctx, friendStore.Dir, peer, sender, title, text)
 		if err == nil {

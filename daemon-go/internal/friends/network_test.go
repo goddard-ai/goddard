@@ -38,6 +38,9 @@ func TestIrohFriendRequests(t *testing.T) {
 		n := NewNetwork(ctx, store, binary)
 		if name == "Bob" {
 			store.Dir = filepath.Join(root, "share")
+			n.ReceiveFile = func(ctx context.Context, id, sender, title, path string, note *string, total uint64) (string, error) {
+				return live.ReceiveFriendFile(ctx, store.Dir, id, sender, title, path, note, total)
+			}
 			n.ReceiveChat = func(ctx context.Context, id, sender, title, text string) (string, error) {
 				return live.ReceiveFriendChat(ctx, store.Dir, id, sender, title, text)
 			}
@@ -159,6 +162,7 @@ func TestIrohFriendRequests(t *testing.T) {
 	if columns.FriendPeerName == nil || *columns.FriendPeerName != "Local Alice" || json.Unmarshal(session["messages"], &messages) != nil || len(messages) != 1 || messages[0].Role != "assistant" || messages[0].Content != text {
 		t.Fatal("delivery mismatch")
 	}
+	testTransfers(t, ctx, a, b, bob, live)
 	origin := "https://host/owner/repo.git"
 	if _, err := a.Sessions(ctx, bob, origin); err == nil || err.Error() != "session sharing is off for that project" {
 		t.Fatal("unexpected session grant", err)
@@ -246,7 +250,7 @@ func TestIrohFriendRequests(t *testing.T) {
 	if err := b.store.Remove(alice); err != nil {
 		t.Fatal(err)
 	}
-	if err := a.SendChat(ctx, bob, "after removal"); err == nil || live.SessionCount() != 1 {
+	if err := a.SendChat(ctx, bob, "after removal"); err == nil || live.SessionCount() != 3 {
 		t.Fatal("removed contact delivered a message")
 	}
 	if err := b.store.Remove(alice); err == nil {
@@ -282,5 +286,71 @@ func TestIrohFriendRequests(t *testing.T) {
 	}
 	if err := b.Start(); err != nil || strings.TrimPrefix(b.store.code, "gfr-") != bob {
 		t.Fatal("failed to recover endpoint", err)
+	}
+}
+
+func testTransfers(t *testing.T, ctx context.Context, a, b *Network, bob string, live *storage.LiveSessions) {
+	t.Helper()
+	dir := t.TempDir()
+	payload := strings.Repeat("payload", 1024)
+	file := filepath.Join(dir, "hello.txt")
+	if err := os.WriteFile(file, []byte(payload), 0600); err != nil {
+		t.Fatal(err)
+	}
+	note, title := "A note", "Shared fixture"
+	wait := func(n *Network, index int) transfer {
+		t.Helper()
+		for {
+			n.store.mu.Lock()
+			item := n.store.transfers[index]
+			n.store.mu.Unlock()
+			switch item.Status {
+			case "done":
+				return item
+			case "failed", "cancelled":
+				t.Fatalf("%s transfer %d: %s", item.Direction, index, item.Status)
+			}
+			select {
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s transfer %d", item.Direction, index)
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}
+	for i, path := range []string{file, dir} {
+		if err := a.SendFile(ctx, bob, path, &title, &note); err != nil {
+			t.Fatal(err)
+		}
+		receive := wait(b, i+1)
+		send := wait(a, i+1)
+		if send.Done != uint64(len(payload)) || receive.Total != send.Done || receive.SessionID == "" {
+			t.Fatal("missing receipt")
+		}
+		target := filepath.Join(receive.DestDir, receive.FileName)
+		if i == 1 {
+			target = filepath.Join(target, "hello.txt")
+		}
+		data, err := os.ReadFile(target)
+		if err != nil || string(data) != payload {
+			t.Fatal("payload mismatch", err)
+		}
+		session, col, err := live.BeginSessionUpdate(ctx, receive.SessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if col.Title != title || string(session["quarantined"]) != "true" || string(session["environment"]) != `"sandbox"` || string(session["runtime_mode"]) != `"fullAccess"` {
+			t.Fatalf("bad receipt metadata: %s %s %s", session["quarantined"], session["environment"], session["runtime_mode"])
+		}
+		var messages []struct {
+			Content string
+			Notice  struct {
+				Type       string
+				IsDir      bool
+				EntryCount int
+			}
+		}
+		if json.Unmarshal(session["messages"], &messages) != nil || len(messages) != 2 || messages[0].Content != note || messages[1].Notice.Type != "transferReceived" || messages[1].Notice.IsDir != (i == 1) || messages[1].Notice.EntryCount != i {
+			t.Fatal("bad file receipt")
+		}
 	}
 }

@@ -65,6 +65,9 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 	if opts.Provider != columns.Provider || opts.Mode != jsonString(session["runtime_mode"]) || (opts.ValidateConfiguration && (!sameOptionalString(opts.Model, columns.Model) || !sameOptionalString(opts.ReasoningEffort, columns.ReasoningEffort))) {
 		return nil, errors.New("stable runtime launch does not match the task")
 	}
+	if metadataBool(session, "quarantined") || metadataString(session, "environment") == "sandbox" {
+		return nil, errors.New("this task requires a sandbox runtime")
+	}
 	if opts.ProviderCursor || opts.Sandbox || opts.ComputerUse || opts.MCPServers || opts.Subagents || (opts.Agent && opts.agentPrepared == nil) || opts.Ephemeral || metadataBool(session, "sandboxed") || metadataBool(session, "incognito") {
 		return nil, errors.New("stable runtime launch feature is not yet supported")
 	}

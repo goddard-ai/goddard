@@ -1,6 +1,6 @@
 //! Check both directions against the existing Rust protocol on loopback only.
 use anyhow::{Context, Result};
-use iroh::{Endpoint, EndpointAddr, endpoint::presets, protocol::Router};
+use iroh::{Endpoint, EndpointAddr, endpoint::presets};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 use std::{net::SocketAddr, process::Stdio, sync::Arc, time::Duration};
@@ -57,9 +57,14 @@ async fn exercise() -> Result<()> {
         Arc::new(|_, _| {}),
         store.clone(),
     );
-    let router = Router::builder(ep.clone())
-        .accept(friends::ALPN_FRIENDS, protocol)
-        .spawn();
+    let node = waku_share::ShareNode::on_endpoint(
+        &dir.path().join("rust-peer"),
+        ep.clone(),
+        protocol,
+        None,
+        (),
+    )
+    .await?;
     let cmd = json!({"op":"send","id":1,"peer":ep.id(),"port":ep.bound_sockets()[0].port(),"body":{"FriendRequest":{"name":"Go"}}});
     input.write_all(format!("{cmd}\n").as_bytes()).await?;
     let reply: Value = serde_json::from_str(&output.next_line().await?.context("reply")?)?;
@@ -76,8 +81,47 @@ async fn exercise() -> Result<()> {
     };
     let (name, ()) = tokio::try_join!(requester, responder)?;
     assert_eq!(name, "Go");
+    // Exercise independent files in each direction so the reverse fetch
+    // cannot succeed from the blob cache populated by the forward transfer.
+    let source = dir.path().join("source.txt");
+    std::fs::write(&source, b"from adapter")?;
+    let provide = json!({"op":"provide","id":2,"transfer":"out","path":source});
+    input.write_all(format!("{provide}\n").as_bytes()).await?;
+    let result: Value = serde_json::from_str(&output.next_line().await?.context("provide")?)?;
+    let ticket: waku_share::Ticket = result["ticket"].as_str().context("ticket")?.parse()?;
+    assert_eq!(ticket.addr().id, secret.public());
+    node.fetch(&ticket, |_| {}).await?;
+    let target = dir.path().join("received.txt");
+    node.export(ticket.hash_and_format(), &target).await?;
+    assert_eq!(std::fs::read(&target)?, b"from adapter");
+
+    let folder = dir.path().join("sender");
+    std::fs::create_dir(&folder)?;
+    std::fs::write(folder.join("readme.txt"), b"from Rust")?;
+    let (ticket, _pin, _) = node.provide(&folder).await?;
+    let target = dir.path().join("received-folder");
+    for (id, peer) in [(3, secret.public()), (4, ep.id())] {
+        let fetch = json!({"op":"fetch","id":id,"peer":peer,"transfer":"in","ticket":ticket.to_string(),"target":target});
+        input.write_all(format!("{fetch}\n").as_bytes()).await?;
+        loop {
+            let event: Value =
+                serde_json::from_str(&output.next_line().await?.context("download")?)?;
+            if event["op"] == "progress" {
+                continue;
+            }
+            assert_eq!(event["id"], id);
+            if id == 3 {
+                assert!(event["error"].is_string());
+                assert!(!target.exists());
+            } else {
+                assert!(event["error"].is_null());
+                assert_eq!(std::fs::read(target.join("readme.txt"))?, b"from Rust");
+            }
+            break;
+        }
+    }
     drop(input);
     assert!(child.wait().await?.success());
-    router.shutdown().await?;
+    node.shutdown().await?;
     Ok(())
 }

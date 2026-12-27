@@ -12,12 +12,15 @@ import (
 )
 
 type event struct {
-	Op    string
-	ID    uint64
-	Peer  string
-	Port  uint16
-	Body  json.RawMessage
-	Error string
+	Ticket string
+	Size   uint64
+	Done   uint64
+	Op     string
+	ID     uint64
+	Peer   string
+	Port   uint16
+	Body   json.RawMessage
+	Error  string
 }
 
 // One child owns the authenticated QUIC endpoint. Only the child's remote_id
@@ -30,7 +33,7 @@ type endpoint struct {
 	send  chan []byte
 	mu    sync.Mutex
 	next  uint64
-	calls map[uint64]chan event
+	calls map[uint64]pendingCall
 	port  uint16
 }
 
@@ -49,6 +52,8 @@ func startEndpoint(ctx context.Context, binary, dir, peer string, local bool, ha
 		cancel()
 		return nil, err
 	}
+	cmd.Cancel = func() error { return stdin.Close() }
+	cmd.WaitDelay = 5 * time.Second
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		cancel()
@@ -59,7 +64,7 @@ func startEndpoint(ctx context.Context, binary, dir, peer string, local bool, ha
 		cancel()
 		return nil, err
 	}
-	ep := &endpoint{ctx: child, stop: cancel, done: make(chan struct{}), ready: make(chan event, 1), send: make(chan []byte, 32), calls: make(map[uint64]chan event)}
+	ep := &endpoint{ctx: child, stop: cancel, done: make(chan struct{}), ready: make(chan event, 1), send: make(chan []byte, 32), calls: make(map[uint64]pendingCall)}
 	var handlers sync.WaitGroup
 	go ep.write(stdin)
 	go func() {
@@ -118,9 +123,17 @@ func (e *endpoint) read(r io.Reader, handle func(context.Context, event) any, ha
 				body := handle(e.ctx, msg)
 				_ = e.post(e.ctx, row{"op": "reply", "id": msg.ID, "body": body})
 			}()
+		case "progress":
+			e.mu.Lock()
+			progress := e.calls[msg.ID].progress
+			e.mu.Unlock()
+			select {
+			case progress <- msg.Done:
+			default:
+			}
 		case "result":
 			e.mu.Lock()
-			ch := e.calls[msg.ID]
+			ch := e.calls[msg.ID].reply
 			delete(e.calls, msg.ID)
 			e.mu.Unlock()
 			if ch != nil {
@@ -148,26 +161,43 @@ func (e *endpoint) post(ctx context.Context, value row) error {
 }
 
 func (e *endpoint) call(ctx context.Context, value row) (event, error) {
+	return e.callProgress(ctx, value, nil)
+}
+
+type pendingCall struct {
+	reply    chan event
+	progress chan uint64
+}
+
+func (e *endpoint) callProgress(ctx context.Context, value row, update func(uint64)) (event, error) {
 	ch := make(chan event, 1)
+	var progress chan uint64
+	if update != nil {
+		progress = make(chan uint64, 1)
+	}
 	e.mu.Lock()
 	e.next++
 	id := e.next
-	e.calls[id] = ch
+	e.calls[id] = pendingCall{ch, progress}
 	e.mu.Unlock()
 	defer func() { e.mu.Lock(); delete(e.calls, id); e.mu.Unlock() }()
 	value["id"] = id
 	if err := e.post(ctx, value); err != nil {
 		return event{}, err
 	}
-	select {
-	case response := <-ch:
-		if response.Error != "" {
-			return event{}, errors.New(response.Error)
+	for {
+		select {
+		case done := <-progress:
+			update(done)
+		case response := <-ch:
+			if response.Error != "" {
+				return event{}, errors.New(response.Error)
+			}
+			return response, nil
+		case <-ctx.Done():
+			return event{}, ctx.Err()
+		case <-e.ctx.Done():
+			return event{}, errDisconnected
 		}
-		return response, nil
-	case <-ctx.Done():
-		return event{}, ctx.Err()
-	case <-e.ctx.Done():
-		return event{}, errDisconnected
 	}
 }

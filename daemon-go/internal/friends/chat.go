@@ -10,6 +10,8 @@ import (
 )
 
 type transfer struct {
+	ticket    string
+	stop      context.CancelFunc
 	ID        string  `json:"id"`
 	Direction string  `json:"direction"`
 	PeerID    string  `json:"peerId"`
@@ -59,7 +61,13 @@ func (s *Store) updateTransfer(id string, change func(*transfer)) error {
 }
 
 func (s *Store) CancelTransfer(id string) error {
-	return s.updateTransfer(id, func(t *transfer) { t.Status = "cancelled" })
+	return s.updateTransfer(id, func(t *transfer) {
+		t.Status = "cancelled"
+		if t.stop != nil {
+			t.stop()
+			t.stop = nil
+		}
+	})
 }
 
 func (n *Network) SendChat(ctx context.Context, peer, text string) error {

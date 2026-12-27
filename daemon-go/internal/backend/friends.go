@@ -31,7 +31,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -43,6 +43,25 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		return nil, errors.New("friends requires a desktop client")
 	}
 	switch kind {
+	case "sendFileToFriend":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		fields, err := exactObject(request.Command, "type", "path", "nodeId", "note", "title")
+		var peer, path string
+		if err != nil || requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "path", &path) != nil {
+			return nil, errors.New("invalid friend file transfer")
+		}
+		var title, note *string
+		for key, dst := range map[string]**string{"title": &title, "note": &note} {
+			if raw := fields[key]; raw != nil && json.Unmarshal(raw, dst) != nil {
+				return nil, errors.New("invalid file transfer " + key)
+			}
+		}
+		if err = b.Network.SendFile(ctx, peer, path, title, note); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	case "cancelTransfer":
 		fields, err := exactObject(request.Command, "type", "transferId")
 		var id string

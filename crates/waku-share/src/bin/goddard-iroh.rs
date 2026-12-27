@@ -1,8 +1,9 @@
 //! Private stdio adapter for the Go daemon. Iroh authenticates the remote
 //! identity. The parent owns all contact data, decisions and application state.
-use std::{collections::HashMap, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{collections::HashMap, net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, ensure};
+use iroh::protocol::{AcceptError, ProtocolHandler};
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::Deserialize;
@@ -22,6 +23,21 @@ const DEADLINE: Duration = Duration::from_secs(320);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    Provide {
+        id: u64,
+        transfer: String,
+        path: PathBuf,
+    },
+    Fetch {
+        id: u64,
+        transfer: String,
+        peer: String,
+        ticket: String,
+        target: PathBuf,
+    },
+    Release {
+        transfer: String,
+    },
     Send {
         id: u64,
         peer: String,
@@ -39,6 +55,13 @@ enum Command {
 }
 
 enum Event {
+    Provided {
+        id: u64,
+        transfer: String,
+        ticket: String,
+        size: u64,
+        tag: waku_share::TempTag,
+    },
     Request {
         peer: EndpointId,
         body: FriendsMessage,
@@ -75,6 +98,24 @@ fn reply_limit(request: &FriendsMessage) -> usize {
     match request {
         FriendsMessage::SessionList { .. } => 4 * 1024 * 1024,
         _ => REPLY_LIMIT,
+    }
+}
+
+#[derive(Debug)]
+struct Handler {
+    tx: mpsc::Sender<Event>,
+    slots: tokio::sync::Semaphore,
+}
+
+impl ProtocolHandler for Handler {
+    async fn accept(&self, conn: iroh::endpoint::Connection) -> Result<(), AcceptError> {
+        let Ok(_slot) = self.slots.try_acquire() else {
+            return Ok(());
+        };
+        timeout(DEADLINE, incoming(conn, self.tx.clone()))
+            .await
+            .map_err(|e| AcceptError::from(std::io::Error::other(e)))?
+            .map_err(|e| AcceptError::from(std::io::Error::other(e)))
     }
 }
 
@@ -154,25 +195,34 @@ async fn main() -> Result<()> {
             .context("missing address lookup")?
             .add(MdnsAddressLookup::builder().build(ep.id())?);
     }
+    let (tx, mut events) = mpsc::channel(32);
+    let handler = Handler {
+        tx: tx.clone(),
+        slots: tokio::sync::Semaphore::new(128),
+    };
+    let node =
+        Arc::new(waku_share::ShareNode::on_endpoint(&dir, ep.clone(), handler, None, ()).await?);
+    let mut pins = HashMap::new();
+    let mut transfers = HashMap::<String, tokio::task::AbortHandle>::new();
     let port = ep.bound_sockets().first().map(SocketAddr::port);
     emit(json!({"op":"ready","peer":ep.id(),"port":port})).await?;
     let mut input = BufReader::new(tokio::io::stdin()).lines();
-    let (tx, mut events) = mpsc::channel(32);
     let mut pending = HashMap::new();
     let mut next = 0u64;
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {
-            Some(conn) = ep.accept(), if tasks.len()<128 => {
-                let tx = tx.clone();
-                tasks.spawn(async move {
-                    let _ = timeout(DEADLINE, async {incoming(conn.await?,tx).await}).await;
-                });
-            }
-            Some(_) = tasks.join_next() => pending.retain(|_, tx: &mut oneshot::Sender<Option<FriendsMessage>>| !tx.is_closed()),
+            Some(_) = tasks.join_next() => {},
             Some(event) = events.recv() => match event {
                 Event::Output(value) => emit(value).await?,
+                Event::Provided{id,transfer,ticket,size,tag}=>{
+                    if transfers.remove(&transfer).is_some(){
+                        pins.insert(transfer,tag);
+                        emit(json!({"op":"result","id":id,"ticket":ticket,"size":size})).await?;
+                    }
+                },
                 Event::Request {peer,body,reply} => {
+                    pending.retain(|_, tx: &mut oneshot::Sender<Option<FriendsMessage>>| !tx.is_closed());
                     next+=1;
                     pending.insert(next,reply);
                     emit(json!({"op":"request","id":next,"peer":peer,"body":body})).await?;
@@ -186,6 +236,46 @@ async fn main() -> Result<()> {
                         Ok(peer) => emit(json!({"op":"result","id":id,"peer":peer})).await?,
                         Err(_) => emit(json!({"op":"result","id":id,"error":"invalid friend code"})).await?,
                     },
+                    Command::Release{transfer}=>{
+                        if let Some(job)=transfers.remove(&transfer){job.abort();}
+                        pins.remove(&transfer);
+                    }
+                    Command::Provide{id,transfer,path}=>{
+                        let node=node.clone();
+                        let tx=tx.clone();
+                        let key=transfer.clone();
+                        let job=tasks.spawn(async move{
+                            if !local{let _=timeout(Duration::from_secs(10),node.wait_online()).await;}
+                            let event=match node.provide(&path).await{
+                                Ok((ticket,tag,size))=>Event::Provided{id,transfer,ticket:ticket.to_string(),size,tag},
+                                Err(_)=>Event::Output(json!({"op":"result","id":id,"error":"could not prepare file transfer"})),
+                            };
+                            let _=tx.send(event).await;
+                        });
+                        transfers.insert(key,job);
+                    }
+                    Command::Fetch{id,transfer,peer,ticket,target}=>{
+                        let node=node.clone();
+                        let tx=tx.clone();
+                        let job=tasks.spawn(async move{
+                            let result=async{
+                                let ticket:waku_share::Ticket=ticket.parse()?;
+                                ensure!(ticket.addr().id.to_string()==peer,"wrong ticket owner");
+                                let mut last=None;
+                                node.fetch(&ticket,|done|{
+                                    let now=std::time::Instant::now();
+                                    if last.is_none_or(|at|now.duration_since(at)>=Duration::from_millis(250)){
+                                        last=Some(now);
+                                        let _=tx.try_send(Event::Output(json!({"op":"progress","id":id,"done":done})));
+                                    }
+                                }).await?;
+                                node.export(ticket.hash_and_format(),&target).await
+                            }.await;
+                            let result=if result.is_ok(){json!({"op":"result","id":id})}else{json!({"op":"result","id":id,"error":"friend download failed"})};
+                            let _=tx.send(Event::Output(result)).await;
+                        });
+                        transfers.insert(transfer,job);
+                    }
                     Command::Send{id,peer,port,body} => {
                         if tasks.len()>=160 || local != port.is_some() {
                             emit(json!({"op":"result","id":id,"error":"peer transport unavailable"})).await?;
@@ -206,6 +296,10 @@ async fn main() -> Result<()> {
         }
     }
     tasks.abort_all();
-    ep.close().await;
+    while tasks.join_next().await.is_some() {}
+    drop(pins);
+    if let Ok(node) = Arc::try_unwrap(node) {
+        node.shutdown().await?;
+    }
     Ok(())
 }

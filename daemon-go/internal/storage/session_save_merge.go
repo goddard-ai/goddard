@@ -215,6 +215,13 @@ func mergeExistingSessionSaveWithHydration(existing, incoming sessionFields, con
 	if oldAct != nil && (newAct == nil || oldAct.Generation > newAct.Generation || (oldAct.Generation == newAct.Generation && oldAct.Revision > newAct.Revision)) {
 		copySaveField(candidate, existing, "config_activation")
 	}
+	// Trust clears quarantine only. A received file stays sandboxed even
+	// if a stale desktop save omits the environment.
+	if metadataString(existing, "friend_peer_id") != "" && metadataString(existing, "environment") == "sandbox" {
+		copySaveField(candidate, existing, "environment")
+		copySaveField(candidate, existing, "friend_peer_id")
+		copySaveField(candidate, existing, "friend_peer_name")
+	}
 	copySaveField(candidate, existing, "spawn_group_root")
 	return candidate, true, nil
 }
