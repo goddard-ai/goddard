@@ -1,119 +1,82 @@
 import { expect, test } from 'bun:test'
-import type { AgentSession, WakuClient } from '@waku/client'
-import { createDaemonServiceRegistry } from './daemon-services'
+import type { WakuClient } from '@waku/client'
 import { createRemoteDaemons } from './remote-daemons'
 import type { RemoteHost } from './remote-host-records'
-import { bindRemoteDaemonServices, remoteServiceIdentity } from './remote-service-bindings'
+import { bindRemoteDrafts } from './remote-service-bindings'
 import { remoteDraftStore } from './remote-composer'
 
-test('remote services follow their own connection and preserve drafts across replacement', async () => {
-  const host = (id: string, address: string): RemoteHost => ({
-    id,
-    name: id,
-    transport: { kind: 'direct', address, token: '' },
-  })
-  const clients = new Map<string, WakuClient>()
-  const requests: string[] = []
-  const remotes = createRemoteDaemons(async (record) => {
-    const address = record.transport.kind === 'direct' ? record.transport.address : ''
-    const client = {
-      connected: true,
-      request: async (command: { type: string }) => {
-        requests.push(`${address}:${command.type}`)
-        return {
-          type: 'settings',
-          settings: { composer_drafts_experiment_enabled: false },
-        }
-      },
-    } as unknown as WakuClient
-    clients.set(address, client)
-    return {
-      client,
-      close() {},
-      load: async () => ({ type: 'taskState', projects: [], sessions: [] }),
-      subscribe: () => () => {},
-    }
-  })
-  const registry = createDaemonServiceRegistry({
-    changed() {},
-    isSelected: () => false,
-    beforeDispatch: async () => {},
-    checkMutation() {},
-    checkpointError() {},
-  })
-  const stop = bindRemoteDaemonServices(remotes, registry)
-  remotes.setHosts([host('a', 'old'), host('b', 'other')])
-  await Promise.all([remotes.connect('a'), remotes.connect('b')])
-  const a = registry.forDaemon(remoteServiceIdentity('a'))
-  const b = registry.forDaemon(remoteServiceIdentity('b'))
-  const task = { id: 'shared' } as AgentSession
-  a.drafts.edit(task, 'first host')
-  b.drafts.edit(task, 'second host')
-
-  remotes.setHosts([host('a', 'new'), host('b', 'other')])
-  await expect(a.followUps.remove('shared', 'queued')).rejects.toThrow('connection changed')
-  await remotes.connect('a')
-  expect(remotes.clientFor('a')).toBe(clients.get('new'))
-  expect(registry.forDaemon(remoteServiceIdentity('a'))).toBe(a)
-  expect(a.drafts.drafts.shared?.draft.text).toBe('first host')
-  expect(b.drafts.drafts.shared?.draft.text).toBe('second host')
-  expect(requests.filter((request) => request.endsWith(':getSettings')).sort()).toEqual([
-    'new:getSettings',
-    'new:getSettings',
-    'old:getSettings',
-    'old:getSettings',
-    'other:getSettings',
-    'other:getSettings',
-  ])
-  stop()
-  await expect(a.followUps.remove('shared', 'queued')).rejects.toThrow('connection changed')
-  expect(remotes.clientFor('a')).toBe(clients.get('new'))
-  await remotes.stop()
-})
-
-test('remote composer drafts load for unopened rows and do not follow a replaced host', async () => {
+test('unopened remote drafts load once and offline edits only follow the same endpoint', async () => {
+  const loads: string[] = []
+  const writes: unknown[] = []
+  const drops = new Map<string, () => void>()
   const remotes = createRemoteDaemons(async (host) => {
     const name = host.transport.kind === 'ssh' ? host.transport.destination : ''
     const client = {
       connected: true,
-      request: async (command: { type: string }) =>
-        command.type === 'getSettings'
-          ? { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
-          : { type: 'composerDrafts', drafts: { sessions: { shared: { text: name } } } },
+      request: async (command: { type: string }) => {
+        if (command.type === 'getSettings')
+          return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+        if (command.type === 'loadComposerDrafts') {
+          loads.push(name)
+          return { type: 'composerDrafts', drafts: { sessions: { shared: { text: name } } } }
+        }
+        writes.push({ name, command })
+        return { type: 'ack' }
+      },
     } as unknown as WakuClient
     return {
       client,
       close() {},
       load: async () => ({ type: 'taskState', projects: [], sessions: [] }),
-      subscribe: () => () => {},
+      subscribe(_change, disconnect) {
+        drops.set(host.id, disconnect)
+        return () => { drops.delete(host.id) }
+      },
     }
   })
-  const registry = createDaemonServiceRegistry({
-    changed() {},
-    isSelected: () => false,
-    beforeDispatch: async () => {},
-    checkMutation() {},
-    checkpointError() {},
+  const stop = bindRemoteDrafts(remotes)
+  const host = (id: string, destination: string): RemoteHost => ({
+    id, name: id, transport: { kind: 'ssh', destination },
   })
-  const stop = bindRemoteDaemonServices(remotes, registry)
-  const host = (destination: string): RemoteHost => ({
-    id: 'a',
-    name: 'A',
-    transport: { kind: 'ssh', destination },
-  })
+  const peer = host('b', 'peer')
+  const task = { id: 'shared' }
   try {
-    remotes.setHosts([host('old')])
-    await remotes.connect('a')
+    remotes.setHosts([host('a', 'old'), peer])
+    await Promise.all([remotes.connect('a'), remotes.connect('b')])
     const old = remotes.identityFor('a')!
-    await remoteDraftStore(old).load()
-    expect(remoteDraftStore(old).drafts.shared?.draft.text).toBe('old')
-    remotes.setHosts([host('new')])
+    const store = remoteDraftStore(old)
+    const other = remoteDraftStore(remotes.identityFor('b')!)
+    expect(store.drafts.shared?.draft.text).toBe('old')
+    expect(other.drafts.shared?.draft.text).toBe('peer')
+    drops.get('a')!()
+    expect(store.status).toBe('offline')
+    store.edit(task, 'offline edit')
+    await remotes.connect('a')
+    expect(remotes.identityFor('a')).toBe(old)
+    expect(writes).toEqual([{
+      name: 'old',
+      command: {
+        type: 'applyComposerDraftChanges',
+        changes: [{ target: { type: 'session', sessionId: 'shared' }, draft: { text: 'offline edit' } }],
+      },
+    }])
+
+    await store.save(task)
+    expect(store.drafts.shared?.dirty).toBe(false)
+    drops.get('a')!()
+    store.edit(task, 'old host only')
+    remotes.setHosts([host('a', 'new'), peer])
     await remotes.connect('a')
     const next = remotes.identityFor('a')!
-    await remoteDraftStore(next).load()
     expect(next).not.toBe(old)
     expect(remoteDraftStore(next).drafts.shared?.draft.text).toBe('new')
-    expect(remoteDraftStore(old).drafts.shared?.draft.text).toBe('old')
+    expect(store.drafts.shared?.draft.text).toBe('old host only')
+    expect(other.drafts.shared?.draft.text).toBe('peer')
+    expect(writes).toHaveLength(1)
+    expect(loads.sort()).toEqual(['new', 'old', 'old', 'peer'])
+    stop()
+    expect(other.status).toBe('offline')
+    expect(remotes.clientFor('b')).toBeTruthy()
   } finally {
     stop()
     await remotes.stop()

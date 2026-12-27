@@ -94,7 +94,7 @@ import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
 import { createDaemonServiceRegistry } from './daemon-services'
-import { bindRemoteDaemonServices } from './remote-service-bindings'
+import { bindRemoteDrafts } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
@@ -936,10 +936,8 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     if (!remoteWorkspace) return
-    const { remotes } = remoteWorkspace
-    const unbind = bindRemoteDaemonServices(remotes, daemonServices)
-    return unbind
-  }, [remoteWorkspace, daemonServices])
+    return bindRemoteDrafts(remoteWorkspace.remotes)
+  }, [remoteWorkspace])
 
   useEffect(() => {
     if (connectedClient && taskState) {

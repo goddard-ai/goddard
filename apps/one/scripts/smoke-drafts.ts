@@ -2,6 +2,7 @@ import { loadComposerDrafts, type AgentSession, type WakuClient } from '@waku/cl
 import { composerDraftTarget, saveTaskDraft } from '../src/composer-drafts'
 import { desktopDeepLink } from '../src/desktop-deep-link'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
+import { bindRemoteDrafts } from '../src/remote-service-bindings'
 import { remoteDraftStore } from '../src/remote-composer'
 import { createRemoteDaemons, type RemoteLinkFactory } from '../src/remote-daemons'
 
@@ -29,6 +30,7 @@ export async function stageLinkedDraft(
   // The enclosing SSH fixture owns the connection through its reconnect check.
   const remotes = createRemoteDaemons(async () => ({ ...link, close() {} }))
   const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  const unbind = bindRemoteDrafts(remotes)
   try {
     remotes.setHosts([host])
     await remotes.connect(host.id)
@@ -37,8 +39,9 @@ export async function stageLinkedDraft(
       hostId: host.id, identity, projectId, sessionId: task.id,
     })) throw new Error('Could not select the remote task for draft routing.')
     const store = remoteDraftStore(identity)
-    store.setClient(link.client)
-    await store.load()
+    const deadline = Date.now() + 5000
+    while (store.status === 'loading' && Date.now() < deadline) await Bun.sleep(20)
+    if (store.status !== 'ready') throw new Error('The SSH composer did not load saved drafts.')
     const selected = catalogs.selectedRemoteProject()
     if (selected?.identity !== identity || selected.projectId !== projectId ||
         !catalogs.startRemoteDraft(host.id, identity, projectId, { incognito: true }))
@@ -60,6 +63,7 @@ export async function stageLinkedDraft(
     if (store.drafts[privateTarget.id]?.draft.text !== 'Private text')
       throw new Error('The SSH prompt changed a private draft.')
   } finally {
+    unbind()
     catalogs.dispose()
     await remotes.stop()
   }
