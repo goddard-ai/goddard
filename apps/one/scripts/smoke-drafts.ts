@@ -19,19 +19,32 @@ export async function setFixtureDrafts(client: WakuClient, enabled: boolean) {
   }
 }
 
-export async function checkDisabledDraft(client: WakuClient, task: AgentSession) {
+export async function checkDisabledDraft(client: WakuClient, settingsClient: WakuClient, task: AgentSession) {
+  await setFixtureDrafts(settingsClient, false)
   const store = createComposerDraftStore(client)
-  await setFixtureDrafts(client, false)
-  await store.load()
-  if (store.status !== 'disabled') throw new Error('The fixture did not disable draft persistence.')
-  store.edit(task, 'Temporary text')
-  store.edit(task, '')
-  await store.save(task)
-  await setFixtureDrafts(client, true)
-  await store.load()
-  const restored = store.drafts[task.id]?.draft
-  if (restored?.text !== 'Smoke test draft' || restored.attachments?.length !== 1)
-    throw new Error('Clearing a temporary edit replaced an unseen saved draft.')
+  async function waitFor(status: 'ready' | 'disabled') {
+    const deadline = Date.now() + 5000
+    while (store.status !== status && Date.now() < deadline) await Bun.sleep(20)
+    if (store.status !== status) throw new Error('The composer missed a draft settings change.')
+  }
+  try {
+    await store.load()
+    await waitFor('disabled')
+    store.edit(task, 'Temporary text')
+    store.edit(task, '')
+    await store.save(task)
+    await setFixtureDrafts(settingsClient, true)
+    await waitFor('ready')
+    const restored = store.drafts[task.id]?.draft
+    if (restored?.text !== 'Smoke test draft' || restored.attachments?.length !== 1)
+      throw new Error('Clearing a temporary edit replaced an unseen saved draft.')
+    await setFixtureDrafts(settingsClient, false)
+    await waitFor('disabled')
+    await setFixtureDrafts(settingsClient, true)
+    await waitFor('ready')
+  } finally {
+    store.setClient(null)
+  }
 }
 
 export async function stageLinkedDraft(

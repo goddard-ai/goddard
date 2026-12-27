@@ -334,3 +334,55 @@ test('an empty edit made before the first enabled load cannot delete an unseen p
     changes: [{ target: { type: 'newSession', projectId: 'repo' }, draft: null }],
   }])
 })
+
+test('live draft settings fence stale loads and retain edits until synchronization resumes', async () => {
+  const listeners = new Set<Parameters<WakuClient['subscribeSettings']>[0]>()
+  const change = (enabled: boolean) => {
+    for (const listener of listeners)
+      listener({ composer_drafts_experiment_enabled: enabled } as Parameters<typeof listener>[0])
+  }
+  const writes: unknown[] = []
+  let loads = 0
+  const pending = Promise.withResolvers<unknown>()
+  const saved = Promise.withResolvers<void>()
+  const client = {
+    subscribeSettings(listener: Parameters<WakuClient['subscribeSettings']>[0]) {
+      listeners.add(listener)
+      return () => listeners.delete(listener)
+    },
+    async request(command: { type: string }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts') {
+        if (++loads === 1) return pending.promise
+        return { type: 'composerDrafts', drafts: {} }
+      }
+      writes.push(command)
+      saved.resolve()
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  const task = { id: 'task' }
+  const loading = store.load()
+  await Promise.resolve()
+  change(false)
+  store.edit(task, 'while disabled')
+  pending.resolve({ type: 'composerDrafts', drafts: {} })
+  await loading
+  await store.save(task)
+  expect(store.status).toBe('disabled')
+  expect(writes).toEqual([])
+  change(true)
+  await saved.promise
+  await store.save(task)
+  expect(writes).toEqual([{
+    type: 'applyComposerDraftChanges',
+    changes: [{ target: { type: 'session', sessionId: 'task' }, draft: { text: 'while disabled' } }],
+  }])
+  change(true)
+  expect(store.status).toBe('ready')
+  expect(loads).toBe(2)
+  store.setClient(null)
+  expect(listeners.size).toBe(0)
+})

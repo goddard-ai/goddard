@@ -65,7 +65,8 @@ export function createComposerDraftStore(
   initialClient: WakuClient | null = null,
   queueSaveJournal?: QueueSaveJournal,
 ) {
-  let client = initialClient
+  let client: WakuClient | null = null
+  let unsubscribeSettings: (() => void) | undefined
   let loadGeneration = 0
   let clientGeneration = 0
   let hasLoaded = false
@@ -209,11 +210,24 @@ export function createComposerDraftStore(
 
   function setClient(next: WakuClient | null) {
     if (client === next) return
+    unsubscribeSettings?.()
     client = next
-    clientGeneration++
+    const binding = ++clientGeneration
     loadGeneration++
     state$.status = !next && hasLoaded ? 'offline' : 'idle'
     state$.error = null
+    unsubscribeSettings = next?.subscribeSettings?.((settings) => {
+      if (binding !== clientGeneration) return
+      if (!settings.composer_drafts_experiment_enabled) {
+        // A pending snapshot from before the toggle must not resume writes.
+        loadGeneration++
+        hasLoaded = true
+        state$.status = 'disabled'
+        state$.error = null
+      } else if (state$.status === 'disabled') {
+        void load()
+      }
+    })
   }
 
   async function load() {
@@ -402,5 +416,6 @@ export function createComposerDraftStore(
     return operation
   }
 
+  setClient(initialClient)
   return readonly(state$)
 }

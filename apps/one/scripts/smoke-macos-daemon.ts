@@ -1289,7 +1289,12 @@ try {
     throw new Error('Pasted text did not use the expected UTF-8 size boundary.')
   const attachment = await importPastedText(first, large.text, large.bytes, () => first.connected)
   await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })
-  await checkDisabledDraft(first, task)
+  const settingsClient = await connect(daemon)
+  try {
+    await checkDisabledDraft(first, settingsClient, task)
+  } finally {
+    settingsClient.disconnect()
+  }
   const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
   queue.setClient(first)
   const queuedId = await queue.enqueue(task, 'Unsent smoke test follow-up')
