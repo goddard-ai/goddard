@@ -1,0 +1,1 @@
+- In One, press Command-Option-Shift-N to search branches or repeat the shortcut while holding Command and Option to select a branch on release.

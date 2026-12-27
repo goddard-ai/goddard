@@ -1,3 +1,4 @@
+import { BranchCommandHost } from './branch-keyboard-picker'
 import { BackgroundPanel } from './background-work-view'
 import { LandedActions } from './landed-push'
 import { LandingFollowUpAction } from './land-suggestion-chip'
@@ -3149,6 +3150,7 @@ function DesktopWorkspace() {
   const moveOwner = remoteRow?.target
   const moveProject = moveTask && moveProjectFor(moveTask, moveOwner)
   const moveClient = remoteSelected ? remoteFinderClient : connectedClient
+  const branchCommand = useRef<WorkspaceCommand | null>(null)
   const workspaceCommand = useRef<WorkspaceCommand | null>(null)
   const [movingWorktree, setMovingWorktree] = useState(false)
   const movingDraft = useRef<string | null>(null)
@@ -6414,6 +6416,7 @@ function DesktopWorkspace() {
     !error
   return (
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
+    <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
     <GithubInboxProvider
       client={connectedClient}
@@ -9008,6 +9011,7 @@ function DesktopWorkspace() {
             name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
+          branchCommand={!daemonSettings && !selectedTerminalId && !inboxOpen ? branchCommand.current : null}
           workspaceCommand={!daemonSettings && !selectedTerminalId && !inboxOpen ? workspaceCommand.current : null}
           onMoveToWorktree={activeRemoteDraft?.moveToWorktree && activeRemoteDraft.current()
             ? () => void activeRemoteDraft.moveToWorktree?.().catch((error) =>
@@ -9182,6 +9186,7 @@ function DesktopWorkspace() {
     </LandingFollowUpAction.Provider>
     </GithubInboxProvider>
     </WorkspaceCommandHost.Provider>
+    </BranchCommandHost.Provider>
     </DesktopLanguage.Provider>
   )
 }

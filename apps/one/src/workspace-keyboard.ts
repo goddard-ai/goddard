@@ -59,12 +59,15 @@ export function openWorkspaceOptions(rows: WorkspaceCursor['rows'], armed: boole
 export function workspaceHold(event: Pick<KeyboardEvent, 'metaKey' | 'altKey'>) {
   return event.metaKey && event.altKey
 }
-export function workspaceKeys(bytes?: ArrayBuffer) {
-  const controls = resolveShortcut(bytes, 'workspace.toggle_workspace', '', '', [
-    'secondary',
-    'alt',
-    'n',
-  ]).map((keys) => ({ keys, action: 'toggle' as const }))
+export function workspaceKeys(bytes?: ArrayBuffer, picker: 'workspace' | 'branch' = 'workspace') {
+  const branch = picker === 'branch'
+  const controls = resolveShortcut(
+    bytes,
+    branch ? 'workspace.toggle_branch_picker' : 'workspace.toggle_workspace',
+    '',
+    '',
+    branch ? ['secondary', 'alt', 'shift', 'n'] : ['secondary', 'alt', 'n'],
+  ).map((keys) => ({ keys, action: 'toggle' as const }))
   const sequence = shortcutSequence<'toggle'>()
   return {
     hint: controls.length ? shortcutLabel(controls[controls.length - 1]!.keys) : undefined,

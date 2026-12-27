@@ -1,8 +1,12 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { workspaceKeys } from './workspace-keyboard'
+import { BranchKeyboardPicker } from './branch-keyboard-picker'
 import type { AgentSession, BranchMetadata, WakuClient } from '@waku/client'
 import type { VirtualListHandle } from 'one'
 import { AlertDialog, Input, Popover, Tooltip, VirtualList } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import {
   selectableBranches,
   nextBranchIndex,
@@ -83,6 +87,10 @@ export function ComposerBranch({
   onError: (message: string) => void
   refresh: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const chooseLabel = desktopText(locale, 'keyboard_options.choose_branch')
+  const [hint, setHint] = useState<string>()
+  useEffect(() => setHint(workspaceKeys(desktopShortcutProfile(), 'branch').hint), [])
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [creating, setCreating] = useState(false)
@@ -93,7 +101,8 @@ export function ComposerBranch({
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<VirtualListHandle>(null)
   const viewport = useRef({ y: 0, height: 0 })
-  const locked = blocked || pending || target.disabled || branchBusy(task.status)
+  const unavailable = pending || target.disabled || branchBusy(task.status)
+  const locked = blocked || unavailable
   const { selected, label, mode } = branchSelection(task, snapshot)
   const canCreate = mode === 'checkout'
   const rows = useMemo(
@@ -110,24 +119,6 @@ export function ComposerBranch({
       if (locked || mode !== 'reset') setReset(null)
       return
     }
-    const toggle = (raw: Event) => {
-      const event = raw as KeyboardEvent
-      if (
-        event.defaultPrevented ||
-        event.repeat ||
-        event.isComposing ||
-        event.ctrlKey ||
-        !event.metaKey ||
-        !event.shiftKey ||
-        !event.altKey ||
-        event.code !== 'KeyN'
-      )
-        return
-      event.preventDefault()
-      setOpen((value) => !value)
-    }
-    document.addEventListener('keydown', toggle)
-    return () => document.removeEventListener('keydown', toggle)
   }, [locked, reset, mode])
   useEffect(() => {
     if (open) refresh()
@@ -192,6 +183,18 @@ export function ComposerBranch({
   const title = pending ? 'Switching…' : label
   return (
     <>
+      {!unavailable && !open && !reset && (
+        <BranchKeyboardPicker
+          blocked={blocked}
+          key={JSON.stringify([task.id, task.workspace, mode])}
+          mode={mode}
+          selected={selected}
+          snapshot={snapshot}
+          refresh={refresh}
+          pick={pick}
+          create={(name) => run(name, 'create')}
+        />
+      )}
       <Popover.Root
         open={open}
         onOpenChange={(value, details) => {
@@ -213,14 +216,16 @@ export function ComposerBranch({
                 className={common.chip}
                 data-branch="true"
                 disabled={locked}
-                aria-label={'Choose a branch: ' + title}
+                aria-label={chooseLabel + ': ' + title}
               />
             }
           >
             <PickerIcon icon="branch" />
             <span className={common.label}>{title}</span>
           </Tooltip.Trigger>
-          <Tooltip.Popup className={common.tooltip}>Choose a branch (⇧⌥⌘N)</Tooltip.Popup>
+          <Tooltip.Popup className={common.tooltip}>
+            {hint ? chooseLabel + ' (' + hint + ')' : chooseLabel}
+          </Tooltip.Popup>
         </Tooltip.Root>
         {open && (
           <Popover.Popup
@@ -242,8 +247,8 @@ export function ComposerBranch({
                     className={common.input}
                     value={name}
                     onValueChange={setName}
-                    placeholder="New branch name"
-                    aria-label="New branch name"
+                    placeholder={desktopText(locale, 'input.new_branch_name')}
+                    aria-label={desktopText(locale, 'input.new_branch_name')}
                     onKeyDown={(event) => {
                       if (event.isComposing) return
                       if (event.key === 'Escape') {
@@ -258,7 +263,7 @@ export function ComposerBranch({
                     }}
                   />
                 </div>
-                <div className={styles.hint}>Press Return to create · Esc to cancel</div>
+                <div className={styles.hint}>{desktopText(locale, 'branches.create_hint')}</div>
               </div>
             ) : (
               <>
@@ -268,8 +273,8 @@ export function ComposerBranch({
                     <Input
                       ref={input}
                       className={common.input}
-                      aria-label="Search branches"
-                      placeholder="Search branches"
+                      aria-label={desktopText(locale, 'input.search_branches')}
+                      placeholder={desktopText(locale, 'input.search_branches')}
                       value={query}
                       onValueChange={(value) => {
                         setQuery(value)

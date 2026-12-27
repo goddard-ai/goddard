@@ -76,6 +76,7 @@ export function CommandPalette({
   onNewIncognitoTaskIn,
   worktrees,
   sameWorktree,
+  branchCommand,
   workspaceCommand,
   onMoveToWorktree,
   onToggleSidebar,
@@ -129,6 +130,7 @@ export function CommandPalette({
   onNewIncognitoTaskIn?: () => void
   worktrees: WorktreeNavigation
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
+  branchCommand: WorkspaceCommand | null
   workspaceCommand: WorkspaceCommand | null
   onMoveToWorktree?: () => void
   onToggleSidebar: () => void
@@ -556,6 +558,11 @@ export function CommandPalette({
             openIncognito()
           }, 'incognito temporary session chat private ephemeral shared checkout branch')
       }
+      if (branchCommand)
+        add('toggle-branch-picker', desktopText(locale, 'menu.toggle_branch_picker'), branchCommand.hint, 0, () => {
+          onClose()
+          branchCommand.open()
+        }, 'switch branch checkout create base worktree')
       if (workspaceCommand)
         add('toggle-workspace', desktopText(locale, 'menu.toggle_workspace'), workspaceCommand.hint, 0, () => {
           onClose()
@@ -915,6 +922,7 @@ export function CommandPalette({
     onNewTaskIn,
     onNewIncognitoTaskIn,
     sameWorktree,
+    branchCommand,
     workspaceCommand,
     onMoveToWorktree,
     onToggleSidebar,

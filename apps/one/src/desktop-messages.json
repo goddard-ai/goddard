@@ -24,6 +24,11 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "menu.toggle_branch_picker": {
+    "en": "Toggle Branch Picker",
+    "ja": "ブランチ選択の表示を切り替える",
+    "zh-CN": "打开或关闭分支选择器"
+  },
   "menu.toggle_workspace": {
     "en": "Toggle Workspace",
     "ja": "作業場所を切り替える",
@@ -393,6 +398,11 @@
     "en": "Search branches",
     "ja": "ブランチを検索",
     "zh-CN": "搜索分支"
+  },
+  "input.new_branch_name": {
+    "en": "New branch name",
+    "ja": "新しいブランチ名",
+    "zh-CN": "新分支名称"
   },
   "input.find": {
     "en": "Find",
@@ -833,6 +843,21 @@
     "en": "%{current} of %{total}",
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
+  },
+  "branches.create_hint": {
+    "en": "Press Return to create · Esc to cancel",
+    "ja": "Return キーで作成 · Esc キーでキャンセル",
+    "zh-CN": "按 Return 创建 · 按 Esc 取消"
+  },
+  "branches.none_found": {
+    "en": "No branches found",
+    "ja": "ブランチが見つかりません",
+    "zh-CN": "未找到分支"
+  },
+  "branches.create_and_checkout_ellipsis": {
+    "en": "Create and checkout new branch…",
+    "ja": "新しいブランチを作成してチェックアウト…",
+    "zh-CN": "创建并切换到新分支…"
   },
   "workspace.local": {
     "en": "Local",
@@ -2423,6 +2448,16 @@
     "en": "Keep current worktree",
     "ja": "現在のワークツリーを維持",
     "zh-CN": "保留当前工作树"
+  },
+  "keyboard_options.choose_branch": {
+    "en": "Choose a branch",
+    "ja": "ブランチを選択",
+    "zh-CN": "选择分支"
+  },
+  "keyboard_options.create_branch": {
+    "en": "Create and check out a branch",
+    "ja": "ブランチを作成してチェックアウト",
+    "zh-CN": "创建并检出分支"
   },
   "keyboard_options.keyboard_hint": {
     "en": "↑ ↓ Move · Enter Select · Esc Close",
