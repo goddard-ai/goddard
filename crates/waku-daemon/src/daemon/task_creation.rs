@@ -35,9 +35,7 @@ impl WakuBackend {
         Ok(ResponsePayload::AgentSessionCreated { session_id })
     }
 
-    /// The task-creation half of `agent create`, shared with the automation
-    /// scheduler: the agent-tools credential gate is the only difference —
-    /// the daemon's own scheduler needs no scoped token. A task an agent
+    /// The task-creation half of `agent create`. A task an agent
     /// spawns also inherits its access posture — `runtime_mode` and run
     /// `environment` — so sandboxed or supervised work stays contained;
     /// senderless automation tasks take the defaults.
@@ -59,6 +57,7 @@ impl WakuBackend {
             base_branch,
             prompt,
             events,
+            true,
             None,
             None,
             None,
@@ -83,6 +82,7 @@ impl WakuBackend {
             base_branch,
             prompt,
             events,
+            false,
             None,
             None,
             Some(run_id),
@@ -98,6 +98,7 @@ impl WakuBackend {
         base_branch: Option<String>,
         prompt: String,
         events: &EventSink,
+        agent_created: bool,
         employee: Option<waku_protocol::boss::BossEmployee>,
         planning: Option<waku_protocol::boss::BossPlan>,
         automation_run: Option<Uuid>,
@@ -138,6 +139,7 @@ impl WakuBackend {
         )?;
         let (project_id, project_path) = self.register_agent_project(&requested, &project)?;
         let mut session = AgentSession::new(project_id, resolved.provider);
+        session.agent_created = agent_created;
         if let Some(title) = selection.title.as_deref() {
             session.set_title(title);
         }

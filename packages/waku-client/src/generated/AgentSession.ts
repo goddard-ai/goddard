@@ -86,7 +86,11 @@ side_chat_of?: string | null,
  * The first task in this task's agent-spawned group. Copied from the
  * spawning task so descendants stay together if an ancestor is removed.
  */
-spawn_group_root?: string | null, provider: ProviderKind,
+spawn_group_root?: string | null,
+/**
+ * Created through the agent CLI. Its settings are local to this task.
+ */
+agent_created?: boolean, provider: ProviderKind,
 /**
  * Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
  */

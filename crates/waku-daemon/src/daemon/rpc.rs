@@ -2009,6 +2009,7 @@ impl Backend for WakuBackend {
                             session.config_activation =
                                 existing.config_activation.max(session.config_activation);
                             session.spawn_group_root = existing.spawn_group_root;
+                            session.agent_created = existing.agent_created;
                             *existing = session;
                             true
                         }

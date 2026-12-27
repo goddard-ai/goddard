@@ -3363,6 +3363,7 @@ type SessionColumns = (
     Option<String>,
     Option<String>,
     Option<String>,
+    bool,
 );
 
 const SESSION_COLUMNS_QUERY: &str =
@@ -3370,7 +3371,7 @@ const SESSION_COLUMNS_QUERY: &str =
                         created_at, updated_at, last_reply_at, archived_at, pinned_at,
                         dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
                         agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
+                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created
                  FROM sessions";
 
 fn session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionColumns> {
@@ -3405,6 +3406,7 @@ fn session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionColumns> 
         row.get::<_, Option<String>>(27)?,
         row.get::<_, Option<String>>(28)?,
         row.get::<_, Option<String>>(29)?,
+        row.get::<_, bool>(30)?,
     ))
 }
 
@@ -3460,6 +3462,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         task_configuration,
         work_activity,
         spawn_group_root,
+        agent_created,
     ) = row;
     // The column duplicates the detail blob's workspace so list rows can show
     // it. Rows migrated before the column existed or whose JSON fails to parse
@@ -3491,6 +3494,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         // cascade and launch environment need it without a hydrate.
         side_chat_of: side_chat_of.and_then(|id| Uuid::parse_str(&id).ok()),
         spawn_group_root: spawn_group_root.and_then(|id| Uuid::parse_str(&id).ok()),
+        agent_created,
         friend_peer_id,
         friend_peer_name,
         agent_rename_allowed,
@@ -3614,6 +3618,7 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     // The stamp is monotonic and the column may be ahead of an older blob —
     // a skeleton save refreshes the column without rewriting detail.
     session.boss_managed |= stored.boss_managed;
+    session.agent_created |= stored.agent_created;
     // Same monotonic rule as `boss_managed`: the daemon owns the planning
     // record and its freeze, so merge forward only — never unset, never
     // unfinalize, whatever the older blob carried.
@@ -3691,20 +3696,21 @@ pub(crate) fn read_session_detail(
 ) -> io::Result<Option<AgentSession>> {
     let id = session_id.to_string();
 
-    let data: Option<(String, u64, u64, Option<String>)> = connection
+    let data: Option<(String, u64, u64, Option<String>, bool)> = connection
         .query_row(
-            "SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root
+            "SELECT d.data, s.history_generation, d.tool_text_fields, s.spawn_group_root, s.agent_created
              FROM session_details d
              INNER JOIN sessions s ON s.id = d.session_id WHERE s.id = ?1",
             params![id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
         )
         .optional()
         .map_err(to_io_error)?;
-    let Some((data, generation, tool_text_fields, spawn_group_root)) = data else {
+    let Some((data, generation, tool_text_fields, spawn_group_root, agent_created)) = data else {
         return Ok(None);
     };
     let mut stored = serde_json::from_str::<AgentSession>(&data).map_err(to_io_error)?;
+    stored.agent_created = agent_created;
     stored.spawn_group_root = spawn_group_root.and_then(|id| Uuid::parse_str(&id).ok());
     if stored.history_generation != generation {
         return Err(io::Error::new(
@@ -4585,8 +4591,8 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          created_at, updated_at, last_reply_at, archived_at, pinned_at,
          dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
          agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root
-     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
+         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created
+     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
      ON CONFLICT(id) DO UPDATE SET
          project_id    = excluded.project_id,
          title         = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.title ELSE sessions.title END,
@@ -4619,6 +4625,7 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          workspace     = excluded.workspace,
          side_chat_of  = excluded.side_chat_of,
          spawn_group_root = COALESCE(sessions.spawn_group_root, excluded.spawn_group_root),
+         agent_created = MAX(sessions.agent_created, excluded.agent_created),
          agent_rename_allowed = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.agent_rename_allowed ELSE sessions.agent_rename_allowed END,
          boss_managed = excluded.boss_managed,
          planning = excluded.planning,
@@ -4759,6 +4766,7 @@ fn session_params(session: &AgentSession) -> Vec<rusqlite::types::Value> {
         session
             .spawn_group_root
             .map_or(Value::Null, |id| Value::Text(id.to_string())),
+        Value::Integer(i64::from(session.agent_created)),
     ]
 }
 
@@ -6517,6 +6525,7 @@ mod tests {
         let parent = state.sessions[0].id;
         let mut child = state.new_session(state.sessions[0].project_id, ProviderKind::Codex);
         child.spawn_group_root = Some(parent);
+        child.agent_created = true;
         child.begin_turn("Do the work");
         let child_id = child.id;
         state.push_session(child);
@@ -6529,10 +6538,12 @@ mod tests {
             .find(|task| task.id == child_id)
             .unwrap();
         assert!(!child.detail_loaded);
+        assert!(child.agent_created);
         assert_eq!(child.spawn_group_root, Some(parent));
         store.hydrate(child).unwrap();
         assert_eq!(child.spawn_group_root, Some(parent));
         child.spawn_group_root = None;
+        child.agent_created = false;
         restored.mark_session_dirty(child_id);
         store.save(&mut restored).unwrap();
 
@@ -6543,7 +6554,9 @@ mod tests {
             .find(|task| task.id == child_id)
             .unwrap();
         assert_eq!(child.spawn_group_root, Some(parent));
+        assert!(child.agent_created);
         let detail = store.load_session_detail(child_id).unwrap().unwrap();
+        assert!(detail.agent_created);
         assert_eq!(detail.spawn_group_root, Some(parent));
         fs::remove_dir_all(directory).ok();
     }

@@ -814,6 +814,7 @@ pub(super) fn merge_session_catalog_row(
     local.dormant_exempt_until = remote.dormant_exempt_until;
     local.side_chat_of = remote.side_chat_of;
     local.spawn_group_root = local.spawn_group_root.or(remote.spawn_group_root);
+    local.agent_created |= remote.agent_created;
     // A hydrated session's workspace is at least as fresh as the
     // stored column the projection carries — and may hold an unsaved
     // move — so only skeletons adopt it.
@@ -9661,10 +9662,11 @@ impl Waku {
         // keyed on model+effort, with fast remembered on that entry. An Auto
         // draft's carryover never runs — the routed combo records instead,
         // once the decision lands.
-        let first_model_use = (!session.has_started() && !session.auto_route)
-            .then(|| self.session_model_combo(session))
-            .flatten()
-            .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast));
+        let first_model_use =
+            (!session.agent_created && !session.has_started() && !session.auto_route)
+                .then(|| self.session_model_combo(session))
+                .flatten()
+                .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast));
         let (transcript_anchor, sent_message_id, preparation_turn) =
             if let Some(session) = self.state.session_mut(session_id) {
                 // A hidden prompt is not user input: no title, no anchor, and no
@@ -10067,7 +10069,7 @@ impl Waku {
         }) = started_route
         {
             let target = decision.target.clone();
-            let provider_changed = self
+            let (provider_changed, remember_defaults) = self
                 .state
                 .session_mut(session_id)
                 .map(|session| {
@@ -10084,24 +10086,26 @@ impl Waku {
                     session.service_tier.clone_from(&service_tier);
                     session.context_window.clone_from(&context_window);
                     session.updated_at = unix_time();
-                    provider_changed
+                    (provider_changed, !session.agent_created)
                 })
-                .unwrap_or(false);
-            self.state.last_provider = target.provider;
-            // The pick that ran was Auto — record it as last-used so the
-            // next draft re-arms routing instead of the resolved model.
-            self.state.last_auto_route = true;
-            self.state.last_model.clone_from(&target.model);
-            self.state.last_reasoning_effort = target.effort;
-            self.state.last_service_tier = service_tier;
-            self.state.last_context_window = context_window;
+                .unwrap_or_default();
+            if remember_defaults {
+                self.state.last_provider = target.provider;
+                // The pick that ran was Auto — record it as last-used so the
+                // next draft re-arms routing instead of the resolved model.
+                self.state.last_auto_route = true;
+                self.state.last_model.clone_from(&target.model);
+                self.state.last_reasoning_effort = target.effort;
+                self.state.last_service_tier = service_tier;
+                self.state.last_context_window = context_window;
+            }
             // Recency belongs to the combo that actually ran — the draft's
             // carryover was only a hint, so the routed selection records here.
             let routed_use = self
                 .state
                 .sessions
                 .iter()
-                .find(|session| session.id == session_id)
+                .find(|session| session.id == session_id && !session.agent_created)
                 .and_then(|session| {
                     self.session_model_combo(session)
                         .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast))

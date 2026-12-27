@@ -1584,7 +1584,7 @@ impl Waku {
             context_window,
         )) = self
             .selected_session()
-            .filter(|session| session.detail_loaded)
+            .filter(|session| session.detail_loaded && !session.agent_created)
             .map(|session| {
                 (
                     session.project_id,
@@ -6365,8 +6365,10 @@ impl Waku {
     }
 
     fn remember_selected_model_traits(&mut self) {
-        let Some((provider, model, reasoning_effort, service_tier, context_window)) =
-            self.model_picker_session().and_then(|session| {
+        let Some((provider, model, reasoning_effort, service_tier, context_window)) = self
+            .model_picker_session()
+            .filter(|session| !session.agent_created)
+            .and_then(|session| {
                 Some((
                     session.provider,
                     self.model_for_session(session)?.to_owned(),
@@ -6589,12 +6591,14 @@ impl Waku {
                     to: model.clone(),
                 });
             }
-            self.state.last_provider = provider;
-            self.state.last_auto_route = false;
-            self.state.last_model = Some(model.clone());
-            self.state.last_reasoning_effort.clone_from(&effort);
-            self.state.last_service_tier = service_tier;
-            self.state.last_context_window = context_window;
+            if !session.agent_created {
+                self.state.last_provider = provider;
+                self.state.last_auto_route = false;
+                self.state.last_model = Some(model.clone());
+                self.state.last_reasoning_effort.clone_from(&effort);
+                self.state.last_service_tier = service_tier;
+                self.state.last_context_window = context_window;
+            }
             // A different provider is a different binary and protocol; only a
             // model change within one provider can be applied in session.
             if provider_changed {
@@ -6639,7 +6643,9 @@ impl Waku {
         }
         session.auto_route = true;
         session.updated_at = unix_time();
-        self.state.last_auto_route = true;
+        if !session.agent_created {
+            self.state.last_auto_route = true;
+        }
         self.save();
         cx.notify();
     }
@@ -7607,7 +7613,9 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = Some(effort.clone());
-            self.state.last_reasoning_effort = Some(effort);
+            if !session.agent_created {
+                self.state.last_reasoning_effort = Some(effort);
+            }
             self.remember_selected_model_traits();
             self.apply_session_options(session_id, cx);
             self.save();
@@ -7624,7 +7632,9 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = None;
-            self.state.last_reasoning_effort = None;
+            if !session.agent_created {
+                self.state.last_reasoning_effort = None;
+            }
             self.remember_selected_model_traits();
             self.apply_session_options(session_id, cx);
             self.save();
@@ -7638,7 +7648,9 @@ impl Waku {
         {
             let session_id = session.id;
             session.service_tier = Some(tier.clone());
-            self.state.last_service_tier = Some(tier);
+            if !session.agent_created {
+                self.state.last_service_tier = Some(tier);
+            }
             self.remember_selected_model_traits();
             self.apply_session_options(session_id, cx);
             self.save();
@@ -7652,7 +7664,9 @@ impl Waku {
         {
             let session_id = session.id;
             session.context_window = Some(window.clone());
-            self.state.last_context_window = Some(window);
+            if !session.agent_created {
+                self.state.last_context_window = Some(window);
+            }
             self.remember_selected_model_traits();
             self.apply_session_options(session_id, cx);
             self.save();

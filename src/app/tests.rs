@@ -13558,6 +13558,43 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn agent_created_task_does_not_replace_new_task_defaults(cx: &mut gpui::TestAppContext) {
+        let (_env, _daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.last_provider = ProviderKind::Codex;
+            waku.state.last_model = Some("user-model".into());
+            waku.state.last_reasoning_effort = Some("low".into());
+            waku.state.session_mut(session_id).unwrap().agent_created = true;
+
+            waku.state.selected_session = None;
+            waku.select_session(session_id, cx);
+            assert_eq!(waku.state.selected_session, Some(session_id));
+            assert_eq!(waku.state.last_model.as_deref(), Some("user-model"));
+            waku.choose_model(
+                ProviderKind::Claude,
+                "agent-model".into(),
+                None,
+                false,
+                window,
+                cx,
+            );
+            waku.set_reasoning_effort("high".into(), cx);
+
+            let session = waku
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == session_id)
+                .unwrap();
+            assert_eq!(session.model.as_deref(), Some("agent-model"));
+            assert_eq!(session.reasoning_effort.as_deref(), Some("high"));
+            assert_eq!(waku.state.last_provider, ProviderKind::Codex);
+            assert_eq!(waku.state.last_model.as_deref(), Some("user-model"));
+            assert_eq!(waku.state.last_reasoning_effort.as_deref(), Some("low"));
+        });
+    }
+
+    #[gpui::test]
     fn working_indicator_follows_live_and_finished_tool_calls(cx: &mut gpui::TestAppContext) {
         use waku_client::persistence::ToolCallVisibility;
 

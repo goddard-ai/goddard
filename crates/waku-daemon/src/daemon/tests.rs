@@ -502,13 +502,13 @@ fn agent_create_inherits_the_senders_access_posture() {
         Some(supervised_id),
     );
 
-    // Senderless creation (the automation scheduler's path) keeps the
-    // ordinary defaults.
+    // A CLI task without a sender still carries its origin.
     assert!(create(None).is_err());
     {
         let state = backend.task_state.lock();
         let created = state.sessions.last().unwrap();
         assert_eq!(created.spawn_group_root, None);
+        assert!(created.agent_created);
         assert_eq!(
             created.runtime_mode,
             crate::model::RuntimeMode::AutoAcceptEdits

@@ -323,6 +323,13 @@
       "when": 1798185245907,
       "tag": "0045_boss_chat_stream",
       "breakpoints": true
+    },
+    {
+      "idx": 46,
+      "version": "6",
+      "when": 1798335772491,
+      "tag": "0046_agent_created_tasks",
+      "breakpoints": true
     }
   ]
 }

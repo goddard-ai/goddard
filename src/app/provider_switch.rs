@@ -863,7 +863,7 @@ impl Waku {
             .state
             .sessions
             .iter()
-            .find(|session| session.id == session_id)
+            .find(|session| session.id == session_id && !session.agent_created)
             && let Some(model) = session.model.clone()
         {
             self.state.last_provider = provider;

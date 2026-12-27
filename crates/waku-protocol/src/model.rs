@@ -1912,6 +1912,9 @@ pub struct AgentSession {
     /// spawning task so descendants stay together if an ancestor is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spawn_group_root: Option<Uuid>,
+    /// Created through the agent CLI. Its settings are local to this task.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_created: bool,
     pub provider: ProviderKind,
     /// Older Antigravity tasks ran in the desktop terminal. New tasks use ACP.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -2180,6 +2183,7 @@ impl AgentSession {
             workspace_move: None,
             side_chat_of: None,
             spawn_group_root: None,
+            agent_created: false,
             provider,
             antigravity_acp: provider == ProviderKind::Antigravity,
             model: None,
@@ -2256,6 +2260,7 @@ impl AgentSession {
             // row out of the task list.
             side_chat_of: self.side_chat_of,
             spawn_group_root: self.spawn_group_root,
+            agent_created: self.agent_created,
             provider: self.provider,
             antigravity_acp: self.antigravity_acp,
             model: self.model.clone(),
@@ -3613,6 +3618,7 @@ impl AgentSession {
         // The fork is the user's ordinary task, whatever its source was.
         fork.boss_managed = false;
         fork.spawn_group_root = None;
+        fork.agent_created = false;
         fork.auto_title = Some(fork_title.to_owned());
         fork.auto_title_is_prompt = false;
         fork.status = SessionStatus::Idle;

@@ -93,6 +93,7 @@ export const sessions = sqliteTable(
      */
     sideChatOf: text("side_chat_of"),
     spawnGroupRoot: text("spawn_group_root"),
+    agentCreated: integer("agent_created", { mode: "boolean" }).notNull().default(false),
     /**
      * The friend whose chat or transfer created this session — endpoint id
      * and display name, duplicated from `session_details.data` so sidebar

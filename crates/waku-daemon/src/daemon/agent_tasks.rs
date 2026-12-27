@@ -623,6 +623,7 @@ impl WakuBackend {
                 None,
                 seed,
                 events,
+                false,
                 None,
                 Some(plan),
                 None,
