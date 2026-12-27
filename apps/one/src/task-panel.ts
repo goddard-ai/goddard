@@ -18,7 +18,7 @@ export function taskPanelShortcut(
 
 export function taskPanelElement() {
   return document.querySelector(
-    'aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"]',
+    'aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"], aside[aria-label="Pasted text"]:not([hidden])',
   ) as HTMLElement | null
 }
 
@@ -63,7 +63,6 @@ export function workspaceCloseTarget(state: {
   paneFocused: boolean
   panel: TaskPanel | null
   mainTerminal: boolean
-  pasted: boolean
   tab: boolean
 }) {
   if (state.blocked) return 'blocked'
@@ -72,7 +71,6 @@ export function workspaceCloseTarget(state: {
   if (state.panel === 'git' || state.panel === 'chooser') return 'hide'
   if (recoveryPanel(state.panel)) return 'blocked'
   if (state.mainTerminal) return 'main'
-  if (state.pasted) return 'paste'
   if (state.tab) return 'tab'
   return state.panel ? 'hide' : 'window'
 }

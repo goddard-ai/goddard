@@ -1,82 +1,59 @@
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { MessageAttachment, WakuClient } from '@waku/client'
-import { Tabs, TextArea, Tooltip } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { TextArea, Tooltip } from 'one/ui'
+import { useEffect, useState } from 'react'
 import { AttachmentPreview } from './attachment-preview'
 import { readPastedText } from './attachments'
 import styles from './pasted-text-attachment.style'
-import panelStyles from './git-panel.style'
+import type { PastedTextTab } from './panel-tabs'
+import { SurfaceStrip } from './surface-chooser'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 
 export type OpenPastedTextPanel = (
   client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
 ) => void
 
-export type PastedTextTab = {
-  id: string
-  client: WakuClient
-  attachment: MessageAttachment
-  current: () => boolean
-  restoreFocus: () => void
-}
-
-function PastedTextDocument({ client, attachment }: PastedTextTab) {
+function PastedTextDocument({ client, attachment, current: valid }: PastedTextTab) {
   const [text, setText] = useState<string>()
   const [failed, setFailed] = useState(false)
   useEffect(() => {
     let current = true
     void readPastedText(client, attachment).then(
-      (value) => { if (current) setText(value) },
-      () => { if (current) setFailed(true) },
+      (value) => { if (current && valid()) setText(value) },
+      () => { if (current && valid()) setFailed(true) },
     )
     return () => { current = false }
   }, [client, attachment])
   return text !== undefined
     ? <TextArea aria-label="Pasted text content" value={text} readOnly className={styles.panelText} />
-    : <div role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>
+    : <div className={styles.status} role="status">{failed ? 'Could not load pasted text.' : 'Loading pasted text…'}</div>
 }
 
-export function PastedTextPanel({ tabs, active, select, close }: {
+export function PastedTextPanel({ tabs, active, close }: {
   tabs: PastedTextTab[]
-  active: string
-  select: (id: string) => void
-  close: (id: string) => void
+  active?: string
+  close: (tab: PastedTextTab) => void
 }) {
-  const activeTab = useRef<HTMLElement | null>(null)
-  useEffect(() => { activeTab.current?.focus() }, [active])
+  const selected = tabs.find(tab => tab.id === active)
   return (
     <DesktopSidePanel
+      surface="paste"
+      hidden={!selected}
       aria-label="Pasted text"
-      className={panelStyles.panel + ' ' + styles.panel}
+      className={styles.panel}
       onKeyDown={(event) => {
-        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+        if (!selected || event.defaultPrevented || event.key !== 'Escape' || event.nativeEvent.isComposing) return
         event.preventDefault()
         event.stopPropagation()
-        close(active)
+        close(selected)
       }}
     >
-      <Tabs.Root className={styles.tabs} value={active} onValueChange={select}>
-        <Tabs.List aria-label="Pasted text tabs" className={styles.tabList}>
-          {tabs.map((tab, index) => (
-            <Tabs.Tab
-              key={tab.id}
-              value={tab.id}
-              ref={tab.id === active ? activeTab : undefined}
-              className={styles.tab}
-              aria-label={'Pasted text ' + (index + 1)}
-              closeLabel={'Close pasted text ' + (index + 1)}
-              onClose={() => close(tab.id)}
-            >
-              Pasted text
-            </Tabs.Tab>
-          ))}
-        </Tabs.List>
-        {tabs.map((tab) => (
-          <Tabs.Panel key={tab.id} value={tab.id} keepMounted className={styles.tabPanel}>
-            <PastedTextDocument {...tab} />
-          </Tabs.Panel>
-        ))}
-      </Tabs.Root>
+      {selected && <SurfaceStrip focusActive />}
+      {tabs.map(tab => (
+        <div key={tab.id} hidden={tab !== selected} className={styles.tabPanel}>
+          <PastedTextDocument {...tab} />
+        </div>
+      ))}
     </DesktopSidePanel>
   )
 }

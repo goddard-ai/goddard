@@ -4,7 +4,7 @@ import {
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPanelTab, closePanelTab, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  openPanelTab, closePanelTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -139,7 +139,7 @@ import {
 import { GitPanel } from './git-panel'
 import { GitFilePreview } from './git-file-preview'
 import gitPanelStyles from './git-panel.style'
-import { PastedTextPanel, type PastedTextTab } from './pasted-text-attachment'
+import { PastedTextPanel } from './pasted-text-attachment'
 import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosureAcknowledged } from './incognito-disclosure'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
@@ -295,9 +295,6 @@ function DesktopWorkspace() {
     setTurnReview(request)
     setTaskPanel(requestedTaskPanel)
   }
-  const [pastedTextPanel, setPastedTextPanel] = useState<{ tabs: PastedTextTab[]; active: string }>({
-    tabs: [], active: '',
-  })
   const [fileFinderOpen, setFileFinderOpen] = useState(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
@@ -679,6 +676,12 @@ function DesktopWorkspace() {
   const mode = panelModes[pageScope]
   const activeTab = mode === undefined ? selectedTab : undefined
   const browserVisible = activeTab?.kind === 'browser'
+  const pastedTextTabs = pageTabs.filter(tab => tab.kind === 'paste').filter(tab => tab.current())
+  const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
+  useEffect(() => {
+    if (panelTabs.tabs.some(tab => tab.kind === 'paste' && !tab.current()))
+      setPanelTabs(dropStalePastes)
+  })
   const taskPanel: TaskPanel | null = mode ?? (activeTab?.kind === 'files' ? 'files'
     : activeTab?.kind === 'review' ? 'right' : null)
   function setMode(next: TaskPanel | null | undefined) {
@@ -3664,27 +3667,16 @@ function DesktopWorkspace() {
   function openPastedTextPanel(
     client: WakuClient, attachment: MessageAttachment, current: () => boolean, restoreFocus: () => void,
   ) {
-    if (!current()) return
+    if (!client.connected || !current()) return
     const version = navigationVersion.current
-    setTaskPanel(null)
     setProjectFile(null)
-    const tab = {
-      id: crypto.randomUUID(), client, attachment, restoreFocus,
+    const id = crypto.randomUUID()
+    setPanelTabs(state => openPastedTab(state, {
+      id, kind: 'paste', scope: pageScope, label: 'Pasted text', client, attachment, restoreFocus,
       current: () => client.connected && navigationVersion.current === version && current(),
-    }
-    setPastedTextPanel((previous) => {
-      const tabs = previous.tabs.filter((item) => item.current())
-      const match = tabs.find((item) => item.client === client && item.attachment.path === attachment.path &&
-        item.attachment.blob_reference === attachment.blob_reference)
-      if (match) return {
-        tabs: tabs.map((item) => item === match ? { ...item, restoreFocus } : item),
-        active: match.id,
-      }
-      return { tabs: [...tabs, tab], active: tab.id }
-    })
+    }))
+    setMode(undefined)
   }
-  const pastedTextTabs = pastedTextPanel.tabs.filter((tab) => tab.current())
-  const activePastedText = pastedTextTabs.find((tab) => tab.id === pastedTextPanel.active) ?? pastedTextTabs[0]
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -5057,16 +5049,6 @@ function DesktopWorkspace() {
     }
     activateTab(tab)
   }
-  function closePastedText(id: string) {
-    if (!activePastedText) return
-    const index = pastedTextTabs.findIndex((tab) => tab.id === id)
-    const remaining = pastedTextTabs.filter((tab) => tab.id !== id)
-    const active = id === activePastedText.id
-      ? (remaining[index] ?? remaining.at(-1))?.id ?? ''
-      : activePastedText.id
-    setPastedTextPanel({ tabs: remaining, active })
-    if (!remaining.length) pastedTextTabs[index]?.restoreFocus()
-  }
   function requestCloseGroup(id: string) {
     const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
     if (!group) return
@@ -5085,6 +5067,8 @@ function DesktopWorkspace() {
       setRemoteFileRequest(null)
     }
     setPanelTabs(current => closePanelTab(current, tab))
+    if (tab.kind === 'paste' && activeTab?.id === tab.id && pageTabs.length === 1 && tab.current())
+      tab.restoreFocus()
   }
   function closeWorkspacePanel() {
     if (activeTab && (activeTab.kind === 'files' || activeTab.kind === 'review')) closeTab(activeTab)
@@ -5147,7 +5131,6 @@ function DesktopWorkspace() {
       projectFile: !!projectFile,
       floating, paneFocused: !!pane, panel: taskPanel,
       mainTerminal: !!selectedTerminalId,
-      pasted: !!activePastedText && !taskPanel && !browserVisible && !showSideTerminal,
       tab: !!selectedTab,
     })
     switch (target) {
@@ -5164,14 +5147,11 @@ function DesktopWorkspace() {
       case 'main':
         if (selectedTerminalId) requestCloseGroup(selectedTerminalId)
         return
-      case 'paste':
-        if (activePastedText) closePastedText(activePastedText.id)
-        return
       case 'hide': setMode(null); break
       case 'tab':
         if (!selectedTab) return
         closeTab(selectedTab)
-        if (pageTabs.length > 1 || selectedTab.kind === 'terminal') return
+        if (pageTabs.length > 1 || selectedTab.kind === 'terminal' || selectedTab.kind === 'paste') return
         break
       case 'window': return desktopWindow.close()
     }
@@ -6024,7 +6004,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={browserVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
+            panel={browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -6055,7 +6035,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={browserVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
+            <TaskPanelToggles panel={browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && (
             <button
@@ -7035,12 +7015,11 @@ function DesktopWorkspace() {
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
-      {!inboxOpen && !taskPanel && !browserVisible && !showSideTerminal && !projectFile && !selectedTerminalId && activePastedText && (
+      {!!pastedTextTabs.length && (
         <PastedTextPanel
           tabs={pastedTextTabs}
-          active={activePastedText.id}
-          select={(id) => setPastedTextPanel((previous) => ({ ...previous, active: id }))}
-          close={closePastedText}
+          active={pasteVisible ? activeTab.id : undefined}
+          close={closeTab}
         />
       )}
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
@@ -7501,7 +7480,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           rightPanel={taskPanelAvailable ? {
-            open: browserVisible || showSideTerminal || rightPanelOpen(taskPanel),
+            open: browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}

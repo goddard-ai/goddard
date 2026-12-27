@@ -23,17 +23,17 @@ export const DesktopSidePanelLayout = createContext<{
 
 export function DesktopSidePanel({
   children, className, style, surface = 'files', ...props
-}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' | 'review' | 'browser' }) {
+}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' | 'review' | 'browser' | 'paste' }) {
   const layout = useContext(DesktopSidePanelLayout)
   const [resizedReview, setResizedReview] = useState(false)
   if (!layout) return <aside className={className} style={style} {...props}>{children}</aside>
   const width = surface === 'review'
     ? reviewPanelWidth(layout.width, resizedReview, layout.maximum)
     : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
-  const label = surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
+  const label = surface === 'paste' ? 'Resize pasted text panel' : surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
     : surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'
   return (
-    <div className={styles.frame} style={{ width, display: layout.browserVisible && surface !== 'browser' ? 'none' : undefined }}>
+    <div className={styles.frame} style={{ width, display: props.hidden || (layout.browserVisible && surface !== 'browser') ? 'none' : undefined }}>
       <aside className={`${className ?? ''} ${styles.content}`} style={{ ...style, width: '100%', maxWidth: 'none' }} {...props}>
         {children}
       </aside>

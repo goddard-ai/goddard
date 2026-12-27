@@ -78,7 +78,7 @@ export function encodePanelLayout(
     surfaces: [],
   }
   for (const tab of tabs) {
-    if (tab.scope !== owner.scope || tab.kind === 'browser') continue
+    if (tab.scope !== owner.scope || tab.kind === 'browser' || tab.kind === 'paste') continue
     if (tab.document) {
       if (tab.file?.owner !== panelFileOwner(owner.treeScope, owner.task, owner.cwd, false))
         continue

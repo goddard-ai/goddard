@@ -1,8 +1,20 @@
+import type { MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelChoice } from './task-panel'
 
 export type SavedReviewSource = Exclude<WorkspaceReviewSource, object>
+export type PastedTextTab = {
+  id: string
+  scope: string
+  kind: 'paste'
+  label: string
+  client: WakuClient
+  attachment: MessageAttachment
+  current: () => boolean
+  restoreFocus: () => void
+}
+
 export type PanelTab = {
   id: string
   scope: string
@@ -11,7 +23,7 @@ export type PanelTab = {
   reviewSource?: SavedReviewSource
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
-} & ({ kind: 'browser'; url: string } | { kind: Exclude<PanelChoice, 'browser'> })
+} & (PastedTextTab | { kind: 'browser'; url: string } | { kind: Exclude<PanelChoice, 'browser'> })
 
 export type PanelTabs = { tabs: PanelTab[]; selected: Record<string, string> }
 
@@ -22,6 +34,33 @@ export function openPanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
     tabs: existing ? state.tabs : [...state.tabs, tab],
     selected: { ...state.selected, [tab.scope]: tab.id },
   }
+}
+
+export function openPastedTab(state: PanelTabs, tab: PastedTextTab): PanelTabs {
+  if (!tab.current()) return state
+  const match = state.tabs.find(
+    (item) =>
+      item.kind === 'paste' &&
+      item.scope === tab.scope &&
+      item.current() &&
+      item.client === tab.client &&
+      item.attachment.path === tab.attachment.path &&
+      item.attachment.blob_reference === tab.attachment.blob_reference,
+  )
+  if (match?.kind !== 'paste') return openPanelTab(state, tab)
+  return {
+    tabs: state.tabs.map((item) =>
+      item === match ? { ...tab, id: match.id, attachment: match.attachment } : item,
+    ),
+    selected: { ...state.selected, [tab.scope]: match.id },
+  }
+}
+
+export function dropStalePastes(state: PanelTabs): PanelTabs {
+  return state.tabs.reduce(
+    (result, tab) => (tab.kind === 'paste' && !tab.current() ? closePanelTab(result, tab) : result),
+    state,
+  )
 }
 
 export function labelPanelTab(state: PanelTabs, id: string, label: string): PanelTabs {

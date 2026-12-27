@@ -74,7 +74,6 @@ test('Close addresses the topmost workspace layer before the window', () => {
     floating: false,
     paneFocused: false,
     mainTerminal: false,
-    pasted: false,
     tab: false,
     panel: null,
   }
@@ -89,7 +88,6 @@ test('Close addresses the topmost workspace layer before the window', () => {
   expect(workspaceCloseTarget({ ...tab, panel: 'sync' })).toBe('blocked')
   expect(workspaceCloseTarget({ ...tab, panel: 'landing' })).toBe('blocked')
   expect(workspaceCloseTarget({ ...tab, mainTerminal: true })).toBe('main')
-  expect(workspaceCloseTarget({ ...tab, pasted: true })).toBe('paste')
   expect(workspaceCloseTarget({ ...tab, panel: 'files' })).toBe('tab')
   expect(workspaceCloseTarget(tab)).toBe('tab')
   expect(workspaceCloseTarget(empty)).toBe('window')

@@ -19,6 +19,7 @@ import styles from './surface-chooser.style'
 
 const Card = createButton(styles.card)
 const paths = {
+  paste: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
   browser: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
   terminal: 'm4 5 7 7-7 7m9 0h7',
   files: 'M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
@@ -79,13 +80,15 @@ function FileTabButton({
   )
 }
 
-export function SurfaceStrip() {
+export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } = {}) {
   const actions = useContext(SurfaceActions)
   const current = useRef<HTMLDivElement>(null)
   useEffect(() => {
     current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [actions?.active])
+    if (focusActive) current.current?.querySelector('button')?.focus()
+  }, [actions?.active, focusActive])
   if (!actions?.active) return null
+  let pasteIndex = 0
   return (
     <div className={styles.strip} role="group" aria-label="Right panel tabs">
       {actions.tabs.map((tab) => {
@@ -99,6 +102,7 @@ export function SurfaceStrip() {
               : tab.kind === 'review'
                 ? 'Review'
                 : 'Terminal')
+        const accessibleLabel = tab.kind === 'paste' ? `Pasted text ${++pasteIndex}` : label
         return (
           <div
             key={tab.id}
@@ -119,6 +123,7 @@ export function SurfaceStrip() {
                 type="button"
                 className={styles.select}
                 aria-pressed={active}
+                aria-label={accessibleLabel}
                 onClick={() => actions.select(tab)}
               >
                 {tab.file ? (
@@ -144,7 +149,7 @@ export function SurfaceStrip() {
             <button
               type="button"
               className={styles.close}
-              aria-label={`Close ${label}`}
+              aria-label={`Close ${accessibleLabel}`}
               onClick={() => actions.close(tab)}
             >
               <svg
