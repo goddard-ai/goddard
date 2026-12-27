@@ -1,0 +1,226 @@
+import {
+  activitiesForBlock,
+  isContextCompaction,
+  type AgentSession,
+  type EvalAnswer,
+  type EvalQuestion,
+  type WakuClient,
+} from '@waku/client'
+import { routingReady } from './auto-route'
+import { turnEvaluation } from './turn-evaluation'
+import { suggestions } from './suggestion-settings'
+import { promptText, suggestedPrompts } from './suggested-prompts'
+import { proxy } from 'onyxia/valtio'
+
+const candidates = [
+  'do-that',
+  'whats-next',
+  'implement-plan',
+  'run-tests',
+  'commit-changes',
+  'add-tests',
+  'review-changes',
+  'open-pr',
+  'fix-errors',
+] as const
+type PickId = (typeof candidates)[number]
+const momentum = new Set<PickId>([
+  'do-that',
+  'implement-plan',
+  'run-tests',
+  'commit-changes',
+  'open-pr',
+  'fix-errors',
+])
+export function nextPrompt(
+  answer: EvalAnswer | undefined,
+  criteria: Record<string, unknown>,
+  fast: boolean,
+  disabled: readonly string[],
+) {
+  if (answer?.type !== 'choice') return
+  const id = candidates.find((id) => id === answer.choice)
+  if (!id || !Object.hasOwn(criteria, id) || disabled.includes(id)) return
+  const top = answer.probabilities[id] ?? 0
+  const second = Math.max(
+    0,
+    ...Object.entries(answer.probabilities)
+      .filter(([key]) => key !== id)
+      .map(([, probability]) => probability),
+  )
+  const relaxed = fast && momentum.has(id)
+  if (top <= 1 && top >= (relaxed ? 0.35 : 0.5) && top - second >= (relaxed ? 0.05 : 0.15))
+    return id
+}
+function eligible(task: AgentSession) {
+  const turn = task.turns.at(-1)
+  return !task.planning &&
+    !task.incognito &&
+    !task.archived_at &&
+    !task.boss_managed &&
+    task.status === 'idle' &&
+    !task.queued_messages?.length &&
+    turn?.status === 'completed'
+    ? turn.id
+    : undefined
+}
+export function nextQuestions(task: AgentSession, turnId: string, fast: boolean, ahead?: number) {
+  const criteria: Record<string, string | null> = {
+    archive: 'Archive this session',
+    'new-task': 'Start a new task',
+    'new-worktree': 'Start a task in a new worktree',
+    'new-prompt': 'Write and send a prompt of their own — something not listed',
+    other: null,
+  }
+  function add(id: PickId) {
+    criteria[id] = promptText('en', id, suggestedPrompts.state.overrides).condition
+  }
+  add('do-that')
+  add('whats-next')
+  if (task.phase === 'planning') add('implement-plan')
+  if (task.turns.at(-1)?.checkpoint?.files.length) {
+    add('run-tests')
+    add('commit-changes')
+    add('add-tests')
+    add('review-changes')
+    add('open-pr')
+    criteria.commit = 'Commit the changes through the Git UI'
+    criteria.push = 'Push the work to its remote'
+    criteria.revert = 'Rewind the workspace to before this turn'
+  }
+  if (
+    task.transcript_blocks.some(
+      (b) =>
+        b.turn_id === turnId &&
+        activitiesForBlock(b).some((a) => a.failed && !isContextCompaction(a)),
+    )
+  )
+    add('fix-errors')
+  if (task.workspace?.kind === 'worktree' && ahead !== 0)
+    criteria.land =
+      "Land the worktree's current commits onto its base. A positive unlandedCommits count means there is new work to land, even if the user landed the worktree before."
+  const instructions =
+    "The assistant's turn just settled. Which of these is the user most likely to do before their next prompt in this session? Judge from the turn's outcome and the user's recent actions." +
+    (fast
+      ? ' The user runs a move-fast, break-things posture: prefer picks that push the work forward — land, push, commit, fix, keep going — over review or tidy-up.'
+      : '')
+  return {
+    nextAction: { type: 'choice', instructions, criteria },
+    taskType: {
+      type: 'choice',
+      instructions: 'Classify what the user asked this turn to do.',
+      criteria: {
+        fix: 'Repair a bug, failure, or regression',
+        feature: 'Build new behavior or UI',
+        refactor: 'Restructure without changing behavior',
+        question: 'Answer or explain — no code change expected',
+        chore: 'Maintenance: deps, config, cleanup',
+        other: null,
+      },
+    },
+  } satisfies Record<string, EvalQuestion>
+}
+export async function predictPrompt(
+  client: WakuClient,
+  taskId: string,
+  turnId: string,
+  current: () => boolean,
+) {
+  const valid = () => current() && client.connected && suggestions.state.enabled
+  if (!valid()) return
+  const config = await client.request({ type: 'getSettings' })
+  if (!valid() || config.type !== 'settings' || !routingReady(config.settings)) return
+  const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
+  if (
+    !valid() ||
+    response.type !== 'session' ||
+    response.session?.id !== taskId ||
+    eligible(response.session) !== turnId
+  )
+    return
+  const task = response.session
+  const tree = task.workspace?.kind === 'worktree' ? task.workspace : null
+  let ahead: number | undefined
+  if (tree) {
+    const result = await client
+      .request({
+        type: 'workspace',
+        operation: { type: 'inspectGitPanel', cwd: tree.path, base: tree.baseBranch ?? null },
+      })
+      .catch(() => null)
+    if (!valid()) return
+    if (result?.type === 'workspace' && result.result.type === 'gitPanel' && result.result.snapshot)
+      ahead = result.result.snapshot.land_target?.ahead ?? 0
+  }
+  const questions = nextQuestions(task, turnId, suggestions.state.fast, ahead)
+  const state = {
+    ...turnEvaluation(task, turnId),
+    contextUsage: task.context_usage ?? null,
+    worktree: !!tree,
+    recentActions: [...(recent.get(client) ?? [])],
+    ...(ahead === undefined ? {} : { unlandedCommits: ahead }),
+  }
+  const result = await client.request(
+    { type: 'evaluate', questions, state, feature: 'next-action', timeoutSecs: null },
+    taskId,
+  )
+  if (!valid() || result.type !== 'evaluation') return
+  return nextPrompt(
+    result.evaluation.answers.nextAction,
+    questions.nextAction.criteria,
+    suggestions.state.fast,
+    suggestions.state.disabled,
+  )
+}
+
+// Hold only turn IDs for background tasks. A selected composer claims a
+// witnessed completion once, even across remounts and rapid selection changes.
+type Ticket = { turn: string; started: boolean; pick?: PickId }
+const owners = new WeakMap<WakuClient, typeof empty>()
+const empty = proxy<Record<string, Ticket | undefined>>({})
+export function predictionQueue(client: WakuClient | null) {
+  if (!client) return empty
+  let queue = owners.get(client)
+  if (!queue) {
+    queue = proxy<Record<string, Ticket | undefined>>({})
+    owners.set(client, queue)
+  }
+  return queue
+}
+const recent = new WeakMap<WakuClient, string[]>()
+export function recordPrompt(client: WakuClient, taskId: string, id?: PickId) {
+  delete predictionQueue(client)[taskId]
+  const actions = recent.get(client) ?? []
+  actions.push(id ?? 'new-prompt')
+  if (actions.length > 200) actions.shift()
+  recent.set(client, actions)
+}
+export function forgetPredictions(client: WakuClient | null) {
+  if (!client) return
+  recent.delete(client)
+  const queue = predictionQueue(client)
+  for (const id of Object.keys(queue)) delete queue[id]
+}
+export function witnessTurn(client: WakuClient, task: AgentSession, settled: boolean) {
+  const queue = predictionQueue(client)
+  const turn = eligible(task)
+  if (!turn || !suggestions.state.enabled) {
+    delete queue[task.id]
+    return
+  }
+  if (settled && queue[task.id]?.turn !== turn) queue[task.id] = { turn, started: false }
+  else if (queue[task.id]?.turn !== turn) delete queue[task.id]
+}
+export async function claimPrediction(client: WakuClient, id: string) {
+  const queue = predictionQueue(client)
+  const ticket = queue[id]
+  if (!ticket || ticket.started) return
+  ticket.started = true
+  const current = () => queue[id] === ticket
+  try {
+    const pick = await predictPrompt(client, id, ticket.turn, current)
+    if (current()) ticket.pick = pick
+  } catch {
+    // Prediction failure never blocks manual input.
+  }
+}

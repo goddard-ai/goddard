@@ -46,6 +46,12 @@ export function jevSections(
   rules: AutoPromptRule[] = [],
   overrides: Parameters<typeof promptRows>[1] = {},
 ) {
+  const fast = matchesJev(
+    query,
+    desktopText(locale, 'jev.tab_suggestions'),
+    desktopText(locale, 'suggestions.move_fast_title'),
+    desktopText(locale, 'suggestions.move_fast_description'),
+  )
   const canned = promptRows(locale, overrides).filter((row) =>
     matchesJev(
       query,
@@ -98,7 +104,8 @@ export function jevSections(
     prompts,
     automation,
     canned,
-    visible: !!canned.length || master || !!ids.length || automation || !!usage.length,
+    fast,
+    visible: fast || !!canned.length || master || !!ids.length || automation || !!usage.length,
   }
 }
 export function JevTabs({
@@ -110,7 +117,7 @@ export function JevTabs({
   const [tab, setTab] = useState<(typeof tabs)[number]>('suggestions')
   const choices = useSnapshot(suggestions.state)
   const [failed, setFailed] = useState(false)
-  const toggle = (id?: (typeof actions)[number][0]) =>
+  const toggle = (id?: (typeof actions)[number][0] | 'fast') =>
     setFailed(!suggestions.toggle(browserComposerPreferenceStorage(), id))
   const count = ['do-that', ...actions.map(([id]) => id)]
   const total = count.length
@@ -144,6 +151,38 @@ export function JevTabs({
               {desktopText(locale, `jev.tab_${id}`)}
             </Tab>
           ))}
+        </div>
+      )}
+      {(searching || tab === 'suggestions') && sections.fast && (
+        <div className={page.card}>
+          <div className={page.row}>
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+            >
+              <path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0" />
+            </svg>
+            <div className={shared.info}>
+              <h3 className={shared.label}>{desktopText(locale, 'suggestions.move_fast_title')}</h3>
+              <div className={shared.description}>
+                {desktopText(locale, 'suggestions.move_fast_description')}
+              </div>
+            </div>
+            <Button
+              type="button"
+              disabled={!choices.enabled}
+              aria-pressed={choices.fast}
+              onClick={() => toggle('fast')}
+            >
+              {desktopText(locale, choices.fast ? 'auto_prompts.disable' : 'auto_prompts.enable')}
+            </Button>
+          </div>
         </div>
       )}
       <SuggestedPromptSettings

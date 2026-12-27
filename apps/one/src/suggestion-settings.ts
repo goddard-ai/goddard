@@ -24,10 +24,12 @@ export const actions = [
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'> | null
 type Action = (typeof actions)[number][0]
 export function importedSuggestions(settings: {
+  move_fast_break_things?: unknown
   action_predictions_enabled?: unknown
   disabled_suggested_actions?: unknown
 }) {
   return {
+    fast: settings.move_fast_break_things === true,
     enabled: settings.action_predictions_enabled !== false,
     disabled: Array.isArray(settings.disabled_suggested_actions)
       ? settings.disabled_suggested_actions.filter((id): id is string => typeof id === 'string')
@@ -35,7 +37,7 @@ export function importedSuggestions(settings: {
   }
 }
 export function createSuggestions() {
-  const state = proxy({ enabled: false, disabled: [] as string[] })
+  const state = proxy({ fast: false, enabled: false, disabled: [] as string[] })
   let key = ''
   function restore(
     profile: string,
@@ -51,19 +53,28 @@ export function createSuggestions() {
         Array.isArray(value.disabled) &&
         value.disabled.every((id: unknown) => typeof id === 'string')
       )
-        Object.assign(state, { enabled: value.enabled, disabled: value.disabled })
+        Object.assign(state, {
+          fast: typeof value.fast === 'boolean' ? value.fast : defaults.fast,
+          enabled: value.enabled,
+          disabled: value.disabled,
+        })
     } catch {}
   }
-  function toggle(storage: StorageLike, action?: Action) {
+  function toggle(storage: StorageLike, action?: Action | 'fast') {
     if (!storage || !key) return false
-    const next = action
-      ? {
-          enabled: state.enabled,
-          disabled: state.disabled.includes(action)
-            ? state.disabled.filter((id) => id !== action)
-            : [...state.disabled, action],
-        }
-      : { enabled: !state.enabled, disabled: state.disabled }
+    const next = {
+      fast: action === 'fast' ? !state.fast : state.fast,
+      ...(action === 'fast'
+        ? { enabled: state.enabled, disabled: state.disabled }
+        : action
+          ? {
+              enabled: state.enabled,
+              disabled: state.disabled.includes(action)
+                ? state.disabled.filter((id) => id !== action)
+                : [...state.disabled, action],
+            }
+          : { enabled: !state.enabled, disabled: state.disabled }),
+    }
     try {
       storage.setItem(key, JSON.stringify(next))
     } catch {

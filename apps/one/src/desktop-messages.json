@@ -2749,6 +2749,16 @@
     "ja": "CI を修正",
     "zh-CN": "修复 CI"
   },
+  "suggestions.move_fast_title": {
+    "en": "Move fast, break things",
+    "ja": "速く進め、壊すことを恐れない",
+    "zh-CN": "快速行动、不怕出错"
+  },
+  "suggestions.move_fast_description": {
+    "en": "Jev leans toward momentum — land, push, commit, fix — and suggests those next steps more readily.",
+    "ja": "Jev は前に進む操作（取り込み、プッシュ、コミット、修正）を優先し、次の一手をより積極的に提案します。",
+    "zh-CN": "Jev 会倾向于推进工作的操作（合入、推送、提交、修复），并更积极地建议这些下一步。"
+  },
   "sync.behind_one": {
     "en": "1 commit behind %{upstream}",
     "ja": "%{upstream} より 1 コミット遅れています",

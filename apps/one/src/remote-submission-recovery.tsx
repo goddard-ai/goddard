@@ -159,12 +159,13 @@ export function RemoteSessionComposer({
       <Composer
         {...props}
         sendBlocked={recovery.busy}
-        send={async (selected, text, files, steer, annotations) => {
+        send={async (selected, text, files, steer, annotations, source) => {
           const version = store.drafts[task.id]?.version
           if (version === undefined || recovery.pending !== null)
             throw new Error('Check the remote draft before sending.')
           try {
             return await send(selected, text, files, steer, annotations, {
+              source,
               journal: recovery.journal(),
               version,
             })

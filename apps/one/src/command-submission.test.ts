@@ -146,3 +146,11 @@ test('new tasks keep the invocation and store the expanded first turn separately
   expect(prepared.text).toBe(text)
   await expect(resolve('/empty')).rejects.toThrow('empty message')
 })
+
+test('suggested text stays literal while the incognito guard remains active', () => {
+  for (const text of ['/land', '/compact', '/deploy', 'use [skill "deploy" (name: deploy)]']) {
+    expect(commandPresentation(text, undefined, 'suggestion')).toBeUndefined()
+    expect(commandPresentation(text)).toBeDefined()
+  }
+  expect(() => commandPresentation('/incognito', undefined, 'suggestion')).toThrow()
+})

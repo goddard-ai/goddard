@@ -35,9 +35,11 @@ const Chip = createButton(() => styles.chip)
 export function LandSuggestionChip({
   accept,
   label,
+  prompt,
 }: {
   accept: () => void
-  label: 'Land' | 'Push changes' | 'Archive'
+  label: string
+  prompt?: string
 }) {
   return (
     <div className={styles.row}>
@@ -54,7 +56,9 @@ export function LandSuggestionChip({
             strokeLinejoin="round"
             aria-hidden="true"
           >
-            {label === 'Push changes' ? (
+            {prompt ? (
+              <path d="M21 11.5a8.5 8.5 0 0 1-12.3 7.6L3 21l1.9-5.7A8.5 8.5 0 1 1 21 11.5Z" />
+            ) : label === 'Push changes' ? (
               <path d="M12 19V5M5 12l7-7 7 7" />
             ) : label === 'Archive' ? (
               <>
@@ -73,7 +77,7 @@ export function LandSuggestionChip({
           <span className={styles.hint}>⌘↩</span>
         </Tooltip.Trigger>
         <Tooltip.Popup className={styles.tooltip} side="top" sideOffset={6}>
-          {label}
+          {prompt ?? label}
         </Tooltip.Popup>
       </Tooltip.Root>
     </div>

@@ -120,6 +120,7 @@ export function readMacDesktopPreferences(): {
       new_worktree_default_branch?: unknown
       new_worktree_sync_default_branch?: unknown
       new_worktree_sync_branches?: unknown
+      move_fast_break_things?: unknown
       action_predictions_enabled?: unknown
       disabled_suggested_actions?: unknown
       auto_fetch_remotes?: unknown

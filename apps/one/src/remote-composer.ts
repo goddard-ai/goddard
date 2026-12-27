@@ -52,8 +52,10 @@ export function remoteComposerActions(
       attachments: MessageAttachment[],
       steer: boolean,
       annotations?: AnnotationSubmission,
-      recovery?: { journal: ReturnType<typeof remoteSubmission>; version: number },
+      options?: 'suggestion' | { journal: ReturnType<typeof remoteSubmission>; version: number; source?: 'suggestion' },
     ) {
+      const recovery = typeof options === 'object' ? options : undefined
+      const source = typeof options === 'string' ? options : recovery?.source
       function activeSend() {
         const owner = active()
         if (requireQueue && (!queue || !queue.allowsComposerSend(task.id, owner)))
@@ -64,7 +66,7 @@ export function remoteComposerActions(
         throw new Error('Check the previous remote submission first.')
       let session = await loadComposerTarget(activeSend(), task, steer)
       activeSend()
-      annotations = commandPresentation(text, annotations)
+      annotations = commandPresentation(text, annotations, source)
       if (annotations) {
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined
         if (!root) {

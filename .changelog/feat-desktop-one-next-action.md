@@ -1,0 +1,1 @@
+- Show Jev follow-up prompt suggestions after completed turns in One, with a Move fast setting for more frequent suggestions.

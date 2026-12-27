@@ -475,6 +475,8 @@ const keys = [
   'jev.group_actions',
   'jev.suggested_actions_description',
   'suggestions.actions_description',
+  'suggestions.move_fast_title',
+  'suggestions.move_fast_description',
   'suggestions.actions_enabled_count',
   'suggestions.action_disabled',
   'suggestions.action_off',

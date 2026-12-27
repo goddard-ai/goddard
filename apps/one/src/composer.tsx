@@ -1,3 +1,5 @@
+import { claimPrediction, predictionQueue, recordPrompt } from './next-action'
+import { promptText, shortLabel, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
@@ -30,7 +32,7 @@ import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } fr
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { approvalPrompt, approvalSent, emptyApprovalDraft } from './plan-approval'
 import { PlanApprovalChip, PlanApprovalContext, SealedPlan } from './plan-approval-ui'
 import { createButton } from 'onyxia/pandacss'
@@ -146,6 +148,7 @@ function EditableComposer({
     attachments: MessageAttachment[],
     steer: boolean,
     annotations?: AnnotationSubmission,
+    source?: 'suggestion',
   ) => Promise<string | void>
   checkQueuedSave: (
     taskId: string,
@@ -511,7 +514,7 @@ function EditableComposer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
-  async function submit(steer = false) {
+  async function submit(steer = false, canned = false) {
     const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
@@ -529,7 +532,7 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
-    const temporary = parseIncognitoCommand(text)
+    const temporary = canned ? null : parseIncognitoCommand(text)
     if (temporary) {
       if (!draftProjectId || !onSetIncognito) {
         setSendError(desktopText(locale, draftProjectId ? 'commands.incognito_no_draft' : 'commands.incognito_too_late'))
@@ -544,7 +547,7 @@ function EditableComposer({
       return
     }
     if (
-      consumeLandSubmission(text, store, draftTarget, version, () => {
+      !canned && consumeLandSubmission(text, store, draftTarget, version, () => {
         setSendError(null)
         onLand(task, client)
       })
@@ -555,7 +558,7 @@ function EditableComposer({
     setSendError(null)
     try {
       const goal = /^\/goal(?:\s|$)/u.test(text.trim())
-      if (goal || (text.trim() === '/fast' && task.provider === 'codex')) {
+      if (!canned && (goal || (text.trim() === '/fast' && task.provider === 'codex'))) {
         if (!compact || compact.task.id !== task.id || compact.client !== client)
           throw new Error('Task settings are unavailable.')
         const current = () => store.drafts[draftTarget.id]?.version === version
@@ -570,7 +573,7 @@ function EditableComposer({
           return
         }
       }
-      const title = renameTitle(text)
+      const title = canned ? null : renameTitle(text)
       if (title) {
         await onRename(title)
         if (store.drafts[draftTarget.id]?.version === version) {
@@ -580,7 +583,7 @@ function EditableComposer({
         return
       }
       if (
-        text.trim() === '/compact' &&
+        !canned && text.trim() === '/compact' &&
         await consumeCompact(
           text,
           compact?.task.id === task.id && compact.client === client ? compact : null,
@@ -601,7 +604,8 @@ function EditableComposer({
             text,
           )
         : undefined
-      const submissionId = await send(task, text, attachments, steer, annotations)
+      const submissionId = await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
+      if (!task.incognito) recordPrompt(client, task.id, canned ? promptId : undefined)
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
       if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
@@ -704,10 +708,26 @@ function EditableComposer({
   const { offer } = useSnapshot(landingFollowUp(client))
   const followUp = followUpAction && offer && matchesFollowUp(task, offer) &&
     landCheckout === JSON.stringify([offer.daemon, offer.cwd]) ? offer : null
+  const predictions = predictionQueue(client)
+  const ticket = useSnapshot(predictions)[task.id]
+  const templates = useSnapshot(suggestedPrompts.state)
+  const canPredict = !!client?.connected && choices.enabled && !busy && !approval && !draftProjectId &&
+    !task.incognito && !task.planning && task.status === 'idle' && !task.queued_messages?.length
+  useEffect(() => {
+    if (client && canPredict && ticket && !ticket.started) void claimPrediction(client, task.id)
+  }, [client, canPredict, task.id, ticket?.turn, ticket?.started])
+  const promptId = canPredict && !landOffer && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick)
+    ? ticket.pick : undefined
+  const canned = promptId ? promptText(locale, promptId, templates.overrides) : null
   const suggestion = followUp
     ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
-    : landOffer ? 'Land' : null
+    : landOffer ? 'Land' : canned ? shortLabel(canned.label) : null
   const showSuggestion = !approval && approvalShortcut && !!suggestion
+  const displayedPrompt = useRef<typeof canned>(null)
+  useLayoutEffect(() => {
+    displayedPrompt.current = canned
+    return () => { displayedPrompt.current = null }
+  }, [canned])
   function acceptSuggestion() {
     const field = input.current as HTMLTextAreaElement | null
     if (!approvalShortcut || field?.value?.trim() !== '' || pickingRef.current ||
@@ -715,6 +735,14 @@ function EditableComposer({
     if (approval) approval.approve()
     else if (client && followUp) followUpAction?.(client, followUp)
     else if (client && landOffer?.()) onLand(task, client)
+    else if (client && promptId && canned && displayedPrompt.current === canned && predictions[task.id]?.turn === ticket?.turn &&
+      predictions[task.id]?.pick === promptId && suggestions.state.enabled && !suggestions.state.disabled.includes(promptId)) {
+      const latest = promptText(locale, promptId, suggestedPrompts.state.overrides)
+      if (latest.label !== canned.label || latest.prompt !== canned.prompt) return
+      delete predictions[task.id]
+      store.edit(draftTarget, canned.prompt)
+      void submit(false, true)
+    }
   }
   return (
     <div className={styles.root}>
@@ -748,7 +776,7 @@ function EditableComposer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
-      {showSuggestion && <LandSuggestionChip label={suggestion} accept={acceptSuggestion} />}
+      {showSuggestion && <LandSuggestionChip prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion} />}
       {approval && (
         <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
           error={approval.error} disabled={approvalBlocked} />

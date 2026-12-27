@@ -8230,7 +8230,7 @@ function DesktopWorkspace() {
             checkQueuedSave={(taskId, message, steerTurnId) =>
               followUps$.checkUncertainSave(taskId, message, steerTurnId)
             }
-            send={async (task, text, attachments, steer, annotations) => {
+            send={async (task, text, attachments, steer, annotations, source) => {
               if (!connectedClient) throw new Error('The daemon is disconnected.')
               if (
                 rewindRunning.current.has(task.id) ||
@@ -8241,7 +8241,7 @@ function DesktopWorkspace() {
               const folder = projectsById.get(task.project_id)
               if (folder && !isProjectlessPath(folder.path, taskState?.projectlessRoot))
                 projectLocations.requireFolder(folder)
-              annotations = commandPresentation(text, annotations)
+              annotations = commandPresentation(text, annotations, source)
               if (annotations) {
                 const project = projects.find((entry) => entry.id === task.project_id)
                 if (!project) throw new Error('The task project is unavailable.')

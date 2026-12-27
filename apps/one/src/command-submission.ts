@@ -55,9 +55,14 @@ export function isIncognitoSubmission(text: string) {
   return /^\/incognito(?:\s|$)/u.test(text.trim())
 }
 
-export function commandPresentation(text: string, annotations?: AnnotationSubmission) {
+export function commandPresentation(
+  text: string,
+  annotations?: AnnotationSubmission,
+  source?: 'suggestion',
+) {
   if (isIncognitoSubmission(text))
     throw new Error('Use /incognito in a new task before sending. Your draft was kept.')
+  if (source === 'suggestion') return undefined
   if (annotations) return annotations
   const typed = text.trim()
   return typed.startsWith('/') || typed.includes('[skill ')
