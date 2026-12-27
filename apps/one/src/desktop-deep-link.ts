@@ -62,35 +62,64 @@ type NativeLinks = {
   subscribe(receive: (url: string) => void): () => void
 }
 
-// macOS retains the first Apple event, even when it arrived after startup.
-// Read it once per runtime so remounting the workspace never reopens a draft.
+// The macOS LinkingManager retains its first Apple event. Keep the lookup
+// and both sources of live URLs together across workspace effect remounts.
 export function createDesktopLinkListener() {
-  let initialized = false
-  return (links: NativeLinks, receive: (url: string) => void) => {
-    if (initialized) return links.subscribe(receive)
+  let phase: 'idle' | 'starting' | 'ready' = 'idle'
+  const workspaces: { receive: (url: string) => void }[] = []
+  let unsubscribe: (() => void) | undefined
+  let firstNative: string | undefined
+  const pending: string[] = []
 
-    let active = true
-    const pending: string[] = []
-    const unsubscribe = links.subscribe((url) => {
-      if (initialized) receive(url)
-      else pending.push(url)
+  function openURL(url?: string) {
+    if (!url) return
+    pending.push(url)
+    drain()
+  }
+
+  function drain() {
+    if (phase !== 'ready') return
+    while (workspaces.length && pending.length) workspaces.at(-1)!.receive(pending.shift()!)
+  }
+
+  function ready(initial: string | null) {
+    // A live Apple event can also be returned by initialURL. Suppress only
+    // that launch copy, preserving intentional repeated opens of a prompt.
+    if (initial && initial !== firstNative && initial !== pending[0]) pending.unshift(initial)
+    firstNative = undefined
+    phase = 'ready'
+    drain()
+  }
+
+  function listen(links: NativeLinks, handler: (url: string) => void) {
+    // Effect lifetimes may overlap. Route once to the newest mounted workspace.
+    const workspace = { receive: handler }
+    workspaces.push(workspace)
+    unsubscribe ??= links.subscribe((url) => {
+      if (phase !== 'ready') firstNative ??= url
+      openURL(url)
     })
-    function ready(initial: string | null) {
-      if (!active) return
-      initialized = true
-      if (initial && initial !== pending[0]) receive(initial)
-      for (const url of pending) receive(url)
-      pending.length = 0
+    if (phase === 'idle') {
+      phase = 'starting'
+      void links.initialURL().then(ready, () => ready(null))
+    } else if (phase === 'ready') {
+      drain()
     }
-    void links.initialURL().then(ready, () => ready(null))
     return () => {
-      active = false
-      unsubscribe()
+      const index = workspaces.indexOf(workspace)
+      if (index < 0) return
+      workspaces.splice(index, 1)
+      if (!workspaces.length) {
+        unsubscribe?.()
+        unsubscribe = undefined
+      }
     }
   }
+
+  return { listen, openURL }
 }
 
-export const listenForDesktopLinks = createDesktopLinkListener()
+export const desktopLinks = createDesktopLinkListener()
 
 // A first SSH bootstrap can outlast the daemon's five-second handshake.
 // Watch only the hosts already connecting, without starting retries or login prompts.

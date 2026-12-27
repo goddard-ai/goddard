@@ -36,7 +36,7 @@ test('preserves wrapped UUIDs from the original desktop URL', () => {
 })
 
 test('native launch links precede live links and never replay on workspace remount', async () => {
-  const listen = createDesktopLinkListener()
+  const { listen } = createDesktopLinkListener()
   const received: string[] = []
   const launch = 'goddard-preview://new-task?prompt=Launch'
   const warm = 'goddard-preview://new-task?prompt=Warm'
@@ -66,7 +66,7 @@ test('a first live URL also returned as initial opens once and a failed lookup s
   const url = 'goddard-preview://new-task?prompt=Hello'
   for (const fail of [false, true]) {
     const received: string[] = []
-    const stop = createDesktopLinkListener()({
+    const stop = createDesktopLinkListener().listen({
       initialURL: () => fail ? Promise.reject(new Error('unavailable')) : Promise.resolve(url),
       subscribe(send) {
         send(url)
@@ -78,6 +78,100 @@ test('a first live URL also returned as initial opens once and a failed lookup s
     stop()
     expect(received).toEqual([url, url])
   }
+})
+
+test('launch lookup and queued prompts survive a workspace remount in either order', async () => {
+  for (const resolveWhileUnmounted of [false, true]) {
+    const { listen, openURL } = createDesktopLinkListener()
+    const launch = 'goddard-preview://new-task?prompt=First'
+    const warm = 'goddard-preview://new-task?prompt=Second'
+    const last = 'goddard-preview://new-task?prompt=Third'
+    const received: string[] = []
+    let reads = 0
+    let emit: ((url: string) => void) | undefined
+    const links = {
+      async initialURL() {
+        reads++
+        return launch
+      },
+      subscribe(send: (url: string) => void) {
+        emit = send
+        return () => { emit = undefined }
+      },
+    }
+    const stop = listen(links, () => { throw new Error('delivered to unmounted workspace') })
+    openURL(warm)
+    emit!(last)
+    stop()
+    if (resolveWhileUnmounted) await Promise.resolve()
+    const cleanup = listen(links, (url) => received.push(url))
+    await Promise.resolve()
+    openURL(warm)
+    cleanup()
+    expect(emit).toBeUndefined()
+    expect(reads).toBe(1)
+    expect(received).toEqual([launch, warm, last, warm])
+  }
+})
+
+test('an immediate subscription event follows a launch still waiting for a workspace', async () => {
+  const { listen } = createDesktopLinkListener()
+  const launch = 'goddard-preview://new-task?prompt=First'
+  const warm = 'goddard-preview://new-task?prompt=Second'
+  const received: string[] = []
+  const initialURL = async () => launch
+  listen({ initialURL, subscribe: () => () => {} }, (url) => received.push(url))()
+  await Promise.resolve()
+  const stop = listen({
+    initialURL,
+    subscribe(send) {
+      send(warm)
+      return () => {}
+    },
+  }, (url) => received.push(url))
+  stop()
+  expect(received).toEqual([launch, warm])
+})
+
+test('overlapping workspace listeners deliver once and release the native subscription', async () => {
+  const { listen } = createDesktopLinkListener()
+  const listeners = new Set<(url: string) => void>()
+  const links = {
+    initialURL: async () => null,
+    subscribe(send: (url: string) => void) {
+      listeners.add(send)
+      return () => { listeners.delete(send) }
+    },
+  }
+  const received: string[] = []
+  const first = listen(links, (url) => received.push('first ' + url))
+  const second = listen(links, (url) => received.push('second ' + url))
+  await Promise.resolve()
+  listeners.forEach((send) => send('A'))
+  second()
+  listeners.forEach((send) => send('B'))
+  first()
+  expect(received).toEqual(['second A', 'first B'])
+  expect(listeners.size).toBe(0)
+})
+
+test('desktop callbacks do not hide the first live Apple event from launch deduplication', async () => {
+  const { listen, openURL } = createDesktopLinkListener()
+  const received: string[] = []
+  const desktop = 'goddard-preview://new-task?prompt=Desktop'
+  const apple = 'goddard-preview://new-task?prompt=Apple'
+  const stop = listen({
+    initialURL: async () => apple,
+    subscribe(send) {
+      openURL(desktop)
+      send(apple)
+      send(apple)
+      return () => {}
+    },
+  }, (url) => received.push(url))
+  await Promise.resolve()
+  stop()
+  expect(received).toEqual([desktop, apple, apple])
 })
 
 test('a newer task supersedes delayed navigation without changing a queued draft destination', () => {

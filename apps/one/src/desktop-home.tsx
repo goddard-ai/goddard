@@ -69,7 +69,7 @@ import {
   desktopDeepLink,
   enqueueDesktopLink,
   linkedDraftReadiness,
-  listenForDesktopLinks,
+  desktopLinks,
   waitForLinkedTask,
 } from './desktop-deep-link'
 import type { ComposerDraft, CustomCommand } from '@waku/client'
@@ -3668,8 +3668,8 @@ function DesktopWorkspace() {
     const link = target && desktopDeepLink(target)
     if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link))
   }, [])
-  useAppEvent('openURL', handleDesktopURL)
-  useEffect(() => listenForDesktopLinks(One.Linking, handleDesktopURL), [handleDesktopURL])
+  useAppEvent('openURL', desktopLinks.openURL)
+  useEffect(() => desktopLinks.listen(One.Linking, handleDesktopURL), [handleDesktopURL])
   const pendingDesktopLink = pendingDesktopLinks[0]
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   const desktopLookup = useRef<AbortController | null>(null)
