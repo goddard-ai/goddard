@@ -1,4 +1,5 @@
-import { SurfaceMenu } from './surface-chooser'
+import { terminalRows } from './terminal-sidebar'
+import { SurfaceStrip } from './surface-chooser'
 import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-panel'
 import dockStyles from './remote-terminal-dock.style'
 import { AlertDialog } from 'one/ui'
@@ -175,6 +176,15 @@ export function RemoteTerminalDock({
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
   const layout = useContext(DesktopSidePanelLayout)
   const side = layout?.remoteTerminalSide && !zoom
+  const syncTabs = layout?.remoteTerminalSide ? layout.syncRemoteTabs : undefined
+  function reportTabs(reveal = false) {
+    if (!syncTabs) return
+    const rows = terminalRows(state.panes, state.groups).map(({ anchor, members }) => ({
+      id: anchor.id, label: anchor.title, members: members.map(item => item.id),
+    }))
+    syncTabs(rows, state.visible ? state.selected : null, reveal)
+  }
+  useLayoutEffect(() => reportTabs(), [syncTabs, state, panes, groups, selected, visible])
   const reportVisible = layout?.setRemoteDockVisible
   useLayoutEffect(() => {
     reportVisible?.(visible && !zoom)
@@ -200,7 +210,11 @@ export function RemoteTerminalDock({
   )
   function command(action: RemoteTerminalCommand) {
     if (!git.current() || closing) return
-    if (action === 'hide') hide()
+    if (typeof action === 'object') {
+      if (!state.panes.some(item => item.id === action.id && !item.closing)) return
+      if (action.type === 'select') dock.select(action.id)
+      else setClosing(action.id)
+    } else if (action === 'hide') hide()
     else if (action === 'new') dock.newTerminal(focused.current)
     else if (action === 'split') {
       const pane = [focused.current, zoom, selected].find((id) => id && frames.has(id))
@@ -213,6 +227,7 @@ export function RemoteTerminalDock({
       state.visible = true
       state.focus++
     }
+    if (typeof action === 'string' && state.visible) reportTabs(true)
   }
   useEffect(() => {
     terminalCommand.current = command
@@ -238,6 +253,8 @@ export function RemoteTerminalDock({
         }
         style={side ? { width: layout?.terminalWidth } : split ? { height: cardHeight } : undefined}
       >
+        {side && <SurfaceStrip />}
+        <div className={side || split || zoom ? styles.paneGroup : styles.paneDock} style={split && !side ? { height: cardHeight } : undefined}>
         {panes.map((item, index) => {
           const { id } = item
           const pane = state.panes[index]!
@@ -309,8 +326,7 @@ export function RemoteTerminalDock({
                     armed={armed.id === id}
                     expand={expand}
                     dismiss={hide}
-                    actions={<>
-                      {side && <SurfaceMenu />}
+                    actions={
                       <TerminalPaneMenu
                         grouped={ids.length > 1}
                         full={ids.length >= (zoom === id ? paneLimit : taskPaneLimit)}
@@ -327,7 +343,7 @@ export function RemoteTerminalDock({
                           dock.select(id)
                         }}
                       />
-                    </>}
+                    }
                   />
                 )}
               </header>
@@ -399,13 +415,16 @@ export function RemoteTerminalDock({
                     if (!active || !git.current() || closing) return
                     if (shortcut === 'close') requestClose()
                     else if (shortcut === 'stop-task') stopTaskFromTerminal?.()
-                    else if (shortcut === 'new') dock.newTerminal(id)
-                    else if (shortcut === 'split' || shortcut === 'split-down')
+                    else if (shortcut === 'new') {
+                      dock.newTerminal(id)
+                      reportTabs(true)
+                    } else if (shortcut === 'split' || shortcut === 'split-down')
                       dock.open(id, shortcut === 'split-down')
                     else if (shortcut === 'maximize') expand()
                     else if (shortcut === 'palette') openPalette(id)
                     else if (shortcut === 'cycle') {
                       if (dock.cycle()) hide()
+                      else reportTabs(true)
                     } else hide()
                   }}
                 />
@@ -413,6 +432,7 @@ export function RemoteTerminalDock({
             </section>
           )
         })}
+        </div>
         {side && <TerminalPanelResize />}
       </div>
       <AlertDialog.Root

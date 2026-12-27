@@ -1,11 +1,6 @@
 import { expect, test } from 'bun:test'
-import {
-  addBrowserTab,
-  browserAddress,
-  closeBrowserTab,
-  labelBrowserTab,
-  type BrowserTabs,
-} from './browser-tabs'
+import { openPanelTab, closePanelTab, labelPanelTab, type PanelTabs } from './panel-tabs'
+import { browserAddress } from './browser-tabs'
 
 test('browser addresses distinguish local servers, domains, and search terms', () => {
   expect(browserAddress(' localhost:3000/api ')).toBe('http://localhost:3000/api')
@@ -37,38 +32,43 @@ test('browser address entry rejects malformed and non-web targets', () => {
 })
 
 test('new tabs preserve the previous task and select an adjacent sibling on close', () => {
-  const a = { scope: 'task:one', id: 'a', url: 'http://localhost:4000/' }
+  const a = { kind: 'browser' as const, scope: 'task:one', id: 'a', url: 'http://localhost:4000/' }
   const b = { ...a, id: 'b' }
   const c = { ...a, id: 'c' }
   const other = { ...a, scope: 'terminal:one', id: 'd' }
-  const state = [a, other, b, c].reduce<BrowserTabs>(addBrowserTab, { tabs: [], selected: {} })
+  const state = [a, other, b, c].reduce<PanelTabs>(openPanelTab, { tabs: [], selected: {} })
   expect(state.selected).toEqual({ 'task:one': 'c', 'terminal:one': 'd' })
-  const previous = closeBrowserTab(state, c)
+  const previous = closePanelTab(state, c)
   expect(previous.selected[a.scope]).toBe('b')
-  const next = closeBrowserTab({ ...state, selected: { ...state.selected, [a.scope]: 'b' } }, b)
-  expect(next.selected[a.scope]).toBe('c')
-  const inactive = closeBrowserTab(next, a)
-  expect(inactive.selected).toEqual(state.selected)
-  expect(closeBrowserTab(inactive, c)).toEqual({ tabs: [other], selected: { 'terminal:one': 'd' } })
+  const next = closePanelTab({ ...state, selected: { ...state.selected, [a.scope]: 'b' } }, b)
+  expect(next.selected[a.scope]).toBe('a')
+  const inactive = closePanelTab(next, c)
+  expect(inactive.selected).toEqual(next.selected)
+  expect(closePanelTab(inactive, a)).toEqual({ tabs: [other], selected: { 'terminal:one': 'd' } })
 })
 
 test('inactive page title updates preserve selection and late updates cannot revive closed tabs', () => {
-  const tab = { id: 'page', scope: 'task:one', url: 'http://localhost:3000/' }
-  const first = addBrowserTab({ tabs: [], selected: {} }, tab)
-  const second = addBrowserTab(first, { ...tab, id: 'other' })
-  const renamed = labelBrowserTab(second, tab.id, 'Example')
+  const tab = {
+    kind: 'browser' as const,
+    id: 'page',
+    scope: 'task:one',
+    url: 'http://localhost:3000/',
+  }
+  const first = openPanelTab({ tabs: [], selected: {} }, tab)
+  const second = openPanelTab(first, { ...tab, id: 'other' })
+  const renamed = labelPanelTab(second, tab.id, 'Example')
   expect(renamed.tabs[0]).toEqual({ ...tab, label: 'Example' })
   expect(renamed.selected).toBe(second.selected)
-  const closed = closeBrowserTab(renamed, tab)
-  expect(labelBrowserTab(closed, tab.id, 'Late')).toBe(closed)
+  const closed = closePanelTab(renamed, tab)
+  expect(labelPanelTab(closed, tab.id, 'Late')).toBe(closed)
 })
 
 test('empty browser pages have their own history identity and no implicit search', () => {
-  const blank = { id: 'start', scope: 'task:one', url: '' }
-  const state = addBrowserTab({ tabs: [], selected: {} }, blank)
+  const blank = { kind: 'browser' as const, id: 'start', scope: 'task:one', url: '' }
+  const state = openPanelTab({ tabs: [], selected: {} }, blank)
   expect(browserAddress(blank.url)).toBeUndefined()
-  const named = labelBrowserTab(state, blank.id, 'Browser')
-  const next = addBrowserTab(named, { ...blank, id: 'second' })
+  const named = labelPanelTab(state, blank.id, 'Browser')
+  const next = openPanelTab(named, { ...blank, id: 'second' })
   expect(next.selected[blank.scope]).toBe('second')
-  expect(closeBrowserTab(next, next.tabs[1])).toEqual(named)
+  expect(closePanelTab(next, next.tabs[1])).toEqual(named)
 })

@@ -1,4 +1,3 @@
-import { SurfaceMenu } from './surface-chooser'
 import { useMemo } from 'react'
 import { Menu, Tooltip } from 'one/ui'
 import {
@@ -129,7 +128,6 @@ export function ReviewToolbar({
           Refresh changes
         </Tooltip.Popup>
       </Tooltip.Root>
-      <SurfaceMenu />
       <Tooltip.Root>
         <Tooltip.Trigger className={styles.action} aria-label="Close review" onClick={close}>
           <svg

@@ -1,3 +1,4 @@
+import type { TerminalTab } from './panel-tabs'
 import { createContext, useContext, useState } from 'react'
 import type { JSX } from 'one/jsx-runtime'
 import { FILES_MIN_WIDTH, reviewPanelWidth } from './desktop-files-layout'
@@ -7,6 +8,7 @@ import styles from './desktop-side-panel.style'
 export const DesktopSidePanelLayout = createContext<{
   browserVisible?: boolean
   remoteTerminalSide: boolean
+  syncRemoteTabs: (rows: TerminalTab[], selected: string | null, reveal?: boolean) => void
   showSideTerminal: boolean
   terminalWidth: number
   setRemoteDockVisible: (visible: boolean) => void

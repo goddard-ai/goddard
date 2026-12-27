@@ -1,4 +1,5 @@
-import { SurfaceMenu } from './surface-chooser'
+import { panelFile } from './panel-tabs'
+import { SurfaceActions, SurfaceStrip } from './surface-chooser'
 import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
@@ -301,7 +302,16 @@ function ReadyGitPanel({
         setActionError(cause instanceof Error ? cause.message : 'Could not reveal file.')
     }
   }
-  const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(null)
+  const surfaces = useContext(SurfaceActions)
+  const fileOwner = JSON.stringify([treeOwner, task.id, cwd, !!task.incognito])
+  const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
+  const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(() =>
+    panelFile(fileTab, fileOwner),
+  )
+  const rememberFile = surfaces?.rememberFile
+  useEffect(() => {
+    if (fileTab && !openFile) rememberFile?.(fileTab.id, fileOwner, fileTarget)
+  }, [fileTab?.id, fileOwner, fileTarget, rememberFile, openFile])
   const lastReview = useRef<ReviewedPatch | null>(null)
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
     const { source } = reviewed.data
@@ -813,6 +823,7 @@ function ReadyGitPanel({
   if (reviewOpen)
     return (
       <DesktopSidePanel surface="review" aria-label="Git" tabIndex={-1} className={styles.reviewPanel}>
+        {rightPanel && <SurfaceStrip />}
         <WorkspaceReview
           key={JSON.stringify([treeOwner, task.id, cwd, !!task.incognito, reviewOpen.turn?.id])}
           tree={workspaceTreeState(treeOwner, task.id, cwd)}
@@ -835,6 +846,7 @@ function ReadyGitPanel({
   if (fileTarget)
     return (
       <DesktopSidePanel aria-label="Git" tabIndex={-1} className={styles.panel}>
+        {rightPanel && <SurfaceStrip />}
         <GitFilePreview
           client={client}
           cwd={cwd}
@@ -926,13 +938,12 @@ function ReadyGitPanel({
   if (files)
     return (
       <DesktopSidePanel aria-label="Files" tabIndex={-1} className={styles.filesPanel}>
-        <header className={styles.header}>
+        {initialFiles ? <SurfaceStrip /> : <header className={styles.header}>
           <strong>Files</strong>
-          {initialFiles && <SurfaceMenu />}
           <button type="button" onClick={() => setFiles(null)}>
             Close
           </button>
-        </header>
+        </header>}
         <WorkspaceTree
           client={client}
           root={files.root}

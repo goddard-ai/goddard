@@ -1,6 +1,9 @@
-import { SurfaceActions, SurfaceChooser, SurfaceMenu } from './surface-chooser'
+import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { BrowserPage } from './browser-panel.macos'
-import { addBrowserTab, closeBrowserTab, labelBrowserTab, type BrowserTabs } from './browser-tabs'
+import {
+  openPanelTab, closePanelTab, labelPanelTab, rememberPanelFile, syncTerminalTabs,
+  type PanelTabs, type PanelTab, type TerminalTab,
+} from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
 import type { TurnReviewRequest } from './workspace-review-data'
@@ -278,23 +281,6 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
-  const [browserTabs, setBrowserTabs] = useState<BrowserTabs>({ tabs: [], selected: {} })
-  const renameBrowserTab = useCallback((id: string, label: string) => {
-    setBrowserTabs(state => labelBrowserTab(state, id, label))
-  }, [])
-  const [sideTerminalScopes, setSideTerminalScopes] = useState<ReadonlySet<string>>(() => new Set())
-  const [remoteDockVisible, setRemoteDockVisible] = useState(false)
-  const [hiddenBrowsers, setHiddenBrowsers] = useState<Record<string, boolean>>({})
-  const [taskPanel, updateTaskPanel] = useState<TaskPanel | null>(null)
-  function setTaskPanel(next: Parameters<typeof updateTaskPanel>[0]) {
-    if (browserVisible) setHiddenBrowsers(current => ({ ...current, [pageScope]: true }))
-    updateTaskPanel(next)
-  }
-  const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
-  useEffect(() => {
-    if (taskPanel && panelShortcutFocus.current) taskPanelElement()?.focus()
-    if (!taskPanel) panelShortcutFocus.current = null
-  }, [taskPanel])
   const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
   const consumeTurnReview = useCallback((id: string) => {
     setTurnReview((current) => current?.id === id ? null : current)
@@ -671,6 +657,58 @@ function DesktopWorkspace() {
     return unsubscribeProjects
   }, [remoteWorkspace])
   const remoteSelected = useRemoteSelection(remoteWorkspace)
+  const panelHost = remoteWorkspace?.catalogs.selection.state.hostId
+  const panelIdentity = panelHost && remoteWorkspace?.remotes.identityFor(panelHost)
+  const pageScope = selectedTerminalId ? `terminal:${selectedTerminalId}`
+    : remoteSelected ? `remote:${panelIdentity ? remoteFinderEditorOwner(panelIdentity) : ''}:${remoteSelected}`
+    : selectedTaskId ? `task:${selectedTaskId}` : 'workspace'
+  const [panelTabs, setPanelTabs] = useState<PanelTabs>({ tabs: [], selected: {} })
+  const [panelModes, setPanelModes] = useState<Record<string, TaskPanel | null | undefined>>({})
+  const [sideTerminalScopes, setSideTerminalScopes] = useState<ReadonlySet<string>>(() => new Set())
+  const terminalRequest = useRef<string | null>(null)
+  const [remoteDockVisible, setRemoteDockVisible] = useState(false)
+  const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === pageScope), [panelTabs.tabs, pageScope])
+  const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[pageScope])
+  // Undefined follows the selected tab. Null hides the strip without closing its contents.
+  const mode = panelModes[pageScope]
+  const activeTab = mode === undefined ? selectedTab : undefined
+  const browserVisible = activeTab?.kind === 'browser'
+  const taskPanel: TaskPanel | null = mode ?? (activeTab?.kind === 'files' ? 'files'
+    : activeTab?.kind === 'review' ? 'right' : null)
+  function setMode(next: TaskPanel | null | undefined) {
+    setPanelModes(current => ({ ...current, [pageScope]: next }))
+  }
+  function activateTab(tab: PanelTab) {
+    setPanelTabs(current => openPanelTab(current, tab))
+    setMode(undefined)
+  }
+  function setTaskPanel(update: TaskPanel | null | typeof requestedTaskPanel) {
+    const next = typeof update === 'function' ? update(taskPanel) : update
+    if (next === 'files' || next === 'right') {
+      const kind = next === 'files' ? 'files' : 'review'
+      activateTab({ scope: pageScope, id: kind + ':' + pageScope, kind })
+    } else setMode(next)
+  }
+  function openFilesPanel(scope = pageScope) {
+    if (scope !== pageScope) {
+      setPanelTabs(state => openPanelTab(state, { scope, id: 'files:' + scope, kind: 'files' }))
+      setPanelModes(current => ({ ...current, [scope]: undefined }))
+      return
+    }
+    const next = requestedTaskPanel(taskPanel)
+    setTaskPanel(next === 'right' ? 'files' : next)
+  }
+  const rememberFile = useCallback((id: string, owner: string, target: GitFileTarget | null) => {
+    setPanelTabs(state => rememberPanelFile(state, id, owner, target))
+  }, [])
+  const renameBrowserTab = useCallback((id: string, label: string) => {
+    setPanelTabs(state => labelPanelTab(state, id, label))
+  }, [])
+  const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
+  useEffect(() => {
+    if (taskPanel && panelShortcutFocus.current) taskPanelElement()?.focus()
+    if (!taskPanel) panelShortcutFocus.current = null
+  }, [taskPanel])
   useEffect(() => setTurnReview(null), [selectedTaskId, remoteSelected])
   useEffect(
     () =>
@@ -2199,7 +2237,7 @@ function DesktopWorkspace() {
       current: remoteFinderCurrentVisit,
     })
     setRemoteFinderOpen(false)
-    setTaskPanel(requestedTaskPanel)
+    openFilesPanel()
   }
   useEffect(() => {
     setRemoteFinderOpen(false)
@@ -2510,7 +2548,8 @@ function DesktopWorkspace() {
     (finderBase !== undefined
       ? (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
       : null)
-  const standaloneFileCwd = fileToOpen?.taskId === selectedTask?.id &&
+  const allowFilePreview = taskPanel === 'files' || taskPanel === 'git'
+  const standaloneFileCwd = allowFilePreview && fileToOpen?.taskId === selectedTask?.id &&
     fileToOpen?.daemon === daemonIdentity
     ? fileToOpen.standalone
       ? fileToOpen.cwd
@@ -4157,6 +4196,10 @@ function DesktopWorkspace() {
     if (background) return
     setTerminalsExpanded(true)
     if (owner) {
+      if (sideTerminalScopes.has('task:' + owner) && pageScope === 'task:' + owner) {
+        terminalRequest.current = pageScope
+        setMode(undefined)
+      }
       setTerminalByTask((current) => ({ ...current, [owner]: terminal.id }))
       setTerminalPanelVisible(true)
       setSelectedTerminalId(null)
@@ -4307,6 +4350,11 @@ function DesktopWorkspace() {
     setStandaloneDock(null)
     terminalHomeGeneration.current++
     if (terminal.owner && !terminal.detached) {
+      const owner = 'task:' + terminal.owner
+      if (sideTerminalScopes.has(owner)) {
+        terminalRequest.current = owner
+        setPanelModes(current => ({...current, [owner]: undefined}))
+      }
       setSelectedTaskId(terminal.owner)
       setTerminalByTask((current) => ({ ...current, [terminal.owner!]: terminal.id }))
       setTerminalPanelVisible(true)
@@ -4337,6 +4385,11 @@ function DesktopWorkspace() {
         terminal.cwd === gitCwd,
     )
     if (terminalPanelVisible && activePanel) {
+      if (sideTerminalScopes.has(pageScope) && !showSideTerminal) {
+        const target = pageTabs.find(tab => tab.kind === 'terminal' && frames.has(tab.id))
+        if (target) selectPanelTab(target)
+        return
+      }
       if (focusedTerminalId && frames.has(focusedTerminalId)) {
         setTerminalPanelVisible(false)
         setComposerFocus((current) => ({
@@ -4351,6 +4404,10 @@ function DesktopWorkspace() {
         terminal.owner === selectedTask.id && !terminal.detached && terminal.cwd === gitCwd,
     )
     if (existing) {
+      if (sideTerminalScopes.has(pageScope)) {
+        terminalRequest.current = pageScope
+        setMode(undefined)
+      }
       setTerminalByTask((current) => ({ ...current, [selectedTask.id]: existing.id }))
       setTerminalPanelVisible(true)
       setSelectedTerminalId(null)
@@ -4498,29 +4555,22 @@ function DesktopWorkspace() {
   function dismissServer() {
     setServers(queue => queue.filter(item => item !== server))
   }
-  const pageScope = selectedTerminalId ? `terminal:${selectedTerminalId}`
-    : remoteSelected ? `remote:${remoteSelected}`
-    : selectedTaskId ? `task:${selectedTaskId}` : 'workspace'
-  const browserVisible = !hiddenBrowsers[pageScope] && !!browserTabs.selected[pageScope]
-  const pageTabs = useMemo(() => browserTabs.tabs.filter(tab => tab.scope === pageScope), [browserTabs.tabs, pageScope])
   useEffect(() => {
-    if (!browserTabs.tabs.length) return
+    if (!panelTabs.tabs.length) return
     const live = new Set(terminals.map(item => `terminal:${item.id}`))
     if (taskState) {
       for (const task of taskState.sessions) live.add(`task:${task.id}`)
       for (const id of Object.keys(draftTasks)) live.add(`task:${id}`)
     }
-    const stale = browserTabs.tabs.filter(tab =>
+    const stale = panelTabs.tabs.filter(tab =>
       (tab.scope.startsWith('terminal:') || (taskState && tab.scope.startsWith('task:'))) &&
       tab.scope !== pageScope && !live.has(tab.scope),
     )
-    if (stale.length) setBrowserTabs(state => stale.reduce(closeBrowserTab, state))
-  }, [browserTabs.tabs, pageScope, terminals, taskState, draftTasks])
+    if (stale.length) setPanelTabs(state => stale.reduce(closePanelTab, state))
+  }, [panelTabs.tabs, pageScope, terminals, taskState, draftTasks])
   function openBrowserTab(url = '') {
     setDaemonSettings(null)
-    const tab = { id: crypto.randomUUID(), url, scope: pageScope }
-    setBrowserTabs(state => addBrowserTab(state, tab))
-    setHiddenBrowsers(current => ({ ...current, [pageScope]: false }))
+    activateTab({kind: 'browser', id: crypto.randomUUID(), url, scope: pageScope})
   }
   function openServer(inTab = false) {
     if (!server || !terminals.some(item => item.id === server.id)) return
@@ -4871,16 +4921,76 @@ function DesktopWorkspace() {
 
   const sideTerminal = sideTerminalScopes.has(pageScope) && !selectedTerminalId &&
     (remoteSelected ? remoteDockVisible : !standaloneDock && !!frames.size)
-  const showSideTerminal = sideTerminal && !taskPanel && !browserVisible && !inboxOpen && !projectFile
+  const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !inboxOpen && !projectFile
   const sideWidthLimit = filesWidthLimit(workspaceWidth, sidebarVisible ? sidebarWidth : 0)
   const terminalWidth = Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
   const taskPanelAvailable = !selectedTerminalId && !inboxOpen && !projectFile &&
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
+  const syncRemoteTabs = useCallback((rows: TerminalTab[], selected: string | null, reveal = false) => {
+    const requested = (reveal || terminalRequest.current === pageScope) && !!selected
+    if (requested) setPanelModes(current => current[pageScope] === undefined ? current : {...current, [pageScope]: undefined})
+    if (requested) terminalRequest.current = null
+    setPanelTabs(current => syncTerminalTabs(current, pageScope, rows, requested ? selected : null))
+  }, [pageScope])
+  useEffect(() => {
+    if (remoteSelected || !sideTerminalScopes.has(pageScope) || !selectedTaskId || !gitCwd) return
+    const rows = sidebarTerminals.filter(({ anchor }) =>
+      anchor.owner === selectedTaskId && !anchor.detached && anchor.cwd === gitCwd,
+    ).map(({ anchor, members }) => ({
+      id: anchor.id, label: anchor.customTitle || anchor.title, members: members.map(item => item.id),
+    }))
+    const selected = terminalPanelVisible ? terminalByTask[selectedTaskId] : null
+    const requested = terminalRequest.current === pageScope && !!selected
+    if (requested) terminalRequest.current = null
+    setPanelTabs(current => syncTerminalTabs(current, pageScope, rows, requested ? selected : null))
+  }, [pageScope, remoteSelected, sideTerminalScopes, selectedTaskId, gitCwd, sidebarTerminals, terminalPanelVisible, terminalByTask])
+
+  // Closing a browser or review can reveal a different shell than the last focused one.
+  useEffect(() => {
+    if (activeTab?.kind !== 'terminal') return
+    if (remoteSelected) remoteTerminal.current?.({ type: 'select', id: activeTab.id })
+    else if (selectedTaskId && terminals.some(item =>
+      item.id === activeTab.id && item.owner === selectedTaskId && item.cwd === gitCwd && !item.detached,
+    )) {
+      setTerminalByTask(current => current[selectedTaskId] === activeTab.id ? current :
+        {...current,[selectedTaskId]:activeTab.id})
+      setTerminalPanelVisible(true)
+      setTerminalFocusRequest(current => current + 1)
+    }
+  }, [pageScope, activeTab?.id])
+  function selectPanelTab(tab: PanelTab) {
+    if (tab.kind === 'terminal' && activeTab?.id === tab.id) {
+      if (remoteSelected) remoteTerminal.current?.({ type: 'select', id: tab.id })
+      else {
+        const terminal = terminals.find(item => item.id === tab.id && item.owner === selectedTaskId)
+        if (!terminal) return
+        selectTerminal(terminal)
+      }
+    }
+    activateTab(tab)
+  }
+  function closeTab(tab: PanelTab) {
+    if (tab.kind === 'terminal') {
+      if (remoteSelected) remoteTerminal.current?.({ type: 'close', id: tab.id })
+      else requestCloseTerminal(tab.id)
+      return
+    }
+    if (tab.kind === 'files') {
+      setFileToOpen(null)
+      setRemoteFileRequest(null)
+    }
+    setPanelTabs(current => closePanelTab(current, tab))
+  }
+  function closeWorkspacePanel() {
+    if (activeTab && (activeTab.kind === 'files' || activeTab.kind === 'review')) closeTab(activeTab)
+    else setTaskPanel(null)
+  }
   function chooseSurface(choice: PanelChoice) {
     if (choice === 'browser') return openBrowserTab()
     if (choice === 'terminal') {
-      setTaskPanel(null)
+      terminalRequest.current = pageScope
+      setMode(undefined)
       setSideTerminalScopes(scopes => new Set(scopes).add(pageScope))
       if (remoteSelected) remoteTerminal.current?.('new')
       else if (gitCwd && selectedTask) createTerminal(gitCwd, selectedTask.id)
@@ -4888,34 +4998,19 @@ function DesktopWorkspace() {
   }
 
   function toggleTaskPanel(next: TaskPanel) {
-    if (next === 'right' && showSideTerminal) {
-      if (remoteSelected) remoteTerminal.current?.('hide')
-      else if (surface) hideDockedTerminal(surface)
-      return
-    }
-    if (next === 'right' && !taskPanel && !pageTabs.length && sideTerminalScopes.has(pageScope)) {
-      if (remoteSelected && remoteTerminal.current) {
-        remoteTerminal.current('toggle')
-        return
-      }
-      if (!remoteSelected && selectedTaskId && terminals.some(item =>
-        item.owner === selectedTaskId && !item.detached && item.cwd === gitCwd,
-      )) {
-        toggleTaskTerminal()
-        return
-      }
-    }
-    if (next === 'right' && pageTabs.length && (browserVisible || !taskPanel)) {
-      if (browserVisible && taskPanel === 'chooser') updateTaskPanel(null)
-      setHiddenBrowsers(current => ({ ...current, [pageScope]: browserVisible }))
+    if (next === 'right' && selectedTab &&
+        (!activeTab || (activeTab.kind === 'terminal' && !showSideTerminal)) && mode !== 'chooser') {
+      selectPanelTab(selectedTab)
       return
     }
     const panel = taskPanelElement()
     const focused = panel?.contains(document.activeElement)
-    setTurnReview(null)
-    setFileToOpen(null)
-    setRemoteFileRequest(null)
-    if (taskPanel === next || (next === 'right' && rightPanelOpen(taskPanel))) {
+    if (next === 'git') {
+      setTurnReview(null)
+      setFileToOpen(null)
+      setRemoteFileRequest(null)
+    }
+    if (taskPanel === next || (next === 'right' && (activeTab || rightPanelOpen(taskPanel)))) {
       if (focused) {
         const previous = panelShortcutFocus.current?.previous
         if (previous && document.body?.contains(previous)) previous.focus()
@@ -5201,7 +5296,8 @@ function DesktopWorkspace() {
         gitWidth: desktopGitWidth,
         setGitWidth: setDesktopGitWidth,
         maximum: sideWidthLimit,
-        remoteTerminalSide: !!remoteSelected && sideTerminal,
+        remoteTerminalSide: !!remoteSelected && sideTerminalScopes.has(pageScope),
+        syncRemoteTabs,
         showSideTerminal,
         terminalWidth,
         setRemoteDockVisible,
@@ -5726,13 +5822,14 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      <SurfaceActions.Provider value={taskPanelAvailable ? {
-        choices: panelChoices(
+      <SurfaceActions.Provider value={{
+        rememberFile, tabs: pageTabs, active: activeTab?.id, select: selectPanelTab, close: closeTab,
+        choices: taskPanelAvailable ? panelChoices(
           !!(remoteSelected ? remoteRow?.task : selectedTask)?.boss_managed,
           !!remoteSelected || draftTask?.id !== selectedTask?.id,
-        ),
+        ) : [],
         choose: chooseSurface,
-      } : null}>
+      }}>
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
@@ -5819,6 +5916,8 @@ function DesktopWorkspace() {
             : sideTerminal ? styles.sideTerminal : selectedTerminalId ? styles.paneGroup : styles.paneDock}
           style={sideTerminal ? { width: terminalWidth } : !selectedTerminalId && split ? { height: cardHeight } : undefined}
         >
+        {showSideTerminal && !remoteSelected && <SurfaceStrip />}
+        <div className={sideTerminal || split || selectedTerminalId ? styles.paneGroup : styles.paneDock} style={split && !sideTerminal && !selectedTerminalId ? { height: cardHeight } : undefined}>
         {terminalClient.current &&
           terminals.filter((terminal) => !terminal.deferred).map((terminal) => (
             <section
@@ -5864,7 +5963,7 @@ function DesktopWorkspace() {
               >
                 {!terminalIsVisible(terminal) ? null : !selectedTerminalId || split ? (
                   <TerminalCardHeader
-                    actions={<>{showSideTerminal && <SurfaceMenu />}{paneMenu(terminal)}</>}
+                    actions={paneMenu(terminal)}
                     title={terminal.customTitle ?? terminal.title}
                     client={terminalClient.current!}
                     cwd={terminal.shell.workingDirectory}
@@ -6104,6 +6203,7 @@ function DesktopWorkspace() {
               </div>
             </section>
           ))}
+        </div>
         {showSideTerminal && !remoteSelected && <TerminalPanelResize />}
         </div>
         <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
@@ -6172,7 +6272,7 @@ function DesktopWorkspace() {
                     position: file.position && { ...file.position, id: crypto.randomUUID() },
                   },
                 })
-                setTaskPanel(requestedTaskPanel)
+                openFilesPanel()
                 return
               }
               const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
@@ -6191,7 +6291,7 @@ function DesktopWorkspace() {
                     position: document.position && { ...document.position, id: crypto.randomUUID() },
                   },
                 })
-                setTaskPanel(requestedTaskPanel)
+                openFilesPanel()
                 return
               }
               const path = transcriptFilePath(target)
@@ -6772,20 +6872,10 @@ function DesktopWorkspace() {
         </div>
       </TaskOrCommit>
       {taskPanel === 'chooser' && taskPanelAvailable && <SurfaceChooser />}
-      {browserTabs.tabs.map(tab => (
-        <BrowserPage
-          key={tab.id}
-          tab={tab}
-          active={browserVisible && tab.id === browserTabs.selected[pageScope]}
-          tabs={pageTabs}
-          rename={renameBrowserTab}
-          select={item => setBrowserTabs(state => ({
-            ...state, selected: { ...state.selected, [item.scope]: item.id },
-          }))}
-          close={item => setBrowserTabs(state => closeBrowserTab(state, item))}
-        />
+      {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
+        <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
-      {!inboxOpen && !taskPanel && !showSideTerminal && !projectFile && !selectedTerminalId && activePastedText && (
+      {!inboxOpen && !taskPanel && !browserVisible && !showSideTerminal && !projectFile && !selectedTerminalId && activePastedText && (
         <PastedTextPanel
           tabs={pastedTextTabs}
           active={activePastedText.id}
@@ -6802,7 +6892,7 @@ function DesktopWorkspace() {
         />
       )}
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
-        !remoteFileRequest?.standalone && (
+        !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
           key={taskPanel}
           workspace={remoteWorkspace}
@@ -6812,17 +6902,18 @@ function DesktopWorkspace() {
           recoveryOnly={recoveryPanel(taskPanel)}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
-          openFile={remoteFileRequest}
+          openFile={allowFilePreview ? remoteFileRequest : null}
           onFileOpenConsumed={(id) =>
             setRemoteFileRequest((current) => current?.id === id ? null : current)
           }
           onFocus={() => remoteFocus.current?.()}
-          onClose={() => setTaskPanel(null)}
+          onClose={closeWorkspacePanel}
         />
       )}
       {!inboxOpen && remoteSelected && !selectedTerminalId && taskPanel &&
-        remoteFileRequest?.standalone && remoteFileRequest.current() && (
+        allowFilePreview && remoteFileRequest?.standalone && remoteFileRequest.current() && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
+          <SurfaceStrip />
           <GitFilePreview
             key={JSON.stringify([
               remoteFinderEditorOwner(remoteFileRequest.identity),
@@ -6852,7 +6943,7 @@ function DesktopWorkspace() {
             )}
             onClose={() => {
               setRemoteFileRequest(null)
-              setTaskPanel(null)
+              closeWorkspacePanel()
             }}
           />
         </DesktopSidePanel>
@@ -6906,7 +6997,7 @@ function DesktopWorkspace() {
           task={selectedTask}
           onAnnotateFile={annotateLocalFile}
           openFile={
-            fileToOpen?.plannedBase === undefined &&
+            allowFilePreview && fileToOpen?.plannedBase === undefined &&
             fileToOpen?.taskId === selectedTask.id &&
             fileToOpen.cwd === gitCwd &&
             fileToOpen.daemon === daemonIdentity
@@ -6932,7 +7023,7 @@ function DesktopWorkspace() {
               sequence: (current?.sequence ?? 0) + 1,
             }))
           }}
-          onClose={() => setTaskPanel(null)}
+          onClose={closeWorkspacePanel}
         />
       )}
       {!inboxOpen && !projectFile && !selectedTerminalId &&
@@ -6942,6 +7033,7 @@ function DesktopWorkspace() {
         selectedTask &&
         fileToOpen && (
           <DesktopSidePanel aria-label="Git" className={gitPanelStyles.panel}>
+            <SurfaceStrip />
             <GitFilePreview
               client={connectedClient}
               cwd={standaloneFileCwd}
@@ -6961,7 +7053,7 @@ function DesktopWorkspace() {
               }
               onClose={() => {
                 setFileToOpen(null)
-                setTaskPanel(null)
+                closeWorkspacePanel()
               }}
             />
           </DesktopSidePanel>
@@ -7135,7 +7227,7 @@ function DesktopWorkspace() {
               plannedBase: finderBase,
             })
             setSelectedTerminalId(null)
-            setTaskPanel(requestedTaskPanel)
+            openFilesPanel('task:' + selectedTask.id)
             setFileFinderOpen(false)
           }}
         />

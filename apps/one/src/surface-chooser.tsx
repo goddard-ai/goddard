@@ -1,4 +1,7 @@
-import { createContext, useContext } from 'react'
+import { FileTypeIcon } from './file-type-icon-view'
+import type { GitFileTarget } from './git-file-content'
+import type { PanelTab } from './panel-tabs'
+import { createContext, useContext, useEffect, useRef } from 'react'
 import { Menu } from 'one/ui'
 import home from './desktop-home.style'
 import { createButton } from 'onyxia/pandacss'
@@ -15,11 +18,95 @@ const paths = {
     'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 12h6m-3-3v6m-3 3h6',
 }
 export const SurfaceActions = createContext<{
+  tabs: PanelTab[]
+  active: string | undefined
+  rememberFile: (id: string, owner: string, target: GitFileTarget | null) => void
+  select: (tab: PanelTab) => void
+  close: (tab: PanelTab) => void
   choices: ReturnType<typeof panelChoices>
   choose: (id: PanelChoice) => void
 } | null>(null)
 
-export function SurfaceMenu() {
+export function SurfaceStrip() {
+  const actions = useContext(SurfaceActions)
+  const current = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    current.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [actions?.active])
+  if (!actions?.active) return null
+  return (
+    <div className={styles.strip} role="group" aria-label="Right panel tabs">
+      {actions.tabs.map((tab) => {
+        const active = actions.active === tab.id
+        const label =
+          tab.label ||
+          (tab.kind === 'browser'
+            ? tab.url.replace(/^https:\/\//, '') || 'Browser'
+            : tab.kind === 'files'
+              ? 'Files'
+              : tab.kind === 'review'
+                ? 'Review'
+                : 'Terminal')
+        return (
+          <div
+            key={tab.id}
+            ref={active ? current : undefined}
+            className={styles.tab}
+            data-active={active}
+          >
+            <button
+              type="button"
+              className={styles.select}
+              aria-pressed={active}
+              onClick={() => actions.select(tab)}
+            >
+              {tab.file ? (
+                <FileTypeIcon name={tab.file.target.path} size={13} />
+              ) : (
+                <svg
+                  width="13"
+                  height="13"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <path d={paths[tab.kind]} />
+                </svg>
+              )}
+              <span className={styles.title}>{label}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.close}
+              aria-label={`Close ${label}`}
+              onClick={() => actions.close(tab)}
+            >
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                aria-hidden="true"
+              >
+                <path d="M6 6l12 12M6 18 18 6" />
+              </svg>
+            </button>
+          </div>
+        )
+      })}
+      {!!actions.choices.length && <SurfaceMenu />}
+    </div>
+  )
+}
+
+function SurfaceMenu() {
   const actions = useContext(SurfaceActions)
   if (!actions) return null
   return (

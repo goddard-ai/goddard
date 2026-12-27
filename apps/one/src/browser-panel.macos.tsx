@@ -1,4 +1,4 @@
-import { SurfaceMenu } from './surface-chooser'
+import { SurfaceStrip } from './surface-chooser'
 import { useEffect, useRef, useState } from 'react'
 import { macOS } from 'one/macos'
 import { useSDKProperty } from 'one/ios-runtime'
@@ -7,7 +7,8 @@ import { URLRequest } from 'one/macos/Foundation'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { browserAddress, type BrowserTab } from './browser-tabs'
+import type { PanelTab } from './panel-tabs'
+import { browserAddress } from './browser-tabs'
 import { DesktopSidePanel } from './desktop-side-panel'
 import styles from './browser-panel.style'
 
@@ -43,17 +44,11 @@ function Icon({ name, large }: { name: keyof typeof paths; large?: boolean }) {
 export function BrowserPage({
   tab,
   active,
-  tabs,
   rename,
-  select,
-  close,
 }: {
-  tab: BrowserTab
+  tab: Extract<PanelTab, { kind: 'browser' }>
   active: boolean
-  tabs: BrowserTab[]
   rename: (id: string, label: string) => void
-  select: (tab: BrowserTab) => void
-  close: (tab: BrowserTab) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const [error, setError] = useState('')
@@ -125,28 +120,7 @@ export function BrowserPage({
         event.stopPropagation()
       }}
     >
-      <div className={styles.tabs}>
-        {tabs.map((item) => {
-          const current = item.id === tab.id
-          const label = item.label || item.url.replace(/^https:\/\//, '') || 'Browser'
-          return (
-            <div key={item.id} className={styles.tab} data-active={current}>
-              <button
-                type="button"
-                className={styles.title}
-                aria-pressed={current}
-                onClick={() => select(item)}
-              >
-                {label}
-              </button>
-              <Button type="button" aria-label={`Close ${label}`} onClick={() => close(item)}>
-                <Icon name="close" />
-              </Button>
-            </div>
-          )
-        })}
-        <SurfaceMenu />
-      </div>
+      <SurfaceStrip />
       <div className={styles.toolbar}>
         <Button
           type="button"

@@ -1,28 +1,3 @@
-export type BrowserTab = { id: string; url: string; scope: string; label?: string }
-export type BrowserTabs = { tabs: BrowserTab[]; selected: Record<string, string> }
-
-export function addBrowserTab(state: BrowserTabs, tab: BrowserTab): BrowserTabs {
-  return { tabs: [...state.tabs, tab], selected: { ...state.selected, [tab.scope]: tab.id } }
-}
-
-export function labelBrowserTab(state: BrowserTabs, id: string, label: string): BrowserTabs {
-  const current = state.tabs.find((tab) => tab.id === id)
-  if (!current || current.label === label) return state
-  return { ...state, tabs: state.tabs.map((tab) => (tab === current ? { ...tab, label } : tab)) }
-}
-
-export function closeBrowserTab(state: BrowserTabs, tab: BrowserTab): BrowserTabs {
-  const tabs = state.tabs.filter((item) => item.id !== tab.id)
-  if (state.selected[tab.scope] !== tab.id) return { ...state, tabs }
-  const siblings = state.tabs.filter((item) => item.scope === tab.scope)
-  const index = siblings.findIndex((item) => item.id === tab.id)
-  const next = siblings[index + 1] ?? siblings[index - 1]
-  const selected = { ...state.selected }
-  if (next) selected[tab.scope] = next.id
-  else delete selected[tab.scope]
-  return { tabs, selected }
-}
-
 export function browserAddress(input: string) {
   const text = input.trim()
   if (!text) return
