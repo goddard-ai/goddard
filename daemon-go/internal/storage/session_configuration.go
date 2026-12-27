@@ -54,7 +54,7 @@ func applyTaskConfiguration(result map[string]any, value string) error {
 	default:
 		return nil
 	}
-	var route *routeDecision
+	var route *RouteDecision
 	if len(edit.RouteDecision) > 0 && !bytes.Equal(bytes.TrimSpace(edit.RouteDecision), []byte("null")) {
 		decision, ok := decodeRouteDecision(edit.RouteDecision)
 		if !ok {

@@ -45,10 +45,10 @@ func routeSettingsEntries(raw json.RawMessage) ([]routeSettingsEntry, error) {
 	return entries, nil
 }
 
-// decodeRouteClassSettings normalizes legacy task-class and provider aliases.
+// DecodeRouteClassSettings normalizes legacy task-class and provider aliases.
 // A missing target provider uses ProviderKind's Rust default, Codex.
-func decodeRouteClassSettings(raw json.RawMessage) (map[string]routeTarget, error) {
-	result := make(map[string]routeTarget)
+func DecodeRouteClassSettings(raw json.RawMessage) (map[string]RouteTarget, error) {
+	result := make(map[string]RouteTarget)
 	if len(raw) == 0 {
 		return result, nil
 	}
@@ -65,7 +65,7 @@ func decodeRouteClassSettings(raw json.RawMessage) (map[string]routeTarget, erro
 		if err != nil {
 			return nil, invalidSettings()
 		}
-		target := routeTarget{Provider: "codex"}
+		target := RouteTarget{Provider: "codex"}
 		if provider, exists := fields["provider"]; exists {
 			var name *string
 			if json.Unmarshal(provider, &name) != nil || name == nil {
@@ -90,8 +90,8 @@ func decodeRouteClassSettings(raw json.RawMessage) (map[string]routeTarget, erro
 	return result, nil
 }
 
-func decodeProviderRouteSettings(raw json.RawMessage) (map[string]map[string]routeTarget, error) {
-	result := make(map[string]map[string]routeTarget)
+func decodeProviderRouteSettings(raw json.RawMessage) (map[string]map[string]RouteTarget, error) {
+	result := make(map[string]map[string]RouteTarget)
 	if len(raw) == 0 {
 		return result, nil
 	}
@@ -104,7 +104,7 @@ func decodeProviderRouteSettings(raw json.RawMessage) (map[string]map[string]rou
 		if !ok {
 			return nil, invalidSettings()
 		}
-		classes, err := decodeRouteClassSettings(entry.value)
+		classes, err := DecodeRouteClassSettings(entry.value)
 		if err != nil {
 			return nil, err
 		}

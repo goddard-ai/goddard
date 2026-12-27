@@ -137,7 +137,7 @@ func (c PartialDaemonSettingsCodec) decode(raw []byte, allowStaged bool) ([]byte
 	} else {
 		delete(doc, "custom_commands")
 	}
-	classes, err := decodeRouteClassSettings(fields["route_classes"])
+	classes, err := DecodeRouteClassSettings(fields["route_classes"])
 	if err != nil {
 		return nil, false, err
 	}

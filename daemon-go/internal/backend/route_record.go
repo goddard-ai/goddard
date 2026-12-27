@@ -9,21 +9,16 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
-
-type routeTarget struct {
-	Provider string  `json:"provider"`
-	Model    *string `json:"model,omitempty"`
-	Effort   *string `json:"effort,omitempty"`
-}
 
 func (b *CandidateSettingsBackend) recordRoute(kind string, raw json.RawMessage) (json.RawMessage, error) {
 	fields, err := exactObject(raw, "type", "sessionId", "target", "class", "providerMap")
 	if err != nil {
 		return nil, err
 	}
-	var target routeTarget
+	var target storage.RouteTarget
 	var session string
 	if json.Unmarshal(fields["target"], &target) != nil || json.Unmarshal(fields["sessionId"], &session) != nil {
 		return nil, errors.New("invalid route record")

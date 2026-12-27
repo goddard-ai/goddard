@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 )
 
-// routeDecision mirrors the serialized routing decision attached to a task.
-type routeDecision struct {
-	Target          routeTarget `json:"target"`
+// RouteDecision mirrors the serialized routing decision attached to a task.
+type RouteDecision struct {
+	Target          RouteTarget `json:"target"`
 	Class           *string     `json:"class,omitempty"`
 	AppliedClass    *string     `json:"appliedClass,omitempty"`
 	ClassConfidence *float64    `json:"classConfidence,omitempty"`
@@ -16,21 +16,21 @@ type routeDecision struct {
 	Backend         *string     `json:"backend,omitempty"`
 	EvalLatencyMS   *uint64     `json:"evalLatencyMs,omitempty"`
 }
-type routeTarget struct {
+type RouteTarget struct {
 	Provider string  `json:"provider"`
 	Model    *string `json:"model,omitempty"`
 	Effort   *string `json:"effort,omitempty"`
 }
 
 // decodeRouteDecision returns false when Rust would reject the enclosing edit.
-func decodeRouteDecision(raw json.RawMessage) (routeDecision, bool) {
+func decodeRouteDecision(raw json.RawMessage) (RouteDecision, bool) {
 	fields, err := strictFields(raw, "target", "class", "appliedClass", "classConfidence", "phased", "reason", "backend", "evalLatencyMs")
 	if err != nil {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	target, err := strictFields(fields["target"], "provider", "model", "effort")
 	if err != nil {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	fields["target"] = filteredJSON(target)
 	var input struct {
@@ -48,31 +48,31 @@ func decodeRouteDecision(raw json.RawMessage) (routeDecision, bool) {
 		EvalLatencyMS   *uint64  `json:"evalLatencyMs"`
 	}
 	if json.Unmarshal(filteredJSON(fields), &input) != nil || input.Target == nil || input.Target.Provider == nil || input.Reason == nil {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	provider, ok := canonicalProvider(*input.Target.Provider)
 	if !ok {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	class, ok := canonicalTaskClass(input.Class)
 	if !ok {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	applied, ok := canonicalTaskClass(input.AppliedClass)
 	if !ok {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
 	if input.Backend != nil {
 		switch *input.Backend {
 		case "typeSafe", "vercelGateway", "cloudflare", "openRouter":
 		default:
-			return routeDecision{}, false
+			return RouteDecision{}, false
 		}
 	}
 	if value, exists := fields["phased"]; exists && bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
-		return routeDecision{}, false
+		return RouteDecision{}, false
 	}
-	decision := routeDecision{Target: routeTarget{Provider: provider, Model: input.Target.Model, Effort: input.Target.Effort}, Class: class, AppliedClass: applied, ClassConfidence: input.ClassConfidence, Reason: *input.Reason, Backend: input.Backend, EvalLatencyMS: input.EvalLatencyMS}
+	decision := RouteDecision{Target: RouteTarget{Provider: provider, Model: input.Target.Model, Effort: input.Target.Effort}, Class: class, AppliedClass: applied, ClassConfidence: input.ClassConfidence, Reason: *input.Reason, Backend: input.Backend, EvalLatencyMS: input.EvalLatencyMS}
 	if input.Phased != nil {
 		decision.Phased = *input.Phased
 	}

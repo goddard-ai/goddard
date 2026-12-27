@@ -37,6 +37,9 @@ func (b *CandidateSettingsBackend) evalConfig(ctx context.Context, staged json.R
 	if err != nil {
 		return storage.EvaluationConfig{}, err
 	}
+	return b.resolveEvalConfig(ctx, raw, staged)
+}
+func (b *CandidateSettingsBackend) resolveEvalConfig(ctx context.Context, raw, staged json.RawMessage) (storage.EvaluationConfig, error) {
 	cfg, err := storage.ResolveEvaluation(ctx, raw, staged, b.InferenceSecrets)
 	if err != nil {
 		return cfg, err
