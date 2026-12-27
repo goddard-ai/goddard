@@ -941,7 +941,7 @@ func projectStablePage(columns SessionColumns, session map[string]json.RawMessag
 			if columns.ArchivedAt != nil {
 				return columns, nil, errors.New("cannot start an archived session")
 			}
-			_, handoff, err := providerSwitchContext(candidate)
+			_, handoff, err := pendingPromptContext(candidate)
 			if err != nil {
 				return columns, nil, err
 			}

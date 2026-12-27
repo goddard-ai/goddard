@@ -11,6 +11,7 @@ import (
 )
 
 type Network struct {
+	ReceiveChat   func(context.Context, string, string, string, string) (string, error)
 	Cleanup       func(context.Context, IntegrationCleanup) error
 	Repositories  func(context.Context) []Repository
 	announcements announcement
@@ -97,6 +98,7 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		return "Ack"
 	}
 	var requestBody struct {
+		Chat         *chat
 		SyncDisabled *struct {
 			Origin string `json:"origin_url"`
 		}
@@ -108,6 +110,9 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 	}
 	if json.Unmarshal(msg.Body, &requestBody) != nil {
 		return nil
+	}
+	if requestBody.Chat != nil {
+		return n.receiveChat(ctx, msg.Peer, *requestBody.Chat)
 	}
 	if requestBody.SyncDisabled != nil {
 		if n.disableLink("", msg.Peer, requestBody.SyncDisabled.Origin, false, false) == nil {

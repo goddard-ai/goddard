@@ -88,7 +88,7 @@ func (s *Store) SetSyncConfig(id string, autoPush bool, enabled []string) error 
 		return err
 	}
 	if s.Publish != nil {
-		raw, err := json.Marshal(d.snapshot(s.code, p, s.probes))
+		raw, err := json.Marshal(s.snapshot(d, p))
 		if err != nil {
 			return err
 		}

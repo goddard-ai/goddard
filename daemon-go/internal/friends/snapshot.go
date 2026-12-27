@@ -74,11 +74,11 @@ func branches(items []string) []string {
 
 type row = map[string]any
 
-func (d document) snapshot(code string, p projects, probes map[string]probe) row {
+func (s *Store) snapshot(d document, p projects) row {
 	friends, incoming, outgoing := []row{}, []row{}, []row{}
 	for _, key := range slices.Sorted(maps.Keys(d.Friends)) {
 		f := d.Friends[key]
-		last := probes[f.Node]
+		last := s.probes[f.Node]
 		info := row{"nodeId": f.Node, "name": f.Name, "online": last.ok && time.Since(last.at) < 30*time.Second}
 		if f.Nickname != nil {
 			info["nickname"] = *f.Nickname
@@ -133,8 +133,8 @@ func (d document) snapshot(code string, p projects, probes map[string]probe) row
 		})
 	}
 	return row{
-		"friendCode": code, "displayName": d.DisplayName, "friends": friends, "incomingRequests": incoming,
-		"outgoingRequests": outgoing, "transfers": []row{}, "sharedProjects": shared, "incomingShares": received,
+		"friendCode": s.code, "displayName": d.DisplayName, "friends": friends, "incomingRequests": incoming,
+		"outgoingRequests": outgoing, "transfers": append([]transfer{}, s.transfers...), "sharedProjects": shared, "incomingShares": received,
 		"syncLinks": links, "syncAlerts": alerts,
 	}
 }

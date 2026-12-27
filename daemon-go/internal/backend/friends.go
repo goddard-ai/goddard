@@ -9,6 +9,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
+	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
 type FriendsBackend struct {
@@ -30,7 +31,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -42,7 +43,21 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		return nil, errors.New("friends requires a desktop client")
 	}
 	switch kind {
-	case "sendFriendRequest", "respondFriendRequest", "probeFriend":
+	case "cancelTransfer":
+		fields, err := exactObject(request.Command, "type", "transferId")
+		var id string
+		if err != nil || requiredWorkspaceString(fields, "transferId", &id) != nil {
+			return nil, errors.New("invalid transfer id")
+		}
+		id, err = wireuuid.Normalize(id)
+		if err != nil {
+			return nil, err
+		}
+		if err = b.Store.CancelTransfer(id); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "sendMessageToFriend", "sendFriendRequest", "respondFriendRequest", "probeFriend":
 		if b.Network == nil {
 			return nil, errors.New("friend transport unavailable")
 		}
@@ -256,6 +271,8 @@ func friendDefaultBranch(ctx context.Context, repo string) (*string, error) {
 func (b *FriendsBackend) peer(ctx context.Context, cmd json.RawMessage, kind string) error {
 	keys := []string{"type", "nodeId"}
 	switch kind {
+	case "sendMessageToFriend":
+		keys = append(keys, "text")
 	case "sendFriendRequest":
 		keys = []string{"type", "code", "name"}
 	case "respondFriendRequest":
@@ -275,6 +292,13 @@ func (b *FriendsBackend) peer(ctx context.Context, cmd json.RawMessage, kind str
 	var node *string
 	if json.Unmarshal(fields["nodeId"], &node) != nil || node == nil {
 		return errors.New("invalid friend id")
+	}
+	if kind == "sendMessageToFriend" {
+		var text string
+		if requiredWorkspaceString(fields, "text", &text) != nil {
+			return errors.New("invalid friend message")
+		}
+		return b.Network.SendChat(ctx, *node, text)
 	}
 	if kind == "probeFriend" {
 		return b.Network.Probe(ctx, *node)

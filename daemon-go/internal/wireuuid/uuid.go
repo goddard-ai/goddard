@@ -2,6 +2,7 @@
 package wireuuid
 
 import (
+	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"strings"
@@ -28,4 +29,16 @@ func Normalize(value string) (string, error) {
 	}
 	value = strings.ToLower(value)
 	return value[:8] + "-" + value[8:12] + "-" + value[12:16] + "-" + value[16:20] + "-" + value[20:], nil
+}
+
+// New creates a random version 4 UUID in canonical wire form.
+func New() (string, error) {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	id[6] = (id[6] & 0x0f) | 0x40
+	id[8] = (id[8] & 0x3f) | 0x80
+	raw := hex.EncodeToString(id[:])
+	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:], nil
 }

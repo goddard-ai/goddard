@@ -94,11 +94,11 @@ func stableLaunchPayload(opts StableAdmissionOptions, session map[string]json.Ra
 		resume = cursor.ThreadID
 	}
 	if saveNonNull(session["pending_provider_context"]) {
-		_, switchHandoff, err := providerSwitchContext(session)
+		_, hasContext, err := pendingPromptContext(session)
 		if err != nil {
 			return nil, err
 		}
-		if !switchHandoff {
+		if !hasContext {
 			return nil, errors.New("stable runtime launch feature is not yet supported")
 		}
 	}

@@ -4,9 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/db/migrations"
 )
 
 func TestIrohFriendRequests(t *testing.T) {
@@ -17,9 +21,27 @@ func TestIrohFriendRequests(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	ports := map[string]uint16{}
+	root := t.TempDir()
+	owner, err := storage.OpenDataDirectoryOwner(root, t.Logf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { owner.Close() })
+	db, err := owner.OpenApplicationDatabase(ctx, migrations.Files)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	live := storage.NewLiveSessions(db)
 	makePeer := func(name string) (*Network, string) {
 		store := &Store{Dir: t.TempDir(), DefaultName: name}
 		n := NewNetwork(ctx, store, binary)
+		if name == "Bob" {
+			store.Dir = filepath.Join(root, "share")
+			n.ReceiveChat = func(ctx context.Context, id, sender, title, text string) (string, error) {
+				return live.ReceiveFriendChat(ctx, store.Dir, id, sender, title, text)
+			}
+		}
 		n.Repositories = func(context.Context) []Repository {
 			if name == "Bob" {
 				return []Repository{{Name: "Shared", Path: "/shared", Origin: "git@host:Owner/Repo"}}
@@ -108,6 +130,35 @@ func TestIrohFriendRequests(t *testing.T) {
 		t.Fatal("missing presence")
 	}
 
+	if _, err = b.store.SetNickname(alice, "Local Alice"); err != nil {
+		t.Fatal(err)
+	}
+	text := "  \n  " + strings.Repeat("界", 61) + "\n" + strings.Repeat("body", 20000)
+	if err = a.SendChat(ctx, bob, text); err != nil {
+		t.Fatal(err)
+	}
+	var inbound, outbound struct{ Transfers []transfer }
+	for peer, result := range map[*Network]any{a: &outbound, b: &inbound} {
+		raw, err := peer.store.State()
+		if err != nil || json.Unmarshal(raw, result) != nil {
+			t.Fatal("missing chat state", err)
+		}
+	}
+	if len(inbound.Transfers) != 1 || len(outbound.Transfers) != 1 {
+		t.Fatal("wrong transfer count")
+	}
+	received, sent := inbound.Transfers[0], outbound.Transfers[0]
+	if sent.Status != "done" || received.Status != "done" || received.SessionID == "" || received.Title != strings.Repeat("界", 60)+"…" || sent.Title != received.Title || received.Note == nil || *received.Note != text {
+		t.Fatal("incorrect chat receipt")
+	}
+	session, columns, err := live.BeginSessionUpdate(ctx, received.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var messages []struct{ Role, Content string }
+	if columns.FriendPeerName == nil || *columns.FriendPeerName != "Local Alice" || json.Unmarshal(session["messages"], &messages) != nil || len(messages) != 1 || messages[0].Role != "assistant" || messages[0].Content != text {
+		t.Fatal("delivery mismatch")
+	}
 	origin := "https://host/owner/repo.git"
 	if _, err := a.Sessions(ctx, bob, origin); err == nil || err.Error() != "session sharing is off for that project" {
 		t.Fatal("unexpected session grant", err)
@@ -194,6 +245,9 @@ func TestIrohFriendRequests(t *testing.T) {
 	waitShare(true)
 	if err := b.store.Remove(alice); err != nil {
 		t.Fatal(err)
+	}
+	if err := a.SendChat(ctx, bob, "after removal"); err == nil || live.SessionCount() != 1 {
+		t.Fatal("removed contact delivered a message")
 	}
 	if err := b.store.Remove(alice); err == nil {
 		t.Fatal("removed absent friend")

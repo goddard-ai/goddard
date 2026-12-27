@@ -217,6 +217,13 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	friendStore := &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
 	peers := friends.NewNetwork(ctx, friendStore, filepath.Join(filepath.Dir(executable), "goddard-iroh"))
+	peers.ReceiveChat = func(ctx context.Context, peer, sender, title, text string) (string, error) {
+		id, err := state.Live.ReceiveFriendChat(ctx, friendStore.Dir, peer, sender, title, text)
+		if err == nil {
+			hub.BroadcastTaskStateChanged(nil)
+		}
+		return id, err
+	}
 	peers.Cleanup = backend.FriendCleanup(friendStore.Dir)
 	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)

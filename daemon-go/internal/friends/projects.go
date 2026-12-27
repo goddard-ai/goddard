@@ -152,7 +152,7 @@ func (n *Network) editShares(peer, direction string, edit func(document, project
 		n.announce(peer, set)
 	}
 	if s.Publish != nil {
-		raw, err := json.Marshal(d.snapshot(s.code, p, s.probes))
+		raw, err := json.Marshal(s.snapshot(d, p))
 		if err != nil {
 			return err
 		}

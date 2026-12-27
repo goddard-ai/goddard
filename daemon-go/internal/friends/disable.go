@@ -122,7 +122,7 @@ func (n *Network) disableLink(id, peer, origin string, orphanOnly, notify bool) 
 		if err = json.Unmarshal(data, &saved); err != nil {
 			return err
 		}
-		raw, err := json.Marshal(d.snapshot(s.code, saved, s.probes))
+		raw, err := json.Marshal(s.snapshot(d, saved))
 		if err != nil {
 			return err
 		}

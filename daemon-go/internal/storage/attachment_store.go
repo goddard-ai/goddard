@@ -1,8 +1,6 @@
 package storage
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -63,16 +61,7 @@ func attachmentName(name string) (string, error) {
 	}
 	return clean, nil
 }
-func attachmentID() (string, error) {
-	var id [16]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		return "", err
-	}
-	id[6] = (id[6] & 0x0f) | 0x40
-	id[8] = (id[8] & 0x3f) | 0x80
-	raw := hex.EncodeToString(id[:])
-	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:], nil
-}
+func attachmentID() (string, error) { return wireuuid.New() }
 
 func (s *AttachmentStore) Import(name string, directory bool, entries []AttachmentEntry) (StoredAttachment, error) {
 	if !directory && len(entries) != 1 {

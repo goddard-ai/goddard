@@ -27,7 +27,7 @@ func providerSwitchContext(session map[string]json.RawMessage) (string, bool, er
 }
 
 func providerSwitchInput(session map[string]json.RawMessage, input string) (string, error) {
-	context, pending, err := providerSwitchContext(session)
+	context, pending, err := pendingPromptContext(session)
 	if err != nil {
 		return "", err
 	}
@@ -35,4 +35,18 @@ func providerSwitchInput(session map[string]json.RawMessage, input string) (stri
 		return context + "\n\n" + input, nil
 	}
 	return input, nil
+}
+
+// Do not forward arbitrary pending context from a saved task. Reconstruct
+// a friend delivery from the assistant turn with the reference-only wrapper.
+func pendingPromptContext(session sessionFields) (string, bool, error) {
+	handoff, ok, err := providerSwitchContext(session)
+	if err != nil || ok || metadataBool(session, "boss_managed") {
+		return handoff, ok, err
+	}
+	if saveNonNull(session["pending_provider_context"]) && !strings.HasPrefix(metadataString(session, "pending_provider_context"), friendContextPrefix) {
+		return "", false, nil
+	}
+	text, ok := initialFriendContext(session)
+	return text, ok, nil
 }

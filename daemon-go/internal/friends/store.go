@@ -14,6 +14,7 @@ import (
 )
 
 type Store struct {
+	transfers        []transfer
 	probes           map[string]probe
 	Dir, DefaultName string
 	Publish          func(json.RawMessage)
@@ -143,6 +144,10 @@ func (s *Store) Withdraw(node string) error {
 }
 
 func (s *Store) update(change func(*document) error) (json.RawMessage, error) {
+	return s.withDocuments(true, change)
+}
+
+func (s *Store) withDocuments(persist bool, change func(*document) error) (json.RawMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var d document
@@ -171,15 +176,17 @@ func (s *Store) update(change func(*document) error) (json.RawMessage, error) {
 		if err := change(&d); err != nil {
 			return nil, err
 		}
-		raw, err := json.MarshalIndent(d, "", "  ")
-		if err != nil {
-			return nil, err
-		}
-		if err = install(path, raw, false); err != nil {
-			return nil, err
+		if persist {
+			raw, err := json.MarshalIndent(d, "", "  ")
+			if err != nil {
+				return nil, err
+			}
+			if err = install(path, raw, false); err != nil {
+				return nil, err
+			}
 		}
 	}
-	raw, err := json.Marshal(d.snapshot(s.code, p, s.probes))
+	raw, err := json.Marshal(s.snapshot(d, p))
 	if err == nil && change != nil && s.Publish != nil {
 		s.Publish(raw)
 	}
