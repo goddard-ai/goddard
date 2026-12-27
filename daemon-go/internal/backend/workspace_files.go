@@ -95,6 +95,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		}()
 	}
 	switch action {
+	case "qaDefaults", "qaStart", "qaFinish", "qaCheck", "qaPromote":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceQA(ctx, action, fields["operation"])
 	case "discoverSlashCommands":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

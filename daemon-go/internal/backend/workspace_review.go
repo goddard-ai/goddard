@@ -77,6 +77,10 @@ func (b *WorkspaceFileBackend) reviewBranch(ctx context.Context, cwd, common str
 	} else if project.QABranch != nil && strings.TrimSpace(*project.QABranch) != "" {
 		name = strings.TrimSpace(*project.QABranch)
 	}
+	return checkedQABranch(ctx, cwd, name)
+}
+
+func checkedQABranch(ctx context.Context, cwd, name string) (string, error) {
 	if strings.HasPrefix(name, "-") || strings.ContainsAny(name, " \t\r\n:~^?*[\\") || strings.Contains(name, "..") {
 		return "", fmt.Errorf("%q is not a usable branch name — fix the QA branch setting", name)
 	}
@@ -133,7 +137,7 @@ func (b *WorkspaceFileBackend) workspaceReview(ctx context.Context, action strin
 		if action == "reviewReject" {
 			verdict = "rejected"
 		}
-		if err := recordReview(ctx, cwd, branch, sha, verdict); err != nil {
+		if err := recordReview(ctx, cwd, "refs/remotes/origin/"+branch, sha, verdict); err != nil {
 			return nil, err
 		}
 		if action == "reviewReject" {
@@ -315,8 +319,7 @@ func sensitiveReviewPath(path string) bool {
 	return strings.HasPrefix(lower, ".github/") || strings.HasPrefix(name, ".env") || strings.Contains(name, "secret") || strings.Contains(name, "credential")
 }
 
-func recordReview(ctx context.Context, cwd, branch, sha, decision string) error {
-	source := "refs/remotes/origin/" + branch
+func recordReview(ctx context.Context, cwd, source, sha, decision string) error {
 	if ok, err := workspaceContainsCommit(ctx, cwd, sha, source); err != nil || !ok {
 		return fmt.Errorf("%s is not on %s — it may have been promoted or reverted already", sha, source)
 	}

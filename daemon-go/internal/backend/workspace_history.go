@@ -49,19 +49,11 @@ func workspaceHistoryOperation(ctx context.Context, action string, raw json.RawM
 		if commit == nil {
 			return nil, errors.New("unknown commit")
 		}
-		entries, err := historyMetadata(ctx, cwd, []string{*commit}, 0, 1)
+		entry, err := historyCommitEntry(ctx, cwd, *commit)
 		if err != nil {
 			return nil, err
 		}
-		if len(entries) != 1 {
-			return nil, errors.New("unknown commit")
-		}
-		stat, err := gitPanelRaw(ctx, cwd, "show", "--numstat", "--format=", *commit, "--")
-		if err != nil {
-			return nil, err
-		}
-		entries[0].gitPanelCount = historyLineCounts(stat)
-		return workspaceResult(map[string]any{"type": "commitEntry", "entry": entries[0]})
+		return workspaceResult(map[string]any{"type": "commitEntry", "entry": entry})
 	}
 
 	skip, err := workspaceHistoryIndex(fields["skip"])
@@ -328,4 +320,20 @@ func historyMatches(entry workspaceCommitEntry, query string) bool {
 		}
 	}
 	return false
+}
+
+func historyCommitEntry(ctx context.Context, cwd, commit string) (workspaceCommitEntry, error) {
+	entries, err := historyMetadata(ctx, cwd, []string{commit}, 0, 1)
+	if err != nil {
+		return workspaceCommitEntry{}, err
+	}
+	if len(entries) != 1 {
+		return workspaceCommitEntry{}, errors.New("unknown commit")
+	}
+	stat, err := gitPanelRaw(ctx, cwd, "show", "--numstat", "--format=", commit, "--")
+	if err != nil {
+		return workspaceCommitEntry{}, err
+	}
+	entries[0].gitPanelCount = historyLineCounts(stat)
+	return entries[0], nil
 }
