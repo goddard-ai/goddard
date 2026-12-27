@@ -1,5 +1,53 @@
 use super::*;
 
+/// A project switch is a single user edit. Stable runtimes and filtered
+/// views own different transcript projections, but both must retain the
+/// provider history and the new status row together with the checkout.
+pub(super) fn apply_project_switch(existing: &mut AgentSession, incoming: &AgentSession) -> bool {
+    use crate::model::{MessageRole, SessionWorkspace, TranscriptNotice, TranscriptNoticeStatus};
+    if !incoming.detail_loaded
+        || incoming.metadata_revision != existing.metadata_revision
+        || incoming.history_generation != existing.history_generation
+        || incoming.project_id == existing.project_id
+        || !matches!(incoming.workspace, SessionWorkspace::Local)
+        || !incoming
+            .workspace_move
+            .as_ref()
+            .is_some_and(|change| change.project_switch)
+        || existing.metadata_revision >= i64::MAX as u64
+    {
+        return false;
+    }
+    let Some(marker) = incoming.messages.iter().rev().find(|row| {
+        row.role == MessageRole::System
+            && matches!(
+                row.notice,
+                Some(TranscriptNotice::Status {
+                    kind: TranscriptNoticeStatus::ProjectSwitched
+                })
+            )
+    }) else {
+        return false;
+    };
+    if existing.messages.iter().any(|row| row.id == marker.id) {
+        return false;
+    }
+    existing.project_id = incoming.project_id;
+    existing.workspace = SessionWorkspace::Local;
+    existing.workspace_moved_from = None;
+    existing.workspace_move.clone_from(&incoming.workspace_move);
+    existing.metadata_revision += 1;
+    existing.updated_at = existing.updated_at.max(incoming.updated_at);
+    existing.push_notice_message(
+        MessageRole::System,
+        marker.content.clone(),
+        TranscriptNotice::Status {
+            kind: TranscriptNoticeStatus::ProjectSwitched,
+        },
+    );
+    true
+}
+
 /// A filtered client's transcript can be intentionally incomplete. Keep the
 /// daemon's provider projection while accepting ordinary client-owned fields
 /// through the existing save/metadata rules.
@@ -355,6 +403,9 @@ pub(super) fn merge_stale_session_metadata(existing: &mut AgentSession, incoming
             && incoming.workspace_moved_from.is_none()
         {
             existing.workspace_moved_from = None;
+            if incoming.project_id == existing.project_id && incoming.workspace_move.is_none() {
+                existing.workspace_move = None;
+            }
         }
         existing.metadata_revision = existing.metadata_revision.max(incoming.metadata_revision);
         existing.title = incoming.title;

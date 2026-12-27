@@ -2147,6 +2147,23 @@ impl Backend for WakuBackend {
                     if let Some(tail) = tails.remove(&session_id) {
                         splice_session_tail(&state.sessions, &mut bases, &mut session, tail);
                     }
+                    // Check the catalog before borrowing its session mutably.
+                    let switch_target = session
+                        .workspace_move
+                        .as_ref()
+                        .filter(|change| {
+                            change.project_switch
+                                && (events.task_views_enabled()
+                                    || stable_sessions.contains(&session_id))
+                        })
+                        .map(|change| {
+                            state.projects.iter().any(|project| {
+                                project.id == session.project_id
+                                    && project.path == change.to
+                                    && !project.temporary
+                                    && !project.is_projectless()
+                            })
+                        });
                     let applied = if let Some(existing) = state
                         .sessions
                         .iter_mut()
@@ -2163,6 +2180,24 @@ impl Backend for WakuBackend {
                         session.work_activity = session.work_activity.max(existing.work_activity);
                         session.landed_at = existing.landed_at.or(session.landed_at);
                         let employee = self.boss.employee_including_retired(session_id);
+                        if existing.project_id != session.project_id {
+                            if session.metadata_revision < existing.metadata_revision {
+                                continue;
+                            }
+                            if let Some(valid) = switch_target {
+                                if valid
+                                    && employee.is_none()
+                                    && !existing.boss_managed
+                                    && !self.boss.is_managed(session_id)
+                                {
+                                    self.task_store.hydrate(existing)?;
+                                    if apply_project_switch(existing, &session) {
+                                        saved_ids.push(session_id);
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         // Boss chat archival belongs to rotation, never a client
                         // projection. Preserve both the active and retired flags.
                         if employee.is_none()

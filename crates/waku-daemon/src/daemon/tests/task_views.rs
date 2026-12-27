@@ -862,3 +862,109 @@ fn workspace_recovery_reuses_runtime_and_restores_only_after_explicit_choice() {
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn project_switch_keeps_provider_history_and_consumes_the_notice_once() {
+    use crate::model::{SessionWorkspace, TranscriptNotice, TranscriptNoticeStatus, WorkspaceMove};
+    let mut stored = detailed_session();
+    let mut edit = stored.clone();
+    edit.messages.clear();
+    edit.project_id = Uuid::new_v4();
+    edit.workspace = SessionWorkspace::Local;
+    edit.workspace_move = Some(WorkspaceMove {
+        from: "/old".into(),
+        to: "/new".into(),
+        project_switch: true,
+        cross_repo: true,
+    });
+    assert!(!apply_project_switch(&mut stored, &edit));
+    edit.push_notice_message(
+        MessageRole::System,
+        "Moved to new",
+        TranscriptNotice::Status {
+            kind: TranscriptNoticeStatus::ProjectSwitched,
+        },
+    );
+    let before = stored.messages.len();
+    assert!(apply_project_switch(&mut stored, &edit));
+    assert_eq!(stored.messages.len(), before + 1);
+    assert_eq!(stored.messages.last().unwrap().content, "Moved to new");
+    assert_eq!(stored.project_id, edit.project_id);
+    assert_eq!(stored.workspace_move, edit.workspace_move);
+    assert!(!apply_project_switch(&mut stored, &edit));
+    let mut consumed = stored.clone();
+    assert!(consumed.take_workspace_move_notice().is_some());
+    merge_stale_session_metadata(&mut stored, consumed);
+    assert!(stored.workspace_move.is_none());
+}
+
+#[test]
+fn project_switch_rpc_keeps_the_checkout_after_a_delayed_filtered_save() {
+    use crate::model::{TranscriptNotice, TranscriptNoticeStatus, WorkspaceMove};
+    let root = std::env::temp_dir().join(format!("task-view-project-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (sink, _events) = EventSink::detached().tapped_connection();
+    sink.set_task_view(false, 1, Default::default());
+    let original = backend
+        .task_store
+        .load_session_detail(session_id)
+        .unwrap()
+        .unwrap();
+    let mut target = backend.task_state.lock().projects[0].clone();
+    target.id = Uuid::new_v4();
+    target.path = root.join("other");
+    target.name = "other".into();
+    let save = |session| {
+        backend
+            .handle(
+                Request {
+                    request_id: Uuid::new_v4(),
+                    session_id,
+                    runtime_id: Uuid::nil(),
+                    command: Command::SaveTaskState {
+                        projects: vec![target.clone()],
+                        live_session_ids: vec![session_id],
+                        sessions: vec![session],
+                        session_tails: Vec::new(),
+                    },
+                },
+                sink.clone(),
+                None,
+            )
+            .unwrap()
+    };
+
+    let mut edit = original.clone();
+    edit.messages.clear();
+    edit.project_id = target.id;
+    edit.workspace = SessionWorkspace::Local;
+    edit.workspace_move = Some(WorkspaceMove {
+        from: root.join("repo"),
+        to: target.path.clone(),
+        project_switch: true,
+        cross_repo: true,
+    });
+    edit.push_notice_message(
+        MessageRole::System,
+        "Moved to other",
+        TranscriptNotice::Status {
+            kind: TranscriptNoticeStatus::ProjectSwitched,
+        },
+    );
+    let ResponsePayload::TaskStateSaved { sessions } = save(edit.clone()) else {
+        panic!()
+    };
+    assert_eq!(sessions[0].workspace_move, edit.workspace_move);
+    save(original.clone());
+    let stored = backend
+        .task_store
+        .load_session_detail(session_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.project_id, target.id);
+    assert_eq!(stored.workspace_move, edit.workspace_move);
+    assert_eq!(stored.messages.len(), original.messages.len() + 1);
+    assert_eq!(stored.messages.last().unwrap().content, "Moved to other");
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}

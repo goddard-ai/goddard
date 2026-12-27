@@ -1,0 +1,1 @@
+- Moving a task to another project keeps its conversation intact and tells the agent which folder to use on the next prompt.
