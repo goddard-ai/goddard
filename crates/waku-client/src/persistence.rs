@@ -1557,9 +1557,6 @@ pub struct AppSettings {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
-    /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default)]
-    pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
@@ -1860,7 +1857,6 @@ impl Default for AppSettings {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
@@ -2529,9 +2525,6 @@ pub struct PersistedState {
     /// Show purpose and queue headers for Boss employees in the sidebar.
     #[serde(default = "default_enabled")]
     pub sidebar_employee_groups: bool,
-    /// Open employee chats in the owning Boss chat’s right panel.
-    #[serde(default)]
-    pub employee_chats_in_boss_panel: bool,
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
@@ -3164,7 +3157,6 @@ impl PersistedState {
             sidebar_shortcut_tags: true,
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
-            employee_chats_in_boss_panel: false,
             boss_project_context_shortcut: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
@@ -3789,7 +3781,6 @@ impl PersistedState {
             sidebar_shortcut_tags: self.sidebar_shortcut_tags,
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
-            employee_chats_in_boss_panel: self.employee_chats_in_boss_panel,
             boss_project_context_shortcut: self.boss_project_context_shortcut,
             composer_enter_steers: self.composer_enter_steers,
             composer_paste_submit_enabled: self.composer_paste_submit_enabled,
@@ -4006,7 +3997,6 @@ impl PersistedState {
         self.sidebar_shortcut_tags = settings.sidebar_shortcut_tags;
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
-        self.employee_chats_in_boss_panel = settings.employee_chats_in_boss_panel;
         self.boss_project_context_shortcut = settings.boss_project_context_shortcut;
         self.composer_enter_steers = settings.composer_enter_steers;
         self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
@@ -6172,21 +6162,6 @@ mod tests {
         let mut restored = PersistedState::empty();
         restored.apply_app_settings(serde_json::from_value(settings).unwrap());
         assert!(restored.shortcut_selects_no_project);
-    }
-
-    #[test]
-    fn employee_chat_panel_defaults_off_and_persists_opt_in() {
-        let older_settings: AppSettings = serde_json::from_str("{}").unwrap();
-        let mut state = PersistedState::empty();
-        assert!(!state.employee_chats_in_boss_panel);
-        state.apply_app_settings(older_settings);
-        assert!(!state.employee_chats_in_boss_panel);
-
-        state.employee_chats_in_boss_panel = true;
-        let saved = serde_json::to_vec(&state.app_settings()).unwrap();
-        let mut restored = PersistedState::empty();
-        restored.apply_app_settings(serde_json::from_slice(&saved).unwrap());
-        assert!(restored.employee_chats_in_boss_panel);
     }
 
     #[test]

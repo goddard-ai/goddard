@@ -13175,9 +13175,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_task_handoff_opens_employee_panel_with_opt_in(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn boss_task_handoff_opens_employee_chat(cx: &mut gpui::TestAppContext) {
         use super::super::{NavigationLocation, RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{BossOperation, BossResult};
         use waku_protocol::boss::BossTaskHandoff;
@@ -13188,6 +13186,8 @@ mod live_employee_approvals {
         boss.boss_managed = true;
         let mut employee = AgentSession::new(project.id, ProviderKind::Codex);
         employee.boss_managed = true;
+        let archived_at = unix_time();
+        employee.archived_at = Some(archived_at);
         let employee_id = employee.id;
         let boss_id = boss.id;
         let row = BossTaskHandoff {
@@ -13231,10 +13231,24 @@ mod live_employee_approvals {
                     .any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
-            waku.state.employee_chats_in_boss_panel = true;
             cx.set_reduce_motion(true);
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             waku.open_right_panel_surface(RightPanelSurface::Goals, cx);
+            let saved_tab = waku.right_panel_active_surface.unwrap() + 1;
+            waku.right_panel_surfaces
+                .insert(saved_tab, RightPanelSurface::SideChat(employee_id));
+            waku.right_panel_active_surface = Some(saved_tab);
+            waku.remove_legacy_employee_panel_tabs(cx);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Goals)
+            );
+            assert!(
+                waku.state
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == employee_id)
+            );
             waku.right_panel_slide = None;
         });
         vcx.update(|window, cx| window.simulate_next_frame(cx));
@@ -13269,33 +13283,18 @@ mod live_employee_approvals {
             window.focus(focus, cx);
         });
         vcx.simulate_keystrokes("enter");
-        update_app(vcx, &view, |waku, _, cx| {
-            assert_eq!(waku.state.selected_session, Some(boss_id));
-            assert_eq!(
-                waku.active_right_panel_surface(),
-                Some(&RightPanelSurface::SideChat(employee_id)),
-            );
-            assert_eq!(waku.session_navigation.back_target(), None);
-            let tab = waku.right_panel_active_surface.unwrap();
-            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
-            assert_eq!(waku.right_panel_active_surface, Some(tab));
-            assert_eq!(
-                waku.right_panel_surfaces
-                    .iter()
-                    .filter(|surface| { **surface == RightPanelSurface::SideChat(employee_id) })
-                    .count(),
-                1,
-            );
-            waku.close_right_panel_surface(tab, cx);
-            assert!(
-                waku.state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == employee_id)
-            );
-            waku.state.employee_chats_in_boss_panel = false;
-            waku.request_session_activation(employee_id, SessionActivationTransition::Visit, cx);
+        read_app(vcx, &view, |waku| {
             assert_eq!(waku.state.selected_session, Some(employee_id));
+            assert_eq!(
+                waku.selected_session()
+                    .and_then(|session| session.archived_at),
+                Some(archived_at)
+            );
+            assert!(
+                !waku
+                    .right_panel_surfaces
+                    .contains(&RightPanelSurface::SideChat(employee_id))
+            );
             assert_eq!(
                 waku.session_navigation.back_target(),
                 Some(NavigationLocation::Task(boss_id))
@@ -13304,7 +13303,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn stale_blocked_outcome_opens_retained_employee_in_panel(cx: &mut gpui::TestAppContext) {
+    fn stale_blocked_outcome_opens_retained_employee_chat(cx: &mut gpui::TestAppContext) {
         use super::super::{RightPanelSurface, SessionActivationTransition};
         use waku_client::boss::{
             Assignment, AssignmentSettle, AssignmentVerdict, BossOutcome, EmployeeLifecycle,
@@ -13365,7 +13364,6 @@ mod live_employee_approvals {
                 && waku.state.sessions.iter().any(|session| session.id == employee_id)
         });
         update_app(vcx, &view, |waku, _, cx| {
-            waku.state.employee_chats_in_boss_panel = true;
             cx.set_reduce_motion(true);
             waku.request_session_activation(boss_id, SessionActivationTransition::Visit, cx);
             let key = waku.boss_chat_key().unwrap();
@@ -13382,10 +13380,11 @@ mod live_employee_approvals {
         });
         vcx.simulate_keystrokes("enter");
         read_app(vcx, &view, |waku| {
-            assert_eq!(waku.state.selected_session, Some(boss_id));
-            assert_eq!(
-                waku.active_right_panel_surface(),
-                Some(&RightPanelSurface::SideChat(employee_id)),
+            assert_eq!(waku.state.selected_session, Some(employee_id));
+            assert!(
+                !waku
+                    .right_panel_surfaces
+                    .contains(&RightPanelSurface::SideChat(employee_id))
             );
         });
     }
@@ -15707,7 +15706,6 @@ mod live_employee_approvals {
             waku.state.selected_session == Some(ids.boss)
                 && waku.active_right_panel_surface() == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
                 && waku.side_chat_composers.contains_key(&ids.first)
-                && waku.employee_panel_command(ids.first).is_none()
         });
         update_app(vcx, &view, |waku, window, cx| {
             waku.send_side_chat_prompt(ids.first, "Focus on shortcuts.".into(), false, cx);

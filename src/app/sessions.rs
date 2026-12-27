@@ -996,7 +996,6 @@ impl Waku {
         self.session_hydrations.oversized.remove(&session_id);
         let can_wait = self.state.selected_session != Some(session_id)
             && self.live_boss_chat_target(session_id).is_none()
-            && self.employee_panel_boss(session_id).is_none()
             && self.state.sessions.iter().any(|session| {
                 session.id == session_id && session.side_chat_of.is_none() && !session.detail_loaded
             })
@@ -1108,26 +1107,6 @@ impl Waku {
             self.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
             return;
         }
-        if matches!(
-            transition,
-            SessionActivationTransition::Visit | SessionActivationTransition::Inspect
-        ) && let Some((key, boss_id)) = self.employee_panel_boss(session_id)
-        {
-            let search_hit = self
-                .pending_transcript_match
-                .take_if(|pending| pending.session_id == session_id);
-            if self.navigation_location() != Some(NavigationLocation::Task(boss_id)) {
-                self.request_session_activation(boss_id, transition, cx);
-            }
-            if self.boss_chat_key() == Some(key) && self.boss_ui.page.is_none() {
-                self.right_panel_pending_chat_match = search_hit;
-                self.dismiss_project_files_panel(cx);
-                self.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
-                self.attach_visible_panel_employee(session_id, cx);
-                return;
-            }
-            self.pending_transcript_match = search_hit;
-        }
         // Archived tasks stay reachable through explicit activation paths like
         // notification clicks; opening one is intent to bring it back. An
         // employee's task is a boss record, not the user's own — a visit
@@ -1159,19 +1138,6 @@ impl Waku {
         self.reveal_landed_or_dormant_sidebar_session(session_id, cx);
         self.pending_session_activation = None;
         self.finish_session_activation(session_id, transition, cx);
-    }
-
-    pub(super) fn attach_visible_panel_employee(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        let Some(session) = self
-            .panel_employee_session(session_id)
-            .filter(|session| session.detail_loaded)
-        else {
-            return;
-        };
-        let has_started = session.has_started();
-        if has_started {
-            self.start_runtime_attachment(session_id, cx);
-        }
     }
 
     fn finish_session_activation(
@@ -1569,12 +1535,6 @@ impl Waku {
     ) {
         if self.finish_deferred_session_activation(session_id, None, cx) {
             return;
-        }
-        if self.right_panel_visible
-            && self.boss_chat_key().is_some()
-            && self.active_right_panel_surface() == Some(&RightPanelSurface::SideChat(session_id))
-        {
-            self.attach_visible_panel_employee(session_id, cx);
         }
         if self.state.selected_session != Some(session_id)
             || !self

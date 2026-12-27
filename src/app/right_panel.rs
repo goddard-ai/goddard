@@ -7119,8 +7119,8 @@ impl Waku {
         ) {
             self.right_panel_pr_states.remove(&(session_id, *number));
         }
-        // Closing a regular side chat deletes its session. An employee tab
-        // only closes the view, leaving the employee and any draft intact.
+        // Closing a regular side chat deletes its session. A request tab
+        // only closes the view of the coordinator session.
         let side_chat_id = match self.right_panel_surfaces[index] {
             RightPanelSurface::SideChat(id) => Some(id),
             _ => None,
@@ -7164,6 +7164,42 @@ impl Waku {
             self.remove_side_chat_session(id, cx);
         }
         cx.notify();
+    }
+
+    /// Older builds saved employee tabs as side chats. Once the owning
+    /// Boss state is known, keep actual side chats and request coordinators.
+    pub(super) fn remove_legacy_employee_panel_tabs(&mut self, cx: &mut Context<Self>) {
+        let employee_tabs: HashSet<Uuid> = self
+            .right_panel_surfaces
+            .iter()
+            .chain(
+                self.right_panel_states
+                    .values()
+                    .flat_map(|state| &state.surfaces),
+            )
+            .filter_map(|surface| {
+                let RightPanelSurface::SideChat(id) = surface else {
+                    return None;
+                };
+                let key = self.daemons.session_owner(*id);
+                if !self.boss_ui.states.contains_key(&key) {
+                    return None;
+                }
+                self.state
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == *id)
+                    .filter(|session| {
+                        !session.is_side_chat()
+                            && self.session_is_employee(session)
+                            && !self.session_is_boss_owned(session)
+                    })
+                    .map(|session| session.id)
+            })
+            .collect();
+        for id in employee_tabs {
+            self.remove_side_chat_surface(id, cx);
+        }
     }
 
     /// Drop a side chat's tab wherever it lives — the active strip or a
@@ -7719,6 +7755,9 @@ impl Waku {
             .sessions
             .iter()
             .find(|session| session.id == session_id)
+            .filter(|session| {
+                session.is_side_chat() || self.boss_ui.request_sessions.contains(&session_id)
+            })
             .cloned()
         else {
             return self
@@ -7731,25 +7770,6 @@ impl Waku {
         };
         self.ensure_session_loaded(session_id, cx);
         let composer = self.ensure_side_chat_composer(session_id, window, cx);
-        if let Some(command) = self.employee_panel_command(session_id) {
-            let blocked = self
-                .employee_prompt_control(&command)
-                .is_some_and(|control| control.reason.is_some());
-            let placeholder = self.boss_command_placeholder(&command);
-            composer.update(cx, |composer, cx| {
-                composer.set_read_only(blocked, cx);
-                composer.set_placeholder(placeholder, cx);
-            });
-        }
-        let search_message = self
-            .right_panel_pending_chat_match
-            .take_if(|pending| pending.session_id == session_id && session.detail_loaded)
-            .and_then(|pending| {
-                session
-                    .messages
-                    .iter()
-                    .position(|message| message.id == pending.message_id)
-            });
         self.refresh_side_chat_sources(session_id, cx);
         self.prune_side_chat_annotations(session_id, cx);
         let pending_side_chat_focus = if self
@@ -7795,11 +7815,6 @@ impl Waku {
                     selection,
                 }
             });
-        if let Some(index) = search_message
-            && let Some(turn_id) = session.messages[index].turn_id
-        {
-            view.expanded_turns.insert(turn_id);
-        }
         let fingerprint = transcript_rows_fingerprint(&session, &view.expanded_turns, pending_turn)
             ^ transcript_activity_visibility_fingerprint(&session, visibility).rotate_left(3)
             ^ pending_fingerprint.rotate_left(1);
@@ -7861,22 +7876,6 @@ impl Waku {
         if session.status.is_busy() {
             view.rows
                 .remeasure_items(count.saturating_sub(STREAM_REMEASURE_TAIL_ROWS)..count);
-        }
-        if let Some(index) = search_message {
-            let turn_id = session.messages[index].turn_id;
-            let row = kinds
-                .iter()
-                .position(|kind| *kind == TranscriptRowKind::Message(index))
-                .or_else(|| {
-                    turn_id.and_then(|turn_id| {
-                        kinds.iter().position(|kind| {
-                            super::transcript::row_turn_id(&session, *kind) == Some(turn_id)
-                        })
-                    })
-                });
-            if let Some(row) = row {
-                view.rows.scroll_to_reveal_item(row);
-            }
         }
         let rows_state = view.rows.clone();
         let scrollbar = view.scrollbar.clone();
@@ -9358,9 +9357,6 @@ impl Waku {
                         let _ = activate_weak.update(cx, |this, cx| {
                             this.right_panel_active_surface = Some(index);
                             this.reveal_right_panel_tab(index);
-                            if let Some(session_id) = this.visible_side_chat_id() {
-                                this.attach_visible_panel_employee(session_id, cx);
-                            }
                             if this.right_panel_surfaces.get(index)
                                 == Some(&RightPanelSurface::Diff)
                                 && this.right_panel_diff_snapshot.is_none()

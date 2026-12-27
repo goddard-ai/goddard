@@ -7795,10 +7795,6 @@ boss.employee_blocked:
   en: Blocked
 boss.employee_checking:
   en: Checking access
-boss.employee_chats_in_panel:
-  en: Open employee chats in the right panel
-boss.employee_chats_in_panel_description:
-  en: Show employee chats next to their Boss. Turn off to open each chat separately in navigation history.
 boss.employee_groups:
   en: Group employees in sidebar
 boss.employee_groups_description:

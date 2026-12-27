@@ -1,1 +1,0 @@
-- Employee chats open as standalone chats by default. Enable **Open employee chats in the right panel** in Boss settings to open them alongside the Boss chat.

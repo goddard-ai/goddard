@@ -261,11 +261,6 @@ impl Waku {
         self.employee_boss_command(employee_id)
     }
 
-    pub(in crate::app) fn employee_panel_command(&self, session_id: Uuid) -> Option<BossCommand> {
-        self.panel_employee_session(session_id)?;
-        self.employee_boss_command(session_id)
-    }
-
     fn employee_boss_command(&self, employee_id: Uuid) -> Option<BossCommand> {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
@@ -362,21 +357,16 @@ impl Waku {
         &mut self,
         key: DaemonKey,
         target: Option<Uuid>,
-        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
         }
-        let command = match panel_employee {
-            Some(employee) => self.employee_panel_command(employee),
-            None => self.composer_boss_command(),
-        };
-        let interaction = command.and_then(|command| {
+        let interaction = self.composer_boss_command().and_then(|command| {
             let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
             employee_composer_interaction(
                 &command.context,
-                panel_employee.or(self.state.selected_session),
+                self.state.selected_session,
                 target,
                 was_boss,
             )
@@ -921,12 +911,11 @@ impl Waku {
     pub(in crate::app) fn render_boss_command_chip(
         &self,
         command: &BossCommand,
-        panel_employee: Option<Uuid>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if panel_employee.is_none() && self.workspace_subject().0 == Some(command.session_id) {
+        if self.workspace_subject().0 == Some(command.session_id) {
             return None;
         }
         let theme = Theme::current(cx);
@@ -1004,11 +993,7 @@ impl Waku {
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
             .collect();
         let weak = cx.entity().downgrade();
-        let menu_id = panel_employee.map_or_else(
-            || "boss-composer-target".to_owned(),
-            |id| format!("boss-composer-target-{id}"),
-        );
-        let handle = self.menu_handle(menu_id.clone(), cx);
+        let handle = self.menu_handle("boss-composer-target", cx);
         let trigger = div()
             .id("boss-command-chip")
             .flex_none()
@@ -1045,7 +1030,7 @@ impl Waku {
             ));
         Some(dropdown_menu(
             trigger,
-            SharedString::from(format!("{menu_id}-menu")),
+            SharedString::from("boss-composer-target-menu"),
             &handle,
             MenuAlign::AboveLeft,
             move |cx| {
@@ -1073,7 +1058,7 @@ impl Waku {
                         })
                         .on_click(move |_, cx| {
                             let _ = weak.update(cx, |this, cx| {
-                                this.set_composer_target_for(key, None, panel_employee, cx);
+                                this.set_composer_target_for(key, None, cx);
                             });
                         }),
                     );
@@ -1109,12 +1094,7 @@ impl Waku {
                             })
                             .on_click(move |_, cx| {
                                 let _ = weak.update(cx, |this, cx| {
-                                    this.set_composer_target_for(
-                                        key,
-                                        Some(employee),
-                                        panel_employee,
-                                        cx,
-                                    );
+                                    this.set_composer_target_for(key, Some(employee), cx);
                                 });
                             }),
                         );

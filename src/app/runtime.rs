@@ -4901,11 +4901,6 @@ impl Waku {
         {
             return;
         }
-        if self.visible_side_chat_id() == Some(session_id)
-            && self.panel_employee_session(session_id).is_some()
-        {
-            return;
-        }
         if sidebar::sidebar_session_selected(
             self.state.selected_session,
             self.pending_session_activation

@@ -4669,30 +4669,6 @@ impl Waku {
         let is_side_chat = session.is_side_chat()
             || self.boss_ui.request_sessions.contains(&session_id);
         let ready = self.session_detail_is_ready(session);
-        let employee_command = (!is_side_chat && ready)
-            .then(|| self.employee_panel_command(session_id))
-            .flatten();
-        if let Some(command) = employee_command {
-            if let Some(submission) = self.side_chat_submission(session_id, prompt, cx) {
-                match self.composer_target(&command) {
-                    boss::ComposerTarget::Boss => {
-                        self.submit_boss_composer_command(command, submission, steer, cx);
-                    }
-                    target => self.submit_composer_employee_send(
-                        command,
-                        target,
-                        submission,
-                        if steer {
-                            waku_client::AgentPromptDelivery::Interrupt
-                        } else {
-                            waku_client::AgentPromptDelivery::Queue
-                        },
-                        cx,
-                    ),
-                }
-            }
-            return;
-        }
         if !is_side_chat {
             if let Some(chat) = self.side_chat_composers.get(&session_id) {
                 chat.composer
@@ -7066,14 +7042,7 @@ impl Waku {
             // A scratchpad holding speech counts as draft — its send is
             // the same one Enter performs while the panel is up.
             || (interactive && self.voice_scratchpad_sendable());
-        let panel_employee = match surface {
-            ComposerCard::Main => None,
-            ComposerCard::SideChat { session_id, .. } => Some(*session_id),
-        };
-        let boss_command = match panel_employee {
-            Some(id) => self.employee_panel_command(id),
-            None => self.composer_boss_command(),
-        };
+        let boss_command = interactive.then(|| self.composer_boss_command()).flatten();
         let employee_control = boss_command
             .as_ref()
             .and_then(|command| self.employee_prompt_control(command));
@@ -7315,12 +7284,7 @@ impl Waku {
                                         cx,
                                     );
                                     if let Some(key) = key {
-                                        this.set_composer_target_for(
-                                            key,
-                                            Some(successor),
-                                            panel_employee.map(|_| successor),
-                                            cx,
-                                        );
+                                        this.set_composer_target_for(key, Some(successor), cx);
                                     }
                                 }),
                         ),
@@ -7350,9 +7314,11 @@ impl Waku {
                     // An armed boss command names its destination before
                     // the model picker — the chips still describe the
                     // viewed session.
-                    .children(boss_command.as_ref().and_then(|command| {
-                        self.render_boss_command_chip(command, panel_employee, cx)
-                    }))
+                    .children(
+                        boss_command
+                            .as_ref()
+                            .and_then(|command| self.render_boss_command_chip(command, cx)),
+                    )
                     .child(self.render_attachment_control(surface, &controls, cx))
                     .child(self.render_provider_model_control(&controls, cx))
                     .children(self.render_model_traits_control(&controls, cx))

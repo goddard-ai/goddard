@@ -1738,6 +1738,7 @@ impl Waku {
             self.refresh_boss_chat_transcript(cx);
         }
         if changed {
+            self.remove_legacy_employee_panel_tabs(cx);
             self.sync_boss_tasks_panel(cx);
         }
         changed
@@ -3367,30 +3368,6 @@ impl Waku {
                 || self.boss_ui.states.values().any(|state| state.session_id == Some(session.id)),
             self.state.boss_experiment_enabled,
         )
-    }
-
-    pub(super) fn panel_employee_session(&self, session_id: Uuid) -> Option<&AgentSession> {
-        self.state.sessions.iter().find(|session| {
-            session.id == session_id
-                && !session.is_side_chat()
-                && self.session_is_employee(session)
-                && !self.session_is_boss_owned(session)
-                && !self.session_is_retired_boss_chat(session)
-        })
-    }
-
-    pub(super) fn employee_panel_boss(&self, session_id: Uuid) -> Option<(DaemonKey, Uuid)> {
-        if !self.state.employee_chats_in_boss_panel || !self.state.boss_experiment_enabled {
-            return None;
-        }
-        self.panel_employee_session(session_id)?;
-        let key = self.daemons.session_owner(session_id);
-        let boss_id = self.resolve_boss_chat_session(self.boss_ui.states.get(&key)?.session_id?);
-        self.state
-            .sessions
-            .iter()
-            .any(|boss| boss.id == boss_id && self.boss_chat_key_for(boss) == Some(key))
-            .then_some((key, boss_id))
     }
 
     /// Whether the session is a Boss chat a rotation retired — an archived

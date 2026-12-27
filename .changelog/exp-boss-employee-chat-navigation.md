@@ -1,0 +1,1 @@
+- Boss employee chats open in the main chat area and are included in Back and Forward history.
