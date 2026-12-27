@@ -15,6 +15,7 @@ export function firstLiveTurnRow(rows: readonly PresentedRow[], turnId?: string)
     switch (row.kind) {
       case 'message': return row.message.turn_id === turnId
       case 'turn-fold': return row.turn.id === turnId
+      case 'report':
       case 'activity-group':
       case 'reasoning': return row.turnId === turnId
       case 'working': return false

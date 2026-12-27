@@ -5,11 +5,13 @@ import {
   type Message,
   type PayloadDescriptor,
 } from '@waku/client'
+import { groupReports, type ReportRow } from './transcript-reports'
 import type { SavedTranscript } from './transcript-data'
 import type { LiveTranscript } from './live-transcript'
 import { utf8Length } from './utf8'
 
 export type TranscriptRow =
+  | ReportRow
   | {
       kind: 'message'
       key: string
@@ -43,7 +45,11 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
         continue
       }
       const { message, payloads } = entry.data
-      if (message.hidden) continue
+      if (message.hidden) {
+        if (message.report_trigger)
+          rows.push({ kind: 'message', key: message.id, message, partial: false })
+        continue
+      }
       const field = message.display_content != null ? 'displayContent' : 'content'
       const payload = payloads?.find((descriptor) => descriptor.field === field)
       const text = message.display_content ?? message.content
@@ -64,7 +70,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
     ) {
       markLive(rows.at(-1), data.window.sessionHeader?.status)
     }
-    return withoutCompaction(rows)
+    return withoutCompaction(groupReports(rows))
   }
   return sessionRows(data.session)
 }
@@ -123,6 +129,8 @@ function sessionRows(
         })
     }
     const message = messages[index]
+    if (message?.hidden && message.report_trigger)
+      rows.push({ kind: 'message', key: message.id, message, partial: false })
     if (message && !message.hidden) {
       const field = message.display_content != null ? 'displayContent' : 'content'
       const payload = payloads?.get(message.id)?.find((descriptor) => descriptor.field === field)
@@ -150,7 +158,7 @@ function sessionRows(
   ) {
     markLive(rows.at(-1), session.status)
   }
-  return withoutCompaction(rows)
+  return withoutCompaction(groupReports(rows))
 }
 
 type ActivityGroup = Extract<TranscriptRow, { kind: 'activity-group' }>

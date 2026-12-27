@@ -1,3 +1,4 @@
+import { ReportMarker } from './report-marker'
 import { measuredViewportTop } from './list-viewport'
 import { emptyTaskGreeting } from './task-placeholder'
 import { TranscriptBottom } from './transcript-bottom'
@@ -157,6 +158,7 @@ export function TranscriptView({
   pendingCheckpointTurn,
   capturedCheckpoint,
   onLinkPress,
+  reportTasks,
   data,
   live,
   disablePaging,
@@ -211,6 +213,7 @@ export function TranscriptView({
   onTurnPage?: (messageId: string) => void
   onTurnTail?: () => void
   revealLocalAttachments?: boolean
+  reportTasks?: readonly { id: string; archived_at?: number | null }[]
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
@@ -286,6 +289,9 @@ export function TranscriptView({
   const progress = useSnapshot(landingProgress(client, task))
   const landingMessage = progress.message
   const sourceRows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
+  const reportTargets = useMemo(() => new Set(
+    reportTasks?.filter((item) => item.archived_at == null).map((item) => item.id),
+  ), [reportTasks])
   const existingLanding = useMemo(() => sourceRows.findLast(row => row.kind === 'message' &&
     row.message.role === 'system' && !row.message.notice && !row.message.turn_id &&
     ['Requesting landing…', '正在请求合入…', '取り込みを申請中…'].includes(row.message.content)), [sourceRows])
@@ -453,7 +459,7 @@ export function TranscriptView({
     const row = visibleRows[first]
     const entryId = row?.kind === 'message' ? row.message.id
       : row?.kind === 'activity-group' ? row.items[0]?.activity.id
-      : row?.kind === 'turn-fold' ? row.entryId : undefined
+      : row?.kind === 'turn-fold' || row?.kind === 'report' ? row.entryId : undefined
     position.current = next.kind === 'row' ? { ...next, entryId } : next
     if (saveTimer.current !== null) clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
@@ -737,6 +743,13 @@ export function TranscriptView({
   }, [visibleRows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
   const renderRow = useCallback(
     (row: PresentedRow) => {
+      if (row.kind === 'report') {
+        const key = 'report-' + row.reports[0]!.eventId
+        const open = expanded.has(key)
+        return <ReportMarker row={row} open={open} first={row.first}
+          toggle={() => setExpanded((previous) => setDisclosure(previous, key, !open))}
+          available={reportTargets} visit={onLinkPress} />
+      }
       if (row.kind === 'working') return <WorkingIndicator row={row} />
       if (row.kind === 'turn-fold')
         return (
@@ -1178,6 +1191,7 @@ export function TranscriptView({
     },
     [
       expanded,
+      reportTargets,
       openTurns,
       task.provider,
       toggleTurn,

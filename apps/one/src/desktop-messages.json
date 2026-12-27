@@ -1894,6 +1894,96 @@
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
   },
+  "boss.trigger_employee": {
+    "en": "Employee",
+    "ja": "従業員",
+    "zh-CN": "员工"
+  },
+  "boss.trigger_finished": {
+    "en": "%{name} finished",
+    "ja": "%{name} が完了",
+    "zh-CN": "%{name} 已完成"
+  },
+  "boss.trigger_failed": {
+    "en": "%{name} failed",
+    "ja": "%{name} が失敗",
+    "zh-CN": "%{name} 失败"
+  },
+  "boss.trigger_blocker": {
+    "en": "%{name} reported a blocker",
+    "ja": "%{name} がブロッカーを報告",
+    "zh-CN": "%{name} 报告了一个阻塞"
+  },
+  "boss.trigger_finished_blocker": {
+    "en": "%{name} finished with a blocker",
+    "ja": "%{name} がブロッカーありで完了",
+    "zh-CN": "%{name} 完成，但存在阻塞"
+  },
+  "boss.trigger_interrupted": {
+    "en": "%{name} was interrupted",
+    "ja": "%{name} は中断されました",
+    "zh-CN": "%{name} 被中断"
+  },
+  "boss.trigger_during_turn": {
+    "en": "%{label} during this turn",
+    "ja": "%{label}（このターン中）",
+    "zh-CN": "%{label}（本轮期间）"
+  },
+  "boss.trigger_employees_finished": {
+    "en": "%{count} employees finished",
+    "ja": "%{count} 人の従業員が完了",
+    "zh-CN": "%{count} 位员工已完成"
+  },
+  "boss.trigger_employees_failed": {
+    "en": "%{count} employees failed",
+    "ja": "%{count} 人の従業員が失敗",
+    "zh-CN": "%{count} 位员工失败"
+  },
+  "boss.trigger_updates": {
+    "en": "%{count} employee updates",
+    "ja": "%{count} 件の従業員の更新",
+    "zh-CN": "%{count} 条员工更新"
+  },
+  "boss.trigger_updates_failed": {
+    "en": "%{count} failed",
+    "ja": "%{count} 件失敗",
+    "zh-CN": "%{count} 个失败"
+  },
+  "boss.trigger_updates_blocker_one": {
+    "en": "%{count} blocker",
+    "ja": "ブロッカー %{count} 件",
+    "zh-CN": "%{count} 个阻塞"
+  },
+  "boss.trigger_updates_blocker_many": {
+    "en": "%{count} blockers",
+    "ja": "ブロッカー %{count} 件",
+    "zh-CN": "%{count} 个阻塞"
+  },
+  "boss.trigger_plan": {
+    "en": "Plan",
+    "ja": "計画",
+    "zh-CN": "计划"
+  },
+  "boss.trigger_plan_finalized": {
+    "en": "%{name} finalized its design",
+    "ja": "%{name} が設計を確定しました",
+    "zh-CN": "%{name} 已将设计定稿"
+  },
+  "boss.trigger_plans_finalized": {
+    "en": "%{count} plans finalized",
+    "ja": "%{count} 件の計画が確定しました",
+    "zh-CN": "%{count} 个计划已定稿"
+  },
+  "boss.trigger_plan_unavailable": {
+    "en": "Planning session unavailable",
+    "ja": "計画セッションを利用できません",
+    "zh-CN": "规划会话不可用"
+  },
+  "boss.trigger_unavailable": {
+    "en": "Employee transcript unavailable",
+    "ja": "従業員のトランスクリプトは利用できません",
+    "zh-CN": "员工聊天记录不可用"
+  },
   "command_palette.search_worktrees": {
     "en": "Search worktrees…",
     "ja": "ワークツリーを検索…",

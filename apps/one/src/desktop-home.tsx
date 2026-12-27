@@ -7521,6 +7521,7 @@ function DesktopWorkspace() {
             capturedCheckpoint={transcriptCheckpoint.captured}
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
+            reportTasks={taskState?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (connectedClientRef.current !== connectedClient ||
                   selectedTaskRef.current?.id !== selectedTask.id) return

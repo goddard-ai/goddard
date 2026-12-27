@@ -1,0 +1,42 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  marker: css({
+    width: '100%',
+    maxWidth: '760px',
+    margin: '0 auto',
+    padding: '8px 20px',
+    '&[data-opening=true]': { paddingBottom: '4px', paddingTop: '48px' },
+    '&[data-first=true]': { paddingTop: '22px' },
+  }),
+  row: css({
+    width: '100%',
+    minWidth: 0,
+    minHeight: '28px',
+    padding: '0 4px',
+    display: 'flex',
+    gap: '8px',
+    alignItems: 'center',
+    background: 'transparent',
+    border: '0',
+    borderRadius: '6px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    lineHeight: 'calc(18px * var(--ui-font-scale, 1))',
+    textAlign: 'left',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    '& svg': { flexShrink: 0 },
+    '&:enabled:hover': { background: 'var(--selected)' },
+    '&:enabled:active': { opacity: 0.8 },
+    _focusVisible: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
+    _disabled: { cursor: 'default', opacity: 1 },
+  }),
+  entries: css({
+    marginTop: '4px',
+    maxHeight: '240px',
+    overflowY: 'auto',
+    '& [aria-disabled=true], & button': { paddingLeft: '43.5px' },
+  }),
+  label: css({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  title: css({ color: 'var(--text-tertiary)' }),
+}

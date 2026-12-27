@@ -6,6 +6,7 @@ import type {
   ProviderResumeCursor,
   QueuedMessage,
   ReportedCommand,
+  ReportTrigger,
   SequencedEvent,
   ThreadGoal,
   TranscriptBlock,
@@ -221,6 +222,9 @@ export function reduceRuntimeEvent(
         clock,
       )
       const prompt = session.messages.find((message) => message.id === value.messageId)
+      const trigger = asRecord(value.reportTrigger)
+      if (prompt?.hidden && !prompt.report_trigger && typeof trigger?.eventId === 'string')
+        prompt.report_trigger = trigger as ReportTrigger
       const origin = asRecord(value.referenceContext)
       if (prompt && origin && typeof origin.projectRoot === 'string') {
         prompt.reference_context = {

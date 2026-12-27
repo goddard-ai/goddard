@@ -324,7 +324,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !/^(background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !/^(boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

@@ -1,0 +1,1 @@
+- In the One desktop preview, see which employee reports woke a task and open the reporting task from its transcript marker.

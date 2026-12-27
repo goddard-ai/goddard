@@ -34,6 +34,7 @@ export function turnFolds(
 ) {
   const groups = new Map<string, TranscriptRow[]>()
   for (const row of rows) {
+    if (row.kind === 'report') continue
     const id =
       row.kind === 'message'
         ? row.message.role === 'assistant'
