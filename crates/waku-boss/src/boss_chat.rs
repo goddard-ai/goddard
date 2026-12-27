@@ -120,6 +120,26 @@ impl BossService {
                     state.session_id == Some(source),
                     "Boss Chat session changed"
                 );
+                if prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL {
+                    ensure!(
+                        state.chat_events.iter().any(|event| {
+                            Some(event.id) == prompt.reply_to
+                                && event.content.is_proposal()
+                                && state.chat_requests.iter().any(|request| {
+                                    request.id == event.request_id
+                                        && request.status != RequestStatus::Cancelled
+                                })
+                        }),
+                        "The quoted proposal is unavailable or its request was cancelled"
+                    );
+                    ensure!(
+                        !state.chat_prompts.iter().any(|other| {
+                            other.id != prompt.id && other.reply_to == prompt.reply_to
+                                && other.text == prompt.text
+                        }),
+                        "This proposal already has an approval"
+                    );
+                }
                 let quote = match (prompt.reply_to, prompt.reply_appearance) {
                     (Some(event_id), Some(appearance_id)) => Some(crate::boss::chat_reply_context(
                         state,
@@ -197,6 +217,11 @@ impl BossService {
                         && !row.coordinator_turns.contains_key(&id)
                 })
             {
+                if prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL {
+                    recorded = Routing::Clarify { message: "The proposal's request was cancelled.".into() };
+                    state.chat_prompts[index].routing = recorded.clone();
+                    return Ok(());
+                }
                 let project_id = prompt.project_id.or(cancelled.project_id);
                 // A distinct, unadmitted reply can still be answered using
                 // the cancelled work as context. An admitted turn keeps its
@@ -610,7 +635,9 @@ impl BossService {
                 "Boss Chat event ID already used"
             );
             let created_at = finished_at.unwrap_or_default().saturating_mul(1000);
-            if let Some(artifact) = unread_outcome_deliverable(state, employee_id, outcome_id, viewport) {
+            if !waku_protocol::boss_chat::has_proposal_heading(&text)
+                && let Some(artifact) = unread_outcome_deliverable(state, employee_id, outcome_id, viewport)
+            {
                 state.chat_events.push(Event {
                     id: report_id,
                     request_id: artifact.request_id,
@@ -1803,6 +1830,54 @@ mod tests {
         );
         assert_eq!(state.chat_requests[0].boss_sessions, [old]);
         assert_eq!(state.chat_appearances.len(), 1);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn boss_chat_approval_requires_a_proposal_and_accepts_it_once() {
+        use waku_protocol::boss_chat::APPROVE_PROPOSAL;
+        use waku_protocol::model::{Message, MessageRole};
+
+        let root = std::env::temp_dir().join(format!("boss-chat-approval-{}", Uuid::new_v4()));
+        let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
+        let session = Uuid::new_v4();
+        service.set_session_id(session).unwrap();
+        let origin = Prompt {
+            id: Uuid::new_v4(),
+            text: "Investigate the crash".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        };
+        service.seed_chat_request(origin.clone(), session).unwrap();
+        let submit = |target, id| {
+            let prompt = Prompt {
+                id,
+                text: APPROVE_PROPOSAL.into(),
+                submitted_at: 5_000,
+                project_id: None,
+                reply_to: Some(target),
+                reply_appearance: Some(target),
+                routing: Routing::Pending,
+            };
+            let mut message = Message::new(MessageRole::User, APPROVE_PROPOSAL);
+            message.id = id;
+            service.accept_chat_submission(prompt, session, message)
+        };
+        let id = Uuid::new_v4();
+        assert!(submit(origin.id, id).is_err());
+
+        let report = Uuid::new_v4();
+        let proposal = format!("Findings: {}\n\n## Proposal\nGuard the missing value.", "x".repeat(4_000));
+        service.record_chat_answer(report, origin.id, Uuid::new_v4(), Some(2), proposal.clone()).unwrap();
+        assert!(service.accepted_chat_submission(id).is_none());
+        submit(report, id).unwrap();
+        submit(report, id).unwrap();
+        assert_eq!(service.accepted_chat_submission(id).unwrap().quote, Some(proposal));
+        assert!(submit(report, Uuid::new_v4()).is_err());
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

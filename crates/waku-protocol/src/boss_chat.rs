@@ -232,6 +232,31 @@ pub enum EventContent {
     Deliverable { deliverable_id: Uuid },
 }
 
+/// Explicit user action submitted as a reply to the proposal's appearance.
+pub const APPROVE_PROPOSAL: &str = "I approve this proposal. Proceed with the work described in the quoted proposal.";
+
+pub fn has_proposal_heading(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim();
+        let heading = line.trim_start_matches('#');
+        heading.len() < line.len()
+            && heading.starts_with(' ')
+            && heading.trim().eq_ignore_ascii_case("Proposal")
+    })
+}
+
+impl EventContent {
+    pub fn is_proposal(&self) -> bool {
+        match self {
+            Self::Answer { text, intent } => {
+                *intent == Some(AnswerIntent::Proposal) || has_proposal_heading(text)
+            }
+            Self::Outcome { text } => has_proposal_heading(text),
+            _ => false,
+        }
+    }
+}
+
 /// A transcript row. Repeated context shares the original event identity.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]

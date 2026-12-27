@@ -5845,14 +5845,44 @@ impl Waku {
             event_id,
             appearance_id,
         };
-        Some(self.chat_reply_control(
+        let reply = self.chat_reply_control(
             key,
             target,
             format!("boss-reply-{appearance_id}"),
             content,
             theme,
             cx,
-        ))
+        );
+        if !reader.approvable_proposals.contains(&event_id) {
+            return Some(reply);
+        }
+        let session = state.session_id?;
+        let id = format!("boss-approve-{appearance_id}");
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        let approve = div()
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .h(px(27.0))
+            .px(px(7.0))
+            .gap(px(5.0))
+            .ui_text(TextRole::Compact)
+            .text_color(theme.text_secondary)
+            .rounded(px(8.0))
+            .flex()
+            .items_center()
+            .hover(|style| style.bg(theme.overlay_strong))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .on_activation(cx, move |this, _, cx| {
+                let mut submission = super::ComposerSubmission::plain(
+                    waku_protocol::boss_chat::APPROVE_PROPOSAL.into(),
+                );
+                submission.boss_reply = Some(target);
+                this.submit_routed_boss_chat(key, session, submission, cx);
+            })
+            .child(icon("icons/check.svg", 14.0, theme.text_secondary))
+            .child(tr!("boss.approve_proposal"));
+        Some(div().flex().items_center().gap(px(4.0)).child(reply).child(approve).into_any_element())
     }
 
     fn chat_reply_control(
@@ -6254,6 +6284,7 @@ impl Waku {
             EventContent::Answer { intent, .. } => {
                 use waku_protocol::boss_chat::AnswerIntent;
                 let (icon, label) = match intent {
+                    None if event.content.is_proposal() => ("icons/sparkle.svg", tr!("boss.chat_proposal")),
                     None => ("icons/message-square.svg", tr!("boss.chat_answer")),
                     Some(AnswerIntent::Proposal) => ("icons/sparkle.svg", tr!("boss.chat_proposal")),
                     Some(AnswerIntent::Plan) => ("icons/map.svg", tr!("boss.chat_plan")),

@@ -634,6 +634,19 @@ impl Waku {
         }).collect();
         reader.replies = state.chat_prompts.iter().enumerate()
             .filter_map(|(index, prompt)| Some((prompt.reply_to?, index))).collect();
+        let approvals: HashSet<_> = state.chat_prompts.iter()
+            .filter(|prompt| prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL)
+            .filter_map(|prompt| prompt.reply_to)
+            .collect();
+        let open_requests: HashSet<_> = state.chat_requests.iter()
+            .filter(|request| request.status != RequestStatus::Cancelled)
+            .map(|request| request.id)
+            .collect();
+        reader.approvable_proposals = state.chat_events.iter()
+            .filter(|event| open_requests.contains(&event.request_id)
+                && !approvals.contains(&event.id) && event.content.is_proposal())
+            .map(|event| event.id)
+            .collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
         // Only admitted coordinator turns get a request link. Status checks,

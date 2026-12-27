@@ -449,9 +449,12 @@ impl Waku {
         mut submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        use waku_protocol::boss_chat::{Prompt, Routing};
+        use waku_protocol::boss_chat::{APPROVE_PROPOSAL, Prompt, Routing};
+        let approval = submission.prompt == APPROVE_PROPOSAL && submission.boss_reply.is_some();
         let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
-            self.restore_composer_submission(session, submission, cx);
+            if !approval {
+                self.restore_composer_submission(session, submission, cx);
+            }
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
@@ -541,8 +544,8 @@ impl Waku {
                         let retries = this.boss_ui.chat_retry.entry(key).or_default();
                         retries.retain(|(retry_id, _)| *retry_id != id);
                         retries.push((id, retry_payload));
-                        if let Some(chat) =
-                            this.state.sessions.iter().find(|chat| chat.id == session)
+                        if !approval
+                            && let Some(chat) = this.state.sessions.iter().find(|chat| chat.id == session)
                         {
                             this.recover_runtime_submissions(
                                 session,

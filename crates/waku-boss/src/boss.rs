@@ -1933,6 +1933,11 @@ impl BossService {
         } else {
             ""
         };
+        let proposal_guidance = if employee.is_some() {
+            "When assigned to investigate a bug, report the findings and include a concrete recommended fix under a Markdown heading `## Proposal`. If the cause is uncertain, make the recommendation conditional and state what would confirm it. Use the same heading for other proposals that need a decision. Wait for explicit user approval before executing proposed work unless the user already authorized that work."
+        } else {
+            "For bug investigations, ask the employee to report findings and a recommended fix under a Markdown heading `## Proposal`. Use that heading for actionable proposals you present to the user. A proposal or employee report does not authorize execution. Wait for explicit user approval and apply it only to the proposal the user approved. If the quoted scope is ambiguous, ask before delegating."
+        };
         let project_context = self.projects.lock().get(&session)
             .map(|path| format!("Project context: {}. For a job in another project, supply its absolute path when summoning. If this path is unavailable inside a sandbox, the guest's current working directory is the assigned project.", path.display()))
             .unwrap_or_default();
@@ -1955,7 +1960,7 @@ impl BossService {
             })
             .unwrap_or_default();
         format!(
-            "<boss-persona>\n{}\n\n{}{}\nPinned documents: {}. Read them selectively with `goddard-agent boss file read PATH`.\n{project_context}\n</boss-persona>\n\n{prompt}",
+            "<boss-persona>\n{}\n\n{}{}\nPinned documents: {}. Read them selectively with `goddard-agent boss file read PATH`.\n{project_context}\n{proposal_guidance}\n</boss-persona>\n\n{prompt}",
             instructions,
             format!("{role}{authority}{pin_guidance}"),
             planning,
@@ -4773,6 +4778,8 @@ pub(crate) fn chat_reply_context(
             .find(|event| event.id == target.event_id)
             .context("Boss Chat reply event is unavailable")?;
         match &event.content {
+            EventContent::Answer { text, .. } | EventContent::Outcome { text }
+                if event.content.is_proposal() => return Ok(text.clone()),
             EventContent::Answer { text, .. }
             | EventContent::Blocker { text, .. }
             | EventContent::Decision { text }

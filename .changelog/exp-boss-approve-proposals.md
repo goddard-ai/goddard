@@ -1,0 +1,1 @@
+- Approve a proposal directly beside Reply in Boss Chat. Bug investigation reports now ask for a recommended fix you can approve.

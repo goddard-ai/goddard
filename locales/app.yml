@@ -8241,6 +8241,8 @@ settings.tool_calls_zen:
   en: Zen
 boss.reply_to_event:
   en: Reply
+boss.approve_proposal:
+  en: Approve proposal
 boss.dismiss_reply:
   en: Dismiss reply
 
