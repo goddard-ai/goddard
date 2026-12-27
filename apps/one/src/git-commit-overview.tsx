@@ -2,7 +2,7 @@ import { DesktopLanguage, desktopText } from './desktop-language'
 import { GitActionIcon } from './git-action-icon'
 import { GitPanelEnabled } from './git-panel-toggle'
 import { Tooltip } from 'one/ui'
-import { NSWorkspace } from 'one/macos/AppKit'
+import { GitHubLink } from './github-link'
 import { commitGithubBase, commitIssueParts } from './git-commit-links'
 import {
   createContext,
@@ -29,33 +29,6 @@ import { CommitFiles } from './git-commit-files'
 import { prepareDiffFiles } from './git-diff-stack'
 import styles from './git-commit-overview.style'
 import home from './desktop-home.style'
-
-function GitHubLink({
-  url,
-  label,
-  children,
-  className,
-}: {
-  url: string
-  label: string
-  children: ReactNode
-  className: string
-}) {
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger
-        className={className}
-        aria-label={label}
-        onClick={() => NSWorkspace.shared.open(url)}
-      >
-        {children}
-      </Tooltip.Trigger>
-      <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
-        {label}
-      </Tooltip.Popup>
-    </Tooltip.Root>
-  )
-}
 
 function commitText(text: string, base: string | null) {
   if (!base) return text

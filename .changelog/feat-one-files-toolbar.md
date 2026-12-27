@@ -1,0 +1,1 @@
+- The One desktop Files toolbar opens published files on GitHub and provides local file actions from the path.

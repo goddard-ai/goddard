@@ -45,6 +45,7 @@ import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
+import { githubFileUrl } from '../src/git-file-link'
 import { readFileImage } from '../src/file-image'
 import { createGitFileEditor } from '../src/git-file-editor-store'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
@@ -321,6 +322,31 @@ async function checkRejectedCommitPush(context: CommitContext, upstream: string,
       await readFile(join(cwd, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n')
     throw new Error('The separate push changed local work or did not publish the recovered commit.')
   return head
+}
+
+async function checkGithubFileLinks(client: WakuClient) {
+  const repo = join(data, 'github-file-links')
+  await initRepository(repo)
+  const nested = join(repo, 'nested')
+  await mkdir(nested)
+  const path = 'file #1%.txt'
+  await writeFile(join(nested, path), 'tracked\n')
+  git(repo, 'add', '--', 'nested')
+  git(repo, 'commit', '-m', 'Tracked file')
+  // Populate only local tracking refs. No fetch or connection to GitHub.
+  git(repo, 'remote', 'add', 'origin', 'git@github.com:example/fixture.git')
+  git(repo, 'update-ref', 'refs/remotes/origin/topic/files', 'HEAD')
+  git(repo, 'branch', '--set-upstream-to=origin/topic/files', 'main')
+  const expected = 'https://github.com/example/fixture/blob/topic/files/nested/file%20%231%25.txt'
+  const finder = await githubFileUrl(client, nested, { path, root: nested, source: 'worktree' })
+  const gitFile = await githubFileUrl(client, nested, { path: 'nested/' + path, source: 'worktree' })
+  if (finder !== expected || gitFile !== expected)
+    throw new Error('GitHub file links lost the tracked ref or nested repo path.')
+  await writeFile(join(nested, 'local.txt'), 'unpublished\n')
+  git(repo, 'add', '--', 'nested/local.txt')
+  git(repo, 'commit', '-m', 'Local only')
+  if (await githubFileUrl(client, nested, { path: 'local.txt', root: nested, source: 'worktree' }))
+    throw new Error('An unpushed file received a GitHub link.')
 }
 
 async function checkEditorRefresh(client: WakuClient, cwd: string) {
@@ -2053,6 +2079,7 @@ async function runSmoke() {
     const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
     if (binary.source !== 'data:image/png;base64,AP+A')
       throw new Error('The binary workspace read did not preserve the original bytes.')
+    await checkGithubFileLinks(client)
     await checkPagedHistory(client)
     await checkFirstCommit(client)
     await checkWorktreeCommit(client, repository)
@@ -2060,7 +2087,7 @@ async function runSmoke() {
     await checkArchiveRestoration(client, project, data)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed binary workspace reads, paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
+    console.log('Bundled daemon passed binary workspace reads, tracked GitHub files, paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
   if (!promptOnly) {

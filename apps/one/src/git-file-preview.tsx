@@ -1,3 +1,7 @@
+import { CheckoutLinks, ReviewFileLink } from './git-review-links'
+import { GitHubLink } from './github-link'
+import { watchGithubFile } from './git-file-link'
+import { FileTypeIcon } from './file-type-icon-view'
 import { fileImageType } from './file-image'
 import { FileImagePreview, useFileImage } from './file-image-preview'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
@@ -87,11 +91,18 @@ export function GitFilePreview({
       return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1))
   }, [standalone, client, taskId])
   const workspaceRevision = panelRevision ?? standaloneRevision
+  const fileScope = useMemo(() => ({ client, cwd, key, workspaceRevision }),
+    [client, cwd, key, workspaceRevision])
+  const [github, setGithub] = useState<{ scope: typeof fileScope; url: string } | null>(null)
+  useEffect(() => watchGithubFile(client, cwd, target, url => {
+    setGithub(url ? { scope: fileScope, url } : null)
+  }), [fileScope])
   const imageType = fileImageType(target)
   const svg = imageType === 'svg+xml'
   const showImage = !!imageType && (!svg || (sourceKey !== key &&
     (!target.position || target.position.id === previewPosition)))
   const image = useFileImage(client, cwd, target, key, showImage, workspaceRevision, state.base)
+  const linkRoot = showImage ? image?.root : state.root
   const showWireframe = !!wireframeFile && sourceKey !== key && (!target.position || target.position.id === previewPosition)
   const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
   useEffect(() => {
@@ -322,17 +333,57 @@ export function GitFilePreview({
       <div ref={body} className={styles.body}>
         <div className={styles.editor}>
           <header className={styles.header}>
-            <strong className={styles.title}>
-              {target.path}
-              {target.source === 'head'
-                ? ' (HEAD)'
-                : target.source === 'base' && state.origin === 'linked'
-                  ? ' (project untracked file)'
-                  : target.source === 'base'
-                    ? ` (${target.ref})`
-                    : ''}
-            </strong>
+            <FileTypeIcon name={target.path.split(/[\\/]/).pop() || target.path} size={13} />
+            {target.source === 'worktree' && linkRoot ? (
+              <CheckoutLinks key={key} client={client} root={linkRoot} local={daemon === 'local'} deferApps>
+                <div className={styles.title}>
+                  <ReviewFileLink file={{ path: target.path, label: target.path }} />
+                </div>
+              </CheckoutLinks>
+            ) : (
+              <span className={styles.title}>
+                {target.path}
+                {target.source === 'head'
+                  ? ' (HEAD)'
+                  : target.source === 'base' && state.origin === 'linked'
+                    ? ' (project untracked file)'
+                    : target.source === 'base'
+                      ? ` (${target.ref})`
+                      : ''}
+              </span>
+            )}
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
+            <span className={styles.spacer} />
+            {github?.scope === fileScope && (
+              <GitHubLink className={styles.treeToggle}
+                label={desktopText(locale, 'files.open_on_github')} url={github.url}>
+                <img className={styles.github} src="/github.svg" alt="" />
+              </GitHubLink>
+            )}
+            {target.source !== 'base' && (
+              <button
+                type="button"
+                className={styles.treeToggle}
+                aria-label={desktopText(locale, treeOpen ? 'files.hide_tree' : 'files.show_tree')}
+                aria-pressed={treeOpen}
+                onClick={() => tree.setVisible(!treeOpen)}
+              >
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <rect width="18" height="18" x="3" y="3" rx="3" />
+                  <path d="M15 3v18" />
+                </svg>
+              </button>
+            )}
             {(markdownFile || wireframeFile || svg) && (
               <button type="button" className={styles.treeToggle}
                 aria-label={desktopText(locale, previewing ? 'files.edit_markdown_source'
@@ -365,32 +416,8 @@ export function GitFilePreview({
                 </svg>
               </button>
             )}
-            {target.source !== 'base' && (
-              <button
-                type="button"
-                className={styles.treeToggle}
-                aria-label={desktopText(locale, treeOpen ? 'files.hide_tree' : 'files.show_tree')}
-                aria-pressed={treeOpen}
-                onClick={() => tree.setVisible(!treeOpen)}
-              >
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <rect width="18" height="18" x="3" y="3" rx="3" />
-                  <path d="M15 3v18" />
-                </svg>
-              </button>
-            )}
             <button type="button" onClick={onClose}>
-              Close
+              {desktopText(locale, 'common.close')}
             </button>
           </header>
           {activeJump && (

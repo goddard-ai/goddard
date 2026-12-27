@@ -3,6 +3,7 @@
 const keys = [
   'common.close',
   'project.no_project_name',
+  'files.open_on_github',
   'files.show_tree',
   'files.hide_tree',
   'files.resize_tree',

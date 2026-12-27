@@ -389,6 +389,11 @@
     "ja": "ソースを編集",
     "zh-CN": "编辑源码"
   },
+  "files.open_on_github": {
+    "en": "Open on GitHub",
+    "ja": "GitHub で開く",
+    "zh-CN": "在 GitHub 上打开"
+  },
   "files.show_tree": {
     "en": "Show file tree",
     "ja": "ファイルツリーを表示",
