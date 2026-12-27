@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/url"
@@ -60,11 +61,39 @@ func deepSeekPort(line string) string {
 // finish. A nil presets slice means the roster RPC failed; an empty non-nil
 // slice means it succeeded with no selectable presets.
 func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *string, shellEnv []string) ([]providers.Model, []providers.AgentPreset) {
+	var models []providers.Model
+	var presets []providers.AgentPreset
+	env := append(os.Environ(), shellEnv...)
+	if searchPath != nil {
+		env = append(env, "PATH="+*searchPath)
+	}
+	_ = withDeepSeekHost(parent, binary, env, func(rpc deepSeekRPC) error {
+		modelRaw, modelsOK := rpc("llm.models", map[string]any{})
+		presetRaw, presetsOK := rpc("agentPreset.list", map[string]any{})
+
+		if modelsOK {
+			models = providers.ParseDeepSeekModels(modelRaw)
+		}
+		if presetsOK {
+			presets = providers.ParseDeepSeekPresets(presetRaw)
+			if presets == nil {
+				presets = []providers.AgentPreset{}
+			}
+		}
+
+		return nil
+	})
+	return models, presets
+}
+
+type deepSeekRPC func(string, map[string]any) (json.RawMessage, bool)
+
+func withDeepSeekHost(parent context.Context, binary string, env []string, run func(deepSeekRPC) error) error {
 	select {
 	case deepSeekCatalogOwner <- struct{}{}:
 		defer func() { <-deepSeekCatalogOwner }()
 	case <-parent.Done():
-		return nil, nil
+		return parent.Err()
 	}
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -72,16 +101,13 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 	case providerCatalogSlots <- struct{}{}:
 		defer func() { <-providerCatalogSlots }()
 	case <-ctx.Done():
-		return nil, nil
+		return ctx.Err()
 	}
-	// The help probe is outside the shared semaphore to avoid self-deadlock.
+	// Probe directly because this host already holds a catalog slot.
 	helpCtx, stopHelp := context.WithTimeout(ctx, 10*time.Second)
 	help := exec.CommandContext(helpCtx, binary, "web", "--help")
 	help.WaitDelay = 2 * time.Second
-	help.Env = append(os.Environ(), shellEnv...)
-	if searchPath != nil {
-		help.Env = append(help.Env, "PATH="+*searchPath)
-	}
+	help.Env = env
 	var helpOut catalogOutput
 	helpOut.cancel = stopHelp
 	help.Stdout = &helpOut
@@ -93,7 +119,7 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 	}
 	stopHelp()
 	if ctx.Err() != nil {
-		return nil, nil
+		return ctx.Err()
 	}
 	args := []string{"-c", deepSeekGuardian, "goddard-dsh-guardian", binary, "web", "--host", "127.0.0.1", "--port", "0"}
 	if strings.Contains(string(helpOut.data), "--no-open") {
@@ -101,28 +127,25 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 	}
 	cwd, err := os.MkdirTemp("", "goddard-deepseek-catalog-")
 	if err != nil {
-		return nil, nil
+		return err
 	}
 	defer os.RemoveAll(cwd)
 	cmd := exec.CommandContext(ctx, "/bin/sh", args...)
 	cmd.Dir = cwd
-	cmd.Env = append(os.Environ(), shellEnv...)
-	if searchPath != nil {
-		cmd.Env = append(cmd.Env, "PATH="+*searchPath)
-	}
+	cmd.Env = env
 	cmd.Stderr = io.Discard
 	cmd.WaitDelay = 10 * time.Second
 	prepareProjectCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return nil, nil
+		return err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return nil, nil
+		return err
 	}
-	if cmd.Start() != nil {
-		return nil, nil
+	if err := cmd.Start(); err != nil {
+		return err
 	}
 	exited := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(exited) }()
@@ -160,24 +183,24 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 	select {
 	case port = <-ready:
 	case <-exited:
-		return nil, nil
+		return errors.New("DeepSeek host unavailable")
 	case <-timer.C:
-		return nil, nil
+		return errors.New("DeepSeek host startup timed out")
 	case <-ctx.Done():
-		return nil, nil
+		return ctx.Err()
 	}
 	if port == "" {
-		return nil, nil
+		return errors.New("DeepSeek host unavailable")
 	}
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer client.CloseIdleConnections()
-	rpc := func(method string) (json.RawMessage, bool) {
+	rpc := func(method string, payload map[string]any) (json.RawMessage, bool) {
 		id, err := runtimeUUID()
 		if err != nil {
 			return nil, false
 		}
 		id = "waku-" + id
-		body, _ := json.Marshal(map[string]any{"type": "client-request", "rpcId": id, "method": method, "payload": map[string]any{}})
+		body, _ := json.Marshal(map[string]any{"type": "client-request", "rpcId": id, "method": method, "payload": payload})
 		callCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		defer stop()
 		req, err := http.NewRequestWithContext(callCtx, "POST", "http://127.0.0.1:"+port+"/api/"+method, bytes.NewReader(body))
@@ -193,8 +216,12 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return nil, false
 		}
-		raw, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024+1))
-		if err != nil || len(raw) > 4*1024*1024 || !providers.ValidCatalogJSON(raw) {
+		limit := int64(4 << 20)
+		if method == "session.history" {
+			limit = 64 << 20
+		}
+		raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+		if err != nil || int64(len(raw)) > limit || !providers.ValidCatalogJSON(raw) {
 			return nil, false
 		}
 		var envelope struct {
@@ -213,18 +240,5 @@ func discoverDeepSeekCatalog(parent context.Context, binary string, searchPath *
 		}
 		return envelope.Result.Value, true
 	}
-	modelRaw, modelsOK := rpc("llm.models")
-	presetRaw, presetsOK := rpc("agentPreset.list")
-	var models []providers.Model
-	var presets []providers.AgentPreset
-	if modelsOK {
-		models = providers.ParseDeepSeekModels(modelRaw)
-	}
-	if presetsOK {
-		presets = providers.ParseDeepSeekPresets(presetRaw)
-		if presets == nil {
-			presets = []providers.AgentPreset{}
-		}
-	}
-	return models, presets
+	return run(rpc)
 }

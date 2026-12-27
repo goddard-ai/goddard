@@ -109,23 +109,14 @@ func (r *acpReplay) update(raw json.RawMessage) error {
 
 func (r *acpReplay) finish() nativeHistory {
 	h := r.history
-	keep := map[string]bool{}
+
 	for i := range h.Turns {
 		t := &h.Turns[i]
 		if t.End == nil || *t.End < t.Start {
 			t.End = &t.Start
 		}
-		if i >= len(h.Turns)-100 {
-			keep[t.ID] = true
-		}
 	}
-	messages := []nativeMessage{}
-	for _, m := range h.Messages {
-		if m.TurnID != nil && keep[*m.TurnID] {
-			messages = append(messages, m)
-		}
-	}
-	h.Messages = messages
+	h.retainRecent()
 	return h
 }
 

@@ -28,8 +28,13 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"openCode", "muse", "amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"deepSeek", "openCode", "muse", "amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
+		script := nativeAgentFixture
+		if provider == "deepSeek" {
+			bin = "dsh"
+			script = nativeDeepSeekFixture
+		}
 		if provider == "openCode" {
 			bin = "opencode"
 		}
@@ -40,7 +45,7 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 			bin = "omp"
 		}
 		path := filepath.Join(root, bin)
-		if err := os.WriteFile(path, []byte(nativeAgentFixture), 0700); err != nil {
+		if err := os.WriteFile(path, []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 		overrides[provider] = path
@@ -223,6 +228,16 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
 			}
+		}
+	}
+
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "deepSeek", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "deepSeek", "sessionId": "session"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3525+j, cmd), request(rustClient, 3525+j, cmd)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("DeepSeek %d Go=%v Rust=%v", j, got, want)
 		}
 	}
 
@@ -600,3 +615,40 @@ func setupOpenCodeSessions(t *testing.T, root string) {
 		t.Fatal(err)
 	}
 }
+
+const nativeDeepSeekFixture = `#!/usr/bin/env python3
+import http.server,json,sys
+if sys.argv[1:]==["web","--help"]:
+    print("--no-open")
+    sys.exit()
+assert sys.argv[1:]==["web","--host","127.0.0.1","--port","0","--no-open"]
+class Host(http.server.BaseHTTPRequestHandler):
+    def log_message(self,*args): pass
+    def do_POST(self):
+        request=json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        params=request["payload"]
+        if request["method"]=="session.list":
+            item={"sessionId":"session","cwd":"/","updatedAt":1704164646000}
+            value={"items":[item,dict(item,origin="subagent"),dict(item,blank=True),dict(item,parentSessionId="other")]}
+        elif request["method"]=="session.history":
+            assert params["sessionId"]=="session" and params["maxMessages"]==200
+            def event(seq,kind,**data):
+                return {"seq":seq,"time":1704164646000+seq*1000,"type":kind,"data":data}
+            def text(s):return [{"type":"text","text":s}]
+            if "beforeSeq" in params:
+                assert params["beforeSeq"]==3
+                value={"events":[event(2,"turn/start"),event(1,"user/message",source={"kind":"user"},content=text("prompt"))]}
+            else:
+                value={"hasMore":True,"events":[{"event":event(5,"turn/end",reason={"kind":"completed"})},event(4,"assistant/message",message={"content":text("second")}),event(3,"assistant/message",message={"content":text("first")}),event(6,"turn/start"),event(7,"turn/end",reason={"kind":"cancelled"})]}
+        else:
+            self.send_error(404)
+            return
+        body=json.dumps({"type":"server-response","rpcId":request["rpcId"],"result":{"ok":True,"value":value}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Length",str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+server=http.server.ThreadingHTTPServer(("127.0.0.1",0),Host)
+print("dsh web: http://127.0.0.1:%d" % server.server_port,flush=True)
+server.serve_forever()
+`

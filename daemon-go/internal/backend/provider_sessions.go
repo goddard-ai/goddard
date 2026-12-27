@@ -154,6 +154,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "deepSeek":
+			history, err = b.loadDeepSeekSession(ctx, binary, *nativeID)
 		case "openCode":
 			history, err = loadOpenCodeSession(ctx, *nativeID)
 		case "muse":
@@ -202,6 +204,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "deepSeek":
+		items, err = b.listDeepSeekSessions(ctx, binary, int(min(*limit, 500)))
 	case "openCode":
 		items, err = listOpenCodeSessions(ctx, int(min(*limit, 500)))
 	case "muse":
@@ -323,4 +327,15 @@ func nativePromptTitle(prompt string) string {
 		return string(runes[:53]) + "…"
 	}
 	return title
+}
+
+func (h *nativeHistory) retainRecent() {
+	if len(h.Turns) <= 100 {
+		return
+	}
+	keep := map[string]bool{}
+	for _, turn := range h.Turns[len(h.Turns)-100:] {
+		keep[turn.ID] = true
+	}
+	h.Messages = slices.DeleteFunc(h.Messages, func(m nativeMessage) bool { return m.TurnID != nil && !keep[*m.TurnID] })
 }
