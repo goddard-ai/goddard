@@ -1,0 +1,1 @@
+- In One, choose a DeepSeek agent preset from the composer before sending the first prompt.

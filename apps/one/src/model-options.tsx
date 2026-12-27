@@ -5,7 +5,9 @@ import {
   lastEnvironment,
   type EnvironmentSettings,
 } from './execution-environment'
-import { AccessPicker, ComposerAccess } from './access-picker'
+import { AgentPresetMenu } from './agent-preset-menu'
+import { agentPresetMenu } from './agent-presets'
+import { AccessPicker } from './access-picker'
 import { changeAccess } from './access-mode'
 import { DesktopLanguage } from './desktop-language'
 import { KeyboardChoicePicker } from './workspace-keyboard-picker'
@@ -14,9 +16,9 @@ import { favoriteCycleOptions } from './favorite-cycle'
 import { sessionProviderLocked, type ProviderKind } from '@waku/client'
 import { favoriteCatalog, sidebarProviderModels } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
-import { chooseEffort, effortLocked, providerModels, selectedModel } from './model-settings'
-import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { chooseEffort, effortLocked, providerCatalog, selectedModel } from './model-settings'
+import type { AgentSession, ProviderModel, ProviderAgentPreset, WakuClient } from '@waku/client'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   DesktopFavorites,
   type ModelFavorite,
@@ -41,6 +43,8 @@ type Patch = Pick<
   | 'auto_route'
   | 'route_decision'
 >
+
+export const ComposerModelControls = createContext<React.ReactNode>(null)
 
 type Options = {
   client: WakuClient | null
@@ -70,24 +74,33 @@ export function ModelOptions({
   const [catalog, setCatalog] = useState<{
     client: WakuClient
     provider: AgentSession['provider']
+    presets: ProviderAgentPreset[]
     models: ProviderModel[]
   }>()
-  const models =
-    catalog?.client === client && catalog.provider === task.provider ? catalog.models : []
+  const activeCatalog =
+    catalog?.client === client && catalog.provider === task.provider ? catalog : undefined
+  const models = activeCatalog?.models ?? []
+  const [refresh, setRefresh] = useState(0)
   const keyboardOnly = !onChange
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     let active = true
-    setCatalog(undefined)
+    setCatalog((previous) =>
+      previous?.client === client && previous.provider === task.provider ? previous : undefined,
+    )
     setError(null)
     if (!client) return
     const lookup = keyboardOnly
-      ? sidebarProviderModels(client, task.provider, () => active)
-      : providerModels(client, task.provider)
+      ? sidebarProviderModels(client, task.provider, () => active).then((models) => ({
+          models,
+          agent_presets: [],
+        }))
+      : providerCatalog(client, task.provider)
     void lookup
-      .then((models) => {
-        if (active) setCatalog({ client, provider: task.provider, models })
+      .then(({ models, agent_presets }) => {
+        if (active)
+          setCatalog({ client, provider: task.provider, models, presets: agent_presets ?? [] })
       })
       .catch((cause) => {
         if (active && !keyboardOnly)
@@ -96,7 +109,7 @@ export function ModelOptions({
     return () => {
       active = false
     }
-  }, [client, task.provider, keyboardOnly])
+  }, [client, task.provider, keyboardOnly, refresh])
 
   const draft = target === undefined || !!target?.draft
   const [environmentState, setEnvironmentState] = useState<{
@@ -351,6 +364,28 @@ export function ModelOptions({
           catalogs.hints,
         )
       : []
+  const presetMenu =
+    draft && onChange && !locked
+      ? agentPresetMenu(locale, task, activeCatalog?.presets ?? [])
+      : undefined
+  const preset = presetMenu && (
+    <AgentPresetMenu
+      menu={presetMenu}
+      disabled={disabled || saving || !client?.connected}
+      refresh={() => setRefresh((version) => version + 1)}
+      choose={(id) => {
+        if (
+          disabled ||
+          saving ||
+          !client?.connected ||
+          task.agent_preset === id ||
+          !presetMenu.rows.some((row) => row.id === id)
+        )
+          return
+        void update({ agent_preset: id })
+      }}
+    />
+  )
   const access = (
     <AccessPicker
       key={JSON.stringify([accessScope, task.id, task.runtime_mode, locked])}
@@ -543,7 +578,16 @@ export function ModelOptions({
   return (
     <>
       {controls}
-      <ComposerAccess.Provider value={access}>{children}</ComposerAccess.Provider>
+      <ComposerModelControls.Provider
+        value={
+          <>
+            {preset}
+            {access}
+          </>
+        }
+      >
+        {children}
+      </ComposerModelControls.Provider>
     </>
   )
 }

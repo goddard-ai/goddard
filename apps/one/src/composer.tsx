@@ -1,4 +1,4 @@
-import { ComposerAccess } from './access-picker'
+import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
@@ -198,7 +198,7 @@ function EditableComposer({
   } | null>(null)
   const locale = useContext(DesktopLanguage)
   const favorites = useContext(DesktopFavorites)
-  const accessControl = useContext(ComposerAccess)
+  const modelControls = useContext(ComposerModelControls)
   const [temporarySend, setTemporarySend] = useState<{
     taskId: string
     privateTask: boolean
@@ -1094,7 +1094,7 @@ function EditableComposer({
           </div>
         )}
         <div className={styles.actions}>
-          {accessControl}
+          {modelControls}
           {task.incognito && (
             <IncognitoChip
               disabled={!editable || sending || sendBlocked}

@@ -235,6 +235,26 @@ export const accessMarks = {
         "d": "M20 16.58A5 5 0 0 0 18 7.26 7 7 0 0 0 4.33 8.3 4 4 0 0 0 6 16h1"
       }
     ]
+  },
+  "bot": {
+    "viewBox": "0 0 24 24",
+    "paths": [
+      {
+        "d": "M12 8V4H8"
+      },
+      {
+        "d": "M2 14h2"
+      },
+      {
+        "d": "M20 14h2"
+      },
+      {
+        "d": "M15 13v2"
+      },
+      {
+        "d": "M9 13v2"
+      }
+    ]
   }
 } as const
 export const zapMark = {

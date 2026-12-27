@@ -1,3 +1,4 @@
+import { agentPresetForSession } from './agent-presets'
 import { computerUseEnabled } from './computer-approval'
 import type { AgentSession, WakuClient } from '@waku/client'
 
@@ -14,7 +15,8 @@ export async function startTaskRuntime(
     type: 'probeProvider',
     provider: task.provider,
     binaryOverride: settings.settings.provider_binary_overrides?.[task.provider] ?? null,
-    discoverModels: false,
+    // The daemon's cached probe only restores models, not the Harness preset roster.
+    discoverModels: task.provider === 'deepSeek' && task.agent_preset == null,
     probeVersion: false,
   })
   if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
@@ -41,7 +43,7 @@ export async function startTaskRuntime(
         reasoningEffort: task.reasoning_effort ?? null,
         serviceTier: task.service_tier ?? null,
         contextWindow: task.context_window ?? null,
-        agentPreset: task.agent_preset ?? null,
+        agentPreset: agentPresetForSession(task, probe.probe.agent_presets),
         computerUseEnabled: enableComputer,
         readOwnTranscript:
           task.side_chat_of != null ||

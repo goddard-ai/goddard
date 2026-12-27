@@ -7,7 +7,7 @@ import {
   type WakuClient,
 } from '@waku/client'
 
-export async function providerModels(client: WakuClient, provider: AgentSession['provider']) {
+export async function providerCatalog(client: WakuClient, provider: AgentSession['provider']) {
   const settings = await client.request({ type: 'getSettings' })
   if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
   const response = await client.request({
@@ -18,7 +18,11 @@ export async function providerModels(client: WakuClient, provider: AgentSession[
     probeVersion: false,
   })
   if (response.type !== 'providerProbe') throw new Error('Could not load models.')
-  return response.probe.models
+  return response.probe
+}
+
+export async function providerModels(client: WakuClient, provider: AgentSession['provider']) {
+  return (await providerCatalog(client, provider)).models
 }
 
 export function selectedModel(models: ProviderModel[], task: AgentSession) {

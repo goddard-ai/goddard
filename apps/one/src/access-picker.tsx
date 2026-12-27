@@ -1,5 +1,5 @@
 import type { Environment, EnvironmentOption } from './execution-environment'
-import { createContext, useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { Dialog, Menu, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -11,8 +11,6 @@ import chip from './composer-workspace.style'
 import hint from './goal-chip.style'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { effortKeys } from './workspace-keyboard'
-
-export const ComposerAccess = createContext<React.ReactNode>(null)
 
 const Action = createButton(() => styles.action)
 
