@@ -551,7 +551,7 @@ export function GitFilePreview({
         </div>
         {target.source !== 'base' && treeOpen && (
           <WorkspaceTree
-            key={JSON.stringify([daemon, cwd])}
+            key={JSON.stringify([owner, taskId, cwd])}
             client={client}
             root={cwd}
             repository={repository}

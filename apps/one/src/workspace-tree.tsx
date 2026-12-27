@@ -16,6 +16,7 @@ import { useWorkspaceMenu } from './workspace-menu'
 import { FileTypeIcon } from './file-type-icon-view'
 import styles from './workspace-tree.style'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
+import { workspaceTreeViewport, TREE_ROW_HEIGHT } from './workspace-tree-viewport'
 import { reviewRowAlignment } from './review-tree'
 
 const TreeRow = createButton(() => styles.row)
@@ -46,7 +47,7 @@ export function WorkspaceTree({
   onOpen: (target: GitFileTarget) => void
   standalone?: boolean
   persistence?: { scope: string | null; task: string; privateTask: boolean }
-  revealSelection?: string
+  revealSelection?: number
 }) {
   useWorkspaceTreePersistence(
     tree,
@@ -60,11 +61,10 @@ export function WorkspaceTree({
   const treeId = useId()
   const treeElement = useRef<HTMLDivElement>(null)
   const clickingRow = useRef(false)
-  const viewport = useRef({ y: 0, height: 0 })
+  const viewport = useMemo(() => workspaceTreeViewport(tree), [tree])
   const [cursorState, setCursorState] = useState<{ scope: typeof scope; path: string } | null>(null)
   const cursorPath = cursorState?.scope === scope ? cursorState.path : null
   const [focused, setFocused] = useState(false)
-  const revealed = useRef<{ scope: typeof scope; selection: string } | null>(null)
   const { expanded, width } = useSyncExternalStore(
     tree.subscribe,
     tree.getSnapshot,
@@ -114,21 +114,6 @@ export function WorkspaceTree({
       active = false
     }
   }, [scope, client, root, expanded, revision, workspaceRevision])
-  useEffect(() => {
-    if (!revealSelection || loading || error ||
-        (revealed.current?.scope === scope && revealed.current.selection === revealSelection)) return
-    const index = entries.findIndex((entry) => {
-      if (entry.isDir) return false
-      const path = isWindowsWorkspacePath(root)
-        ? entry.relativePath.replace(/\\/g, '/')
-        : entry.relativePath
-      const file = fileFinderTarget(root, repository, path)
-      return file.path === target.path && file.root === target.root
-    })
-    if (index < 0) return
-    list.current?.scrollToIndex({ index, animated: false })
-    revealed.current = { scope, selection: revealSelection }
-  }, [entries, error, loading, revealSelection, repository, root, scope, target.path, target.root])
   const name =
     root
       .replace(/[\\/]+$/, '')
@@ -145,6 +130,22 @@ export function WorkspaceTree({
     const file = entryTarget(entry)
     return file.path === target.path && file.root === target.root
   }
+  function restorePosition() {
+    if (loading || error || !list.current) return
+    const y = viewport.resolve(entries.length, revealSelection, () => entries.findIndex(isSelected))
+    if (y !== null) list.current.scrollTo({ y, animated: false })
+  }
+  useEffect(restorePosition, [
+    viewport,
+    entries,
+    loading,
+    error,
+    revealSelection,
+    repository,
+    root,
+    target.path,
+    target.root,
+  ])
   const cursor = entries.findIndex((entry) => entry.absolutePath === cursorPath)
   const activeIndex = cursor >= 0 ? cursor : Math.max(0, entries.findIndex(isSelected))
   const activeEntry = entries[activeIndex]
@@ -162,7 +163,7 @@ export function WorkspaceTree({
     const entry = entries[index]
     if (!entry) return
     setCursorState({ scope, path: entry.absolutePath })
-    const viewPosition = reviewRowAlignment(index, 30, viewport.current)
+    const viewPosition = reviewRowAlignment(index, TREE_ROW_HEIGHT, viewport)
     if (viewPosition !== null) list.current?.scrollToIndex({ index, animated: false, viewPosition })
   }
   function activate(entry: WorkingTreeEntry) {
@@ -344,9 +345,16 @@ export function WorkspaceTree({
           items={entries}
           itemKey={(entry) => entry.absolutePath}
           renderItem={renderRow}
-          estimatedRowHeight={30}
-          onViewportLayout={(size) => { viewport.current.height = size.height }}
-          onScroll={(event) => { viewport.current.y = event.offset.y }}
+          estimatedRowHeight={TREE_ROW_HEIGHT}
+          onViewportLayout={(size) => {
+            viewport.height = size.height
+            restorePosition()
+          }}
+          onContentLayout={(size) => {
+            viewport.content = size.height
+            restorePosition()
+          }}
+          onScroll={(event) => viewport.scroll(event.offset.y)}
           style={{ flex: 1, minHeight: 0 }}
         />
       </div>

@@ -5,6 +5,9 @@ export type TreeState = { visible: boolean; expanded: readonly string[]; width: 
 /** Keep each task's tree independent while its panel is unmounted. */
 export function createWorkspaceTreeState() {
   let state: TreeState = { visible: false, expanded: [], width: TREE_DEFAULT_WIDTH }
+  // Scroll belongs to this live task only. Keep it out of persisted snapshots
+  // and avoid notifying subscribers on every native scroll event.
+  let offset = 0
   let visibleChanged = false
   let widthChanged = false
   let expansionChanged = false
@@ -15,6 +18,10 @@ export function createWorkspaceTreeState() {
     for (const listener of listeners) listener()
   }
   return {
+    getOffset: () => offset,
+    setOffset(y: number) {
+      offset = Math.max(0, y)
+    },
     getSnapshot: () => state,
     subscribe(listener: () => void) {
       listeners.add(listener)

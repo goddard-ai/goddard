@@ -306,7 +306,7 @@ function ReadyGitPanel({
   const discardKeys = useGitModalKeys(discardTarget, () => setDiscardTarget(null), () => {
     if (!blocked && discardTarget && activeCheckout()) void confirmDiscard()
   })
-  const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(
+  const [files, setFiles] = useState<{ root: string; target: GitFileTarget; reveal?: number } | null>(
     initialFiles ? { root: cwd, target: { path: '', source: 'worktree' } } : null,
   )
   const revealRequest = useRef(0)
@@ -324,7 +324,7 @@ function ReadyGitPanel({
       const target: GitFileTarget = { path, source: 'worktree' }
       const tree = workspaceTreeState(treeOwner, task.id, root)
       tree.reveal(path, fileTreeParents(root, root, target), true)
-      setFiles({ root, target })
+      setFiles({ root, target, reveal: request })
     } catch (cause) {
       if (current())
         setActionError(cause instanceof Error ? cause.message : 'Could not reveal file.')
@@ -1041,6 +1041,7 @@ function ReadyGitPanel({
           </button>
         </header>}
         <WorkspaceTree
+          key={JSON.stringify([treeOwner, task.id, files.root])}
           client={client}
           root={files.root}
           repository={files.root}
@@ -1051,9 +1052,9 @@ function ReadyGitPanel({
           panelWidth={0}
           local={daemon === 'local'}
           standalone
-          revealSelection={files.target.path || undefined}
+          revealSelection={files.reveal}
           onOpen={(target) => {
-            setFiles({ ...files, target })
+            setFiles({ root: files.root, target })
             selectFile(target)
           }}
         />

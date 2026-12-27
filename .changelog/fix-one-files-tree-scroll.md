@@ -1,0 +1,1 @@
+- The One desktop Files tree remembers its scroll position when reopening a preview and keeps neighboring files in view when using Reveal in Files.
