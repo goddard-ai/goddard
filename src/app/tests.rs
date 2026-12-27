@@ -15784,6 +15784,7 @@ mod live_employee_approvals {
                 priority_after: None,
                 priority_before: None,
             }).collect();
+            state.chat_timeline.events.extend(events.iter().map(|event| event.id));
             state.chat_events = events;
             state.revision += 1;
         }
@@ -16094,7 +16095,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_chat_divider_stays_at_the_break_until_reopening_or_catching_up(cx: &mut gpui::TestAppContext) {
+    fn boss_chat_divider_stays_at_the_break_until_reopening(cx: &mut gpui::TestAppContext) {
         use gpui::{ScrollDelta, ScrollEvent};
         use waku_protocol::boss_chat::{Event, EventContent};
 
@@ -16197,7 +16198,8 @@ mod live_employee_approvals {
         update_app(vcx, &view, |waku, _, cx| {
             waku.scroll_transcript_to_bottom(cx);
             waku.update_boss_chat_reading(cx);
-            assert_eq!(waku.boss_ui.chat_reading.marker, None);
+            assert_eq!(waku.boss_ui.chat_reading.marker, Some(next));
+            assert!(waku.transcript_row_kinds.borrow().contains(&TranscriptRowKind::BossUnreadDivider(next)));
             assert_eq!(waku.boss_ui.chat_reading.desired, None);
             assert!(waku.state.boss_chat_seen_events.contains(&next));
         });
@@ -16210,6 +16212,7 @@ mod live_employee_approvals {
                 event.id = id;
                 event.created_at += 1;
                 state.chat_events.push(event);
+                state.chat_timeline.events.insert(id);
                 state.chat_appearances.push(waku_protocol::boss_chat::Appearance {
                     id, event_id: id, group_id: id, repeated_context: false,
                     priority_after: None, priority_before: None,
@@ -16221,6 +16224,19 @@ mod live_employee_approvals {
             update_app(vcx, &view, |waku, _, cx| waku.update_boss_chat_reading(cx));
             id
         };
+        let live = append_result(vcx);
+        assert!(read_app(vcx, &view, |waku| {
+            waku.boss_ui.chat_reading.marker == Some(next)
+                && waku.state.boss_chat_seen_events.contains(&live)
+        }));
+        update_app(vcx, &view, |waku, _, cx| waku.select_session(ids.first, cx));
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| waku.select_session(ids.boss, cx));
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.chat_reading.session == Some(ids.boss)
+                && waku.boss_ui.chat_reading.marker.is_none()
+        });
+        update_app(vcx, &view, |waku, _, cx| waku.scroll_transcript_to_bottom(cx));
         let live = append_result(vcx);
         assert!(read_app(vcx, &view, |waku| {
             waku.boss_ui.chat_reading.marker.is_none() && waku.state.boss_chat_seen_events.contains(&live)

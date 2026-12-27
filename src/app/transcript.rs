@@ -904,7 +904,7 @@ impl Waku {
         let at_tail = !self.transcript_is_scrolled.get()
             && !self.transcript_views.get(&session_id).is_some_and(|view| view.has_more_after)
             && reader.opening_landing.is_none();
-        if !reading_changed && !(at_tail && (old_marker.is_some() || !reader.unread.is_empty())) {
+        if !reading_changed && !(at_tail && !reader.unread.is_empty()) {
             self.boss_ui.chat_reading.top = top;
             self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
             self.send_boss_chat_viewport(visible.map(|viewport| (key, viewport)), cx);
@@ -922,13 +922,9 @@ impl Waku {
             HashSet::new()
         };
         let desired = reader.unread.iter().find(|(_, id)| !crossed.contains(id)).map(|&(_, id)| id);
-        // The saved read position advances as we scroll. Keep the divider at
-        // the original break until we catch up or reopen the conversation.
-        let marker = if at_tail {
-            None
-        } else {
-            old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired)
-        };
+        // Catching up advances the saved read position. Keep the divider at
+        // the original break until the conversation is reopened.
+        let marker = old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired);
         let previous_rows = (old_marker != marker).then(|| rows.clone());
         let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
