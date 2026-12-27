@@ -4,7 +4,7 @@ import {
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPanelTab, closePanelTab, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  openPanelTab, closePanelTab, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -336,6 +336,7 @@ function DesktopWorkspace() {
     cwd: string
     daemon: string
     target: GitFileTarget
+    finder?: boolean
     plannedBase?: string | null
     standalone?: boolean
   } | null>(null)
@@ -693,7 +694,13 @@ function DesktopWorkspace() {
       activateTab({ scope: pageScope, id: kind + ':' + pageScope, kind })
     } else setMode(next)
   }
-  function openFilesPanel(scope = pageScope) {
+  function openFilesPanel(scope = pageScope, intent?: 'finder' | 'link') {
+    // Wait for GitPanel to validate the request against the live checkout before adding a tab.
+    if (intent && (scope !== pageScope || requestedTaskPanel(taskPanel) === 'right')) {
+      if (intent === 'link' && scope === pageScope && activeTab?.kind === 'files') return
+      setPanelModes(current => ({ ...current, [scope]: 'files' }))
+      return
+    }
     if (scope !== pageScope) {
       setPanelTabs(state => openPanelTab(state, { scope, id: 'files:' + scope, kind: 'files' }))
       setPanelModes(current => ({ ...current, [scope]: undefined }))
@@ -705,8 +712,8 @@ function DesktopWorkspace() {
   const rememberSource = useCallback((id: string, source: SavedReviewSource) => {
     setPanelTabs(state => rememberPanelSource(state, id, source))
   }, [])
-  const rememberFile = useCallback((id: string, owner: string, target: GitFileTarget | null) => {
-    setPanelTabs(state => rememberPanelFile(state, id, owner, target))
+  const rememberFile = useCallback((id: string, owner: string, target: GitFileTarget | null, dirty = false) => {
+    setPanelTabs(state => rememberPanelFile(state, id, owner, target, dirty))
   }, [])
   const renameBrowserTab = useCallback((id: string, label: string) => {
     setPanelTabs(state => labelPanelTab(state, id, label))
@@ -2221,7 +2228,7 @@ function DesktopWorkspace() {
     remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
       remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
       remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
-  function openRemoteWorkspaceFile(target: GitFileTarget, standaloneRoot?: string) {
+  function openRemoteWorkspaceFile(target: GitFileTarget, standaloneRoot?: string, finder = false) {
     if (!remoteFinderClient || !remoteTaskFileScope || !remoteFinderCurrentVisit()) return
     const owner = remoteRow?.target ?? (activeRemoteDraft && {
       hostId: activeRemoteDraft.hostId,
@@ -2242,10 +2249,11 @@ function DesktopWorkspace() {
       draftProjectId: activeRemoteDraft?.projectId,
       privateTask: !!(remoteRow?.task ?? activeRemoteDraft?.task)?.incognito,
       target,
+      finder,
       current: remoteFinderCurrentVisit,
     })
     setRemoteFinderOpen(false)
-    openFilesPanel()
+    openFilesPanel(pageScope, standaloneRoot || activeRemoteDraft || remoteTaskFileScope.baseRef !== undefined ? undefined : finder ? 'finder' : 'link')
   }
   useEffect(() => {
     setRemoteFinderOpen(false)
@@ -4982,7 +4990,7 @@ function DesktopWorkspace() {
     setLoadedPanel(owner)
   }, [layoutOwner, terminalStorage])
   useEffect(() => {
-    if (!layoutOwner || loadedPanel !== layoutOwner || !terminalStorage || terminalDrag.current) return
+    if (!layoutOwner || loadedPanel !== layoutOwner || mode === 'files' || !terminalStorage || terminalDrag.current) return
     const key = panelLayoutKey(layoutOwner)
     const encoded = encodePanelLayout(layoutOwner, pageTabs, selectedTab?.id, mode)
     const visit = JSON.stringify([key, layoutOwner.scope])
@@ -5894,6 +5902,10 @@ function DesktopWorkspace() {
         />
       )}
       <SurfaceActions.Provider value={{
+        openDocument(owner, target, finder) {
+          setPanelTabs(state => openPanelDocument(state, pageScope, owner, target, finder))
+          setMode(undefined)
+        },
         rememberSource, rememberFile, tabs: pageTabs, active: activeTab?.id, select: selectPanelTab, close: closeTab,
         choices: taskPanelAvailable ? panelChoices(
           !!(remoteSelected ? remoteRow?.task : selectedTask)?.boss_managed,
@@ -6343,7 +6355,7 @@ function DesktopWorkspace() {
                     position: file.position && { ...file.position, id: crypto.randomUUID() },
                   },
                 })
-                openFilesPanel()
+                openFilesPanel(pageScope, 'link')
                 return
               }
               const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
@@ -6965,7 +6977,7 @@ function DesktopWorkspace() {
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
         !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
-          key={taskPanel}
+          key={JSON.stringify([taskPanel, activeTab?.id])}
           workspace={remoteWorkspace}
           onBackgroundWarning={reportGitWarning}
           rightPanel={rightPanelOpen(taskPanel)}
@@ -7052,7 +7064,7 @@ function DesktopWorkspace() {
       </AlertDialog.Root>
       {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
-          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel])}
+          key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel, activeTab?.id])}
           onBackgroundWarning={reportGitWarning}
           rightPanel={rightPanelOpen(taskPanel)}
           initialFiles={taskPanel === 'files'}
@@ -7295,10 +7307,11 @@ function DesktopWorkspace() {
               cwd: finderCwd,
               daemon: daemonIdentity,
               target,
+              finder: true,
               plannedBase: finderBase,
             })
             setSelectedTerminalId(null)
-            openFilesPanel('task:' + selectedTask.id)
+            openFilesPanel('task:' + selectedTask.id, finderBase === undefined && finderCwd === gitCwd ? 'finder' : undefined)
             setFileFinderOpen(false)
           }}
         />
@@ -7314,7 +7327,7 @@ function DesktopWorkspace() {
           previousFocus={fileFinderPreviousFocus.current}
           canRestoreFocus={remoteFinderCurrentVisit}
           onClose={() => setRemoteFinderOpen(false)}
-          onSelect={(target) => openRemoteWorkspaceFile(target)}
+          onSelect={(target) => openRemoteWorkspaceFile(target, undefined, true)}
         />
       )}
       {daemonSettings && workspaceCatalogs.current && (

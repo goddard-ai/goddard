@@ -1,5 +1,5 @@
 import type { GitFileTarget } from './git-file-content'
-import type { PanelTab, PanelTabs } from './panel-tabs'
+import { panelDocument, type PanelTab, type PanelTabs } from './panel-tabs'
 import type { TaskPanel } from './task-panel'
 
 export type PanelOwner = {
@@ -20,7 +20,7 @@ export function panelTaskEligible(task: {
   return !task.incognito && !task.boss_managed && !task.friend_peer_id && task.archived_at == null
 }
 
-type Entry = 'files' | 'diff' | { terminal: string }
+type Entry = 'files' | 'diff' | { terminal: string } | { document: GitFileTarget }
 type Layout = {
   visible: boolean
   git_panel_open: boolean
@@ -79,6 +79,15 @@ export function encodePanelLayout(
   }
   for (const tab of tabs) {
     if (tab.scope !== owner.scope || tab.kind === 'browser') continue
+    if (tab.document) {
+      if (tab.file?.owner !== panelFileOwner(owner.treeScope, owner.task, owner.cwd, false))
+        continue
+      const document = fileTarget(tab.file.target, owner.cwd)
+      if (!document) continue
+      if (tab.id === selected) layout.active_surface = layout.surfaces.length
+      layout.surfaces.push({ document })
+      continue
+    }
     if (tab.id === selected) layout.active_surface = layout.surfaces.length
     if (tab.kind === 'terminal') layout.surfaces.push({ terminal: tab.id })
     else if (tab.kind === 'review') {
@@ -122,7 +131,7 @@ export function readPanelLayout(
   const scope = owner.scope
   const seen = new Set<string>()
   let selected: string | undefined
-  let target = fileTarget(
+  const target = fileTarget(
     raw === null
       ? { path: value.files_selected_path, source: 'worktree', root: owner.cwd }
       : value.file,
@@ -146,19 +155,25 @@ export function readPanelLayout(
       const id = terminalId(item.terminal, raw === null)
       if (!id || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) continue
       tab = { scope, kind: 'terminal', id }
-    } else if (
-      item === 'files' ||
-      (raw === null && record(item) && ('file' in item || 'file_at_ref' in item))
-    ) {
-      if (record(item)) {
-        const entry = record(item.file_at_ref)
-          ? { path: item.file_at_ref.path, source: 'base', ref: item.file_at_ref.git_ref }
-          : { path: item.file, source: 'worktree', root: owner.cwd }
-        const file = fileTarget(entry, owner.cwd)
-        if (!file) continue
-        if (!target || index === value.active_surface) target = file
-      }
+    } else if (item === 'files') {
       tab = { scope, kind: 'files', id: 'files:' + scope }
+    } else if (
+      record(item) &&
+      (raw === null ? 'file' in item || 'file_at_ref' in item : 'document' in item)
+    ) {
+      const entry =
+        raw !== null
+          ? item.document
+          : record(item.file_at_ref)
+            ? { path: item.file_at_ref.path, source: 'base', ref: item.file_at_ref.git_ref }
+            : { path: item.file, source: 'worktree', root: owner.cwd }
+      const file = fileTarget(entry, owner.cwd)
+      if (!file) continue
+      tab = panelDocument(
+        scope,
+        panelFileOwner(owner.treeScope, owner.task, owner.cwd, false),
+        file,
+      )
     } else {
       if (raw !== null) throw new Error('Unknown saved panel surface.')
       continue
@@ -168,7 +183,7 @@ export function readPanelLayout(
     seen.add(tab.id)
     tabs.push(tab)
   }
-  const files = tabs.find((tab) => tab.kind === 'files')
+  const files = tabs.find((tab) => tab.kind === 'files' && !tab.document)
   if (files && target) {
     files.label = target.path.split('/').at(-1)
     files.file = { owner: panelFileOwner(owner.treeScope, owner.task, owner.cwd, false), target }

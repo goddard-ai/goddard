@@ -31,6 +31,7 @@ export function remoteFileScope(
 }
 
 export type RemoteFileRequest = {
+  finder?: boolean
   id: string
   hostId: string
   sessionId: string

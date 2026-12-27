@@ -30,6 +30,23 @@ import findStyles from './file-find.style'
 const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
 const LineJumpButton = createButton(findStyles.button)
 
+function editorKey(daemon: string, cwd: string, target: GitFileTarget) {
+  return JSON.stringify([
+    daemon,
+    cwd,
+    target.path,
+    target.source,
+    target.root ?? null,
+    target.ref ?? null,
+    !!target.linked,
+  ])
+}
+
+export function fileHasPendingChanges(daemon: string, cwd: string, target: GitFileTarget) {
+  const value = editors.get(editorKey(daemon, cwd, target))?.getSnapshot()
+  return !!value && (value.saving || !!value.uncertain || (value.base !== null && value.text !== value.base))
+}
+
 export function GitFilePreview({
   client,
   cwd,
@@ -57,15 +74,7 @@ export function GitFilePreview({
   onClose: () => void
   onAnnotate?: (passage: AnnotationPassage, comment: string) => void
 }) {
-  const key = JSON.stringify([
-    daemon,
-    cwd,
-    target.path,
-    target.source,
-    target.root ?? null,
-    target.ref ?? null,
-    !!target.linked,
-  ])
+  const key = editorKey(daemon, cwd, target)
   const editor = useMemo(() => {
     let existing = editors.get(key)
     if (!existing) {

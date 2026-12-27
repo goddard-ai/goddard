@@ -42,7 +42,7 @@ import {
   saveCommitIntent,
 } from './git-commit-journal'
 import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-discard'
-import { GitFilePreview } from './git-file-preview'
+import { GitFilePreview, fileHasPendingChanges } from './git-file-preview'
 import type { AnnotationPassage } from './transcript-annotation'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
@@ -71,7 +71,7 @@ type GitPanelProps = {
   treeOwner?: string
   remoteRecoveryScope?: string
   task: AgentSession
-  openFile?: { id: string; target: GitFileTarget } | null
+  openFile?: { id: string; target: GitFileTarget; finder?: boolean } | null
   rightPanel: boolean
   initialFiles?: boolean
   recoveryOnly?: GitRecoveryPanel
@@ -307,13 +307,16 @@ function ReadyGitPanel({
   const fileOwner = panelFileOwner(treeScope ?? treeOwner, task.id, cwd, !!task.incognito)
   const reviewTab = rightPanel ? surfaces?.tabs.find(tab => tab.kind === 'review' && tab.id === surfaces.active) : undefined
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
-  const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(() =>
-    panelFile(fileTab, fileOwner),
-  )
-  const rememberFile = surfaces?.rememberFile
-  useEffect(() => {
-    if (fileTab && !openFile) rememberFile?.(fileTab.id, fileOwner, fileTarget)
-  }, [fileTab?.id, fileOwner, fileTarget, rememberFile, openFile])
+  const [localTarget, setFileTarget] = useState<GitFileTarget | null>(null)
+  const fileTarget = fileTab ? panelFile(fileTab, fileOwner) : localTarget
+  function selectFile(target: GitFileTarget) {
+    if (fileTab && surfaces) {
+      const dirty = !!fileTarget && fileHasPendingChanges(editorOwner ?? daemon, cwd, fileTarget)
+      surfaces.rememberFile(fileTab.id, fileOwner, target, dirty)
+      return
+    }
+    setFileTarget(target)
+  }
   const lastReview = useRef<ReviewedPatch | null>(null)
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
     const { source } = reviewed.data
@@ -334,11 +337,17 @@ function ReadyGitPanel({
     onTurnReviewConsumed?.(turnReview.id)
   }, [turnReview, client, cwd, task.id])
   useEffect(() => {
-    if (!openFile) return
+    if (!openFile) {
+      // A request invalidated by a checkout change must not strand an empty strip.
+      if (initialFiles && !fileTab && surfaces) surfaces.choose('files')
+      return
+    }
     revealRequest.current++
-    setFiles(null)
+    if (!initialFiles) setFiles(null)
     setReviewOpen(null)
-    setFileTarget(openFile.target)
+    if (initialFiles && !fileTab && surfaces)
+      surfaces.openDocument(fileOwner, openFile.target, !!openFile.finder)
+    else selectFile(openFile.target)
     onFileOpenConsumed?.()
   }, [openFile?.id])
   const [notice, setNotice] = useState<string | null>(null)
@@ -867,8 +876,10 @@ function ReadyGitPanel({
                 onAnnotateFile(passage, comment)
               }
             : undefined}
-          onOpen={setFileTarget}
+          onOpen={selectFile}
           onClose={() => {
+            if (fileTab?.document) return onClose()
+            if (fileTab) surfaces?.rememberFile(fileTab.id, fileOwner, null)
             setFileTarget(null)
             setRevision((value) => value + 1)
           }}
@@ -962,7 +973,7 @@ function ReadyGitPanel({
           revealSelection={files.target.path || undefined}
           onOpen={(target) => {
             setFiles({ ...files, target })
-            setFileTarget(target)
+            selectFile(target)
           }}
         />
       </DesktopSidePanel>

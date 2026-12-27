@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   closePanelTab,
   openPanelTab,
+  openPanelDocument,
   panelFile,
   rememberPanelFile,
   syncTerminalTabs,
@@ -81,4 +82,56 @@ test('a surviving split keeps the original terminal position and selection when 
   expect(result.tabs.at(-2)?.id).toBe('right')
   expect(result.selected[scope]).toBe('right')
   expect(syncTerminalTabs(result, scope, rows, null)).toBe(result)
+})
+
+test('finder inserts first, revisits files in place and refreshes jump positions', () => {
+  const target = { path: 'src/a.ts', source: 'worktree' as const }
+  const first = openPanelDocument(state, scope, 'owner', target, true)
+  expect(first.tabs[0].label).toBe('a.ts')
+  const second = openPanelDocument(first, scope, 'owner', { ...target, path: 'b.ts' }, true)
+  const positioned = { ...target, position: { id: 'new', line: 4, column: 2 } }
+  const again = openPanelDocument(second, scope, 'owner', positioned, true)
+  expect(again.tabs.map((tab) => tab.id)).toEqual(second.tabs.map((tab) => tab.id))
+  expect(again.selected[scope]).toBe(first.tabs[0].id)
+  expect(again.tabs[1].file?.target).toBe(positioned)
+  const tree = rememberPanelFile(state, files.id, 'owner', target)
+  const reused = openPanelDocument(tree, scope, 'owner', positioned, true)
+  expect(reused.selected[scope]).toBe(files.id)
+  expect(reused.tabs.length).toBe(state.tabs.length)
+  expect(reused.selected[other.scope]).toBe(other.id)
+})
+
+test('tree navigation replaces a clean document and folds it into an existing tab', () => {
+  const a = { path: 'a', source: 'worktree' as const }
+  const b = { ...a, path: 'b' }
+  const first = openPanelDocument(state, scope, 'owner', a, false)
+  const replaced = rememberPanelFile(first, first.selected[scope], 'owner', b)
+  expect(replaced.tabs.at(-1)?.file?.target).toBe(b)
+  expect(replaced.tabs.length).toBe(first.tabs.length)
+  const both = openPanelDocument(first, scope, 'owner', b, true)
+  const merged = rememberPanelFile(both, both.selected[scope], 'owner', a)
+  expect(merged).toEqual(first)
+  expect(rememberPanelFile(both, first.selected[scope], 'owner', b)).toBe(both)
+})
+
+test('dirty files and historical revisions survive navigation into another file', () => {
+  const a = { path: 'a', source: 'worktree' as const }
+  const b = { ...a, path: 'b' }
+  const first = openPanelDocument(state, scope, 'owner', a, false)
+  const dirty = rememberPanelFile(first, first.selected[scope], 'owner', b, true)
+  expect(dirty.tabs.at(-2)?.file?.target).toBe(a)
+  expect(dirty.tabs.at(-1)?.file?.target).toBe(b)
+  const historical = openPanelDocument(
+    first,
+    scope,
+    'owner',
+    { ...a, source: 'base', ref: 'main' },
+    false,
+  )
+  const moved = rememberPanelFile(historical, historical.selected[scope], 'owner', b)
+  expect(moved.tabs.slice(-3).map((tab) => tab.label)).toEqual(['a', 'a (main)', 'b'])
+  const tree = rememberPanelFile(openPanelTab(state, files), files.id, 'owner', a)
+  const preserved = rememberPanelFile(tree, files.id, 'owner', b, true)
+  expect(preserved.tabs.find((item) => item.id === files.id)?.file?.target).toBe(a)
+  expect(preserved.tabs.at(-1)?.file?.target).toBe(b)
 })

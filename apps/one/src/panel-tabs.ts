@@ -9,6 +9,7 @@ export type PanelTab = {
   label?: string
   members?: string[]
   reviewSource?: SavedReviewSource
+  document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & ({ kind: 'browser'; url: string } | { kind: Exclude<PanelChoice, 'browser'> })
 
@@ -55,15 +56,94 @@ export function rememberPanelSource(
   }
 }
 
+export function panelDocument(scope: string, owner: string, target: GitFileTarget): PanelTab {
+  const name = target.path.split('/').pop() || target.path
+  const ref = target.source === 'head' ? 'HEAD' : target.ref
+  return {
+    scope,
+    kind: 'files',
+    document: true,
+    id:
+      'file:' +
+      JSON.stringify([
+        scope,
+        owner,
+        target.path,
+        target.source,
+        target.root,
+        target.ref,
+        !!target.linked,
+      ]),
+    label: ref ? name + ' (' + ref + ')' : name,
+    file: { owner, target },
+  }
+}
+
+// Finder results go first. A matching Files selection owns its existing spot.
+export function openPanelDocument(
+  state: PanelTabs,
+  scope: string,
+  owner: string,
+  target: GitFileTarget,
+  finder: boolean,
+): PanelTabs {
+  const next = panelDocument(scope, owner, target)
+  const match =
+    (finder &&
+      state.tabs.find(
+        (tab) =>
+          tab.scope === scope &&
+          !tab.document &&
+          tab.file?.owner === owner &&
+          panelDocument(scope, owner, tab.file.target).id === next.id,
+      )) ||
+    state.tabs.find((tab) => tab.id === next.id)
+  if (match) {
+    return {
+      tabs: state.tabs.map((tab) => (tab === match ? { ...tab, file: next.file } : tab)),
+      selected: { ...state.selected, [scope]: match.id },
+    }
+  }
+  return {
+    tabs: finder ? [next, ...state.tabs] : [...state.tabs, next],
+    selected: { ...state.selected, [scope]: next.id },
+  }
+}
+
 export function rememberPanelFile(
   state: PanelTabs,
   id: string,
   owner: string,
   target: GitFileTarget | null,
+  dirty = false,
 ): PanelTabs {
   const tab = state.tabs.find((item) => item.kind === 'files' && item.id === id)
   if (!tab || (!target && !tab.file) || (tab.file?.owner === owner && tab.file.target === target))
     return state
+  const protect =
+    dirty &&
+    target &&
+    tab.file &&
+    panelDocument(tab.scope, tab.file.owner, tab.file.target).id !==
+      panelDocument(tab.scope, owner, target).id
+  if (target && (tab.document || protect || target.source !== 'worktree')) {
+    if (state.selected[tab.scope] !== id) return state
+    const next = panelDocument(tab.scope, owner, target)
+    const replace =
+      tab.document &&
+      tab.file?.target.source === 'worktree' &&
+      !dirty &&
+      target.source === 'worktree' &&
+      tab.file.owner === owner
+    if (!replace) return openPanelDocument(state, tab.scope, owner, target, false)
+    const existing = state.tabs.find((item) => item.id === next.id)
+    const tabs = existing
+      ? state.tabs
+          .filter((item) => item !== tab || item === existing)
+          .map((item) => (item === existing ? next : item))
+      : state.tabs.map((item) => (item === tab ? next : item))
+    return { tabs, selected: { ...state.selected, [tab.scope]: next.id } }
+  }
   const label = target?.path.split('/').pop() || 'Files'
   return {
     ...state,

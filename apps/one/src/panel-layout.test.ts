@@ -158,3 +158,38 @@ test('review restores stable sources and ignores transient turn and commit refer
   expect(legacy('last_turn')).toBeUndefined()
   expect(legacy({ commit: 'abc' })).toBeUndefined()
 })
+
+test('GPUI file tabs and multiple revisions keep their identity, order and selection after another launch', () => {
+  const saved = read(null, {
+    t: {
+      visible: true,
+      files_selected_path: 'readme.md',
+      active_surface: 4,
+      surfaces: [
+        'files',
+        { file: 'a.ts' },
+        { file_at_ref: { path: 'a.ts', git_ref: 'main' } },
+        { file: '../bad' },
+        { file_at_ref: { path: 'a.ts', git_ref: 'release' } },
+        { file: 'a.ts' },
+      ],
+    },
+  })!
+  expect(saved.tabs.map((tab) => tab.label)).toEqual([
+    'readme.md',
+    'a.ts',
+    'a.ts (main)',
+    'a.ts (release)',
+  ])
+  expect(saved.selected).toBe(saved.tabs[3].id)
+  expect(saved.tabs[0].document).toBeUndefined()
+  const raw = encodePanelLayout(owner, saved.tabs, saved.selected, saved.mode)
+  expect(read(raw)).toEqual(saved)
+  const foreign = encodePanelLayout(
+    { ...owner, treeScope: 'elsewhere' },
+    saved.tabs,
+    saved.selected,
+    saved.mode,
+  )
+  expect(JSON.parse(foreign).surfaces).toEqual(['files'])
+})

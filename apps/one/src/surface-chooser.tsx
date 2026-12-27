@@ -21,7 +21,8 @@ export const SurfaceActions = createContext<{
   tabs: PanelTab[]
   active: string | undefined
   rememberSource: (id: string, source: SavedReviewSource) => void
-  rememberFile: (id: string, owner: string, target: GitFileTarget | null) => void
+  openDocument: (owner: string, target: GitFileTarget, finder: boolean) => void
+  rememberFile: (id: string, owner: string, target: GitFileTarget | null, dirty?: boolean) => void
   select: (tab: PanelTab) => void
   close: (tab: PanelTab) => void
   choices: ReturnType<typeof panelChoices>
