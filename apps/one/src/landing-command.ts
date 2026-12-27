@@ -9,7 +9,7 @@ import {
   type Message,
 } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
-import { landingReceipts } from './landing-receipt'
+import { landingReceipts, type LandingCatalog } from './landing-receipt'
 
 type Progress = { message: Message | null; cancel: (() => void) | null }
 const empty = proxy<Progress>({ message: null, cancel: null })
@@ -35,6 +35,7 @@ export function submitQueuedLanding(
   changed: () => void,
   warn: (detail: string) => void,
   admitted?: (id: string) => void,
+  catalog?: LandingCatalog,
 ) {
   const store = landingStore(client)
   const journal = landingReceipts(owner, storage)
@@ -57,7 +58,7 @@ export function submitQueuedLanding(
       admitted?.(id)
       if (client.landingReceiptsAvailable) {
         try {
-          journal.remember(id)
+          journal.remember(id, catalog)
         } catch {
           warn('Could not save landing recovery state. Keep the app open until landing finishes.')
         }
@@ -192,6 +193,7 @@ export async function landTask(
           id = job
           show('Requesting landing…')
         },
+        catalog.type === 'taskState' ? catalog : undefined,
       )
       const admitted = store.get(task.id, cwd).job
       if (admitted?.taskId !== task.id || admitted.kind !== 'land' ||

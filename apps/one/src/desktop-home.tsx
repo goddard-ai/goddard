@@ -222,7 +222,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, taskPanelShortcut, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
-import { CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
+import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -5761,6 +5761,12 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <ShowPushFailure.Provider value={showPushFailure}>
+    <LandingTasks.Provider value={(client) => {
+      if (client === connectedClient) return taskState ?? undefined
+      const catalogs = remoteWorkspace?.catalogs
+      const host = catalogs && Object.keys(catalogs.hosts).find(id => catalogs.clientFor(id) === client)
+      return host ? catalogs.hosts[host]?.catalog ?? undefined : undefined
+    }}>
     <CommitReminder.Provider value={commitReminder}>
     <AutoResolveLanding.Provider value={autoResolveWorktree}>
     <AutoResolveSync.Provider value={autoResolveSync}>
@@ -8040,6 +8046,7 @@ function DesktopWorkspace() {
     </AutoResolveSync.Provider>
     </AutoResolveLanding.Provider>
     </CommitReminder.Provider>
+    </LandingTasks.Provider>
     </ShowPushFailure.Provider>
     </GithubInboxProvider>
   )

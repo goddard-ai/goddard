@@ -1,4 +1,4 @@
-import { AutoResolveLanding, CommitReminder } from './git-panel-toggle'
+import { AutoResolveLanding, CommitReminder, LandingTasks } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
 import { submitQueuedLanding } from './landing-command'
@@ -124,6 +124,7 @@ function QueuedLanding({
   onWarning,
   showDialog,
 }: Props) {
+  const landingTasks = useContext(LandingTasks)
   const automatic = useContext(AutoResolveLanding)
   const remind = useContext(CommitReminder)
   const store = landingStore(client)
@@ -218,6 +219,7 @@ function QueuedLanding({
       onChanged,
       setActionError,
       (id) => { submitted = id },
+      landingTasks(client),
     ).then(async (result) => {
       const job = store.get(taskId, cwd).job
       if (remind && submitted && job?.id === submitted && job.taskId === taskId &&

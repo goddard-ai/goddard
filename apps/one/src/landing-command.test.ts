@@ -19,6 +19,7 @@ function fixture() {
     removeItem: (key: string) => data.delete(key),
   } as unknown as Storage
   const state = { latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, canceled: false, owner: task.id }
+  const related: AgentSession[] = []
   const writes: any[] = []
   const job = () => ({
     id,
@@ -47,7 +48,7 @@ function fixture() {
     subscribeConnectionState() { return () => {} },
     createOperationId: () => id,
     async request(payload: any, taskId?: string) {
-      if (payload.type === 'loadTaskState') return { type: 'taskState', sessions: [state.latest] }
+      if (payload.type === 'loadTaskState') return { type: 'taskState', projects: [], sessions: [state.latest, ...related] }
       if (payload.type === 'saveLandingReceipt') {
         writes.push({ payload, taskId })
         return { type: 'ack' }
@@ -98,7 +99,7 @@ function fixture() {
       () => {},
       () => {},
     )
-  return { client, state, progress, run, writes, data, task, owner, storage }
+  return { client, state, progress, run, writes, data, task, owner, storage, related }
 }
 test('palette landing uses one task-scoped id for queue admission and transcript receipt', async () => {
   const f = fixture()
@@ -120,6 +121,21 @@ test('palette landing uses one task-scoped id for queue admission and transcript
   expect(f.data.size).toBe(0)
   expect(landingProgress(f.owner, { ...f.task, history_generation: 5 }).message).toBeNull()
 })
+test('palette landing persists related notices only on a receipt-capable daemon', async () => {
+  for (const available of [false, true]) {
+    const f = fixture()
+    f.client.landingReceiptsAvailable = available
+    f.related.push({ ...f.task, id: 'related', history_generation: 2 })
+    await f.run()
+    await Bun.sleep(0)
+    const receipts = f.writes.filter(row => row.payload?.type === 'saveLandingReceipt')
+    expect(receipts.map(row => [row.taskId, row.payload.historyGeneration])).toEqual(
+      available ? [['a', 4], ['related', 2]] : [],
+    )
+    expect(f.data.size).toBe(0)
+  }
+})
+
 test('queued transcript action cancels the admitted landing without producing a success receipt', async () => {
   const f = fixture()
   f.state.queued = true

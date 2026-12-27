@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
+import { landingAcknowledgementKey, landingReceipts, type LandingCatalog } from './landing-receipt'
 
 const id = '00000000-1111-2222-3333-444444444444'
 const owner = {
@@ -33,6 +33,8 @@ function fixture() {
   } as Storage
   const state = {
     active: true,
+    catalog: { projects: [], sessions: [] } as LandingCatalog,
+    rejectTask: '',
     root: owner.cwd,
     ack: true,
     job: {
@@ -45,16 +47,30 @@ function fixture() {
     } as any,
   }
   const calls: string[] = []
+  const written: { task: string; id: string; generation: number }[] = []
   const client = {
     connected: true,
     landingReceiptsAvailable: true,
     async request(command: any, task?: string) {
       calls.push(command.operation?.type ?? command.type)
       if (command.operation?.type === 'inspectBranchMetadata')
-        return { type: 'workspace', result: { type: 'branchMetadata', snapshot: { repository: state.root } } }
+        return {
+          type: 'workspace',
+          result: { type: 'branchMetadata', snapshot: { repository: state.root } },
+        }
       if (command.type === 'workspace') {
         expect(command.operation).toEqual({ type: 'landingJob', id })
         return { type: 'workspace', result: { type: 'landingJob', job: state.job } }
+      }
+      if (command.type === 'loadTaskState') return { type: 'taskState', ...state.catalog }
+      written.push({ task: task!, id: command.receipt.id, generation: command.historyGeneration })
+      if (task !== owner.taskId) {
+        expect(command).toMatchObject({
+          type: 'saveLandingReceipt',
+          settled: false,
+          receipt: { role: 'system', notice: { type: 'landed', ...landed } },
+        })
+        return { type: state.rejectTask === task ? 'error' : 'ack' }
       }
       expect(task).toBe('task')
       expect(command).toMatchObject({
@@ -68,7 +84,7 @@ function fixture() {
   } as unknown as WakuClient
   const recover = (options = owner) =>
     landingReceipts(options, storage).recover(client, () => state.active)
-  return { data, storage, state, calls, client, recover }
+  return { data, storage, state, calls, client, recover, written }
 }
 test('a fresh panel recovers only its own completed landing without starting a new job', async () => {
   const f = fixture()
@@ -156,4 +172,80 @@ test('landing receipt recovery confirms checkout aliases with the owning daemon'
   f.state.job.cwd = f.state.root = '/canonical/branch'
   expect(await f.recover()).toBe(true)
   expect(f.calls).toEqual(['landingJob', 'inspectBranchMetadata', 'saveLandingReceipt'])
+})
+
+const sibling = {
+  id: 'sibling',
+  project_id: 'parent',
+  workspace: { kind: 'worktree', path: owner.cwd, name: 'branch' },
+  history_generation: 8,
+} as const
+
+test('a landed notice reaches only tasks sharing the exact checkout at submission and completion', async () => {
+  const f = fixture()
+  const catalog: LandingCatalog = {
+    projects: [
+      { id: 'parent', path: '/repo' },
+      { id: 'direct', path: owner.cwd },
+    ],
+    sessions: [
+      { ...sibling, id: owner.taskId },
+      sibling,
+      { ...sibling, id: 'private', incognito: true },
+      { ...sibling, id: 'adopted', workspace: { ...sibling.workspace, adoptedBy: 'sibling' } },
+      { ...sibling, id: 'other', workspace: { ...sibling.workspace, path: '/branch-two' } },
+      { ...sibling, id: 'local', workspace: { kind: 'local' } },
+      { ...sibling, id: 'project', project_id: 'direct', workspace: { kind: 'local' } },
+      { ...sibling, id: 'rewound' },
+      { ...sibling, id: 'moved' },
+    ],
+  }
+  const journal = landingReceipts(owner, f.storage)
+  journal.remember(id, catalog)
+  const record = [...f.data.values()][0]!
+  expect(record).not.toContain('private')
+  expect(record).not.toContain(owner.cwd)
+  expect(record).not.toContain('adopted')
+  f.state.catalog = {
+    ...catalog,
+    sessions: [
+      ...catalog.sessions.slice(0, -2),
+      { ...sibling, id: 'rewound', history_generation: 9 },
+      { ...sibling, id: 'moved', workspace: { kind: 'local' } },
+      { ...sibling, id: 'new' },
+    ],
+  }
+  await journal.save(f.client, id, landed)
+  expect(f.written.map((row) => [row.task, row.generation])).toEqual([
+    ['task', 4],
+    ['sibling', 8],
+    ['project', 8],
+  ])
+  expect(new Set(f.written.map((row) => row.id)).size).toBe(3)
+  expect(f.data.size).toBe(0)
+})
+
+test('a lost linked acknowledgement replays the original message ids after reopening', async () => {
+  const f = fixture()
+  f.state.catalog = { projects: [], sessions: [sibling] }
+  const journal = landingReceipts(owner, f.storage)
+  journal.remember(id, f.state.catalog)
+  f.state.rejectTask = sibling.id
+  await expect(journal.save(f.client, id, landed)).rejects.toThrow('acknowledge')
+  expect(f.data.size).toBe(1)
+  f.state.rejectTask = ''
+  expect(await f.recover()).toBeTrue()
+  expect(f.written).toHaveLength(4)
+  expect(f.written.slice(2)).toEqual(f.written.slice(0, 2))
+  expect(await f.recover()).toBeFalse()
+  expect(f.data.size).toBe(0)
+})
+
+test('a private source never journals or broadcasts its landing to linked tasks', async () => {
+  const f = fixture()
+  const journal = landingReceipts({ ...owner, incognito: true }, f.storage)
+  journal.remember(id, { projects: [], sessions: [sibling] })
+  await journal.save(f.client, id, landed)
+  expect(f.written.map((row) => row.task)).toEqual(['task'])
+  expect(f.data.size).toBe(0)
 })
