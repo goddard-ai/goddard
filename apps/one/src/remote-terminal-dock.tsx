@@ -176,6 +176,11 @@ export function RemoteTerminalDock({
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
   const layout = useContext(DesktopSidePanelLayout)
   const side = layout?.remoteTerminalSide && !zoom
+  const restoredTab = layout?.activeRemoteTerminal
+  useEffect(() => {
+    if (restoredTab && state.panes.some(item => item.id === restoredTab && !item.closing) &&
+        (!state.visible || state.selected !== restoredTab)) dock.select(restoredTab)
+  }, [dock, restoredTab])
   const syncTabs = layout?.remoteTerminalSide ? layout.syncRemoteTabs : undefined
   function reportTabs(reveal = false) {
     if (!syncTabs) return
@@ -197,6 +202,7 @@ export function RemoteTerminalDock({
   const frames = paneFrames(zoom || group)
   const split = frames.size > 1
   function hide() {
+    if (side && layout?.showSideTerminal) layout.hideSideTerminal()
     state.visible = false
     focused.current = ''
     setArmed({ id: '', deadline: 0 })

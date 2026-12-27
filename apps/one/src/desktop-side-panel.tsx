@@ -8,6 +8,8 @@ import styles from './desktop-side-panel.style'
 export const DesktopSidePanelLayout = createContext<{
   browserVisible?: boolean
   remoteTerminalSide: boolean
+  hideSideTerminal: () => void
+  activeRemoteTerminal: string | null
   syncRemoteTabs: (rows: TerminalTab[], selected: string | null, reveal?: boolean) => void
   showSideTerminal: boolean
   terminalWidth: number

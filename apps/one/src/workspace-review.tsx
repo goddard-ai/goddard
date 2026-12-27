@@ -1,3 +1,4 @@
+import type { SavedReviewSource } from './panel-tabs'
 import type { WorkspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import { ReviewToolbar } from './workspace-review-toolbar'
@@ -33,6 +34,8 @@ export function WorkspaceReview({
   target,
   turn,
   revision,
+  initialSource,
+  onSource,
   onReviewed,
   onClose,
 }: {
@@ -46,13 +49,15 @@ export function WorkspaceReview({
   taskId: string
   target?: ReviewTarget | null
   turn?: { source: LastTurnReviewSource; path?: string }
+  initialSource?: SavedReviewSource
+  onSource?: (source: SavedReviewSource) => void
   onReviewed: (patch: ReviewedPatch) => void
   revision: number
   onClose: () => void
 }) {
   useWorkspaceTreePersistence(tree, treeScope, taskId, cwd, privateTask)
   const [source, setSource] = useState<WorkspaceReviewSource>(
-    () => turn?.source ?? target?.source ?? navigation.source(),
+    () => turn?.source ?? target?.source ?? initialSource ?? navigation.source(),
   )
   const [routeTarget, setRouteTarget] = useState(target)
   const rememberSelection = useCallback(
@@ -73,7 +78,9 @@ export function WorkspaceReview({
   )
   useEffect(() => {
     navigation.rememberSource(source)
-  }, [navigation, source])
+    const saved = navigation.source()
+    if (saved !== initialSource) onSource?.(saved)
+  }, [navigation, source, initialSource, onSource])
   const [data, setData] = useState<{
     client: WakuClient
     cwd: string

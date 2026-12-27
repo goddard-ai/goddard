@@ -1,3 +1,4 @@
+import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
 import { SurfaceActions, SurfaceStrip } from './surface-chooser'
 import type { GitRecoveryPanel } from './task-panel'
@@ -303,7 +304,8 @@ function ReadyGitPanel({
     }
   }
   const surfaces = useContext(SurfaceActions)
-  const fileOwner = JSON.stringify([treeOwner, task.id, cwd, !!task.incognito])
+  const fileOwner = panelFileOwner(treeScope ?? treeOwner, task.id, cwd, !!task.incognito)
+  const reviewTab = rightPanel ? surfaces?.tabs.find(tab => tab.kind === 'review' && tab.id === surfaces.active) : undefined
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
   const [fileTarget, setFileTarget] = useState<GitFileTarget | null>(() =>
     panelFile(fileTab, fileOwner),
@@ -836,6 +838,8 @@ function ReadyGitPanel({
           taskId={task.id}
           target={reviewOpen.target}
           turn={reviewOpen.turn}
+          initialSource={reviewTab?.reviewSource}
+          onSource={reviewTab && surfaces ? (source) => surfaces.rememberSource(reviewTab.id, source) : undefined}
           onReviewed={rememberReview}
           revision={revision}
           onClose={() => setReviewOpen(null)}

@@ -1,6 +1,6 @@
 import { FileTypeIcon } from './file-type-icon-view'
 import type { GitFileTarget } from './git-file-content'
-import type { PanelTab } from './panel-tabs'
+import type { PanelTab, SavedReviewSource } from './panel-tabs'
 import { createContext, useContext, useEffect, useRef } from 'react'
 import { Menu } from 'one/ui'
 import home from './desktop-home.style'
@@ -20,6 +20,7 @@ const paths = {
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
   active: string | undefined
+  rememberSource: (id: string, source: SavedReviewSource) => void
   rememberFile: (id: string, owner: string, target: GitFileTarget | null) => void
   select: (tab: PanelTab) => void
   close: (tab: PanelTab) => void

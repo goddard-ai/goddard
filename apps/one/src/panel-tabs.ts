@@ -1,11 +1,14 @@
+import type { WorkspaceReviewSource } from './workspace-review-data'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelChoice } from './task-panel'
 
+export type SavedReviewSource = Exclude<WorkspaceReviewSource, object>
 export type PanelTab = {
   id: string
   scope: string
   label?: string
   members?: string[]
+  reviewSource?: SavedReviewSource
   file?: { owner: string; target: GitFileTarget }
 } & ({ kind: 'browser'; url: string } | { kind: Exclude<PanelChoice, 'browser'> })
 
@@ -37,6 +40,19 @@ export function closePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
   if (next) selected[tab.scope] = next.id
   else delete selected[tab.scope]
   return { tabs, selected }
+}
+
+export function rememberPanelSource(
+  state: PanelTabs,
+  id: string,
+  source: SavedReviewSource,
+): PanelTabs {
+  const tab = state.tabs.find((item) => item.kind === 'review' && item.id === id)
+  if (!tab || tab.reviewSource === source) return state
+  return {
+    ...state,
+    tabs: state.tabs.map((item) => (item === tab ? { ...item, reviewSource: source } : item)),
+  }
 }
 
 export function rememberPanelFile(

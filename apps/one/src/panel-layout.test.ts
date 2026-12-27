@@ -1,0 +1,160 @@
+import { expect, test } from 'bun:test'
+import {
+  encodePanelLayout,
+  legacyPanelSessions,
+  panelFileOwner,
+  panelLayoutKey,
+  panelTaskEligible,
+  readPanelLayout,
+  restorePanelTabs,
+  type PanelOwner,
+} from './panel-layout'
+import { rememberPanelSource, type PanelTab } from './panel-tabs'
+
+const owner: PanelOwner = {
+  scope: 'task:t',
+  storageScope: 'local',
+  treeScope: 'local',
+  task: 't',
+  cwd: '/work',
+  local: true,
+}
+const { scope } = owner
+const shell = 'c50000aa-0000-4000-8000-111111111111'
+const savedFileOwner = panelFileOwner('local', 't', '/work', false)
+const tabs: PanelTab[] = [
+  {
+    scope,
+    kind: 'files',
+    id: 'files:' + scope,
+    file: {
+      owner: savedFileOwner,
+      target: {
+        path: 'src/main.ts',
+        source: 'worktree',
+        root: '/work',
+        position: { id: 'caret', line: 90, column: 2 },
+      },
+    },
+  },
+  {
+    scope,
+    kind: 'browser',
+    id: 'web',
+    label: 'secret title',
+    url: 'http://localhost:3000/?secret',
+  },
+  { scope, kind: 'terminal', id: shell, label: 'secret job' },
+  { scope, kind: 'review', id: 'review:' + scope },
+  { scope: 'task:elsewhere', kind: 'review', id: 'elsewhere' },
+]
+function read(raw: string | null, legacy?: Record<string, unknown>, target = owner, git = true) {
+  return readPanelLayout(
+    { getItem: (key) => (key === panelLayoutKey(target) ? raw : null) },
+    target,
+    legacy,
+    (id, old) => (old ? (id === 'old' ? shell : undefined) : id === shell ? id : undefined),
+    git,
+  )
+}
+
+test('restore remaps selection past runtime surfaces and omits browser data, titles and carets', () => {
+  const raw = encodePanelLayout(owner, tabs, shell, undefined)
+  expect(JSON.parse(raw)).toEqual({
+    visible: true,
+    git_panel_open: false,
+    surfaces: ['files', { terminal: shell }, 'diff'],
+    active_surface: 1,
+    file: { path: 'src/main.ts', source: 'worktree', root: '/work' },
+  })
+  const saved = read(raw)!
+  expect(saved.selected).toBe(shell)
+  expect(saved.tabs.map((item) => item.kind)).toEqual(['files', 'terminal', 'review'])
+  expect(saved.tabs[0].file?.owner).toBe(savedFileOwner)
+  expect(read(encodePanelLayout(owner, tabs, 'web', undefined))?.selected).toBe(tabs[0].id)
+  expect(read(encodePanelLayout(owner, [tabs[1]], 'web', undefined))?.mode).toBe('chooser')
+})
+test('hidden layouts and Git visibility remain independent of tab selection', () => {
+  expect(read(encodePanelLayout(owner, tabs, shell, null))?.mode).toBeNull()
+  const raw = encodePanelLayout(owner, tabs, shell, 'git')
+  expect(read(raw)?.mode).toBe('git')
+  expect(read(raw, undefined, owner, false)?.mode).toBeNull()
+  expect(read(raw)?.selected).toBe(shell)
+})
+test('imports local GPUI tabs once and remaps only owned live terminals', () => {
+  const legacy = legacyPanelSessions({
+    app_state_version: 1,
+    right_panel_sessions: {
+      t: {
+        visible: true,
+        surfaces: [
+          { terminal: 'missing' },
+          'diff',
+          { terminal: 'old' },
+          { file_at_ref: { path: 'docs/readme.md', git_ref: 'main' } },
+        ],
+        active_surface: 2,
+      },
+    },
+  })
+  const saved = read(null, legacy)!
+  expect(saved.tabs.map((item) => item.kind)).toEqual(['review', 'terminal', 'files'])
+  expect(saved.selected).toBe(shell)
+  expect(saved.tabs.at(-1)?.file?.target).toEqual({
+    path: 'docs/readme.md',
+    source: 'base',
+    ref: 'main',
+  })
+  expect(read(null, legacy, { ...owner, local: false })).toBeNull()
+  expect(read(encodePanelLayout(owner, [], undefined, null), legacy)?.tabs).toEqual([])
+  expect(
+    legacyPanelSessions({ app_state_version: 2, right_panel_sessions: legacy }),
+  ).toBeUndefined()
+})
+test('checkout, daemon, and privacy boundaries apply before restoring task state', () => {
+  for (const key of ['cwd', 'task', 'storageScope'] as const)
+    expect(panelLayoutKey({ ...owner, [key]: 'other' })).not.toBe(panelLayoutKey(owner))
+  expect(panelTaskEligible({})).toBe(true)
+  for (const task of [
+    { incognito: true },
+    { boss_managed: true },
+    { archived_at: 0 },
+    { friend_peer_id: 'peer' },
+  ])
+    expect(panelTaskEligible(task)).toBe(false)
+  const raw = encodePanelLayout({ ...owner, treeScope: 'new-host' }, tabs, shell, undefined)
+  expect(JSON.parse(raw).file).toBeUndefined()
+  for (const path of ['/out', '../out', 'a/../../out', 'x\\foo', 'bad\0name']) {
+    const restored = read(null, { t: { surfaces: ['files'], files_selected_path: path } })
+    expect(restored?.tabs[0].file).toBeUndefined()
+  }
+})
+test('late restore preserves user actions and damaged data never triggers a legacy fallback', () => {
+  const saved = read(encodePanelLayout(owner, tabs, shell, undefined))!
+  const live = { tabs: [tabs[1]], selected: { [scope]: 'web' } }
+  expect(restorePanelTabs(live, scope, saved)).toBe(live)
+  const other = { tabs: [tabs[4]], selected: { 'task:elsewhere': 'elsewhere' } }
+  expect(restorePanelTabs(other, scope, saved).selected).toEqual({
+    ...other.selected,
+    [scope]: shell,
+  })
+  for (const invalid of [
+    '{',
+    '{}',
+    '{"visible":true,"git_panel_open":false,"surfaces":["future"]}',
+  ])
+    expect(() => read(invalid, { t: { surfaces: ['diff'] } })).toThrow()
+})
+
+test('review restores stable sources and ignores transient turn and commit references', () => {
+  const id = tabs[3].id
+  const state = rememberPanelSource({ tabs, selected: { [scope]: id } }, id, 'staged')
+  expect(rememberPanelSource(state, id, 'staged')).toBe(state)
+  const raw = encodePanelLayout(owner, state.tabs, id, undefined)
+  expect(read(raw)?.tabs.at(-1)?.reviewSource).toBe('staged')
+  const legacy = (diff_source: unknown) =>
+    read(null, { t: { surfaces: ['diff'], diff_source } })?.tabs[0].reviewSource
+  expect(legacy('branch')).toBe('branch')
+  expect(legacy('last_turn')).toBeUndefined()
+  expect(legacy({ commit: 'abc' })).toBeUndefined()
+})

@@ -1,8 +1,11 @@
+import {
+  encodePanelLayout, legacyPanelSessions, panelLayoutKey, panelTaskEligible, readPanelLayout, restorePanelTabs, type PanelOwner,
+} from './panel-layout'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPanelTab, closePanelTab, labelPanelTab, rememberPanelFile, syncTerminalTabs,
-  type PanelTabs, type PanelTab, type TerminalTab,
+  openPanelTab, closePanelTab, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
@@ -498,6 +501,7 @@ function DesktopWorkspace() {
   }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
+  const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
   const [terminalToClose, setTerminalToClose] = useState<string[] | null>(null)
@@ -698,6 +702,9 @@ function DesktopWorkspace() {
     const next = requestedTaskPanel(taskPanel)
     setTaskPanel(next === 'right' ? 'files' : next)
   }
+  const rememberSource = useCallback((id: string, source: SavedReviewSource) => {
+    setPanelTabs(state => rememberPanelSource(state, id, source))
+  }, [])
   const rememberFile = useCallback((id: string, owner: string, target: GitFileTarget | null) => {
     setPanelTabs(state => rememberPanelFile(state, id, owner, target))
   }, [])
@@ -1394,6 +1401,7 @@ function DesktopWorkspace() {
     if (daemonConfig.kind === 'unconfigured') {
       try {
         legacy = readMacDesktopState()
+        legacyPanels.current = legacyPanelSessions(legacy)
         if (legacy !== undefined) {
           const result = importLegacySavedDrafts(
             globalThis.localStorage,
@@ -4391,6 +4399,7 @@ function DesktopWorkspace() {
         return
       }
       if (focusedTerminalId && frames.has(focusedTerminalId)) {
+        if (showSideTerminal) setMode(null)
         setTerminalPanelVisible(false)
         setComposerFocus((current) => ({
           taskId: selectedTask.id,
@@ -4908,6 +4917,7 @@ function DesktopWorkspace() {
 
   function hideDockedTerminal(terminal: (typeof terminals)[number]) {
     setTerminalEscapeArm(null)
+    if (showSideTerminal) setMode(null)
     const standalone = !!standaloneDock && terminalIsVisible(terminal)
     if (standalone) setStandaloneDock(null)
     else setTerminalPanelVisible(false)
@@ -4926,6 +4936,65 @@ function DesktopWorkspace() {
   const terminalWidth = Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
   const taskPanelAvailable = !selectedTerminalId && !inboxOpen && !projectFile &&
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
+
+  const panelTask = remoteSelected ? remoteRow?.task : selectedTask
+  const panelCwd = remoteSelected ? paletteRemoteTarget?.cwd : gitCwd
+  const panelTreeScope = remoteSelected ? paletteRemoteScope : primaryTreeScope
+  const panelStorageScope = remoteSelected ? paletteRemoteScope : selectionScope
+  const panelTaskId = !selectedTerminalId && panelTask && panelTaskEligible(panelTask) &&
+    (remoteSelected ? remoteRow?.target.identity === panelIdentity : !draftTask)
+      ? panelTask.id : null
+  const layoutOwner = useMemo<PanelOwner | null>(() => {
+    if (!panelTaskId || !panelStorageScope || !panelTreeScope || !panelCwd || !terminalStorage) return null
+    return {
+      scope: pageScope, task: panelTaskId, storageScope: panelStorageScope, treeScope: panelTreeScope,
+      cwd: panelCwd, local: !remoteSelected && daemonConfig.kind === 'unconfigured',
+    }
+  }, [panelTaskId, panelStorageScope, panelTreeScope, panelCwd, terminalStorage, pageScope, remoteSelected])
+  const [loadedPanel, setLoadedPanel] = useState<PanelOwner | null>(null)
+  const panelWrites = useRef(new Map<string, string | null>())
+  useEffect(() => {
+    if (!layoutOwner || !terminalStorage) return
+    const owner = layoutOwner
+    const key = panelLayoutKey(owner)
+    if (!panelWrites.current.has(JSON.stringify([key, pageScope]))) {
+      try {
+        const saved = readPanelLayout(terminalStorage, owner, legacyPanels.current, (id, legacy) => {
+          // The remote dock validates its own restored PTYs after resolving its transport.
+          if (remoteSelected) return id
+          const item = terminals.find(terminal => terminal.owner === owner.task &&
+            terminal.cwd === owner.cwd && !terminal.detached && !terminal.exited &&
+            (legacy ? terminal.legacyScrollbackId : terminal.id) === id)
+          return item?.id
+        }, desktopPreferences.gitPanel)
+        panelWrites.current.set(JSON.stringify([key, pageScope]), null)
+        if (saved && !pageTabs.length && !(pageScope in panelModes)) {
+          setPanelTabs(current => restorePanelTabs(current, pageScope, saved))
+          setMode(saved.mode)
+          if (saved.tabs.some(tab => tab.kind === 'terminal'))
+            setSideTerminalScopes(scopes => new Set(scopes).add(pageScope))
+        }
+      } catch {
+        setWorkspaceError('Could not restore the saved right panel.')
+        return
+      }
+    }
+    setLoadedPanel(owner)
+  }, [layoutOwner, terminalStorage])
+  useEffect(() => {
+    if (!layoutOwner || loadedPanel !== layoutOwner || !terminalStorage || terminalDrag.current) return
+    const key = panelLayoutKey(layoutOwner)
+    const encoded = encodePanelLayout(layoutOwner, pageTabs, selectedTab?.id, mode)
+    const visit = JSON.stringify([key, layoutOwner.scope])
+    const previous = panelWrites.current.get(visit)
+    if (previous === encoded || (previous === null && !pageTabs.length && mode === undefined)) return
+    try {
+      terminalStorage.setItem(key, encoded)
+      panelWrites.current.set(visit, encoded)
+    } catch {
+      setWorkspaceError('Could not save the right panel layout.')
+    }
+  }, [layoutOwner, loadedPanel, terminalStorage, pageTabs, selectedTab?.id, mode, terminalDragRevision])
 
   const syncRemoteTabs = useCallback((rows: TerminalTab[], selected: string | null, reveal = false) => {
     const requested = (reveal || terminalRequest.current === pageScope) && !!selected
@@ -5297,6 +5366,8 @@ function DesktopWorkspace() {
         setGitWidth: setDesktopGitWidth,
         maximum: sideWidthLimit,
         remoteTerminalSide: !!remoteSelected && sideTerminalScopes.has(pageScope),
+        hideSideTerminal: () => setMode(null),
+        activeRemoteTerminal: remoteSelected && activeTab?.kind === 'terminal' ? activeTab.id : null,
         syncRemoteTabs,
         showSideTerminal,
         terminalWidth,
@@ -5823,7 +5894,7 @@ function DesktopWorkspace() {
         />
       )}
       <SurfaceActions.Provider value={{
-        rememberFile, tabs: pageTabs, active: activeTab?.id, select: selectPanelTab, close: closeTab,
+        rememberSource, rememberFile, tabs: pageTabs, active: activeTab?.id, select: selectPanelTab, close: closeTab,
         choices: taskPanelAvailable ? panelChoices(
           !!(remoteSelected ? remoteRow?.task : selectedTask)?.boss_managed,
           !!remoteSelected || draftTask?.id !== selectedTask?.id,
