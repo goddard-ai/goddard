@@ -47,6 +47,12 @@ export function workspaceBases(
   return bases
 }
 
+export function existingWorktreeName(path: string) {
+  const parts = path.split(/[\\/]/).filter(Boolean)
+  const leaf = parts.at(-1)
+  return (parts.at(-4) === 'worktrees' && parts.at(-3) === leaf ? parts.at(-2) : leaf) ?? path
+}
+
 export function existingWorktrees(
   entries: readonly RepoWorktree[],
   projectPath: string,
@@ -55,10 +61,7 @@ export function existingWorktrees(
   const filter = query.trim().toLowerCase()
   return entries.flatMap((entry) => {
     if (entry.isMain || entry.path === projectPath) return []
-    const parts = entry.path.split(/[\\/]/).filter(Boolean)
-    const leaf = parts.at(-1)
-    const name =
-      (parts.at(-4) === 'worktrees' && parts.at(-3) === leaf ? parts.at(-2) : leaf) ?? entry.path
+    const name = existingWorktreeName(entry.path)
     if (
       filter &&
       ![entry.path, entry.branch].some((value) => value?.toLowerCase().includes(filter))

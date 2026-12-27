@@ -12,7 +12,7 @@ import type { WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
 import { createRemoteForks } from './remote-forks'
 import { createRemoteFollowUps } from './remote-follow-ups'
-import { createRemoteTaskSelection } from './remote-task-selection'
+import { createRemoteTaskSelection, type DraftWorktree } from './remote-task-selection'
 import { sidebarTaskVisible } from './sidebar-tasks'
 import { createDaemonRouting } from './daemon-routing'
 import type { createRemoteDaemons } from './remote-daemons'
@@ -272,6 +272,7 @@ export function createDesktopWorkspaceCatalogs(
     },
     startRemoteDraft(hostId: string, identity: object, projectId: string, options?: {
       source?: { sessionId: string; path: string }
+      checkout?: DraftWorktree
       incognito?: boolean
       privateId?: string
       linkedPrompt?: string
@@ -289,7 +290,8 @@ export function createDesktopWorkspaceCatalogs(
         if (checkout?.kind === 'worktree' && checkout.path === source.path && !checkout.adoptedBy)
           return checkout
       }
-      const worktree = worktreeFor()
+      if (options?.checkout && (source || options.linkedPrompt)) return false
+      const worktree = options?.checkout ?? worktreeFor()
       if (source && !worktree) return false
       const prompt = options?.linkedPrompt
       if (prompt && (source || options.incognito || remotes.identityFor(hostId) !== identity))

@@ -342,7 +342,7 @@ export function RemoteTranscript({
         promptHandle={promptHandle}
         onSubmittedPrompt={onSubmittedPrompt}
         openPastedTextPanel={openPastedTextPanel}
-        key={JSON.stringify([remoteFinderEditorOwner(identity), projectId, draftWorktree?.path, draftIncognitoId])}
+        key={JSON.stringify([remoteFinderEditorOwner(identity), projectId, draftWorktree?.kind, draftWorktree?.path, draftIncognitoId])}
         workspace={workspace}
         hostId={hostId}
         identity={identity}

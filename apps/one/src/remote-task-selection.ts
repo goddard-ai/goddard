@@ -6,7 +6,7 @@ import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import { bindAttention, createLiveRuntimeStore } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
 
-export type DraftWorktree = Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
+export type DraftWorktree = { kind: 'local'; path?: never } | Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
 
 /** Selection outlives a dropped transport, never a replaced host or removed task. */
 export function createRemoteTaskSelection(

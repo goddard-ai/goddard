@@ -1,3 +1,4 @@
+import { WorktreeBrowser, type WorktreeNavigation } from './worktree-browser'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
@@ -64,6 +65,7 @@ export function CommandPalette({
   onNewIncognitoTask,
   onNewTaskIn,
   onNewIncognitoTaskIn,
+  worktrees,
   sameWorktree,
   onMoveToWorktree,
   onToggleSidebar,
@@ -108,6 +110,7 @@ export function CommandPalette({
   onNewIncognitoTask?: () => void
   onNewTaskIn?: () => void
   onNewIncognitoTaskIn?: () => void
+  worktrees: WorktreeNavigation
   sameWorktree?: { name: string; open(): void; openIncognito?(): void }
   onMoveToWorktree?: () => void
   onToggleSidebar: () => void
@@ -236,13 +239,14 @@ export function CommandPalette({
       })),
     }
   }
+  const [browseWorktrees, setBrowseWorktrees] = useState(false)
   const [syncPicker, setSyncPicker] = useState<SyncPickerContext | null>(() =>
     startSync ? syncContext() : null,
   )
   const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const jobs = paletteSearchJobs(
     client,
-    !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
+    !browseWorktrees && !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
       ? titleTasks.filter(taskAllowed)
       : [],
     remoteTasks,
@@ -497,6 +501,10 @@ export function CommandPalette({
           onClose()
           onNewIncognitoTaskIn()
         }, 'temporary chat project folder directory')
+      add('search-worktrees', desktopText(locale, 'command_palette.search_worktrees'), undefined, 0, () => {
+        setSelectedId('search-worktrees')
+        setBrowseWorktrees(true)
+      }, 'search find browse worktrees branches checkout task')
       if (sameWorktree) {
         add('new-task-in-same-worktree', 'New task in same worktree', '#' + sameWorktree.name, 0, () => {
           onClose()
@@ -915,11 +923,27 @@ export function CommandPalette({
         : Math.min(selected, Math.max(0, results.length - 1))
   useEffect(() => {
     input.current?.focus()
-  }, [mode, syncPicker])
+  }, [mode, syncPicker, browseWorktrees])
   const highlighted = results[index]?.id
   useEffect(() => {
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])
+  if (browseWorktrees) return (
+    <WorktreeBrowser
+      projects={sync.projects}
+      home={sync.home}
+      tasks={titleTasks}
+      navigation={worktrees}
+      focused={focusedProject}
+      back={() => setBrowseWorktrees(false)}
+      close={onClose}
+      open={(task) => {
+        const remote = remoteTasks.get(task.id)
+        if (remote) onSelectRemote(remote.target)
+        else onSelectTask(task.id)
+      }}
+    />
+  )
   if (syncPicker)
     return (
       <SyncPicker

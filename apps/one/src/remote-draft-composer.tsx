@@ -70,7 +70,7 @@ export function RemoteDraftComposer({
   const { selection } = workspace.catalogs
   const owner = JSON.stringify(['remote', hostId])
   const store = remoteDraftStore(identity)
-  const draftKey = incognitoId ?? (initialWorktree ? JSON.stringify([projectId, initialWorktree.path]) : projectId)
+  const draftKey = incognitoId ?? (initialWorktree?.kind === 'worktree' ? JSON.stringify([projectId, initialWorktree.path]) : projectId)
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)

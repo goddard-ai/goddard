@@ -3017,7 +3017,7 @@ function DesktopWorkspace() {
     preset?: AgentSession
     fixBranch?: string | null
     linkedPrompt?: string
-    worktree?: Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
+    worktree?: Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' | 'local' }>
     incognito?: boolean
   } = {}) {
     const existing = incognito ? undefined : Object.values(localCatalog.current.draftTasks).find(
@@ -8703,7 +8703,9 @@ function DesktopWorkspace() {
           projects={allOrdinaryProjects}
           allProjects={projects}
           projectName={projectName}
-          remoteTasks={remotePaletteTasks(remoteWorkspace?.catalogs, remoteDates.targets, projectName)}
+          remoteTasks={remotePaletteTasks(remoteWorkspace?.catalogs, focusedProject
+            ? new Map(allRemoteRows.map(row => [JSON.stringify([row.target.hostId, row.task.id]), row]))
+            : remoteDates.targets, projectName)}
           onSelectRemote={selectRemoteTask}
           sidebarTaskIds={new Set(visibleSidebarIds(true))}
           client={connectedClient}
@@ -8735,6 +8737,29 @@ function DesktopWorkspace() {
           onNewTerminalIn={connectedClient?.connected ? openTerminalProjectPicker : undefined}
           onNewTaskIn={connectedClient?.connected ? () => openTaskProjectPicker() : undefined}
           onNewIncognitoTaskIn={connectedClient?.connected ? () => openTaskProjectPicker(true) : undefined}
+          worktrees={{
+            target: terminalRoot
+              ? { cwd: terminalRoot.path, hostId: terminalHost?.hostId }
+              : inboxOpen || daemonSettings || projectFile || finderProject ? {}
+              : remoteSelected ? {
+                hostId: remoteFinderHostId,
+                projectId: JSON.stringify([remoteFinderHostId, remoteRow?.target.projectId ?? activeRemoteDraft?.projectId]),
+                cwd: remoteTaskFileScope?.cwd,
+              } : { projectId: selectedTask?.project_id, cwd: gitCwd },
+            reveal: (projectId) => {
+              setDaemonSettings(null)
+              setProjectFile(null)
+              setFinderProject(null)
+              if (focusedProjectId !== projectId) setFocusedProjectId(null)
+            },
+            start: (project, checkout) => {
+              const remote = project.remote
+              if (remote) {
+                if (!startRemoteProjectDraft(remote.hostId, remote.identity, remote.projectId, { checkout }))
+                  throw new Error('The remote project changed.')
+              } else startDraft(project.projectId, true, { worktree: checkout })
+            },
+          }}
           sameWorktree={connectedClient?.connected && sameWorktree ? {
             name: sameWorktree.name, open: () => startDraftInSameWorktree(),
             openIncognito: () => startDraftInSameWorktree(true),

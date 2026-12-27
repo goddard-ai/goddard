@@ -19,6 +19,21 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "command_palette.run_script_project_placeholder": {
+    "en": "Select a project…",
+    "ja": "プロジェクトを選択…",
+    "zh-CN": "选择项目…"
+  },
+  "command_palette.run_script_worktree_placeholder": {
+    "en": "Select a worktree…",
+    "ja": "ワークツリーを選択…",
+    "zh-CN": "选择工作树…"
+  },
+  "command_palette.loading_worktrees": {
+    "en": "Looking for worktrees…",
+    "ja": "ワークツリーを検索中…",
+    "zh-CN": "正在查找工作树…"
+  },
   "command_palette.no_projects": {
     "en": "No projects",
     "ja": "プロジェクトがありません",
@@ -58,6 +73,11 @@
     "en": "Git",
     "ja": "Git",
     "zh-CN": "Git"
+  },
+  "daemon.phase_connecting": {
+    "en": "Connecting",
+    "ja": "接続中",
+    "zh-CN": "正在连接"
   },
   "settings.sync_strategy": {
     "en": "Sync strategy",
@@ -198,6 +218,26 @@
     "en": "%{count}d",
     "ja": "%{count} 日前",
     "zh-CN": "%{count} 天前"
+  },
+  "sidebar.status_working": {
+    "en": "Working",
+    "ja": "作業中",
+    "zh-CN": "正在工作"
+  },
+  "sidebar.status_waiting": {
+    "en": "Waiting",
+    "ja": "待機中",
+    "zh-CN": "正在等待"
+  },
+  "sidebar.status_background": {
+    "en": "Waiting for background tasks",
+    "ja": "バックグラウンドタスク待ち",
+    "zh-CN": "等待后台任务"
+  },
+  "sidebar.status_failed": {
+    "en": "Failed",
+    "ja": "失敗",
+    "zh-CN": "失败"
   },
   "project.no_project": {
     "en": "Don't work in a project",
@@ -543,6 +583,11 @@
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",
     "ja": "このパスはデーモンホスト上にあるため、デスクトップアプリでは開けません",
     "zh-CN": "此路径属于守护进程主机，无法在桌面应用中打开"
+  },
+  "errors.daemon_disconnected": {
+    "en": "Goddard daemon is disconnected",
+    "ja": "Goddard デーモンに接続されていません",
+    "zh-CN": "Goddard 守护进程未连接"
   },
   "right_panel.terminal": {
     "en": "Terminal",
@@ -1373,6 +1418,56 @@
     "en": "Copy Error",
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
+  },
+  "command_palette.search_worktrees": {
+    "en": "Search worktrees…",
+    "ja": "ワークツリーを検索…",
+    "zh-CN": "搜索工作树…"
+  },
+  "command_palette.worktree_task_placeholder": {
+    "en": "Select a task…",
+    "ja": "タスクを選択…",
+    "zh-CN": "选择任务…"
+  },
+  "command_palette.main_checkout": {
+    "en": "Main checkout",
+    "ja": "メインチェックアウト",
+    "zh-CN": "主检出目录"
+  },
+  "command_palette.worktree_task_count": {
+    "en": "%{count} tasks",
+    "ja": "%{count} 件のタスク",
+    "zh-CN": "%{count} 个任务"
+  },
+  "command_palette.new_task_in_worktree": {
+    "en": "New task in this worktree…",
+    "ja": "このワークツリーで新しいタスク…",
+    "zh-CN": "在此工作树中新建任务…"
+  },
+  "command_palette.show_archived_tasks": {
+    "en": "Show archived tasks",
+    "ja": "アーカイブ済みのタスクを表示",
+    "zh-CN": "显示已归档的任务"
+  },
+  "command_palette.hide_archived_tasks": {
+    "en": "Hide archived tasks",
+    "ja": "アーカイブ済みのタスクを非表示",
+    "zh-CN": "隐藏已归档的任务"
+  },
+  "command_palette.archived_task": {
+    "en": "Archived",
+    "ja": "アーカイブ済み",
+    "zh-CN": "已归档"
+  },
+  "command_palette.idle_task": {
+    "en": "Idle",
+    "ja": "待機中",
+    "zh-CN": "空闲"
+  },
+  "command_palette.worktree_change_project": {
+    "en": "Change project…",
+    "ja": "プロジェクトを変更…",
+    "zh-CN": "更换项目…"
   },
   "git_panel.land_requesting": {
     "en": "Requesting landing…",

@@ -1,3 +1,5 @@
+import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
+import { listExistingWorktrees } from '../src/workspace-picker'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { projectDisplayNames } from '../src/project-display-names'
 import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from '../src/palette-message-search'
@@ -248,6 +250,24 @@ async function checkProjectRelocation(client: WakuClient) {
   const catalog = await client.request({ type: 'loadTaskState' })
   if (catalog.type !== 'taskState') throw new Error('Missing relocated projects.')
   const name = projectDisplayNames([catalog], 'en')
+  const scope = {
+    client, daemon: 'local', projectId: project.id, id: project.id,
+    name: name(project.id)!, cwd: renamed, current: () => client.connected,
+  }
+  const entries = await listExistingWorktrees(client, renamed)
+  const rows = worktreeChoices({ project: scope, query: 'relocated' }, [scope], entries,
+    catalog.sessions, target, null, 'en', Date.now())
+  const choice = rows[0]
+  if (choice?.kind !== 'checkout' || await realpath(choice.entry.path) !== await realpath(target) ||
+      !choice.detail?.includes('Current'))
+    throw new Error('Worktree search lost the moved checkout.')
+  const tasks = worktreeChoices({ project: scope, entry: choice.entry, query: '' }, [scope], entries,
+    catalog.sessions, target, null, 'en', Date.now())
+  const draftWorkspace = await checkedSearchWorkspace(scope, choice.entry)
+  if (tasks[1]?.id !== task.id || draftWorkspace.kind !== 'worktree' || !draftWorkspace.borrowed ||
+      draftWorkspace.path !== choice.entry.path || draftWorkspace.branch !== 'relocated')
+    throw new Error('Worktree search failed to route the existing task or new draft.')
+  console.log('Bundled daemon located the moved task and verified its linked checkout for a new draft.')
   const query = 'project:location-after/renamed "Keep this transcript"'
   const parsed = parseSessionMessageSearch(query)
   const ids = paletteProjectIds(parsed.projects, catalog.projects, new Map(), name)

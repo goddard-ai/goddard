@@ -1,0 +1,1 @@
+- Search worktrees from the One command palette to reopen active or archived tasks and start drafts in an existing checkout.

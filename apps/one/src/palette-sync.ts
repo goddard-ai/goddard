@@ -26,6 +26,7 @@ export type SyncScope = {
   remoteOwner?: string | null
 }
 export type SyncProject = SyncScope & {
+  remote?: { hostId: string; identity: object; projectId: string }
   resolveOwner?: () => Promise<string | null>
   projectId: string
   selected?: boolean
@@ -75,6 +76,7 @@ export function syncProjects(
         daemon,
         client: remote,
         remoteOwner: null,
+        remote: { hostId, identity, projectId: id },
         resolveOwner: async () => {
           const transport = await transportFor?.(hostId, identity)
           return transport ? JSON.stringify(['remote', transport]) : null

@@ -587,6 +587,11 @@ test('empty remote projects open unsent drafts without borrowing local IDs or fo
     expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(true)
     expect(catalogs.selection.state.draftProjectId).toBe('project')
     expect(catalogs.selectedRemoteProject()?.identity).toBe(identity)
+    const checkout = { kind: 'worktree' as const, path: '/linked', name: 'linked', borrowed: true }
+    expect(catalogs.startRemoteDraft('remote', identity, 'project', { checkout })).toBe(true)
+    expect(catalogs.selection.state.draftWorktree).toEqual(checkout)
+    expect(catalogs.startRemoteDraft('remote', identity, 'project', { checkout: { kind: 'local' } })).toBe(true)
+    expect(catalogs.selection.state.draftWorktree).toEqual({ kind: 'local' })
     expect(catalogs.startRemoteDraft('remote', identity, 'project', { incognito: true })).toBe(true)
     expect(catalogs.selection.state.draftIncognitoId).toBeTruthy()
     expect(catalogs.selection.state.draftWorktree).toBeNull()
