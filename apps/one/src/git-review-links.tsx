@@ -72,7 +72,7 @@ export function CheckoutLinks({
   current?: () => boolean
   children: ReactNode
 }) {
-  const actions = useWorkspaceMenu(client, root ?? '', local, deferApps, current)
+  const actions = useWorkspaceMenu(client, root ?? '', local, { deferApps, current })
   return (
     <Context.Provider value={{ local, root, actions }}>
       {actions.actionMessage && <p role="status">{actions.actionMessage}</p>}
@@ -125,12 +125,10 @@ export function ReviewFileLink({
   return (
     <div className={styles.path}>
       {entry && available
-        ? actions.menu(
-            { ...entry, isDir: status === undefined && !!existing?.isDir },
-            link,
+        ? actions.menu({ ...entry, isDir: status === undefined && !!existing?.isDir }, link, {
             disabled,
-            onMenuChange,
-          )
+            onOpenChange: onMenuChange,
+          })
         : link}
     </div>
   )

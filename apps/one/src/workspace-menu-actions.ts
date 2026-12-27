@@ -48,5 +48,26 @@ export function workspaceMenuActions<T extends App>(
       run: guarded(handlers.reveal),
     },
   ]
-  return { preferred: apps.preferred && open(apps.preferred), apps: apps.apps.map(open), files }
+  const preferred = apps.preferred && open(apps.preferred)
+  const choices = apps.apps.map(open)
+  return {
+    preferred,
+    apps: choices,
+    files,
+    // The pointer menu has an Open With submenu. List its choices once
+    // in the keyboard popup, starting with the preferred app.
+    keyboardApps: () =>
+      preferred
+        ? [preferred, ...choices.filter((item) => item.app.id !== preferred.app.id)]
+        : choices,
+  }
+}
+
+export function treeMenuTarget<T>(
+  entry: T | undefined,
+  local: boolean,
+  loading: boolean,
+  error: string | null,
+) {
+  return local && !loading && error === null ? entry : undefined
 }

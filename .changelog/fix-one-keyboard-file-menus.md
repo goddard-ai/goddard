@@ -1,0 +1,1 @@
+- Use Shift+F10 or the context menu key to open file actions from the Files tree and file links in One. Escape returns focus to the tree or link.

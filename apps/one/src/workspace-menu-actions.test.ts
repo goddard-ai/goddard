@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { workspaceMenuActions } from './workspace-menu-actions'
+import { treeMenuTarget, workspaceMenuActions } from './workspace-menu-actions'
 import { reviewMenuEntry } from './git-reveal'
 import { desktopText } from './desktop-language'
 
@@ -57,4 +57,39 @@ test('conflict links stay relative to the stopped checkout and remote paths have
   expect(reviewMenuEntry(null, 'src/file.ts')).toBeNull()
   expect(reviewMenuEntry('/base', '../topic/file.ts')).toBeNull()
   expect(desktopText('ja', 'errors.remote_host_path')).toContain('デーモンホスト')
+})
+
+test('keyboard application choices put the preferred action first without duplicating it', () => {
+  const calls: string[] = []
+  const preferred = { id: 'zed', label: 'Zed' }
+  const actions = workspaceMenuActions(
+    'en',
+    false,
+    {
+      preferred,
+      apps: [{ id: 'finder', label: 'Finder' }, preferred, { id: 'cursor', label: 'Cursor' }],
+    },
+    () => true,
+    {
+      open: (app) => calls.push(app.id),
+      copy: () => {},
+      save: () => {},
+      reveal: () => {},
+    },
+  )
+  expect(actions.apps.map((item) => item.app.id)).toEqual(['finder', 'zed', 'cursor'])
+  expect(actions.keyboardApps().map((item) => item.app.id)).toEqual(['zed', 'finder', 'cursor'])
+  actions.keyboardApps()[1]!.run()
+  expect(calls).toEqual(['finder'])
+})
+
+test('a Files menu belongs to the current local entry, even if the replacement has the same path', () => {
+  const entry = { relativePath: 'src/name.ts', isDir: false }
+  const opening = treeMenuTarget(entry, true, false, null)
+  expect(opening).toBe(entry)
+  expect(treeMenuTarget({ ...entry }, true, false, null)).not.toBe(opening)
+  expect(treeMenuTarget(entry, false, false, null)).toBeUndefined()
+  expect(treeMenuTarget(entry, true, true, null)).toBeUndefined()
+  expect(treeMenuTarget(entry, true, false, 'offline')).toBeUndefined()
+  expect(treeMenuTarget(undefined, true, false, null)).toBeUndefined()
 })

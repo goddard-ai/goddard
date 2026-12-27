@@ -1,3 +1,6 @@
+import { KeyboardMenuPopup } from './git-row-menu'
+import { opensRowMenu } from './git-row-menu-keys'
+import { treeMenuTarget } from './workspace-menu-actions'
 import { TreeResize } from './tree-resize'
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
 import { createButton } from 'onyxia/pandacss'
@@ -79,7 +82,13 @@ export function WorkspaceTree({
   const loading = current?.loading ?? true
   const error = current?.error ?? null
   const [revision, setRevision] = useState(0)
-  const { menu, actionMessage } = useWorkspaceMenu(client, root, local)
+  const { menu, keyboardActions, actionMessage } = useWorkspaceMenu(client, root, local, {
+    entries: loading || error ? null : entries,
+  })
+  const [popup, setPopup] = useState<{
+    entry: WorkingTreeEntry
+    anchor: HTMLElement
+  } | null>(null)
   useEffect(() => {
     let active = true
     setResult((previous) => ({
@@ -139,6 +148,15 @@ export function WorkspaceTree({
   const cursor = entries.findIndex((entry) => entry.absolutePath === cursorPath)
   const activeIndex = cursor >= 0 ? cursor : Math.max(0, entries.findIndex(isSelected))
   const activeEntry = entries[activeIndex]
+  const menuTarget = treeMenuTarget(activeEntry, local, loading, error)
+  const menuOpen = popup && popup.entry === menuTarget
+  function closeMenu(restore: boolean) {
+    setPopup(null)
+    if (restore) treeElement.current?.focus()
+  }
+  useEffect(() => {
+    if (popup && !menuOpen) closeMenu(true)
+  }, [popup, menuOpen])
   const rowId = (index: number) => `${treeId}-${index}`
   function moveCursor(index: number) {
     const entry = entries[index]
@@ -198,7 +216,7 @@ export function WorkspaceTree({
         <span className={styles.name}>{entry.name}</span>
       </TreeRow>
     )
-    return menu(entry, row, loading || Boolean(error))
+    return menu(entry, row, { disabled: loading || Boolean(error), treeRow: true })
   }
   return (
     <aside
@@ -269,6 +287,17 @@ export function WorkspaceTree({
           if (event.target !== event.currentTarget || event.defaultPrevented ||
               event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey ||
               !activeEntry || loading || error) return
+          if (menuTarget && opensRowMenu(event, event.nativeEvent.isComposing)) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat && !popup) {
+              // Virtualized rows may have scrolled offscreen. Keep the menu
+              // attached to the tree in that case, never to another file.
+              const row = event.currentTarget.querySelector('[data-cursor="true"]') as HTMLElement | null
+              setPopup({ entry: menuTarget, anchor: row ?? event.currentTarget })
+            }
+            return
+          }
           switch (event.key) {
             case 'ArrowUp':
               moveCursor(Math.max(0, activeIndex - 1))
@@ -321,6 +350,14 @@ export function WorkspaceTree({
           style={{ flex: 1, minHeight: 0 }}
         />
       </div>
+      {menuOpen && (
+        <KeyboardMenuPopup
+          anchor={popup.anchor}
+          label={popup.entry.relativePath}
+          actions={keyboardActions(popup.entry)}
+          close={closeMenu}
+        />
+      )}
     </aside>
   )
 }

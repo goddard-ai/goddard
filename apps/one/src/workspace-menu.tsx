@@ -25,8 +25,15 @@ export function useWorkspaceMenu(
   client: WakuClient,
   root: string,
   local: boolean,
-  deferApps = false,
-  current?: () => boolean,
+  {
+    deferApps = false,
+    current,
+    entries,
+  }: {
+    deferApps?: boolean
+    current?: () => boolean
+    entries?: readonly WorkingTreeEntry[] | null
+  },
 ) {
   const locale = useContext(DesktopLanguage)
   const live = useRef<{
@@ -34,22 +41,24 @@ export function useWorkspaceMenu(
     root: string
     local: boolean
     current?: () => boolean
+    entries?: readonly WorkingTreeEntry[] | null
   } | null>(null)
   useLayoutEffect(() => {
-    live.current = { client, root, local, current }
+    live.current = { client, root, local, current, entries }
     return () => {
       live.current = null
     }
-  }, [client, root, local, current])
+  }, [client, root, local, current, entries])
   function available() {
-    if (!current) return true
     const owner = live.current
     return (
-      client.connected &&
       owner?.client === client &&
       owner.root === root &&
       owner.local === local &&
-      !!owner.current?.()
+      // A tree refresh can replace the file without changing its path.
+      entries !== null &&
+      owner.entries === entries &&
+      (!current || (client.connected && !!owner.current?.()))
     )
   }
   const [actionMessage, setActionMessage] = useState<string | null>(null)
@@ -105,14 +114,8 @@ export function useWorkspaceMenu(
     }
   }
 
-  function menu(
-    entry: MenuEntry,
-    row: ReactElement,
-    disabled = false,
-    onOpenChange?: (open: boolean) => void,
-  ) {
-    if (!local) return row
-    const actions = workspaceMenuActions(locale, entry.isDir, openApps, available, {
+  function actionsFor(entry: MenuEntry) {
+    return workspaceMenuActions(locale, entry.isDir, openApps, available, {
       open(app) {
         void openWorkspacePathInApp(entry.absolutePath, app).catch(() =>
           setActionMessage('Could not open the file.'),
@@ -140,14 +143,47 @@ export function useWorkspaceMenu(
         }
       },
     })
+  }
+
+  function keyboardActions(entry: MenuEntry, actions = actionsFor(entry)) {
+    const keyboardApps = actions.keyboardApps()
+    const { files } = actions
+    return [
+      ...keyboardApps.map(({ app, label, run }) => ({
+        label,
+        run,
+        icon: <img className={styles.appIcon} src={app.icon} alt="" />,
+      })),
+      ...files.map((action, index) => ({
+        ...action,
+        icon: <WorkspaceActionIcon id={action.id} />,
+        separatorBefore: index === 0 && keyboardApps.length > 0,
+      })),
+    ]
+  }
+
+  function menu(
+    entry: MenuEntry,
+    row: ReactElement,
+    {
+      disabled,
+      onOpenChange,
+      treeRow,
+    }: {
+      disabled: boolean
+      onOpenChange?: (open: boolean) => void
+      treeRow?: boolean
+    },
+  ) {
+    if (!local) return row
+    const actions = actionsFor(entry)
+    function change(open: boolean) {
+      if (open) setRequestedApps(true)
+      onOpenChange?.(open)
+    }
     const { preferred, apps, files } = actions
     const pointer = (
-      <ContextMenu.Root
-        onOpenChange={(open) => {
-          if (open) setRequestedApps(true)
-          onOpenChange?.(open)
-        }}
-      >
+      <ContextMenu.Root onOpenChange={change}>
         <ContextMenu.Trigger>{row}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
           {preferred && (
@@ -213,33 +249,18 @@ export function useWorkspaceMenu(
         </ContextMenu.Popup>
       </ContextMenu.Root>
     )
-    if (!current) return pointer
-    const keyboardApps = preferred
-      ? [preferred, ...apps.filter((item) => item.app.id !== preferred.app.id)]
-      : apps
+    // A virtual tree owns focus itself, so it has one keyboard menu for its cursor.
+    if (treeRow || disabled) return pointer
     return (
       <KeyboardRowMenu
         label={entry.relativePath}
-        onOpenChange={onOpenChange}
-        actions={[
-          ...keyboardApps.map(({ app, label, run }) => ({
-            label,
-            run,
-            disabled,
-            icon: <img className={styles.appIcon} src={app.icon} alt="" />,
-          })),
-          ...files.map((action, index) => ({
-            ...action,
-            icon: <WorkspaceActionIcon id={action.id} />,
-            disabled,
-            separatorBefore: index === 0 && keyboardApps.length > 0,
-          })),
-        ]}
+        onOpenChange={change}
+        actions={keyboardActions(entry, actions)}
       >
         {pointer}
       </KeyboardRowMenu>
     )
   }
 
-  return { menu, actionMessage, setActionMessage, available }
+  return { menu, keyboardActions, actionMessage, setActionMessage, available }
 }
