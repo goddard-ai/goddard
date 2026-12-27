@@ -1,0 +1,1 @@
+- Boss Chat now starts separate tasks directly when you ask it to create one.
