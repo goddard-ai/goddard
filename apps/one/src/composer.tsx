@@ -895,8 +895,17 @@ function EditableComposer({
             if (action) {
               const field = input.current as HTMLTextAreaElement | null
               if (!editable || !field) return
-              const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+              const current = store.drafts[draftTarget.id]
+              const value = current?.draft.text ?? ''
               if (field.value !== value) return
+              if (action === 'backspace' && !value) {
+                const attachments = slot?.draft.attachments
+                if (!attachments?.length || current?.version !== slot.version) return
+                event.preventDefault()
+                event.stopPropagation()
+                removeAttachment(attachments.length - 1, attachments[attachments.length - 1] as MessageAttachment)
+                return
+              }
               const start = field.selectionStart ?? value.length
               const end = field.selectionEnd ?? start
               const edit = start === end ? composerListEdit(value, start, action) : null
