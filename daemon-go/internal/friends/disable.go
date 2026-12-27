@@ -1,10 +1,8 @@
 package friends
 
 import (
-	"context"
 	"encoding/json"
 	"path/filepath"
-	"time"
 )
 
 // IntegrationCleanup describes only paths from a locally persisted sync
@@ -23,6 +21,8 @@ func (n *Network) DisableSync(id string) error {
 
 func (n *Network) disableLink(id, peer, origin string, orphanOnly, notify bool) error {
 	s := n.store
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := filepath.Join(s.Dir, "share.json")
@@ -129,11 +129,7 @@ func (n *Network) disableLink(id, peer, origin string, orphanOnly, notify bool) 
 		s.Publish(raw)
 	}
 	if _, known := d.Friends[peer]; known && notify && safeOrigin(origin) {
-		go func() {
-			ctx, cancel := context.WithTimeout(n.ctx, 60*time.Second)
-			defer cancel()
-			_, _ = n.exchange(ctx, peer, row{"SyncDisabled": row{"origin_url": origin}})
-		}()
+		n.queueLinkState(peer, origin)
 	}
 	return nil
 }

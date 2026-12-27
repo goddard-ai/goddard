@@ -31,7 +31,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "friendSyncNow", "friendSyncAlertAction", "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -81,6 +81,28 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 			return nil, errors.New("friend transport unavailable")
 		}
 		if err := b.peer(ctx, request.Command, kind); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "friendSyncNow", "friendSyncAlertAction":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		idKey, argKey := "linkId", "branch"
+		if kind == "friendSyncAlertAction" {
+			idKey, argKey = "alertId", "action"
+		}
+		fields, err := exactObject(request.Command, "type", idKey, argKey)
+		var id, arg string
+		if err != nil || requiredWorkspaceString(fields, idKey, &id) != nil || requiredWorkspaceString(fields, argKey, &arg) != nil || id == "" || arg == "" {
+			return nil, errors.New("invalid friend sync command")
+		}
+		if kind == "friendSyncNow" {
+			err = b.Network.SyncNow(id, arg)
+		} else {
+			err = b.Network.AlertAction(id, arg)
+		}
+		if err != nil {
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil

@@ -11,6 +11,12 @@ import (
 )
 
 type Network struct {
+	linkMu      sync.Mutex
+	linkSends   sync.WaitGroup
+	linkQueue   map[[2]string]bool
+	jobs        chan syncJob
+	worker      sync.WaitGroup
+	git         Git
 	ReceiveFile func(context.Context, string, string, string, string, *string, uint64) (string, error)
 	downloads   sync.WaitGroup
 
@@ -39,7 +45,10 @@ func NewNetwork(ctx context.Context, store *Store, binary string) *Network {
 }
 
 func (n *Network) Close() {
+	// Pair cancellation with registration of in-flight sync notifications.
+	n.linkMu.Lock()
 	n.cancel()
+	n.linkMu.Unlock()
 	n.start.Lock()
 	ep := n.ep
 	n.start.Unlock()
@@ -47,6 +56,8 @@ func (n *Network) Close() {
 		<-ep.done
 	}
 	n.downloads.Wait()
+	n.worker.Wait()
+	n.linkSends.Wait()
 }
 
 func (n *Network) Start() error {
@@ -104,6 +115,10 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		return "Ack"
 	}
 	var requestBody struct {
+		PushNotice *struct {
+			Origin   string `json:"origin_url"`
+			Branches []string
+		}
 		Offer        *offer
 		TransferDone *struct{ Ticket string }
 		Chat         *chat
@@ -121,6 +136,9 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 	}
 	if json.Unmarshal(msg.Body, &requestBody) != nil {
 		return nil
+	}
+	if hint := requestBody.PushNotice; hint != nil {
+		return n.pushNotice(msg.Peer, hint.Origin, hint.Branches)
 	}
 	if requestBody.Offer != nil {
 		return n.receiveOffer(ctx, msg.Peer, *requestBody.Offer)

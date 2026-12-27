@@ -29,6 +29,8 @@ func (s *Store) SyncRepository(id string) (string, error) {
 }
 
 func (s *Store) SetSyncConfig(id string, autoPush bool, enabled []string) error {
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	path := filepath.Join(s.Dir, "share.json")

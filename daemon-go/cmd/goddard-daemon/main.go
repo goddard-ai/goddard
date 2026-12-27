@@ -235,6 +235,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	peers.DefaultBranch = backend.FriendDefaultBranch
 	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)
+	peers.StartSync(backend.FriendGit{Dir: friendStore.Dir})
+	workspaceFiles.NotifyPush = peers.NotifyPush
 	defer peers.Close()
 	contacts := &backend.FriendsBackend{Store: friendStore, Network: peers, RenameSessions: state.Live.RenameFriendSessions, Fallback: automations}
 	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, contacts)

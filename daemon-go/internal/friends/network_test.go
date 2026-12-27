@@ -36,6 +36,7 @@ func TestIrohFriendRequests(t *testing.T) {
 	makePeer := func(name string) (*Network, string) {
 		store := &Store{Dir: t.TempDir(), DefaultName: name}
 		n := NewNetwork(ctx, store, binary)
+		n.StartSync(&recordGit{calls: make(chan Checkout, 16)})
 		if name == "Bob" {
 			store.Dir = filepath.Join(root, "share")
 			n.ReceiveFile = func(ctx context.Context, id, sender, title, path string, note *string, total uint64) (string, error) {
@@ -394,6 +395,20 @@ func testSyncHandshake(t *testing.T, ctx context.Context, a, b *Network, alice, 
 	}
 	id := wait(a, "/local")
 	other := wait(b, "/shared")
+	verifyIntegration := func() {
+		t.Helper()
+		select {
+		case checkout := <-a.git.(*recordGit).calls:
+			if checkout.ID != id || checkout.Branch != "main" || checkout.Repo != "/local" {
+				t.Fatal("unexpected integration", checkout)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing integration")
+		}
+	}
+	verifyIntegration()
+	b.NotifyPush(origin, []string{"--invalid", "unconfigured", "main"})
+	verifyIntegration()
 	if err := b.SyncProject(ctx, alice, "/shared"); err != nil {
 		t.Fatal(err)
 	}
@@ -413,3 +428,20 @@ func testSyncHandshake(t *testing.T, ctx context.Context, a, b *Network, alice, 
 	wait(a, "/local")
 	wait(b, "/shared")
 }
+
+type recordGit struct{ calls chan Checkout }
+
+func (g *recordGit) Fetch(context.Context, Checkout) error { return nil }
+func (g *recordGit) Integrate(ctx context.Context, c Checkout) (*Stop, error) {
+	select {
+	case g.calls <- c:
+		return nil, nil
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+func (g *recordGit) Reconcile(context.Context, Checkout, Stop) (bool, bool, error) {
+	return false, false, nil
+}
+func (g *recordGit) Poll(context.Context, Checkout, *Tips, bool) (bool, error)   { return false, nil }
+func (g *recordGit) MergeInstead(context.Context, Checkout, Stop) (*Stop, error) { return nil, nil }

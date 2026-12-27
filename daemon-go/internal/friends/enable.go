@@ -68,6 +68,8 @@ func (n *Network) enableLink(ctx context.Context, peer, origin string, source li
 		}
 	}
 	created := false
+	confirmOutgoing := false
+	var linkID string
 	err = n.editProjects(peer, false, func(_ document, p projects, doc map[string]json.RawMessage) error {
 		path, url, i, err := resolveLink(p, peer, origin, source)
 		if err != nil {
@@ -97,12 +99,14 @@ func (n *Network) enableLink(ctx context.Context, peer, origin string, source li
 				return err
 			}
 			links = append(links, record)
+			linkID = id
 			created = true
 		} else if source == peerLink {
 			links[i]["peer_sync_enabled"] = json.RawMessage("true")
 		}
 		if source == peerLink {
 			if j := shareIndex(p.Outgoing, peer, origin); j >= 0 {
+				confirmOutgoing = i >= 0 && !p.Links[i].PeerSync
 				var out []map[string]json.RawMessage
 				if err := json.Unmarshal(doc["outgoing"], &out); err != nil {
 					return err
@@ -120,14 +124,67 @@ func (n *Network) enableLink(ctx context.Context, peer, origin string, source li
 	if err != nil {
 		return err
 	}
-	// Answer peer-initiated creation once. Acknowledging an existing
-	// link must not trigger another round trip.
-	if source != peerLink || created {
-		go func() {
-			ctx, cancel := context.WithTimeout(n.ctx, 60*time.Second)
-			defer cancel()
-			_, _ = n.exchange(ctx, peer, row{"SyncEnabled": row{"origin_url": localOrigin}})
-		}()
+	if created && n.jobs != nil {
+		if err := n.queueSync(syncJob{id: linkID}); err != nil {
+			return err
+		}
+	}
+	// The initial offer may have arrived before the recipient opted in.
+	// Confirm the first transition on the sharing side, never an already
+	// confirmed link (which would echo indefinitely).
+	if source != peerLink || created || confirmOutgoing {
+		n.queueLinkState(peer, localOrigin)
 	}
 	return nil
+}
+
+// Coalesce retries and serialize enables and disables for each peer and
+// origin. Read the committed state at send time so a stale enable cannot
+// overtake a later revocation.
+func (n *Network) queueLinkState(peer, origin string) {
+	key := [2]string{peer, NormalizeOrigin(origin)}
+	n.linkMu.Lock()
+	if n.ctx.Err() != nil {
+		n.linkMu.Unlock()
+		return
+	}
+	if n.linkQueue == nil {
+		n.linkQueue = map[[2]string]bool{}
+	}
+	_, running := n.linkQueue[key]
+	n.linkQueue[key] = true
+	if !running {
+		n.linkSends.Add(1)
+	}
+	n.linkMu.Unlock()
+	if running {
+		return
+	}
+	go func() {
+		defer n.linkSends.Done()
+		for {
+			n.linkMu.Lock()
+			if !n.linkQueue[key] || n.ctx.Err() != nil {
+				delete(n.linkQueue, key)
+				n.linkMu.Unlock()
+				return
+			}
+			n.linkQueue[key] = false
+			n.linkMu.Unlock()
+			p, err := n.syncState()
+			if err != nil {
+				continue
+			}
+			kind := "SyncDisabled"
+			for _, l := range p.Links {
+				if l.Peer == peer && NormalizeOrigin(l.Origin) == key[1] {
+					kind = "SyncEnabled"
+					break
+				}
+			}
+			ctx, cancel := context.WithTimeout(n.ctx, 60*time.Second)
+			_, _ = n.exchange(ctx, peer, row{kind: row{"origin_url": origin}})
+			cancel()
+		}
+	}()
 }

@@ -14,6 +14,7 @@ import (
 )
 
 type Store struct {
+	gitMu            sync.Mutex
 	LinksDir         string
 	transfers        []transfer
 	probes           map[string]probe
@@ -195,6 +196,8 @@ func (s *Store) withDocuments(persist bool, change func(*document) error) (json.
 }
 
 func (s *Store) Remove(peer string) error {
+	s.gitMu.Lock()
+	defer s.gitMu.Unlock()
 	_, err := s.update(func(d *document) error {
 		if _, ok := d.Friends[peer]; !ok {
 			return errors.New("no friend with that code")
