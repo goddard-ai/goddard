@@ -105,7 +105,7 @@ import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-s
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { readTerminalLayout, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
-import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
+import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
 import { terminalHistoryAllowed } from './terminal-history-store'
 import { terminalCardHeight } from './terminal-card'
@@ -5575,7 +5575,7 @@ function DesktopWorkspace() {
     if (!cancel && current && source && target &&
       !target.members.some((item) => drag.members.includes(item.id)) &&
       source.members.length + target.members.length > limit)
-      setWorkspaceError(`A terminal group can have up to ${limit} panes.`)
+      setWorkspaceError(desktopText(desktopPreferences.locale, 'terminal.split_at_max', { max: limit }))
     if (drag.preview && current) {
       setSelectedTerminalId(drag.selected)
       setStandaloneDock(drag.dock)
@@ -5630,10 +5630,10 @@ function DesktopWorkspace() {
     const limit = selectedTerminalId || standaloneDock ? paneLimit : taskPaneLimit
     const groups = splitPane(paneGroups, terminal.id, id, down, limit)
     if (groups === paneGroups) {
-      setWorkspaceError(`A terminal group can have up to ${limit} panes.`)
+      setWorkspaceError(desktopText(desktopPreferences.locale, 'terminal.split_at_max', { max: limit }))
       return
     }
-    const directory = terminal.shell.workingDirectory || terminal.cwd
+    const directory = splitDirectory(terminals, paneGroups, terminal.id) || terminal.cwd
     setTerminals((items) => [...items, {
       id, owner: terminal.owner, detached: terminal.detached, cwd: terminal.cwd, remote: terminal.remote, openedAt: Date.now(),
       launchDirectory: directory, title: 'Terminal', error: null, exited: false,
@@ -8920,6 +8920,15 @@ function DesktopWorkspace() {
           onDaemonSettings={remoteWorkspace ? setDaemonSettings : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}
+          terminalBindings={terminalKeys.current?.bindings}
+          onSplitTerminal={(down) => {
+            if (remoteSelected && !selectedTerminalId) {
+              remoteTerminal.current?.(down ? 'split-down' : 'split')
+              return
+            }
+            const target = zoomed ? terminals.find((pane) => pane.id === zoomed) : surface
+            if (target) splitTerminal(target, down)
+          }}
           terminalActions={
             paletteTerminalId ? terminalActions.current.get(paletteTerminalId) : undefined
           }

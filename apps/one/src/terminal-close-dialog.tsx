@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import styles from './terminal-close-dialog.style'
@@ -17,6 +19,8 @@ export function TerminalCloseDialog({
   confirm: () => void
   cancel: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const name = title?.trim()
   return (
     <AlertDialog.Root
       open={count > 0}
@@ -30,15 +34,20 @@ export function TerminalCloseDialog({
           <div className={styles.header}>
             <AlertDialog.Title className={styles.title}>
               {count > 1
-                ? `Kill all ${count} terminal panes?`
-                : `Kill ${title?.trim() || 'this terminal'}?`}
+                ? desktopText(locale, 'terminal.close_group_title', { count })
+                : name
+                  ? desktopText(locale, 'terminal.close_title_named', { name })
+                  : desktopText(locale, 'terminal.close_title')}
             </AlertDialog.Title>
             <AlertDialog.Description className={styles.description}>
-              {count > 1
-                ? 'Closing this group will stop every shell and running command in it.'
-                : running
-                  ? 'A command is still running in this shell. Closing the terminal kills the process.'
-                  : 'Closing the terminal will stop its shell and any running command.'}
+              {desktopText(
+                locale,
+                count > 1
+                  ? 'terminal.close_group_description'
+                  : running
+                    ? 'terminal.close_description'
+                    : 'terminal.close_unknown_description',
+              )}
             </AlertDialog.Description>
           </div>
           <div className={styles.actions}>
@@ -56,7 +65,7 @@ export function TerminalCloseDialog({
               >
                 <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6m4 4v6m6-6v6" />
               </svg>
-              Kill Terminal
+              {desktopText(locale, 'terminal.kill')}
             </Action>
             <AlertDialog.Close className={styles.action()}>
               <svg
@@ -71,7 +80,7 @@ export function TerminalCloseDialog({
               >
                 <path d="M6 6l12 12M6 18 18 6" />
               </svg>
-              Cancel
+              {desktopText(locale, 'common.cancel')}
             </AlertDialog.Close>
           </div>
         </AlertDialog.Popup>

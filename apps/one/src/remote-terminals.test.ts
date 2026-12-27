@@ -264,7 +264,10 @@ test('a remote code block runs in a new task-root pane and its script is never p
   expect(dock.restore(pane.id, '/repo', owner, [])).toBe(false)
 
   let saved = ''
-  const storage = { getItem: () => saved || null, setItem: (_: string, value: string) => { saved = value } } as Storage
+  const storage = {
+    getItem: (_key: string) => saved || null,
+    setItem: (_key: string, value: string) => { saved = value },
+  } as Storage
   dock.saveLayout(storage, 'scope')
   expect(saved).not.toContain(command.script)
   const restored = remoteDock({}, 'task', '/repo')
@@ -273,4 +276,23 @@ test('a remote code block runs in a new task-root pane and its script is never p
   expect(restored.state.panes[0]?.command).toBeUndefined()
   expect(restored.state.panes[0]?.shell.initial).toBe('restoring')
   expect(restored.restore(pane.id, '/repo', owner, [])).toBe(false)
+})
+
+test('splitting a secondary pane uses its geometry and the anchor shell directory', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const first = dock.state.panes[0]!
+  dock.open(first.id)
+  const second = dock.state.panes[1]!
+  first.shell.workingDirectory = '/repo/anchor'
+  second.shell.workingDirectory = '/repo/other'
+  dock.open(second.id, true)
+  const third = dock.state.panes[2]!
+  expect(third.cwd).toBe('/repo/anchor')
+  expect(dock.state.groups[0]).toEqual({
+    first: first.id,
+    down: false,
+    second: { first: second.id, second: third.id, down: true },
+  })
+  expect(dock.state.selected).toBe(third.id)
 })

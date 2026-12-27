@@ -1430,6 +1430,9 @@ sync.refreshing: 更新中…
 sync.on_base: "%{base} · %{summary}"
 
 terminal.starting: ターミナルを起動中…
+terminal.close_group_title: "ターミナルペインを %{count} 個すべて終了しますか？"
+terminal.close_group_description: "このグループを閉じると、グループ内のすべてのシェルと実行中のコマンドが停止します。"
+terminal.close_unknown_description: "ターミナルを閉じると、シェルと実行中のコマンドが停止します。"
 terminal.close_title: このターミナルを終了しますか？
 terminal.close_title_named: "%{name} を終了しますか？"
 terminal.close_description: このシェルでコマンドがまだ実行中です。ターミナルを閉じるとプロセスが終了します。

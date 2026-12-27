@@ -1402,6 +1402,9 @@ sync.refreshing: 正在刷新…
 sync.on_base: "%{base} · %{summary}"
 
 terminal.starting: 正在启动终端…
+terminal.close_group_title: "关闭全部 %{count} 个终端窗格？"
+terminal.close_group_description: "关闭此组将停止组内的所有 shell 和正在运行的命令。"
+terminal.close_unknown_description: "关闭终端将停止其 shell 和所有正在运行的命令。"
 terminal.close_title: 关闭此终端？
 terminal.close_title_named: "关闭 %{name}？"
 terminal.close_description: 该终端的 shell 中仍有命令在运行。关闭终端将终止该进程。

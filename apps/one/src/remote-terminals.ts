@@ -9,6 +9,7 @@ import {
   paneIds,
   paneLimit,
   removePane,
+  splitDirectory,
   splitPane,
   taskPaneLimit,
   type PaneTree,
@@ -124,7 +125,7 @@ function createDock(owner: string, cwd: string) {
     const parent = state.panes.find((item) => item.id === source)
     if (!parent || parent.closing) return
     const limit = state.zoom === source ? paneLimit : taskPaneLimit
-    spawn(parent.shell.workingDirectory || cwd, { source, down, limit })
+    spawn(splitDirectory(state.panes, state.groups, source) || cwd, { source, down, limit })
   }
   function newTerminal(focused: string) {
     const source = state.visible && (state.zoom || focused)

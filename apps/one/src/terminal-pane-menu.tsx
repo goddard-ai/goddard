@@ -1,3 +1,5 @@
+import { useContext } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { Menu } from 'one/ui'
 import styles from './desktop-home.style'
 import paneStyles from './terminal-pane-menu.style'
@@ -21,9 +23,13 @@ export function TerminalPaneMenu({
   moveOut: () => void
   unsplit: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   return (
     <Menu.Root>
-      <Menu.Trigger aria-label="Terminal actions" className={paneStyles.trigger}>
+      <Menu.Trigger
+        aria-label={desktopText(locale, 'terminal.actions')}
+        className={paneStyles.trigger}
+      >
         <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <circle cx="12" cy="5" r="2" />
           <circle cx="12" cy="12" r="2" />
@@ -32,22 +38,29 @@ export function TerminalPaneMenu({
       </Menu.Trigger>
       <Menu.Popup className={styles.taskMenu}>
         <Menu.Item className={styles.taskMenuItem} disabled={full} onClick={() => split(false)}>
-          Split right
+          {desktopText(locale, 'terminal.split_right')}
         </Menu.Item>
         <Menu.Item className={styles.taskMenuItem} disabled={full} onClick={() => split(true)}>
-          Split down
+          {desktopText(locale, 'terminal.split_down')}
         </Menu.Item>
         <Menu.Item className={styles.taskMenuItem} onClick={toggle}>
-          {maximized ? 'Restore' : standalone && !grouped ? 'Minimize' : 'Maximize'}
+          {desktopText(
+            locale,
+            standalone && !grouped
+              ? 'terminal.minimize'
+              : maximized
+                ? 'terminal.restore'
+                : 'terminal.maximize',
+          )}
         </Menu.Item>
         {grouped && (
           <Menu.Item className={styles.taskMenuItem} onClick={moveOut}>
-            Move pane out
+            {desktopText(locale, 'terminal.move_pane_out')}
           </Menu.Item>
         )}
         {grouped && (
           <Menu.Item className={styles.taskMenuItem} onClick={unsplit}>
-            Unsplit group
+            {desktopText(locale, 'terminal.unsplit_group')}
           </Menu.Item>
         )}
       </Menu.Popup>

@@ -29,6 +29,11 @@
     "ja": "フォルダを指定して新しいタスク…",
     "zh-CN": "在…中新建任务"
   },
+  "command_palette.new_terminal_in": {
+    "en": "New terminal in…",
+    "ja": "新しいターミナルの場所…",
+    "zh-CN": "新建终端于…"
+  },
   "command_palette.new_task_in_placeholder": {
     "en": "Search directories to create a new task in…",
     "ja": "タスクを作成するディレクトリを検索…",
@@ -809,6 +814,111 @@
     "ja": "%{base} · %{summary}",
     "zh-CN": "%{base} · %{summary}"
   },
+  "terminal.starting": {
+    "en": "Starting terminal…",
+    "ja": "ターミナルを起動中…",
+    "zh-CN": "正在启动终端…"
+  },
+  "terminal.boss_directory_fallback": {
+    "en": "Terminal directory %{requested} is unavailable; using %{fallback} instead.",
+    "ja": "ターミナルのディレクトリ %{requested} は利用できません。代わりに %{fallback} を使用します。",
+    "zh-CN": "终端目录 %{requested} 不可用；改用 %{fallback}。"
+  },
+  "terminal.boss_directory_unavailable": {
+    "en": "The requested directory, project root, and home directory are unavailable.",
+    "ja": "要求されたディレクトリ、プロジェクトルート、ホームディレクトリはいずれも利用できません。",
+    "zh-CN": "所请求的目录、项目根目录和主目录均不可用。"
+  },
+  "terminal.boss_create_failed": {
+    "en": "Could not create the requested terminal.",
+    "ja": "要求されたターミナルを作成できませんでした。",
+    "zh-CN": "无法创建所请求的终端。"
+  },
+  "terminal.close_group_title": {
+    "en": "Kill all %{count} terminal panes?",
+    "ja": "ターミナルペインを %{count} 個すべて終了しますか？",
+    "zh-CN": "关闭全部 %{count} 个终端窗格？"
+  },
+  "terminal.close_group_description": {
+    "en": "Closing this group will stop every shell and running command in it.",
+    "ja": "このグループを閉じると、グループ内のすべてのシェルと実行中のコマンドが停止します。",
+    "zh-CN": "关闭此组将停止组内的所有 shell 和正在运行的命令。"
+  },
+  "terminal.close_unknown_description": {
+    "en": "Closing the terminal will stop its shell and any running command.",
+    "ja": "ターミナルを閉じると、シェルと実行中のコマンドが停止します。",
+    "zh-CN": "关闭终端将停止其 shell 和所有正在运行的命令。"
+  },
+  "terminal.close_title": {
+    "en": "Kill this terminal?",
+    "ja": "このターミナルを終了しますか？",
+    "zh-CN": "关闭此终端？"
+  },
+  "terminal.close_title_named": {
+    "en": "Kill %{name}?",
+    "ja": "%{name} を終了しますか？",
+    "zh-CN": "关闭 %{name}？"
+  },
+  "terminal.close_description": {
+    "en": "A command is still running in this shell. Closing the terminal kills the process.",
+    "ja": "このシェルでコマンドがまだ実行中です。ターミナルを閉じるとプロセスが終了します。",
+    "zh-CN": "该终端的 shell 中仍有命令在运行。关闭终端将终止该进程。"
+  },
+  "terminal.kill": {
+    "en": "Kill Terminal",
+    "ja": "ターミナルを終了",
+    "zh-CN": "关闭终端"
+  },
+  "terminal.moved_to_group": {
+    "en": "The task's workspace changed — its terminal moved to the Terminals group.",
+    "ja": "タスクのワークスペースが変更されたため、そのターミナルはターミナルグループに移動しました。",
+    "zh-CN": "任务的工作空间已变更 — 其终端已移至“终端”分组。"
+  },
+  "terminal.expand": {
+    "en": "Expand to full screen",
+    "ja": "全画面に拡大",
+    "zh-CN": "展开为全屏"
+  },
+  "terminal.maximize_restore": {
+    "en": "Maximize / Restore",
+    "ja": "最大化 / 復元",
+    "zh-CN": "最大化 / 还原"
+  },
+  "terminal.maximize": {
+    "en": "Maximize terminal",
+    "ja": "ターミナルを最大化",
+    "zh-CN": "最大化终端"
+  },
+  "terminal.restore": {
+    "en": "Restore terminal",
+    "ja": "ターミナルを元に戻す",
+    "zh-CN": "还原终端"
+  },
+  "terminal.minimize": {
+    "en": "Minimize to floating terminal",
+    "ja": "フローティングターミナルに縮小",
+    "zh-CN": "最小化为浮动终端"
+  },
+  "terminal.split": {
+    "en": "Split terminal",
+    "ja": "ターミナルを分割",
+    "zh-CN": "拆分终端"
+  },
+  "terminal.split_right": {
+    "en": "Split terminal right",
+    "ja": "ターミナルを右に分割",
+    "zh-CN": "将终端向右拆分"
+  },
+  "terminal.split_down": {
+    "en": "Split terminal down",
+    "ja": "ターミナルを下に分割",
+    "zh-CN": "将终端向下拆分"
+  },
+  "terminal.split_at_max": {
+    "en": "At most %{max} panes",
+    "ja": "ペインは %{max} 個までです",
+    "zh-CN": "最多 %{max} 个窗格"
+  },
   "project.add_project": {
     "en": "Add project",
     "ja": "プロジェクトを追加",
@@ -848,6 +958,31 @@
     "en": "Terminal",
     "ja": "ターミナル",
     "zh-CN": "终端"
+  },
+  "terminal.localhost_detected": {
+    "en": "%{url} is live",
+    "ja": "%{url} が稼働しています",
+    "zh-CN": "%{url} 已上线"
+  },
+  "terminal.localhost_open": {
+    "en": "Open",
+    "ja": "開く",
+    "zh-CN": "打开"
+  },
+  "terminal.localhost_open_in_tab": {
+    "en": "%{keys} opens it in a browser tab",
+    "ja": "%{keys} でブラウザタブに開きます",
+    "zh-CN": "按 %{keys} 在浏览器标签页中打开"
+  },
+  "terminal.pinned": {
+    "en": "Terminal pinned.",
+    "ja": "ターミナルをピン留めしました",
+    "zh-CN": "终端已置顶"
+  },
+  "terminal.unpinned": {
+    "en": "Terminal unpinned.",
+    "ja": "ターミナルのピン留めを解除しました",
+    "zh-CN": "终端已取消置顶"
   },
   "open_in.open": {
     "en": "Open project in %{app}",
@@ -1944,6 +2079,21 @@
     "ja": "%{branch} を同期しました",
     "zh-CN": "已同步 %{branch}"
   },
+  "terminal.transport_failed": {
+    "en": "Terminal transport failed",
+    "ja": "ターミナル転送に失敗しました",
+    "zh-CN": "终端传输失败"
+  },
+  "terminal.no_workspace_description": {
+    "en": "Select a task before opening a terminal.",
+    "ja": "ターミナルを開く前にタスクを選択してください。",
+    "zh-CN": "请先选择一个任务，再打开终端。"
+  },
+  "terminal.process_exited": {
+    "en": "Process exited",
+    "ja": "プロセスが終了しました",
+    "zh-CN": "进程已退出"
+  },
   "find.bad_pattern": {
     "en": "Bad pattern",
     "ja": "無効なパターン",
@@ -2264,6 +2414,21 @@
     "ja": "従業員のトランスクリプトは利用できません",
     "zh-CN": "员工聊天记录不可用"
   },
+  "terminal.actions": {
+    "en": "Terminal actions",
+    "ja": "ターミナルの操作",
+    "zh-CN": "终端操作"
+  },
+  "terminal.move_pane_out": {
+    "en": "Move Pane Out of Group",
+    "ja": "ペインをグループの外へ移動",
+    "zh-CN": "将窗格移出组"
+  },
+  "terminal.unsplit_group": {
+    "en": "Unsplit Group",
+    "ja": "グループの分割を解除",
+    "zh-CN": "取消组内拆分"
+  },
   "command_palette.search_worktrees": {
     "en": "Search worktrees…",
     "ja": "ワークツリーを検索…",
@@ -2313,6 +2478,26 @@
     "en": "Change project…",
     "ja": "プロジェクトを変更…",
     "zh-CN": "更换项目…"
+  },
+  "terminal.go_to_primary_checkout": {
+    "en": "Terminal: Go to primary .git checkout root",
+    "ja": "ターミナル：主チェックアウトのルート（.git）へ移動",
+    "zh-CN": "终端：前往主检出目录的根目录（.git）"
+  },
+  "terminal.copy_scrollback": {
+    "en": "Terminal: Copy scrollback",
+    "ja": "ターミナル：スクロール履歴をコピー",
+    "zh-CN": "终端：复制滚动缓冲区"
+  },
+  "terminal.go_to_previous_worktree": {
+    "en": "Terminal: Go to previous worktree",
+    "ja": "ターミナル：前のワークツリーへ移動",
+    "zh-CN": "终端：前往上一个工作树"
+  },
+  "terminal.go_to_default_checkout": {
+    "en": "Terminal: Go to default branch checkout",
+    "ja": "ターミナル：デフォルトブランチのチェックアウトへ移動",
+    "zh-CN": "终端：前往默认分支的检出目录"
   },
   "git_panel.land_requesting": {
     "en": "Requesting landing…",

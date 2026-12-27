@@ -40,6 +40,7 @@ export function terminalShortcutMatcher(
   const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...push]
   const sequence = shortcutSequence<TerminalShortcut | 'push-base'>()
   return {
+    bindings,
     reset: sequence.reset,
     match(
       event: ShortcutKey & {

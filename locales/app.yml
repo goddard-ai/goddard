@@ -4099,6 +4099,12 @@ terminal.boss_directory_unavailable:
   en: The requested directory, project root, and home directory are unavailable.
 terminal.boss_create_failed:
   en: Could not create the requested terminal.
+terminal.close_group_title:
+  en: "Kill all %{count} terminal panes?"
+terminal.close_group_description:
+  en: "Closing this group will stop every shell and running command in it."
+terminal.close_unknown_description:
+  en: "Closing the terminal will stop its shell and any running command."
 terminal.close_title:
   en: Kill this terminal?
 terminal.close_title_named:

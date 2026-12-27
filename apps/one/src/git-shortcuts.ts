@@ -1,4 +1,4 @@
-import { shortcutSequence } from './shortcut-sequence'
+import { shortcutLabel, shortcutSequence } from './shortcut-sequence'
 import { resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
 
 const catalog = {
@@ -19,23 +19,6 @@ const catalog = {
 type Action = keyof typeof catalog
 type Binding = { action: Action; keys: Stroke[] }
 export type GitSurface = (typeof catalog)[Action][1]
-
-function label(keys: Stroke[]) {
-  return keys
-    .map((key) =>
-      [
-        key.function && 'fn',
-        key.control && '⌃',
-        key.alt && '⌥',
-        key.shift && '⇧',
-        key.platform && '⌘',
-        key.key === 'enter' ? '↩' : key.key === 'escape' ? '⎋' : key.key.toUpperCase(),
-      ]
-        .filter(Boolean)
-        .join(''),
-    )
-    .join(' ')
-}
 
 export function gitShortcutProfile(surface: GitSurface, bytes?: ArrayBuffer) {
   function bindings(input: boolean) {
@@ -69,7 +52,7 @@ export function gitShortcuts({ message, panel }: ReturnType<typeof gitShortcutPr
     reset: sequence.reset,
     hint(action: Action) {
       const keys = message.findLast((binding) => binding.action === action)?.keys
-      return keys && label(keys)
+      return keys && shortcutLabel(keys)
     },
     match(
       event: ShortcutKey & { repeat?: boolean; defaultPrevented?: boolean },

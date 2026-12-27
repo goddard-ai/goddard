@@ -8,17 +8,17 @@ import {
 export const checkoutCommands = [
   [
     'primary',
-    'Terminal: Go to primary .git checkout root',
+    'terminal.go_to_primary_checkout',
     'terminal cd git repository root primary checkout',
   ],
   [
     'previous',
-    'Terminal: Go to previous worktree',
+    'terminal.go_to_previous_worktree',
     'terminal cd previous last worktree checkout back',
   ],
   [
     'default',
-    'Terminal: Go to default branch checkout',
+    'terminal.go_to_default_checkout',
     'terminal cd default branch main master checkout worktree',
   ],
 ] as const

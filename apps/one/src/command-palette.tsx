@@ -29,7 +29,9 @@ import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { Input } from 'one/ui'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
-import { checkoutCommands, type TerminalActions } from './terminal-checkout'
+import type { TerminalActions } from './terminal-checkout'
+import type { terminalShortcuts } from './terminal-shortcuts'
+import { terminalPaletteCommands } from './terminal-palette-commands'
 import styles from './command-palette.style'
 
 type Entry = {
@@ -59,6 +61,8 @@ export function CommandPalette({
   client,
   focusedProject,
   terminalActions,
+  terminalBindings,
+  onSplitTerminal,
   onClose,
   onSelectTask,
   onFocusProject,
@@ -109,6 +113,8 @@ export function CommandPalette({
   client: WakuClient | null
   focusedProject: string | null
   terminalActions?: TerminalActions
+  terminalBindings?: ReturnType<typeof terminalShortcuts>
+  onSplitTerminal: (down: boolean) => void
   onClose: () => void
   onSelectTask: (id: string, messageId?: string) => void
   onFocusProject: (id: string | null) => void
@@ -599,7 +605,7 @@ export function CommandPalette({
       if (onNewTerminalIn)
         add(
           'new-terminal-in',
-          'New terminal in…',
+          desktopText(locale, 'command_palette.new_terminal_in'),
           undefined,
           0,
           () => {
@@ -761,44 +767,11 @@ export function CommandPalette({
           },
           'mark all tasks sessions read seen clear unseen unread completions dots inbox zero dismiss',
         )
-      if (terminalActions) {
-        for (const [direction, down] of [['right', false], ['down', true]] as const)
-          add(
-            'terminal-split-' + direction,
-            'Split terminal ' + direction,
-            undefined,
-            0,
-            () => {
-              onClose()
-              terminalActions.split(down)
-            },
-            'split terminal pane shell ' + direction + (down ? ' vertical' : ' horizontal'),
-          )
-
-        add(
-          'terminal-scrollback',
-          'Terminal: Copy scrollback',
-          undefined,
-          0,
-          () => {
-            onClose()
-            terminalActions.copyScrollback()
-          },
-          'terminal copy scrollback history output clipboard text',
-        )
-        for (const [target, label, keywords] of checkoutCommands)
-          add(
-            'terminal-' + target,
-            label,
-            undefined,
-            0,
-            () => {
-              onClose()
-              terminalActions.navigate(target)
-            },
-            keywords,
-          )
-      }
+      for (const item of terminalPaletteCommands(locale, terminalBindings, terminalActions, onSplitTerminal))
+        add(item.id, item.label, item.hint, 0, () => {
+          onClose()
+          item.run()
+        }, item.keywords)
       add(
         'unarchive',
         'Unarchive...',
@@ -921,6 +894,8 @@ export function CommandPalette({
     parsed,
     focusedProject,
     terminalActions,
+    terminalBindings,
+    onSplitTerminal,
     onClose,
     onSelectTask,
     onFocusProject,

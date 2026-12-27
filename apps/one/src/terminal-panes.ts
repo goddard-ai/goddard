@@ -7,6 +7,17 @@ export function paneIds(tree: PaneTree): string[] {
 export function paneGroup(groups: PaneTree[], id: string) {
   return groups.find((group) => paneIds(group).includes(id)) ?? id
 }
+// Geometry follows the split target. The new shell inherits the group's
+// anchor directory, determined by pane creation order just like the sidebar.
+export function splitDirectory(
+  panes: readonly { id: string; cwd: string; shell: { workingDirectory: string } }[],
+  groups: PaneTree[],
+  target: string,
+) {
+  const members = paneIds(paneGroup(groups, target))
+  const anchor = panes.find((pane) => members.includes(pane.id))
+  return anchor && (anchor.shell.workingDirectory || anchor.cwd)
+}
 /** Join complete groups without changing either group's pane identities or geometry. */
 export function joinPaneGroups(groups: PaneTree[], target: string, source: string, limit: number) {
   const targetTree = paneGroup(groups, target)

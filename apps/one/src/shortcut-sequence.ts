@@ -2,6 +2,23 @@ import { matchesStroke, type ShortcutKey, type Stroke } from './composer-shortcu
 
 export type Binding<Action> = { action: Action; keys: Stroke[] }
 
+export function shortcutLabel(keys: Stroke[]) {
+  return keys
+    .map((key) =>
+      [
+        key.function && 'fn',
+        key.control && '⌃',
+        key.alt && '⌥',
+        key.shift && '⇧',
+        key.platform && '⌘',
+        key.key === 'enter' ? '↩' : key.key === 'escape' ? '⎋' : key.key.toUpperCase(),
+      ]
+        .filter(Boolean)
+        .join(''),
+    )
+    .join(' ')
+}
+
 // macOS Option can produce a dead key or a symbol such as π instead of P.
 // Read modifier fields explicitly because native KeyboardEvent fields aren't enumerable.
 export function optionLetter(

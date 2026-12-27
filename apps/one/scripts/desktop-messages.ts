@@ -6,6 +6,7 @@ const keys = [
   'auto_prompts.sent_by',
   'transcript.sent_by_agent',
   'transcript.sent_by_boss',
+  'command_palette.new_terminal_in',
   'command_palette.new_task',
   'command_palette.new_task_in',
   'command_palette.new_task_in_same_worktree',
@@ -334,7 +335,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !/^(diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !/^(terminal\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

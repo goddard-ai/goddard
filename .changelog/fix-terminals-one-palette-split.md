@@ -1,0 +1,1 @@
+- Terminal split commands remain available in the command palette when focus leaves the terminal. New panes start in the group’s original shell directory.
