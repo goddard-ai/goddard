@@ -103,6 +103,13 @@ impl ProjectSwitcherUi {
         }
     }
 
+    fn begin_cycling(&mut self) {
+        self.cycling = true;
+        self.ordered_project_ids = picker_ids(&self.recent_project_ids, self.target);
+        self.highlighted_project_id =
+            initial_picker_highlight(&self.recent_project_ids, self.target);
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.open
     }
@@ -421,24 +428,12 @@ impl Waku {
                 && !self.project_switcher.cycling
                 && window.modifiers().secondary(cx)
             {
-                let target = self.project_switcher.target;
-                if target.is_new_task_picker()
+                if self.project_switcher.target.is_new_task_picker()
                     && self.project_switcher.recent_project_ids.is_empty()
                 {
                     return;
                 }
-                self.project_switcher.cycling = true;
-                self.project_switcher.ordered_project_ids = if target.is_new_task_picker() {
-                    self.project_switcher.recent_project_ids.clone()
-                } else {
-                    picker_ids(&self.project_switcher.recent_project_ids, target)
-                };
-                self.project_switcher.highlighted_project_id = self
-                    .project_switcher
-                    .recent_project_ids
-                    .first()
-                    .copied()
-                    .or_else(|| self.project_switcher.ordered_project_ids.first().copied());
+                self.project_switcher.begin_cycling();
                 window.focus(&self.project_switcher.focus, cx);
             }
             self.advance_project_switcher(reverse, window, cx);
@@ -1861,20 +1856,19 @@ mod tests {
         );
     }
 
-    #[test]
-    fn projectless_actions_precede_recents_but_default_to_first_recent() {
+    #[gpui::test]
+    fn cycling_keeps_chat_actions_before_recent_projects(cx: &mut gpui::TestAppContext) {
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        let projects = [first, second];
-        let rows = picker_ids(&projects, ProjectSwitcherTarget::Draft);
+        let mut picker = ProjectSwitcherUi::new(cx.update(|cx| cx.focus_handle()));
+        picker.recent_project_ids = vec![first, second];
+        picker.begin_cycling();
+        let rows = picker.ordered_project_ids;
         assert_eq!(
             rows,
             [NEW_CHAT_PICKER_ID, TEMPORARY_CHAT_PICKER_ID, first, second]
         );
-        assert_eq!(
-            initial_picker_highlight(&projects, ProjectSwitcherTarget::Draft),
-            Some(first)
-        );
+        assert_eq!(picker.highlighted_project_id, Some(first));
         assert_eq!(highlight_after_filter(Some(first), &rows, ""), Some(first));
         assert_eq!(
             highlight_after_filter(Some(first), &[TEMPORARY_CHAT_PICKER_ID], "temporary"),
