@@ -101,7 +101,7 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
   return <Context.Provider value={{ view, dispatch }}>{children}</Context.Provider>
 }
 
-export function TaskOrCommit({ children, hidden = false }: { children: ReactNode; hidden?: boolean }) {
+export function TaskOrCommit({ children, hidden = false, terminalWidth }: { children: ReactNode; hidden?: boolean; terminalWidth?: number }) {
   const { view, dispatch } = useCommitOverview()
   const enabled = useContext(GitPanelEnabled)
   useEffect(() => {
@@ -122,6 +122,7 @@ export function TaskOrCommit({ children, hidden = false }: { children: ReactNode
     <>
       <section
         aria-label="Task"
+        style={terminalWidth ? { paddingRight: terminalWidth } : undefined}
         className={view || hidden ? home.hiddenTerminalSurface : 'main-panel ' + home.mainPanel}
       >
         {children}

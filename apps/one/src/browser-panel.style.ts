@@ -1,6 +1,31 @@
 import { css, cva } from '../styled-system/css/index.mjs'
 
 export default {
+  start: css({
+    display: 'flex',
+    flex: 1,
+    flexDirection: 'column',
+    minHeight: 0,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingX: '48px',
+    paddingBottom: '40px',
+    color: 'var(--text-ghost)',
+  }),
+  heading: css({
+    marginTop: '14px',
+    fontSize: 'calc(13px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+    color: 'var(--text)',
+  }),
+  hint: css({
+    marginTop: '6px',
+    maxWidth: '310px',
+    textAlign: 'center',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    lineHeight: 'calc(17px * var(--ui-font-scale, 1))',
+    color: 'var(--text-tertiary)',
+  }),
   panel: css({
     display: 'flex',
     flexDirection: 'column',

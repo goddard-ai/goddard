@@ -62,3 +62,13 @@ test('inactive page title updates preserve selection and late updates cannot rev
   const closed = closeBrowserTab(renamed, tab)
   expect(labelBrowserTab(closed, tab.id, 'Late')).toBe(closed)
 })
+
+test('empty browser pages have their own history identity and no implicit search', () => {
+  const blank = { id: 'start', scope: 'task:one', url: '' }
+  const state = addBrowserTab({ tabs: [], selected: {} }, blank)
+  expect(browserAddress(blank.url)).toBeUndefined()
+  const named = labelBrowserTab(state, blank.id, 'Browser')
+  const next = addBrowserTab(named, { ...blank, id: 'second' })
+  expect(next.selected[blank.scope]).toBe('second')
+  expect(closeBrowserTab(next, next.tabs[1])).toEqual(named)
+})

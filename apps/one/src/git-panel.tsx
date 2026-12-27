@@ -1,3 +1,4 @@
+import { SurfaceMenu } from './surface-chooser'
 import type { GitRecoveryPanel } from './task-panel'
 import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
@@ -70,6 +71,7 @@ type GitPanelProps = {
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
   rightPanel: boolean
+  initialFiles?: boolean
   recoveryOnly?: GitRecoveryPanel
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
@@ -141,6 +143,7 @@ function ReadyGitPanel({
   task,
   openFile,
   rightPanel,
+  initialFiles,
   recoveryOnly,
   turnReview,
   onTurnReviewConsumed,
@@ -274,7 +277,9 @@ function ReadyGitPanel({
   const primaryDisabled = blocked || !primary || !!confirmAll
 
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
-  const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
+  const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(
+    initialFiles ? { root: cwd, target: { path: '', source: 'worktree' } } : null,
+  )
   const revealRequest = useRef(0)
   async function revealInFiles(path: string) {
     const request = ++revealRequest.current
@@ -306,7 +311,7 @@ function ReadyGitPanel({
   const [reviewOpen, setReviewOpen] = useState<{
     target: ReviewTarget | null
     turn?: TurnReviewRequest
-  } | null>(rightPanel && !openFile && !turnReview ? { target: null } : null)
+  } | null>(rightPanel && !initialFiles && !openFile && !turnReview ? { target: null } : null)
   useEffect(() => {
     if (!turnReview || turnReview.client !== client || turnReview.cwd !== cwd ||
         turnReview.source.lastTurn.session_id !== task.id || !activeCheckout()) return
@@ -802,8 +807,8 @@ function ReadyGitPanel({
       onClose()
       return
     }
-    if (!enabled && !recoveryOnly && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
-  }, [enabled, recoveryOnly, pending, ownsSync, conflict, fileTarget, reviewOpen, turnReview, openFile, onClose])
+    if (!enabled && !recoveryOnly && !files && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
+  }, [enabled, recoveryOnly, pending, ownsSync, conflict, files, fileTarget, reviewOpen, turnReview, openFile, onClose])
 
   if (reviewOpen)
     return (
@@ -918,13 +923,12 @@ function ReadyGitPanel({
     />
   )
   if (recoveryOnly === 'sync') return syncDialog || null
-  if (!enabled) return null
-
   if (files)
     return (
-      <DesktopSidePanel aria-label="Files" className={styles.filesPanel}>
+      <DesktopSidePanel aria-label="Files" tabIndex={-1} className={styles.filesPanel}>
         <header className={styles.header}>
           <strong>Files</strong>
+          {initialFiles && <SurfaceMenu />}
           <button type="button" onClick={() => setFiles(null)}>
             Close
           </button>
@@ -940,7 +944,7 @@ function ReadyGitPanel({
           panelWidth={0}
           local={daemon === 'local'}
           standalone
-          revealSelection={files.target.path}
+          revealSelection={files.target.path || undefined}
           onOpen={(target) => {
             setFiles({ ...files, target })
             setFileTarget(target)
@@ -949,6 +953,7 @@ function ReadyGitPanel({
       </DesktopSidePanel>
     )
 
+  if (!enabled) return null
   return (
     <DesktopSidePanel surface="git"
       aria-label="Git" tabIndex={-1}

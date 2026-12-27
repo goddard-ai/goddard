@@ -1,3 +1,4 @@
+import { SurfaceMenu } from './surface-chooser'
 import { useEffect, useRef, useState } from 'react'
 import { macOS } from 'one/macos'
 import { useSDKProperty } from 'one/ios-runtime'
@@ -20,8 +21,8 @@ const paths = {
   lock: 'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3',
   globe: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3q-8 9 0 18 8-9 0-18',
 }
-function Icon({ name }: { name: keyof typeof paths }) {
-  const size = name === 'lock' || name === 'globe' ? 11 : 14
+function Icon({ name, large }: { name: keyof typeof paths; large?: boolean }) {
+  const size = large ? 24 : name === 'lock' || name === 'globe' ? 11 : 14
   return (
     <svg
       width={size}
@@ -59,9 +60,13 @@ export function BrowserPage({
   const [draft, setDraft] = useState<string | null>(null)
   const address = useRef<HTMLInputElement>(null)
   const url = useSDKProperty(view, 'url').value ?? tab.url
+  const [requested, setRequested] = useState(!!tab.url)
+  useEffect(() => {
+    if (active && !requested && view) address.current?.focus()
+  }, [active, requested, view])
   const title = useSDKProperty(view, 'title').value
   useEffect(() => {
-    rename(tab.id, title?.trim() || url.replace(/^https:\/\//, ''))
+    rename(tab.id, title?.trim() || url.replace(/^https:\/\//, '') || 'Browser')
   }, [rename, tab.id, title, url])
   const back = useSDKProperty(view, 'canGoBack').value
   const forward = useSDKProperty(view, 'canGoForward').value
@@ -77,7 +82,7 @@ export function BrowserPage({
       page = await WKWebView.initFrameConfiguration({ x: 0, y: 0, width: 0, height: 0 }, config)
       if (disposed) return
       setView(page)
-      await page.load(URLRequest.init(tab.url))
+      if (tab.url) await page.load(URLRequest.init(tab.url))
     })().catch(() => {
       if (!disposed) setError('Browser unavailable')
     })
@@ -111,7 +116,7 @@ export function BrowserPage({
         else if (event.code === 'KeyL') {
           address.current?.focus()
           address.current?.select?.()
-        } else if (event.code === 'KeyR')
+        } else if (event.code === 'KeyR' && url)
           run(() => (event.shiftKey ? view.reloadFromOrigin() : view.reload()))
         else if (event.code === 'BracketLeft' && back) run(() => view.goBack())
         else if (event.code === 'BracketRight' && forward) run(() => view.goForward())
@@ -123,7 +128,7 @@ export function BrowserPage({
       <div className={styles.tabs}>
         {tabs.map((item) => {
           const current = item.id === tab.id
-          const label = item.label || item.url.replace(/^https:\/\//, '')
+          const label = item.label || item.url.replace(/^https:\/\//, '') || 'Browser'
           return (
             <div key={item.id} className={styles.tab} data-active={current}>
               <button
@@ -140,6 +145,7 @@ export function BrowserPage({
             </div>
           )
         })}
+        <SurfaceMenu />
       </div>
       <div className={styles.toolbar}>
         <Button
@@ -161,7 +167,7 @@ export function BrowserPage({
         <Button
           type="button"
           aria-label={loading ? 'Stop loading (Esc)' : 'Reload (⌘R)'}
-          disabled={!view}
+          disabled={!view || (!url && !loading)}
           onClick={() => view && run(() => (loading ? view.stopLoading() : view.reload()))}
         >
           <Icon name={loading ? 'close' : 'reload'} />
@@ -187,6 +193,7 @@ export function BrowserPage({
               }
               setDraft(null)
               address.current?.blur()
+              setRequested(true)
               run(() => view.load(URLRequest.init(target)))
             }}
           />
@@ -210,7 +217,16 @@ export function BrowserPage({
           {error}
         </div>
       )}
-      {view && <macOS.AppKitView view={view} style={{ flex: 1 }} />}
+      {!requested && !error && (
+        <div className={styles.start}>
+          <Icon name="globe" large />
+          <span className={styles.heading}>Browse the web</span>
+          <span className={styles.hint}>
+            Enter a URL or search above — ⌘L focuses the address bar
+          </span>
+        </div>
+      )}
+      {view && requested && <macOS.AppKitView view={view} style={{ flex: 1 }} />}
     </DesktopSidePanel>
   )
 }

@@ -20,6 +20,11 @@ export default {
     minWidth: 0,
     flex: 1,
   }),
+  sideTerminal: css({
+    position: 'absolute', top: 0, right: 0, bottom: 0,
+    display: 'flex', flexDirection: 'column', minHeight: 0, minWidth: 0,
+    borderLeft: '1px solid var(--hairline)', background: 'var(--raised)',
+  }),
   paneDock: css({ position: 'relative', minWidth: 0, flexShrink: 0 }),
   splitPane: css({
     position: 'absolute',

@@ -1,5 +1,5 @@
 export type GitRecoveryPanel = 'landing' | 'sync'
-export type TaskPanel = 'git' | 'right' | GitRecoveryPanel
+export type TaskPanel = 'git' | 'right' | 'chooser' | 'files' | GitRecoveryPanel
 
 export function recoveryPanel(panel: TaskPanel | null) {
   return panel === 'landing' || panel === 'sync' ? panel : undefined
@@ -17,7 +17,9 @@ export function taskPanelShortcut(
 }
 
 export function taskPanelElement() {
-  return document.querySelector('aside[aria-label="Git"]') as HTMLElement | null
+  return document.querySelector(
+    'aside[aria-label="Git"], aside[aria-label="Open a surface"], aside[aria-label="Files"]',
+  ) as HTMLElement | null
 }
 
 export function focusReviewTree(
@@ -27,4 +29,27 @@ export function focusReviewTree(
   if (!tree) return
   const panel = tree.closest('aside')
   if (panel && active === panel) tree.focus()
+}
+
+const choices = [
+  { id: 'browser', label: 'Browser', description: 'Open a local app or URL' },
+  { id: 'terminal', label: 'Terminal', description: 'Start a shell in this workspace' },
+  { id: 'files', label: 'Files', description: 'Browse and read workspace files' },
+  { id: 'review', label: 'Review', description: 'Review file changes' },
+] as const
+export type PanelChoice = (typeof choices)[number]['id']
+
+export function panelChoices(managed: boolean, terminal: boolean) {
+  return choices.filter(
+    ({ id }) => id === 'browser' || (!managed && (terminal || id !== 'terminal')),
+  )
+}
+
+export function rightPanelOpen(panel: TaskPanel | null) {
+  return panel === 'right' || panel === 'chooser' || panel === 'files'
+}
+
+// Direct file and review requests bypass the chooser, preserving an open Git panel.
+export function requestedTaskPanel(panel: TaskPanel | null): TaskPanel {
+  return panel && !rightPanelOpen(panel) ? panel : 'right'
 }

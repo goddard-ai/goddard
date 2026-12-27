@@ -6,6 +6,10 @@ import styles from './desktop-side-panel.style'
 
 export const DesktopSidePanelLayout = createContext<{
   browserVisible?: boolean
+  remoteTerminalSide: boolean
+  showSideTerminal: boolean
+  terminalWidth: number
+  setRemoteDockVisible: (visible: boolean) => void
   width: number | null
   gitWidth: number | null
   setGitWidth: (width: number) => void
@@ -43,5 +47,18 @@ export function DesktopSidePanel({
         }}
       />
     </div>
+  )
+}
+
+export function TerminalPanelResize() {
+  const layout = useContext(DesktopSidePanelLayout)
+  return layout && (
+    <TreeResize
+      label="Resize terminal panel"
+      minimum={FILES_MIN_WIDTH}
+      maximum={layout.maximum}
+      displayedWidth={layout.terminalWidth}
+      setWidth={layout.setWidth}
+    />
   )
 }

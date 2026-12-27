@@ -1,7 +1,9 @@
+import { SurfaceMenu } from './surface-chooser'
+import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-panel'
 import dockStyles from './remote-terminal-dock.style'
 import { AlertDialog } from 'one/ui'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
@@ -171,6 +173,13 @@ export function RemoteTerminalDock({
 }) {
   const { state } = dock
   const { panes, visible, selected, zoom, focus, groups } = useSnapshot(state)
+  const layout = useContext(DesktopSidePanelLayout)
+  const side = layout?.remoteTerminalSide && !zoom
+  const reportVisible = layout?.setRemoteDockVisible
+  useLayoutEffect(() => {
+    reportVisible?.(visible && !zoom)
+    return () => reportVisible?.(false)
+  }, [reportVisible, visible, zoom])
   const [closing, setClosing] = useState('')
   const [armed, setArmed] = useState({ id: '', deadline: 0 })
   const group = paneGroup([...groups], selected)
@@ -191,7 +200,8 @@ export function RemoteTerminalDock({
   )
   function command(action: RemoteTerminalCommand) {
     if (!git.current() || closing) return
-    if (action === 'new') dock.newTerminal(focused.current)
+    if (action === 'hide') hide()
+    else if (action === 'new') dock.newTerminal(focused.current)
     else if (action === 'split') {
       const pane = [focused.current, zoom, selected].find((id) => id && frames.has(id))
       if (visible && pane) dock.open(pane)
@@ -223,15 +233,16 @@ export function RemoteTerminalDock({
     <>
       <div
         className={
-          !visible ? styles.hiddenTerminalSurface : zoom ? dockStyles.expanded : styles.paneDock
+          !visible || (side && !layout?.showSideTerminal) ? styles.hiddenTerminalSurface
+            : side ? styles.sideTerminal : zoom ? dockStyles.expanded : styles.paneDock
         }
-        style={split ? { height: cardHeight } : undefined}
+        style={side ? { width: layout?.terminalWidth } : split ? { height: cardHeight } : undefined}
       >
         {panes.map((item, index) => {
           const { id } = item
           const pane = state.panes[index]!
           if (item.closing) return null
-          const active = visible && frames.has(id)
+          const active = visible && frames.has(id) && (!side || !!layout?.showSideTerminal)
           function expand() {
             state.selected = id
             state.zoom = state.zoom === id ? '' : id
@@ -264,9 +275,9 @@ export function RemoteTerminalDock({
                   ? styles.hiddenTerminalSurface
                   : split
                     ? styles.splitPane
-                    : styles.terminalPanel
+                    : side ? styles.paneGroup : styles.terminalPanel
               }
-              style={split ? frames.get(id) : { height: zoom ? 'calc(100% - 12px)' : cardHeight }}
+              style={split ? frames.get(id) : side ? undefined : { height: zoom ? 'calc(100% - 12px)' : cardHeight }}
             >
               <header
                 className={styles.terminalCardHeader}
@@ -298,7 +309,8 @@ export function RemoteTerminalDock({
                     armed={armed.id === id}
                     expand={expand}
                     dismiss={hide}
-                    actions={
+                    actions={<>
+                      {side && <SurfaceMenu />}
                       <TerminalPaneMenu
                         grouped={ids.length > 1}
                         full={ids.length >= (zoom === id ? paneLimit : taskPaneLimit)}
@@ -315,7 +327,7 @@ export function RemoteTerminalDock({
                           dock.select(id)
                         }}
                       />
-                    }
+                    </>}
                   />
                 )}
               </header>
@@ -401,6 +413,7 @@ export function RemoteTerminalDock({
             </section>
           )
         })}
+        {side && <TerminalPanelResize />}
       </div>
       <AlertDialog.Root
         open={!!target}
