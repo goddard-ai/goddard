@@ -239,6 +239,11 @@
     "ja": "ブランチを同期するプロジェクトを選択…",
     "zh-CN": "选择要同步分支的项目…"
   },
+  "command_palette.choose_model": {
+    "en": "Choose model…",
+    "ja": "モデルを選択…",
+    "zh-CN": "选择模型…"
+  },
   "command_palette.copy_task_id": {
     "en": "Copy Task ID",
     "ja": "タスク ID をコピー",
@@ -568,6 +573,11 @@
     "en": "Play a different sound when a task in a starred project finishes its turn",
     "ja": "スター付きプロジェクトのタスクがターンを完了したときに、別のサウンドを再生します",
     "zh-CN": "星标项目中的任务完成回合时播放不同的提示音"
+  },
+  "input.search_models": {
+    "en": "Search models…",
+    "ja": "モデルを検索…",
+    "zh-CN": "搜索模型…"
   },
   "input.search_branches": {
     "en": "Search branches",
@@ -1093,6 +1103,81 @@
     "en": "Default",
     "ja": "デフォルト",
     "zh-CN": "默认"
+  },
+  "models.none_found": {
+    "en": "No models found",
+    "ja": "モデルが見つかりません",
+    "zh-CN": "未找到模型"
+  },
+  "models.auto": {
+    "en": "Auto",
+    "ja": "自動",
+    "zh-CN": "自动"
+  },
+  "models.auto_hint": {
+    "en": "select the best provider",
+    "ja": "最適なプロバイダーを選択",
+    "zh-CN": "自动选择最佳服务商"
+  },
+  "models.auto_routed": {
+    "en": "Auto (Jev) · %{model}",
+    "ja": "自動（Jev）· %{model}",
+    "zh-CN": "自动 (Jev) · %{model}"
+  },
+  "models.auto_fallback": {
+    "en": "%{model} · Fallback",
+    "ja": "%{model} · 代替",
+    "zh-CN": "%{model} · 回退"
+  },
+  "models.auto_unavailable": {
+    "en": "Auto routing is unavailable. Open Jev settings using the gear to configure it.",
+    "ja": "自動ルーティングを利用できません。歯車から Jev の設定を開いて構成してください。",
+    "zh-CN": "自动路由不可用。请点击齿轮打开 Jev 设置进行配置。"
+  },
+  "models.loading": {
+    "en": "Loading models…",
+    "ja": "モデルを読み込み中…",
+    "zh-CN": "正在加载模型…"
+  },
+  "models.none_reported": {
+    "en": "No models reported by this provider",
+    "ja": "このプロバイダーにモデルがありません",
+    "zh-CN": "此服务商未提供任何模型"
+  },
+  "models.no_providers": {
+    "en": "No providers",
+    "ja": "プロバイダーなし",
+    "zh-CN": "无可用服务商"
+  },
+  "models.no_providers_title": {
+    "en": "No providers available",
+    "ja": "利用できるプロバイダーがありません",
+    "zh-CN": "没有可用的服务商"
+  },
+  "models.no_providers_description": {
+    "en": "Install an agent CLI, or switch one back on in Provider settings.",
+    "ja": "エージェント CLI をインストールするか、プロバイダー設定で再度有効にしてください。",
+    "zh-CN": "请安装一个智能体 CLI，或在服务商设置中重新启用。"
+  },
+  "models.choose": {
+    "en": "Choose model",
+    "ja": "モデルを選択",
+    "zh-CN": "选择模型"
+  },
+  "models.favorites": {
+    "en": "Favorites",
+    "ja": "お気に入り",
+    "zh-CN": "收藏"
+  },
+  "models.add_favorite": {
+    "en": "Add to favorites",
+    "ja": "お気に入りに追加",
+    "zh-CN": "添加到收藏"
+  },
+  "models.remove_favorite": {
+    "en": "Remove from favorites",
+    "ja": "お気に入りから削除",
+    "zh-CN": "从收藏中移除"
   },
   "models.standard": {
     "en": "Standard",
@@ -2868,6 +2953,11 @@
     "en": "Copy Error",
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
+  },
+  "keyboard_options.choose_model": {
+    "en": "Choose a model",
+    "ja": "モデルを選択",
+    "zh-CN": "选择模型"
   },
   "keyboard_options.favorite_models": {
     "en": "Favorite and recent models",

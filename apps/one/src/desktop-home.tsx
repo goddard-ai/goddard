@@ -1,3 +1,4 @@
+import { readPickerFavorites } from './model-picker'
 import { importEnvironment, resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences, importAccessDefaults } from './access-mode'
 import { BranchCommandHost } from './branch-keyboard-picker'
@@ -493,9 +494,14 @@ function DesktopWorkspace() {
     githubReferences: false,
     dormantAfterDays: 7 as number | null,
   })
+  const favoriteKey = 'one.modelFavorites.' + desktopPreferencesOwner
   const favorites = useMemo(
     () => ({
       slots: desktopPreferences.favorites,
+      saveSlots(slots: FavoriteSlot[]) {
+        localStorage.setItem(favoriteKey, JSON.stringify(slots))
+        setDesktopPreferences(current => ({ ...current, favorites: slots }))
+      },
       windows: modelWindows,
       recent: recentUses,
       record(client: WakuClient, task: AgentSession) {
@@ -514,7 +520,7 @@ function DesktopWorkspace() {
         })
       },
     }),
-    [desktopPreferences.favorites, modelWindows, recentUses, recentKey],
+    [desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
   )
   const githubInboxDelivery = useMemo(
     () => createMacGithubInboxDelivery(daemonIdentity),
@@ -1157,6 +1163,7 @@ function DesktopWorkspace() {
     const preferences = readMacDesktopPreferences()
     Object.assign(terminalPreferences, preferences.terminal)
     try {
+      preferences.favorites = readPickerFavorites(localStorage.getItem(favoriteKey), preferences.favorites)
       Object.assign(terminalPreferences, readTerminalPreferences(desktopPreferencesOwner, preferences.terminal, localStorage))
       preferences.friendsEnabled = friendsEnabled(
         localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,

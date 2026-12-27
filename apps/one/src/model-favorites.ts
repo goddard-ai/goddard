@@ -23,6 +23,7 @@ export type FavoriteSlot = ModelFavorite | 'auto' | null
 export const DesktopFavorites = createContext<{
   recent: ModelFavorite[]
   record?: (client: WakuClient, task: AgentSession) => void
+  saveSlots?: (slots: FavoriteSlot[]) => void
   slots: FavoriteSlot[]
   windows: Map<string, string | null>
 }>({ recent: [], slots: [], windows: new Map() })

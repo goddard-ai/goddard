@@ -1,0 +1,1 @@
+- In One, click the model name or press Command-/ to search models, choose effort and speed, and save favorites on local and remote tasks.

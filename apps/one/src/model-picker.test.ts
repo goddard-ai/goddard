@@ -1,0 +1,188 @@
+import { expect, test } from 'bun:test'
+import type { ProviderModel, WakuClient } from '@waku/client'
+import { newTask } from './new-task'
+import {
+  discoverPickerModels,
+  filterModels,
+  modelLabel,
+  modelPickerKeys,
+  modelRows,
+  providerQuery,
+  readPickerFavorites,
+  togglePickerFavorite,
+  type PickerCatalog,
+} from './model-picker'
+
+const alpha: ProviderModel = {
+  id: 'alpha',
+  name: 'Alpha',
+  is_default: true,
+  reasoning_efforts: [
+    { id: 'low', label: 'Low' },
+    { id: 'xhigh', label: 'Extra High' },
+  ],
+  default_reasoning_effort: 'low',
+  service_tiers: [{ id: 'fast', label: 'Fast' }],
+  context_windows: [],
+}
+const beta = { ...alpha, id: 'beta', name: 'Beta', reasoning_efforts: [], service_tiers: [] }
+const catalog: PickerCatalog = new Map([
+  ['codex', [alpha]],
+  ['claude', [beta]],
+])
+const packed = { provider: 'codex', model: 'alpha-extra-high-fast' } as const
+const task = { ...newTask('project', 'codex'), model: 'alpha', reasoning_effort: 'low' }
+
+test('model rows expand effort and speed, normalize stars and keep a single selection', () => {
+  const rows = modelRows(
+    'en',
+    task,
+    catalog,
+    ['auto', packed, packed],
+    [{ provider: 'codex', model: 'alpha', effort: 'low' }],
+  )
+  expect(rows.map((row) => row.section)).toEqual([
+    'favorites',
+    'recent',
+    'claude',
+    'codex',
+    'codex',
+  ])
+  expect(rows[0]?.favorite).toBe(1)
+  expect(rows[0]?.combo).toEqual({ provider: 'codex', model: 'alpha', effort: 'xhigh', fast: true })
+  expect(rows.filter((r) => r.selected)).toEqual([rows[1]!])
+  expect(rows[0]?.detail).toBe('Extra High')
+  expect(togglePickerFavorite(['auto', packed, packed], rows[0]!.combo, catalog)).toEqual(['auto'])
+})
+
+test('stored favorites survive catalog omissions, and unstarred entries stay until close', () => {
+  const missing = { provider: 'codex', model: 'missing' } as const
+  const slots = readPickerFavorites(JSON.stringify([null, 'auto', missing]), [])
+  const row = modelRows('en', task, catalog, slots, [])[0]!
+  expect(row.label).toBe('missing')
+  expect(row.favorite).toBe(2)
+  const next = togglePickerFavorite(slots, row.combo, catalog)
+  expect(next).toEqual([null, 'auto'])
+  const parked = new Map([[row.key, { combo: row.combo, index: 0 }]])
+  expect(modelRows('en', task, catalog, next, [], parked)[0]?.key).toBe(row.key)
+  expect(modelRows('en', task, catalog, next, []).some((r) => r.key === row.key)).toBe(false)
+  expect(togglePickerFavorite(next, row.combo, catalog)).toEqual([...next, row.combo])
+  for (const raw of ['{', '[{"provider":"bogus","model":"invalid"}]', null])
+    expect(readPickerFavorites(raw, slots)).toBe(slots)
+})
+
+test('search combines text with exact provider and effort filters and toggles the rail', () => {
+  const rows = modelRows('en', task, catalog, [], [])
+  const q = providerQuery('Alp provider:claude effort:XHIGH fast', 'codex')
+  expect(q).toBe('Alp provider:codex effort:XHIGH fast')
+  expect(filterModels(rows, q).map((row) => row.combo)).toEqual([
+    { provider: 'codex', model: 'alpha', effort: 'xhigh', fast: true },
+  ])
+  expect(providerQuery(q, 'codex')).toBe('Alp effort:XHIGH fast')
+  expect(filterModels(rows, 'provider:cod')).toHaveLength(0)
+})
+
+test('pending automatic routing shows the localized label without selecting a concrete model', () => {
+  const pending = { ...task, auto_route: true }
+  expect(modelLabel('ja', pending, [alpha])).toEqual({ auto: true, label: '自動' })
+  expect(modelRows('en', pending, catalog, [], []).some((r) => r.selected)).toBe(false)
+  expect(modelLabel('en', task, [alpha]).label).toBe('Alpha')
+})
+
+test('physical slash supports both directions and respects composition', () => {
+  const keys = modelPickerKeys()
+  const event = {
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    key: '/',
+    code: 'Slash',
+  } as KeyboardEvent
+  expect(keys.match(event)).toBe('forward')
+  expect(keys.match({ ...event, key: '?', shiftKey: true } as KeyboardEvent)).toBe('backward')
+  expect(keys.match({ ...event, isComposing: true } as KeyboardEvent)).toBeNull()
+})
+
+test('discovery bounds parallel probes, skips disabled providers and ignores mismatched replies', async () => {
+  const probes: string[] = []
+  let parallel = 0,
+    peak = 0
+  const client = {
+    connected: true,
+    async request({
+      type,
+      provider,
+      binaryOverride,
+    }: {
+      type: string
+      provider: string
+      binaryOverride?: string
+    }) {
+      if (type === 'getSettings')
+        return {
+          type: 'settings',
+          settings: {
+            disabled_providers: ['claude'],
+            provider_binary_overrides: { codex: '/bin/example' },
+          },
+        }
+      probes.push(provider + ' ' + binaryOverride)
+      peak = Math.max(peak, ++parallel)
+      await Promise.resolve()
+      parallel--
+      if (provider === 'amp') throw new Error('unavailable')
+      return {
+        type: 'providerProbe',
+        probe: {
+          provider: provider === 'codex' || provider === 'claude' ? provider : 'other',
+          installed: true,
+          models: [alpha],
+        },
+      }
+    },
+  } as unknown as WakuClient
+  const seen: string[] = []
+  await discoverPickerModels(
+    client,
+    undefined,
+    () => true,
+    (kind) => seen.push(kind),
+  )
+  expect(peak).toBe(3)
+  expect(probes).toContain('codex /bin/example')
+  expect(probes).not.toContain('claude null')
+  expect(seen).toEqual(['codex'])
+  probes.length = 0
+  await discoverPickerModels(
+    client,
+    'claude',
+    () => true,
+    (kind) => seen.push(kind),
+  )
+  expect(probes).toEqual(['claude null'])
+  expect(seen).toEqual(['codex', 'claude'])
+})
+
+test('dismissal drops in-flight results and prevents the next probe', async () => {
+  let live = true
+  let probes = 0
+  const client = {
+    connected: true,
+    async request({ type, provider }: { type: string; provider: string }) {
+      if (type === 'getSettings') return { type: 'settings', settings: { disabled_providers: [] } }
+      probes++
+      live = false
+      return { type: 'providerProbe', probe: { provider, installed: true, models: [alpha] } }
+    },
+  } as unknown as WakuClient
+  const seen: string[] = []
+  await discoverPickerModels(
+    client,
+    undefined,
+    () => live,
+    (kind) => seen.push(kind),
+  )
+  expect(probes).toBe(1)
+  expect(seen).toEqual([])
+})

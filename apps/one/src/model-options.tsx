@@ -1,3 +1,4 @@
+import { ModelPickerControl } from './model-picker-control'
 import { modelTraits } from './model-traits'
 import { ModelTraitsMenu } from './model-traits-menu'
 import {
@@ -220,12 +221,8 @@ export function ModelOptions({
     hints: Map<number, string>
     values: Map<ProviderKind, Awaited<ReturnType<typeof favoriteCatalog>>>
   }>()
-  const cycleEnabled =
-    !!(slots.length || recent.length) &&
-    !disabled &&
-    !locked &&
-    target !== null &&
-    client?.connected
+  const pickerEnabled = !disabled && !locked && target !== null && client?.connected
+  const cycleEnabled = pickerEnabled && !!(slots.length || recent.length)
   useEffect(() => {
     setCatalogs(undefined)
     if (!cycleEnabled || !client) return
@@ -260,7 +257,7 @@ export function ModelOptions({
     latest.current = { target, onChange, terminalFocused, saving }
   })
   useLayoutEffect(() => {
-    if (!cycleEnabled || !client) return
+    if (!pickerEnabled || !client) return
     const profile = favoriteKeys(desktopShortcutProfile())
     let mounted = true
     let pending = false
@@ -349,7 +346,7 @@ export function ModelOptions({
     }
   }, [
     slots,
-    cycleEnabled,
+    pickerEnabled,
     windows,
     client,
     task.id,
@@ -487,54 +484,29 @@ export function ModelOptions({
       )}
     </>
   )
-  const controls = !client ? null : keyboardOnly ? (
-    <>
-      {picker}
-      {error && <div role="alert">{error}</div>}
-    </>
-  ) : (
-    <div className={styles.root}>
-      {picker}
-      <label>
-        Model{' '}
-        <select
-          aria-label="Model"
-          value={task.model ?? ''}
-          disabled={disabled || saving || !models.length}
-          onChange={(event) => {
-            const next = models.find((item) => item.id === event.target.value)
-            void update({
-              model: event.target.value || null,
-              reasoning_effort: next?.default_reasoning_effort ?? null,
-              service_tier: next?.default_service_tier ?? null,
-              context_window: next?.default_context_window ?? null,
-            })
-          }}
-        >
-          <option value="">Default</option>
-          {task.model && !models.some((item) => item.id === task.model) && (
-            <option value={task.model}>{task.model}</option>
-          )}
-          {models.map((item) => (
-            <option key={item.id} value={item.id}>
-              {item.name}
-            </option>
-          ))}
-        </select>
-      </label>
-      {error && (
-        <span className={styles.error} role="status">
-          {error}
-        </span>
-      )}
-    </div>
-  )
   return (
     <>
-      {controls}
+      {client && picker}
+      {error && (
+        <div className={styles.root}>
+          <span className={styles.error} role="alert">
+            {error}
+          </span>
+        </div>
+      )}
       <ComposerModelControls.Provider
         value={
           <>
+            <ModelPickerControl
+              key={JSON.stringify([task.id, task.provider, task.model, accessScope, providerLocked])}
+              client={client}
+              task={task}
+              models={models}
+              locked={providerLocked}
+              terminalFocused={terminalFocused}
+              disabled={!pickerEnabled || saving}
+              choose={(combo) => pickFavorite.current?.(combo, false)}
+            />
             {traits && (
               <ModelTraitsMenu
                 key={JSON.stringify([task.id, task.provider, task.model])}
