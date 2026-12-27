@@ -28,23 +28,50 @@ func forkCodexConversation(parent context.Context, binary, cwd, thread string, o
 	if omit == math.MaxUint64 {
 		return "", errors.New("too many Codex turns requested")
 	}
+	var reply struct{ Thread struct{ ID string } }
+	err := withCodexServer(parent, binary, cwd, nil, func(call codexCall) error {
+		last, err := codexForkBoundary(call, thread, omit+1)
+		if err != nil {
+			return err
+		}
+
+		if err := call("thread/fork", map[string]any{
+			"threadId": thread, "lastTurnId": last, "cwd": cwd, "excludeTurns": true, "deferGoalContinuation": true,
+		}, &reply); err != nil {
+			return err
+		}
+		if reply.Thread.ID == "" || reply.Thread.ID == thread {
+			return errors.New("Codex returned no independent forked thread")
+		}
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return reply.Thread.ID, nil
+}
+
+type codexCall func(string, map[string]any, any) error
+
+func withCodexServer(parent context.Context, binary, cwd string, env []string, operation func(codexCall) error) error {
 	ctx, cancel := context.WithTimeout(parent, 20*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "app-server", "--stdio")
+	cmd.Env = env
 	cmd.Dir, cmd.Stderr = cwd, io.Discard
 	cmd.WaitDelay = time.Second
 	prepareProjectCommand(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
-		return "", err
+		return err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		_ = stdin.Close()
-		return "", err
+		return err
 	}
 	if err := cmd.Start(); err != nil {
-		return "", err
+		return err
 	}
 	replies := make(chan codexForkReply, 1)
 	readResult := make(chan error, 1)
@@ -113,34 +140,24 @@ func forkCodexConversation(parent context.Context, binary, cwd, thread string, o
 		"clientInfo":   map[string]string{"name": "waku", "title": "Goddard", "version": "0.1.0"},
 		"capabilities": map[string]bool{"experimentalApi": true},
 	}, nil); err != nil {
-		return "", err
+		return err
 	}
 	if err := encoder.Encode(map[string]any{"method": "initialized", "params": map[string]any{}}); err != nil {
-		return "", err
+		return err
 	}
-	last, err := codexForkBoundary(call, thread, omit+1)
-	if err != nil {
-		return "", err
-	}
-	var reply struct{ Thread struct{ ID string } }
-	if err := call("thread/fork", map[string]any{
-		"threadId": thread, "lastTurnId": last, "cwd": cwd, "excludeTurns": true, "deferGoalContinuation": true,
-	}, &reply); err != nil {
-		return "", err
-	}
-	if reply.Thread.ID == "" || reply.Thread.ID == thread {
-		return "", errors.New("Codex returned no independent forked thread")
+	if err := operation(call); err != nil {
+		return err
 	}
 	close(drain)
 	if err := stdin.Close(); err != nil {
-		return "", err
+		return err
 	}
 	select {
 	case <-ctx.Done():
-		return "", ctx.Err()
+		return ctx.Err()
 	case err := <-readResult:
 		if err != nil {
-			return "", err
+			return err
 		}
 	}
 	// A reply is insufficient: EOF lets the subprocess flush its session
@@ -148,9 +165,9 @@ func forkCodexConversation(parent context.Context, binary, cwd, thread string, o
 	err = cmd.Wait()
 	waited = true
 	if err != nil {
-		return "", err
+		return err
 	}
-	return reply.Thread.ID, nil
+	return nil
 }
 
 func codexForkBoundary(call func(string, map[string]any, any) error, thread string, turns uint64) (string, error) {

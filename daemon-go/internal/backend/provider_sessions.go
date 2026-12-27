@@ -86,8 +86,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	var cwd *string
 	var updated *uint64
 	var cursor struct {
-		Provider               string
-		SessionID, SessionFile *string
+		Provider                         string
+		SessionID, SessionFile, ThreadID *string
 	}
 	if list {
 		if json.Unmarshal(fields["provider"], &provider) != nil || json.Unmarshal(fields["limit"], &limit) != nil || limit == nil {
@@ -144,22 +144,22 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		return sessionCatalogReply("unsupported", nil)
 	}
 	if !list {
-		if cursor.SessionID == nil {
+		nativeID := cursor.SessionID
+		if provider == "codex" {
+			nativeID = cursor.ThreadID
+		}
+		if nativeID == nil {
 			return nil, errors.New("missing session ID")
 		}
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "codex":
+			history, err = b.loadCodexSession(ctx, binary, *nativeID)
 		case "copilot":
-			history, err = loadCopilotSession(ctx, *cursor.SessionID)
-			if err != nil {
-				return nil, err
-			}
+			history, err = loadCopilotSession(ctx, *nativeID)
 		case "claude":
-			history, err = loadClaudeSession(ctx, *cursor.SessionID)
-			if err != nil {
-				return nil, err
-			}
+			history, err = loadClaudeSession(ctx, *nativeID)
 		case "pi", "ohMyPi":
 			if cursor.SessionFile == nil {
 				return nil, errors.New("native session file required")
@@ -168,7 +168,7 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 			if err != nil {
 				return nil, err
 			}
-			if session.id != *cursor.SessionID {
+			if session.id != *nativeID {
 				return nil, errors.New("native session file belongs to a different session")
 			}
 			history, err = session.history()
@@ -176,7 +176,7 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 				return nil, err
 			}
 		case "cursor", "devin", "fx", "goose", "grok", "kimi", "droid":
-			replay := acpReplay{provider: provider, id: *cursor.SessionID, fallback: uint64(time.Now().Unix()), history: nativeHistory{Turns: []nativeTurn{}}}
+			replay := acpReplay{provider: provider, id: *nativeID, fallback: uint64(time.Now().Unix()), history: nativeHistory{Turns: []nativeTurn{}}}
 			if updated != nil && *updated > 0 {
 				replay.fallback = *updated
 			}
@@ -189,10 +189,15 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		default:
 			return nil, errors.New("native session import is unavailable for this provider")
 		}
+		if err != nil {
+			return nil, err
+		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "providerSessionHistory", "history": history, "resolvedCwd": directory}})
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "codex":
+		items, err = b.listCodexSessions(ctx, binary, int(min(*limit, 500)))
 	case "copilot":
 		items, err = listCopilotSessions(ctx)
 	case "claude":
@@ -225,7 +230,11 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	})
 	if b.Sessions != nil {
 		imported := b.Sessions.ImportedProviderIDs(provider)
-		items = slices.DeleteFunc(items, func(item nativeSessionSummary) bool { return imported[item.Cursor["sessionId"]] })
+		key := "sessionId"
+		if provider == "codex" {
+			key = "threadId"
+		}
+		items = slices.DeleteFunc(items, func(item nativeSessionSummary) bool { return imported[item.Cursor[key]] })
 	}
 	for i := range items {
 		info, err := os.Stat(items[i].CWD)
@@ -289,4 +298,13 @@ func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 	}
 	h.Messages = append(h.Messages, nativeMessage{ID: uid, TurnID: t.ID, Role: n.role, Content: n.text, Created: n.at})
 	return nil
+}
+
+func nativePromptTitle(prompt string) string {
+	words := strings.Fields(prompt)
+	title := strings.Join(words[:min(7, len(words))], " ")
+	if runes := []rune(title); len(runes) > 54 {
+		return string(runes[:53]) + "…"
+	}
+	return title
 }

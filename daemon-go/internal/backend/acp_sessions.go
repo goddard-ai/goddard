@@ -201,13 +201,9 @@ func (b *FixtureProviderProbeBackend) acpSessions(parent context.Context, binary
 		return nil, false, ctx.Err()
 	}
 	args := []string{"acp"}
-	env := os.Environ()
-	if b.Shell != nil {
-		shell, err := b.Shell.Snapshot(ctx)
-		if err != nil {
-			return nil, false, err
-		}
-		env = append(env, shell...)
+	env, err := b.nativeEnvironment(ctx)
+	if err != nil {
+		return nil, false, err
 	}
 	switch provider {
 	case "droid":
@@ -218,14 +214,7 @@ func (b *FixtureProviderProbeBackend) acpSessions(parent context.Context, binary
 	}
 	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Dir = cwd
-	cmd.Env = slices.DeleteFunc(env, func(entry string) bool {
-		name, _, _ := strings.Cut(entry, "=")
-		switch name {
-		case "GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_RUNTIME_INGRESS", "GODDARD_TASK_ID":
-			return true
-		}
-		return false
-	})
+	cmd.Env = env
 	cmd.WaitDelay = time.Second
 	prepareProjectCommand(cmd)
 	input, err := cmd.StdinPipe()
@@ -318,4 +307,23 @@ func (b *FixtureProviderProbeBackend) acpSessions(parent context.Context, binary
 		params["cursor"] = page.NextCursor
 	}
 	return items, false, nil
+}
+
+func (b *FixtureProviderProbeBackend) nativeEnvironment(ctx context.Context) ([]string, error) {
+	env := os.Environ()
+	if b.Shell != nil {
+		shell, err := b.Shell.Snapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		env = append(env, shell...)
+	}
+	return slices.DeleteFunc(env, func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		switch name {
+		case "GODDARD_DAEMON_TOKEN", "GODDARD_AGENT_TOKEN", "GODDARD_RUNTIME_INGRESS", "GODDARD_TASK_ID":
+			return true
+		}
+		return false
+	}), nil
 }

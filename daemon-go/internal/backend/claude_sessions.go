@@ -62,15 +62,6 @@ func (e claudeEntry) content() (string, bool) {
 	return strings.Join(parts, "\n\n"), prompt && len(blocks) > 0
 }
 
-func claudeTitle(prompt string) string {
-	words := strings.Fields(prompt)
-	title := strings.Join(words[:min(7, len(words))], " ")
-	if runes := []rune(title); len(runes) > 54 {
-		return string(runes[:53]) + "…"
-	}
-	return title
-}
-
 func claudeCursor(id string) map[string]string {
 	return map[string]string{"provider": "claude", "sessionId": id}
 }
@@ -99,7 +90,7 @@ func claudeIndex(ctx context.Context, path string) (map[string]nativeSessionSumm
 		s, ok := index[row.SessionID]
 		if !ok {
 			s.Cursor = claudeCursor(row.SessionID)
-			s.Title = claudeTitle(row.Display)
+			s.Title = nativePromptTitle(row.Display)
 		}
 		s.CWD = row.Project
 		at := row.Timestamp
@@ -165,7 +156,7 @@ func (f claudeFile) summary(ctx context.Context) (nativeSessionSummary, bool) {
 			if !seenPrompt {
 				if value, ok := e.content(); ok {
 					seenPrompt = true
-					prompt = claudeTitle(value)
+					prompt = nativePromptTitle(value)
 				}
 			}
 		}

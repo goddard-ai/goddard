@@ -26,7 +26,7 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
 		if provider == "cursor" {
 			bin = "cursor-agent"
@@ -104,7 +104,7 @@ func TestPiNativeImport(t *testing.T) {
 	}
 }
 
-func TestACPReplayAndCatalogVisibility(t *testing.T) {
+func TestNativeReplayAndCatalogVisibility(t *testing.T) {
 	b, _, root := nativeSessionFixture(t)
 	db := seedHydrationDB(t, t.TempDir(), true, false, false, false)
 	defer db.Close()
@@ -148,6 +148,23 @@ func TestACPReplayAndCatalogVisibility(t *testing.T) {
 	if len(h.Turns) != 2 || len(h.Messages) != 3 || h.Messages[0].Content != "hello there" || h.Messages[1].Content != "reply" || h.Turns[0].Start != 42 || h.Turns[0].End == nil || *h.Turns[0].End != 1704164645 {
 		t.Fatal("ACP chunk visibility, boundaries or timestamps diverged")
 	}
+	row["provider_cursor"] = json.RawMessage(`{"provider":"codex","threadId":"thread"}`)
+	if err := live.Put(row); err != nil {
+		t.Fatal(err)
+	}
+	list = call(map[string]any{"type": "listProviderSessions", "provider": "codex", "limit": 10})
+	if json.Unmarshal(list, &catalog) != nil || len(catalog.Payload.Sessions) != 0 {
+		t.Fatal("already imported Codex thread was offered again")
+	}
+	data = call(map[string]any{"type": "loadProviderSession", "cursor": map[string]string{"provider": "codex", "threadId": "thread"}, "cwd": root})
+	if err := json.Unmarshal(data, &reply); err != nil {
+		t.Fatal(err)
+	}
+	h = reply.Payload.History
+	if len(h.Turns) != 3 || h.Turns[0].ID != "00000000-0000-4000-8000-000000000001" || len(h.Messages) != 4 || h.Messages[0].TurnID != h.Turns[0].ID || h.Turns[2].End != nil {
+		t.Fatal("Codex turn identity or completion mismatch")
+	}
+
 }
 
 func TestNativeSessionsMatchRust(t *testing.T) {
@@ -198,6 +215,19 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
 			}
+		}
+	}
+
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "codex", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "codex", "threadId": "thread"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3530+j, cmd), request(rustClient, 3530+j, cmd)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Codex %d Go=%v Rust=%v", j, got, want)
+		}
+		if j == 0 && len(got["sessions"].([]any)) != 1 {
+			t.Fatal("expected one CLI thread")
 		}
 	}
 
@@ -313,16 +343,26 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 const nativeAgentFixture = `#!/usr/bin/env python3
 import json,sys,os
 agent=os.path.basename(sys.argv[0])
-args={"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
+args={"codex":["app-server","--stdio"],"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
 assert sys.argv[1:]==args
 def send(**obj):
     print(json.dumps(dict(jsonrpc="2.0",**obj)),flush=True)
 for line in sys.stdin:
     req=json.loads(line)
     method=req["method"]
+    if method=="initialized":
+        continue
     params=req["params"]
     if method=="initialize":
         result={"protocolVersion":1,"agentCapabilities":{"loadSession":True,"sessionCapabilities":{"list":{}}}}
+    elif method=="thread/list":
+        assert params=={"limit":10,"sourceKinds":["cli"],"sortKey":"updated_at","sortDirection":"desc"}
+        row={"id":"thread","cwd":"/","preview":"one two three four five six seven eight","createdAt":21,"updatedAt":23,"recencyAt":22}
+        result={"data":[dict(row,ephemeral=True),dict(row,parentThreadId="parent"),dict(row,cwd="relative"),row]}
+    elif method=="thread/read":
+        assert params=={"threadId":"thread","includeTurns":True}
+        items=[{"type":"userMessage","content":[{"type":"text","text":"one"},{"type":"image"},{"type":"text","text":"two"}]},{"type":"reasoning","text":"private"},{"type":"agentMessage","text":"reply"}]
+        result={"thread":{"turns":[{"id":"00000000-0000-4000-8000-000000000001","startedAt":10,"completedAt":12,"items":items},{"id":"other","status":"failed","startedAt":14},{"status":"inProgress","startedAt":15,"items":items}]}}
     elif method=="session/list":
         first=not params.get("cursor")
         summary={"sessionId":"native","cwd":"/","updatedAt":"2024-01-02T03:04:05Z","_meta":{"cognition.ai/createdAt":"2024-01-01T01:02:03Z"}}
