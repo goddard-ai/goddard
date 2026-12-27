@@ -4,6 +4,8 @@ import { One } from 'one'
 import { AlertDialog, Input, Menu } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { activeTransfer, transferStatus, revealTransfer, type FileOffer } from './friend-transfers'
+import { FriendSyncAlertCard } from './friend-sync-alert-card'
+import { alertKey, type ResolveSyncAlert } from './friend-sync-alerts'
 import { FriendSharingPanel } from './friend-sharing-panel'
 import type { ShareProject } from './friend-sharing'
 import { FriendFileDialog } from './friend-file-dialog'
@@ -59,9 +61,11 @@ export function FriendSettingsPage({
   query,
   local,
   openChat,
+  resolveAlert,
   projects,
   pairing,
 }: {
+  resolveAlert: ResolveSyncAlert
   projects: readonly ShareProject[]
   pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
@@ -101,6 +105,7 @@ export function FriendSettingsPage({
   if (!state) return <div role="status">Loading…</div>
   return (
     <Contacts
+      resolveAlert={resolveAlert}
       projects={projects}
       pairing={pairing}
       local={local}
@@ -119,9 +124,11 @@ function Contacts({
   query,
   local,
   openChat,
+  resolveAlert,
   projects,
   pairing,
 }: {
+  resolveAlert: ResolveSyncAlert
   projects: readonly ShareProject[]
   pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
@@ -228,6 +235,34 @@ function Contacts({
   return (
     <div className={styles.column}>
       {error && <div role="alert">{error}</div>}
+      <FriendSyncAlertCard
+        alerts={state.syncAlerts}
+        query={query}
+        busy={busy}
+        run={(command) => {
+          if (latest.current === state) void run(command)
+        }}
+        resolve={(alert) => {
+          if (pending.current) return
+          pending.current = true
+          setBusy(true)
+          setError('')
+          void resolveAlert(
+            alert,
+            () =>
+              active.current &&
+              latest.current.syncAlerts.some((row) => alertKey(row) === alertKey(alert)),
+          )
+            .catch((cause) => {
+              if (active.current)
+                setError(cause instanceof Error ? cause.message : 'Could not resolve the conflict.')
+            })
+            .finally(() => {
+              pending.current = false
+              if (active.current) setBusy(false)
+            })
+        }}
+      />
       {!searching && (
         <div className={styles.toolbar}>
           <Icon name="user" />

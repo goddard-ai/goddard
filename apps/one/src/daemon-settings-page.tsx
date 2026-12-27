@@ -8,8 +8,10 @@ import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
+import { SyncAlerts } from './friend-message-provider'
+import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
 import { friendRows, friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
@@ -172,6 +174,7 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
 }
 
 export function DaemonSettingsPage({
+  resolveAlert,
   projects,
   friendsEnabled,
   changeFriends,
@@ -189,6 +192,7 @@ export function DaemonSettingsPage({
   onCustomCommands,
   close,
 }: {
+  resolveAlert: ResolveSyncAlert
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
@@ -255,7 +259,9 @@ export function DaemonSettingsPage({
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
   const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
   const pairing = usePairingSettings(friendsEnabled ? client : null, query)
-  const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friendRows(query)).some(Boolean))
+  const alerts = useContext(SyncAlerts)
+  const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friendRows(query)).some(Boolean) ||
+    'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
   const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerRows = matchingComputerRows(query, !external)
@@ -363,7 +369,7 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'friends' && <FriendSettingsPage projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
+              {active === 'friends' && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}

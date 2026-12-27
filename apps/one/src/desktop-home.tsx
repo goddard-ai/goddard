@@ -62,6 +62,7 @@ import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
+import { startFriendResolution, type ResolveSyncAlert } from './friend-sync-alerts'
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -4564,6 +4565,35 @@ function DesktopWorkspace() {
       .catch(() => {})
   }
 
+  const resolveFriendAlert: ResolveSyncAlert = async (alert, isCurrent) => {
+    const client = connectedClient
+    if (!client) throw new Error('The daemon is offline.')
+    const version = navigationVersion.current
+    const current = () => connectedClientRef.current === client && navigationVersion.current === version
+    const preferences = readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner)
+    const saved: { task?: AgentSession } = {}
+    try {
+      await startFriendResolution(client, alert, preferences, () => current() && isCurrent(), task => {
+        saved.task = task
+      })
+    } catch (cause) {
+      if (!saved.task) throw cause
+      if (current()) pushNotice('Could not confirm the resolution prompt. Check the task before retrying.')
+    }
+    const { task } = saved
+    if (!task || !current() || !isCurrent()) {
+      if (task && connectedClientRef.current === client) refreshWorkspace.current?.()
+      return
+    }
+    setTaskState(state => state && !state.sessions.some(row => row.id === task.id)
+      ? { ...state, sessions: [...state.sessions, task] } : state)
+    setDaemonSettings(null)
+    navigationVersion.current++
+    setFocusedProjectId(null)
+    setSelectedTaskId(task.id)
+    refreshWorkspace.current?.()
+  }
+
   async function recoverSyncConflict(conflict: AutomaticConflict, source: 'new' | 'saved') {
     function manual() {
       if ('landingTaskId' in conflict) openGitResult('landing')
@@ -7783,6 +7813,7 @@ function DesktopWorkspace() {
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
+          resolveAlert={resolveFriendAlert}
           initialFriends={daemonSettings === 'friends'}
           localFiles={daemonConfig.kind === 'unconfigured'}
           openFriendChat={async (id) => {
