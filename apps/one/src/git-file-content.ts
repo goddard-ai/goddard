@@ -9,6 +9,7 @@ export type GitFileTarget = {
   linked?: boolean
   root?: string
   position?: FilePosition
+  wireframeRequest?: string
 }
 
 export async function gitRoot(client: WakuClient, cwd: string): Promise<string> {

@@ -13,10 +13,11 @@ export type PlanSource = {
   owner: WakuClient | null
   session: string | null
   feedback?: FeedbackTarget
+  request?: () => boolean
 }
 
 export function usePlanWireframe(source: PlanSource, path: string) {
-  const { desktop, owner, session } = source
+  const { desktop, owner, session, request } = source
   const documentId = useRef<string | null>(null)
   const viewState = useMemo<{ current: Record<string, unknown> | null }>(
     () => ({ current: null }),
@@ -39,6 +40,7 @@ export function usePlanWireframe(source: PlanSource, path: string) {
         preview && 'type' in preview && preview.type === 'html' ? preview.document.id : null
       if (id !== documentId.current) viewState.current = null
       documentId.current = id
+      const requested = !!preview && !!request?.()
       setState((previous) => {
         if (!preview) return null
         // Task broadcasts also arrive when the companion has not changed.
@@ -58,12 +60,12 @@ export function usePlanWireframe(source: PlanSource, path: string) {
           path,
           session,
           preview,
-          selected: previous?.selected ?? false,
+          selected: requested || !!previous?.selected,
           index: revisedScreen(last ?? null, previous?.index ?? 0, preview),
         }
       })
     })
-  }, [desktop, owner, path, session, viewState])
+  }, [desktop, owner, path, session, viewState, request])
   if (
     !state ||
     state.path !== path ||
@@ -188,7 +190,13 @@ function Preview({
   )
 }
 
-const FittedScreen = memo(function FittedScreen({ screen }: { screen: WireScreen }) {
+export const FittedScreen = memo(function FittedScreen({
+  screen,
+  centered,
+}: {
+  screen: WireScreen
+  centered?: boolean
+}) {
   const host = useRef<HTMLDivElement>(null)
   const [available, setAvailable] = useState(0)
   useEffect(() => {
@@ -206,7 +214,13 @@ const FittedScreen = memo(function FittedScreen({ screen }: { screen: WireScreen
       {scale > 0 && (
         <div
           className={styles.screen}
-          style={{ width, height, borderRadius: 10 * scale, borderWidth: scale }}
+          style={{
+            width,
+            height,
+            marginInline: centered ? 'auto' : undefined,
+            borderRadius: 10 * scale,
+            borderWidth: scale,
+          }}
         >
           <WireElement node={screen.root} parent={null} scale={scale} />
         </div>

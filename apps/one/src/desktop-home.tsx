@@ -5,6 +5,9 @@ import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
 import { savePlanPassage } from './plan-annotation-edit'
 import { planHasContent } from './plan-document'
+import { FileWireframes } from './file-wireframe-view'
+import { wireframeDestination, wireframeReveal } from './wireframe-requests'
+import { useWireframeRequests } from './use-wireframe-requests'
 import { canStageWireframeFeedback, stageWireframeFeedback } from './wireframe-feedback'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
 import { approvalPrompt, approvalSent } from './plan-approval'
@@ -5018,18 +5021,23 @@ function DesktopWorkspace() {
   )
   const planSent = useMemo(() => planningTask && approvalSent(planningTask as AgentSession, approval.prompt),
     [planningTask, approval.prompt])
-  const planAnnotations = planningTask && approval.client && !approval.pending && !approval.finalized && !planSent ? {
-      session: planningTask.id,
-      store: remoteRow ? remoteDraftStore(remoteRow.target.identity) : drafts$,
+  const panelClient = remoteSelected ? remoteFinderClient : connectedClient
+  const wireframeCwd = remoteSelected ? remoteTaskFileScope?.cwd : gitCwd
+  const { enabled: wireframesEnabled, requests: wireframes, revision: wireframeRevision } =
+    useWireframeRequests(connectedClient, remoteWorkspace)
+  const [requestedPlan, setRequestedPlan] = useState<{
+    client: WakuClient; session: string; path: string; reveal: () => boolean
+  } | null>(null)
+  const wireframeFeedback = panelTask && panelClient && panelTask.archived_at == null ? {
       focus() {
         if (planVisit !== navigationVersion.current) return
         if (remoteSelected) remoteFocus.current?.()
         else setComposerFocus(current => ({
-          taskId: planningTask.id, sequence: (current?.sequence ?? 0) + 1,
+          taskId: panelTask.id, sequence: (current?.sequence ?? 0) + 1,
         }))
       },
       async stage(text: string, focus: boolean) {
-        const client = approval.client
+        const client = panelClient
         if (!client) throw new Error('The planning task changed.')
         const target = remoteRow?.target
         const current = () => {
@@ -5041,18 +5049,27 @@ function DesktopWorkspace() {
                 remoteWorkspace.remotes.clientFor(target.hostId) !== client) return false
             const catalog = remoteWorkspace.catalogs.hosts[target.hostId]?.catalog
             const latest = catalog && 'type' in catalog
-              ? catalog.sessions.find(item => item.id === planningTask.id) : undefined
-            return canStageWireframeFeedback(planningTask, latest, visit && !!remoteFinderVisit?.(), focus)
+              ? catalog.sessions.find(item => item.id === panelTask.id) : undefined
+            return canStageWireframeFeedback(panelTask, latest, visit && !!remoteFinderVisit?.(), focus)
           }
           if (connectedClientRef.current !== client) return false
-          const latest = localCatalog.current.taskState?.sessions.find(item => item.id === planningTask.id)
-          const active = visit && selectedTaskRef.current?.id === planningTask.id && !selectedTerminalRef.current
-          return canStageWireframeFeedback(planningTask, latest, active, focus)
+          const latest = localCatalog.current.taskState?.sessions.find(item => item.id === panelTask.id)
+          const active = visit && selectedTaskRef.current?.id === panelTask.id && !selectedTerminalRef.current
+          return canStageWireframeFeedback(panelTask, latest, active, focus)
         }
         const store = target ? remoteDraftStore(target.identity) : drafts$
-        await stageWireframeFeedback(client, store, planningTask, text, current)
+        await stageWireframeFeedback(client, store, panelTask, text, current)
         if (focus && current()) this.focus()
       },
+    } : undefined
+  const fileWireframes = wireframesEnabled && panelClient && wireframeCwd && panelTask && wireframeFeedback &&
+    !panelTask.boss_managed && !selectedTerminalId && panelTask.workspace?.kind !== 'newWorktree'
+    ? { client: panelClient, session: panelTask.id, cwd: wireframeCwd, feedback: wireframeFeedback }
+    : null
+  const planAnnotations = planningTask && wireframeFeedback && approval.client && !approval.pending && !approval.finalized && !planSent ? {
+      session: planningTask.id,
+      store: remoteRow ? remoteDraftStore(remoteRow.target.identity) : drafts$,
+      ...wireframeFeedback,
       async commit(passage: AnnotationPassage, comment: string | null) {
         const target = remoteRow?.target
         const current = target && remoteWorkspace
@@ -5066,6 +5083,8 @@ function DesktopWorkspace() {
         await savePlanPassage(store, planningTask, passage, comment)
       },
     } : undefined
+  const planWireframeRequest = requestedPlan && requestedPlan.client === panelClient &&
+    requestedPlan.session === panelTask?.id && requestedPlan.path === planPath ? requestedPlan.reveal : undefined
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
   useEffect(() => {
     if (panelTask && (planReady || pageTabs.some(tab => tab.kind === 'plan')))
@@ -5114,6 +5133,35 @@ function DesktopWorkspace() {
     }
     setLoadedPanel(owner)
   }, [layoutOwner, terminalStorage])
+  useEffect(() => {
+    if (!wireframesEnabled) {
+      setRequestedPlan(null)
+      return
+    }
+    if (!panelTask || panelTask.archived_at != null || !panelClient?.connected ||
+        selectedTerminalId || inboxOpen || projectFile || daemonSettings) return
+    if (remoteSelected && (!remoteFinderVisit?.() || remoteRow?.target.identity !== panelIdentity)) return
+    if (!planPath && (!fileWireframes || (remoteSelected && !remoteFinderCurrentVisit()))) return
+    const path = wireframes.take(panelClient, panelTask.id)
+    if (!path) return
+    const id = crypto.randomUUID()
+    if (planPath && wireframeDestination(path, planPath) === 'plan') {
+      setRequestedPlan({ client: panelClient, session: panelTask.id, path: planPath, reveal: wireframeReveal() })
+      setPanelTabs(state => {
+        const next = syncPlanTab(state, pageScope, planPath, true)
+        return { ...next, selected: { ...next.selected, [pageScope]: 'plan:' + pageScope } }
+      })
+      setMode(undefined)
+    } else if (fileWireframes && wireframeCwd) {
+      const target: GitFileTarget = { path, root: wireframeCwd, source: 'worktree', wireframeRequest: id }
+      if (remoteSelected) openRemoteWorkspaceFile(target)
+      else {
+        setFileToOpen({ id, taskId: panelTask.id, cwd: wireframeCwd, daemon: daemonIdentity, target })
+        openFilesPanel(pageScope, 'link')
+      }
+    }
+  }, [wireframesEnabled, wireframeRevision, wireframes, panelClient, panelTask?.id, panelTask?.archived_at,
+    selectedTerminalId, inboxOpen, projectFile, daemonSettings, remoteSelected, panelIdentity, wireframeCwd, pageScope, planPath])
   useEffect(() => {
     if (!layoutOwner || loadedPanel !== layoutOwner || mode === 'files' || !terminalStorage || terminalDrag.current) return
     const key = panelLayoutKey(layoutOwner)
@@ -5541,6 +5589,7 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <PrepareSyncDraft.Provider value={prepareSyncDraft}>
+    <FileWireframes.Provider value={fileWireframes}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
@@ -7141,7 +7190,7 @@ function DesktopWorkspace() {
       ))}
       {planVisible && activeTab.kind === 'plan' && activeTab.path === planPath && (
         <PlanPanel key={activeTab.id + ':' + planRefresh}
-          source={{ desktop: connectedClient, owner: approval.client, session: approval.session, feedback: planAnnotations }}
+          source={{ desktop: connectedClient, owner: approval.client, session: approval.session, feedback: planAnnotations, request: planWireframeRequest }}
           document={planDocument} displayed={displayed} annotations={planAnnotations}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
@@ -7804,6 +7853,7 @@ function DesktopWorkspace() {
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
+    </FileWireframes.Provider>
     </PrepareSyncDraft.Provider>
     </GithubInboxProvider>
   )

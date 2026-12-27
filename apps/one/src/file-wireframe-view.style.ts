@@ -1,0 +1,36 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  screens: css({
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'auto',
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '40px',
+    padding: '32px 24px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  screen: css({
+    width: '100%',
+    minWidth: 0,
+    flexShrink: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'center',
+    gap: '10px',
+    fontSize: '0.9167rem',
+    color: 'var(--text-tertiary)',
+  }),
+  status: css({
+    flex: 1,
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '24px',
+    fontSize: '1.04167rem',
+    color: 'var(--text-tertiary)',
+    '&[role=alert]': { color: 'var(--error, var(--diff-remove))' },
+  }),
+}

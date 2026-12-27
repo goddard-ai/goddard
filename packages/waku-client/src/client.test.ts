@@ -418,6 +418,19 @@ describe("WakuClient", () => {
     expect(revisions).toEqual([7]);
   });
 
+  test("routes agent wireframe previews independently of comment changes", async () => {
+    const { client, sockets } = fixture();
+    const socket = await connect(client, sockets);
+    const seen: string[][] = [];
+    const stop = client.subscribeWireframePreviews((task, path) => seen.push([task, path]));
+    const event = { type: "wireframePreviewRequested", sessionId: "task", path: "ui.wireframe.html" } as const;
+    socket.receive(event);
+    socket.receive({ type: "wireframeCommentsChanged", sessionId: "task", document: "design" });
+    stop();
+    socket.receive(event);
+    expect(seen).toEqual([["task", "ui.wireframe.html"]]);
+  });
+
   test("routes wireframe discussion broadcasts until the preview closes", async () => {
     const { client, sockets } = fixture();
     const socket = await connect(client, sockets);

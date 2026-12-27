@@ -18,9 +18,8 @@ export function canStageWireframeFeedback(
     latest.id === original.id &&
     latest.project_id === original.project_id &&
     latest.archived_at == null &&
-    !!latest.planning?.planFile &&
-    latest.planning.planFile === original.planning?.planFile &&
-    latest.planning.finalizedAt == null &&
+    latest.planning?.planFile === original.planning?.planFile &&
+    latest.planning?.finalizedAt == null &&
     Boolean(latest.incognito) === Boolean(original.incognito) &&
     (active || (!focus && !original.incognito))
   )

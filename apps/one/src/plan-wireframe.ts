@@ -63,18 +63,30 @@ export function watchDesktopWireframes(
   plan: string,
   publish: (preview: PlanPreview) => void,
 ) {
-  let generation = 0
-  let stopped = false
-  let online = false
   let unsubscribe: (() => void) | undefined
-  function apply(enabled: boolean) {
-    if (stopped || !!unsubscribe === enabled) return
+  const stop = watchWireframeSetting(desktop, (enabled) => {
     if (enabled) unsubscribe = watchPlanCompanion(owner, plan, true, publish)
     else {
       unsubscribe?.()
       unsubscribe = undefined
       publish(null)
     }
+  })
+  return () => {
+    stop()
+    unsubscribe?.()
+  }
+}
+
+export function watchWireframeSetting(desktop: WakuClient, publish: (enabled: boolean) => void) {
+  let generation = 0
+  let stopped = false
+  let online = false
+  let active = false
+  function apply(enabled: boolean) {
+    if (stopped || active === enabled) return
+    active = enabled
+    publish(enabled)
   }
   const settings = desktop.subscribeSettings((value) => {
     if (!online) return
@@ -102,7 +114,6 @@ export function watchDesktopWireframes(
     generation++
     settings()
     connection()
-    unsubscribe?.()
   }
 }
 

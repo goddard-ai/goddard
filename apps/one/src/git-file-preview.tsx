@@ -1,3 +1,5 @@
+import { FileWireframes, FileWireframeView } from './file-wireframe-view'
+import { wireframePath } from './wireframe-requests'
 import { registerLineJump } from './palette-file'
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
@@ -5,7 +7,7 @@ import { Input, TextArea } from 'one/ui'
 import { Markdown } from 'one/markdown'
 import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { editorKey, fileEditors } from './git-file-editors'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
@@ -62,11 +64,17 @@ export function GitFilePreview({
   const [markdownPreference, setMarkdownPreference] = useState({
     key: null as string | null, enabled: false,
   })
+  const [previewPosition, setPreviewPosition] = useState<string | undefined>()
+  const wireframes = useContext(FileWireframes)
+  const wireframeFile = wireframes?.client === client && wireframes.session === taskId &&
+    wireframes.cwd === cwd && (state.root ?? target.root) === cwd &&
+    target.source === 'worktree' && wireframePath(target.path) ? wireframes : null
+  const [sourceKey, setSourceKey] = useState<string | null>(null)
+  const showWireframe = !!wireframeFile && sourceKey !== key && (!target.position || target.position.id === previewPosition)
   const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
   useEffect(() => {
     if (markdownFile) setMarkdownPreference(initialMarkdownPreviewPreference())
   }, [markdownFile])
-  const [previewPosition, setPreviewPosition] = useState<string | undefined>()
   const [previewError, setPreviewError] = useState<string | null>(null)
   const showMarkdown = markdownFile && markdownPreference.enabled &&
     (!target.position || target.position.id === previewPosition)
@@ -166,6 +174,15 @@ export function GitFilePreview({
       queueMicrotask(() => fileEditors.release(key, editor))
     }
   }, [client, editor, key])
+  const lastWireframeRequest = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!target.wireframeRequest || lastWireframeRequest.current === target.wireframeRequest) return
+    lastWireframeRequest.current = target.wireframeRequest
+    setSourceKey(null)
+    setLineJump(null)
+    setFindOpen(false)
+    editor.reloadIfClean()
+  }, [editor, target.wireframeRequest])
   useEffect(() => {
     const position = target.position
     const field = input.current
@@ -204,7 +221,7 @@ export function GitFilePreview({
   }
   const openLineJumpRef = useRef(openLineJump)
   useLayoutEffect(() => { openLineJumpRef.current = openLineJump })
-  const canJump = state.base !== null && !state.loading && !showMarkdown
+  const canJump = state.base !== null && !state.loading && !showMarkdown && !showWireframe
   useLayoutEffect(() => {
     if (!canJump) return
     return registerLineJump(() => openLineJumpRef.current())
@@ -274,11 +291,18 @@ export function GitFilePreview({
                     : ''}
             </strong>
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
-            {markdownFile && (
+            {(markdownFile || wireframeFile) && (
               <button type="button" className={styles.treeToggle}
-                aria-label={showMarkdown ? 'Show source' : 'Preview Markdown'}
-                aria-pressed={showMarkdown}
+                aria-label={showMarkdown || showWireframe ? 'Show source' : wireframeFile ? 'Preview wireframe' : 'Preview Markdown'}
+                aria-pressed={showMarkdown || showWireframe}
                 onClick={() => {
+                  if (wireframeFile) {
+                    setPreviewPosition(target.position?.id)
+                    setSourceKey(showWireframe ? key : null)
+                    setFindOpen(false)
+                    setLineJump(null)
+                    return
+                  }
                   const next = !showMarkdown
                   setMarkdownPreference({ ...markdownPreference, enabled: next })
                   setPreviewPosition(target.position?.id)
@@ -292,7 +316,7 @@ export function GitFilePreview({
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                   strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  {showMarkdown
+                  {showMarkdown || showWireframe
                     ? <path d="m8 6-6 6 6 6m8-12 6 6-6 6" />
                     : <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" />}
                 </svg>
@@ -450,6 +474,8 @@ export function GitFilePreview({
             <button type="button" onClick={() => editor.retryLoad()}>
               Retry
             </button>
+          ) : showWireframe && wireframeFile ? (
+            <FileWireframeView key={lineJumpKey} owner={wireframeFile} path={target.path} text={state.text} />
           ) : showMarkdown ? (
             <div className={styles.markdown} aria-label="Markdown preview">
               {previewError && <p role="alert">{previewError}</p>}

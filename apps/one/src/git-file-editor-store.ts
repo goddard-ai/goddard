@@ -63,6 +63,11 @@ export function createGitFileEditor(
     try {
       const file = await openGitFile(currentClient, cwd, target)
       if (generation !== loadGeneration) return
+      // An edit may arrive after a clean preview reload has started.
+      if (pending) {
+        update({ loading: false })
+        return
+      }
       update({
         root: file.root,
         origin: file.origin,
@@ -108,6 +113,9 @@ export function createGitFileEditor(
         watchConnection()
       }
       if (loadGeneration === 0) void load()
+    },
+    reloadIfClean() {
+      if (!pending && !state.loading) void load()
     },
     retryLoad() {
       if (state.base === null && !state.loading) void load()

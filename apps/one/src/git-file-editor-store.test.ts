@@ -343,3 +343,40 @@ test('a closed tab retains its uncertain save until the user acknowledges the ob
   editor.acknowledge()
   expect(cache.pending(key)).toBeFalse()
 })
+
+test('agent previews reload clean worktree files and leave unsaved or uncertain edits alone', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', { path: 'ui.wireframe.json', source: 'worktree' })
+  await loaded(editor)
+  f.disk = 'revised'
+  editor.reloadIfClean()
+  await loaded(editor)
+  expect(editor.getSnapshot().text).toBe('revised')
+  editor.edit('unsaved')
+  f.disk = 'external change'
+  editor.reloadIfClean()
+  await loaded(editor)
+  expect(editor.getSnapshot().text).toBe('unsaved')
+  f.disk = 'revised'
+  f.failWrite = true
+  await editor.save()
+  expect(editor.getSnapshot().uncertain).toBe(true)
+  f.disk = 'another change'
+  editor.reloadIfClean()
+  await loaded(editor)
+  expect(editor.getSnapshot().uncertain).toBe(true)
+  expect(editor.getSnapshot().text).toBe('unsaved')
+})
+
+test('a preview reload preserves edits made before the disk read finishes', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', { path: 'ui.wireframe.json', source: 'worktree' })
+  await loaded(editor)
+  const base = editor.getSnapshot().base
+  f.disk = 'revised'
+  editor.reloadIfClean()
+  editor.edit('typing')
+  await loaded(editor)
+  expect(editor.getSnapshot()).toMatchObject({ base, text: 'typing', loading: false })
+  expect(editor.hasPendingChanges()).toBeTrue()
+})

@@ -99,3 +99,10 @@ test('only saved notes can follow a non-private planning task after navigation',
     expect(canStageWireframeFeedback(owner, changed, false, false)).toBe(false)
   }
 })
+
+test('workspace feedback stays with the originating ordinary task', () => {
+  const owner = { id: 'task', project_id: 'project', incognito: false, archived_at: null }
+  expect(canStageWireframeFeedback(owner, owner, true, true)).toBe(true)
+  expect(canStageWireframeFeedback(owner, owner, false, false)).toBe(true)
+  expect(canStageWireframeFeedback(owner, { ...owner, project_id: 'other' }, true, false)).toBe(false)
+})
