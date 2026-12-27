@@ -10,11 +10,13 @@ import (
 
 // ExperimentalConnection connects the Go transport pieces for isolated
 // integration testing. It does not implement the Rust worker pools, control
-// messages, queue overload notifications or full command validation; it must
+// messages for all client versions, queue overload notifications or full command validation; it must
 // not be used as a production daemon connection.
 type ExperimentalConnection struct {
 	Dispatcher *Dispatcher
 	Runtime    *RuntimeQueues
+	// Shutdown is set only when the daemon has a supervising parent.
+	Shutdown context.CancelFunc
 }
 
 func runtimeCommand(kind string) bool {
@@ -54,7 +56,8 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 	}
 	done := make(chan struct{})
 	defer close(done)
-	replies := make(chan connectionReply, 256)
+	replies := make(chan any, 256)
+	writerDone := make(chan struct{})
 	inflight := make(chan struct{}, 256)
 	var events <-chan HubMessage
 	var kicked <-chan struct{}
@@ -63,6 +66,7 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 		kicked = sub.Kicked
 	}
 	go func() {
+		defer close(writerDone)
 		defer conn.Close()
 		for {
 			select {
@@ -72,6 +76,12 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 				return
 			case reply := <-replies:
 				if conn.SetWriteDeadline(time.Now().Add(5*time.Second)) != nil {
+					return
+				}
+				if _, stop := reply.(shutdownAck); stop {
+					if conn.WriteJSON(reply) == nil {
+						c.Shutdown()
+					}
 					return
 				}
 				if conn.WriteJSON(reply) != nil {
@@ -87,9 +97,10 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 			}
 		}
 	}()
-	deliver := func(reply connectionReply) {
+	deliver := func(reply any) {
 		select {
 		case replies <- reply:
+		case <-writerDone:
 		case <-done:
 		}
 	}
@@ -103,6 +114,18 @@ func (c *ExperimentalConnection) Handle(ctx context.Context, conn *websocket.Con
 		}
 		request, err := DecodeRequestEnvelope(payload)
 		if err != nil {
+			if reply, handled := c.shutdownControl(payload, admission); handled {
+				if reply != nil {
+					deliver(reply)
+				}
+				if _, stop := reply.(shutdownAck); stop {
+					// The single socket writer must flush the acknowledgement
+					// before cancellation closes the listener.
+					<-writerDone
+					return
+				}
+				continue
+			}
 			if id, ok := RecoverRequestID(payload); ok {
 				deliver(errorReply(id, "daemon could not decode request: "+err.Error()))
 			}

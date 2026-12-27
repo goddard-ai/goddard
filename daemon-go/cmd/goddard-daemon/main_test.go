@@ -1222,3 +1222,53 @@ func checkCandidateComputerPermissionsDisabled(t *testing.T, ws *websocket.Conn)
 		return
 	}
 }
+
+func TestCandidateParentShutdown(t *testing.T) {
+	t.Setenv("GODDARD_DEV_DATA_DIR", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("GODDARD_DAEMON_TOKEN", "parent-test")
+	t.Setenv("WAKU_RUNTIME_HOST_BIN", "")
+	t.Setenv("WAKU_STABLE_RUNTIME_ROOT", "")
+	t.Setenv("SHELL", "/bin/sh")
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	done := make(chan error, 1)
+	go func() {
+		err := run(ctx, []string{"--parent-pid", fmt.Sprint(os.Getpid())}, writer, io.Discard)
+		_ = writer.CloseWithError(err)
+		done <- err
+	}()
+	var ready transport.DaemonReady
+	if err := json.NewDecoder(reader).Decode(&ready); err != nil {
+		t.Fatal(err)
+	}
+	ws, _, err := websocket.DefaultDialer.DialContext(ctx, "ws://"+ready.Address+"/v1", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+	deadline, _ := ctx.Deadline()
+	_ = ws.SetReadDeadline(deadline)
+	send := func(message map[string]any, expected string) {
+		t.Helper()
+		if err := ws.WriteJSON(message); err != nil {
+			t.Fatal(err)
+		}
+		var reply struct{ Type string }
+		if err := ws.ReadJSON(&reply); err != nil || reply.Type != expected {
+			t.Fatalf("wanted %s, got %s: %v", expected, reply.Type, err)
+		}
+	}
+	send(map[string]any{"type": "hello", "clientId": "20000000-0000-4000-8000-000000000012", "protocolVersion": ready.ProtocolVersion, "token": "parent-test"}, "hello")
+	send(map[string]any{"type": "shutdown"}, "shuttingDown")
+	select {
+	case err := <-done:
+		if err != nil || ctx.Err() != nil {
+			t.Fatalf("shutdown: %v, context: %v", err, ctx.Err())
+		}
+	case <-ctx.Done():
+		t.Fatal("daemon remained up after shutdown")
+	}
+}

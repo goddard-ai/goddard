@@ -473,6 +473,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	dispatch := &transport.Dispatcher{Hub: hub, Cache: &transport.ResponseCache{}, Backend: runtime, ManagesTerminalStart: true}
 	connection := &transport.ExperimentalConnection{Dispatcher: dispatch, Runtime: transport.NewRuntimeQueues(dispatch)}
+	if parentSet {
+		connection.Shutdown = cancel
+	}
 	handler := &transport.Server{
 		ProtocolVersion: transport.CurrentProtocolVersion, PrimaryToken: token,
 		AllowedOrigins: origins, Handle: connection.Handle,
