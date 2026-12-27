@@ -13917,11 +13917,28 @@ mod live_employee_approvals {
     #[gpui::test]
     fn agent_created_task_does_not_replace_new_task_defaults(cx: &mut gpui::TestAppContext) {
         let (_env, _daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        check_new_task_defaults(view, vcx, session_id, false);
+    }
+
+    #[gpui::test]
+    fn boss_chat_does_not_replace_new_task_defaults(cx: &mut gpui::TestAppContext) {
+        let (_env, _daemon, _supervisor, view, vcx, session_id, _) = model_selection_app(cx, true);
+        check_new_task_defaults(view, vcx, session_id, true);
+    }
+
+    fn check_new_task_defaults(
+        view: Entity<Waku>,
+        vcx: &mut VisualTestContext,
+        session_id: Uuid,
+        boss: bool,
+    ) {
         update_app(vcx, &view, |waku, window, cx| {
             waku.state.last_provider = ProviderKind::Codex;
             waku.state.last_model = Some("user-model".into());
             waku.state.last_reasoning_effort = Some("low".into());
-            waku.state.session_mut(session_id).unwrap().agent_created = true;
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.agent_created = !boss;
+            session.boss_managed = boss;
 
             waku.state.selected_session = None;
             waku.select_session(session_id, cx);
@@ -13948,6 +13965,22 @@ mod live_employee_approvals {
             assert_eq!(waku.state.last_provider, ProviderKind::Codex);
             assert_eq!(waku.state.last_model.as_deref(), Some("user-model"));
             assert_eq!(waku.state.last_reasoning_effort.as_deref(), Some("low"));
+
+            let project_id = session.project_id;
+            waku.state
+                .remember_project_runtime_mode(project_id, RuntimeMode::Ask);
+            let session = waku.state.session_mut(session_id).unwrap();
+            session.incognito = false;
+            session.runtime_mode = RuntimeMode::FullAccess;
+            session.begin_turn("Start delegated work");
+            let mut runtime = waku.runtimes.remove(&session_id).unwrap();
+            waku.handle_driver_event(session_id, &mut runtime, DriverEvent::TurnStarted, true, cx);
+            waku.runtimes.insert(session_id, runtime);
+
+            let draft = waku.state.new_session(project_id, waku.state.last_provider);
+            assert_eq!(draft.runtime_mode, RuntimeMode::Ask);
+            assert_eq!(draft.model.as_deref(), Some("user-model"));
+            assert_eq!(draft.reasoning_effort.as_deref(), Some("low"));
         });
     }
 

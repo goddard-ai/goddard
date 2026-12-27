@@ -2988,6 +2988,11 @@ pub struct ReleasedTranscript {
     pub activity_ids: Vec<Uuid>,
 }
 
+/// Boss Chat and delegated work keep their settings on the session itself.
+pub fn updates_new_task_defaults(session: &AgentSession) -> bool {
+    !session.agent_created && !session.boss_managed
+}
+
 impl PersistedState {
     pub fn session_mut(&mut self, id: Uuid) -> Option<&mut AgentSession> {
         let session = self.sessions.iter_mut().find(|session| session.id == id)?;
@@ -4327,21 +4332,21 @@ impl PersistedState {
         let Some(session) = self
             .selected_session
             .and_then(|selected| self.sessions.iter().find(|session| session.id == selected))
-            .cloned()
+            .filter(|session| updates_new_task_defaults(session))
         else {
             return;
         };
         if self.last_model.is_none() {
-            self.last_model = session.model;
+            self.last_model = session.model.clone();
         }
         if self.last_reasoning_effort.is_none() {
-            self.last_reasoning_effort = session.reasoning_effort;
+            self.last_reasoning_effort = session.reasoning_effort.clone();
         }
         if self.last_service_tier.is_none() {
-            self.last_service_tier = session.service_tier;
+            self.last_service_tier = session.service_tier.clone();
         }
         if self.last_context_window.is_none() {
-            self.last_context_window = session.context_window;
+            self.last_context_window = session.context_window.clone();
         }
     }
 }
@@ -6967,6 +6972,22 @@ mod tests {
         .unwrap();
         assert_eq!(state.sidebar_grouping, SidebarGrouping::Date);
         assert_eq!(state.sidebar_ordering, SidebarOrdering::LastCreated);
+    }
+
+    #[test]
+    fn restoring_boss_does_not_seed_missing_task_defaults() {
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let mut boss = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        boss.boss_managed = true;
+        boss.model = Some("boss-model".into());
+        boss.reasoning_effort = Some("high".into());
+        state.selected_session = Some(boss.id);
+        state.push_session(boss);
+
+        state.backfill_remembered_selection();
+        let draft = state.new_session(state.projects[0].id, ProviderKind::Codex);
+        assert_eq!(draft.model, None);
+        assert_eq!(draft.reasoning_effort, None);
     }
 
     #[test]

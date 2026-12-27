@@ -1,0 +1,1 @@
+- Boss Chat and standalone tasks now remember their model, reasoning effort, and access mode separately.

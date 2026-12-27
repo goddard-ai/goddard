@@ -1525,15 +1525,7 @@ impl Waku {
                     .get(&key)
                     .is_some_and(|state| !self.boss_ui.projects.contains_key(&state.identity.id))
             {
-                let session = self.selected_session();
-                let operation = BossOperation::Open {
-                    provider: session.map_or(ProviderKind::Codex, |session| session.provider),
-                    model: session.and_then(|session| session.model.clone()),
-                    mode: session
-                        .map(|session| session.runtime_mode)
-                        .unwrap_or(self.state.last_runtime_mode),
-                };
-                self.boss_request(key, operation, BossReply::List, cx);
+                self.boss_request(key, boss_open_operation(), BossReply::List, cx);
             }
         }
         if let Some(key) = finalized_plan_host
@@ -3138,27 +3130,7 @@ impl Waku {
     }
 
     fn open_boss_chat(&mut self, key: DaemonKey, cx: &mut Context<Self>) {
-        let provider = self
-            .selected_session()
-            .map(|session| session.provider)
-            .unwrap_or(ProviderKind::Codex);
-        let model = self
-            .selected_session()
-            .and_then(|session| session.model.clone());
-        let mode = self
-            .selected_session()
-            .map(|session| session.runtime_mode)
-            .unwrap_or(self.state.last_runtime_mode);
-        self.boss_request(
-            key,
-            BossOperation::Open {
-                provider,
-                model,
-                mode,
-            },
-            BossReply::Open,
-            cx,
-        );
+        self.boss_request(key, boss_open_operation(), BossReply::Open, cx);
     }
 
     fn boss_editor_dirty(&self, cx: &App) -> bool {
@@ -3528,6 +3500,16 @@ impl Waku {
                 );
             })
             .detach();
+    }
+}
+
+// The daemon reopens its persisted Boss session. These values only seed
+// the first chat, which must never inherit the foreground task's access.
+fn boss_open_operation() -> BossOperation {
+    BossOperation::Open {
+        provider: ProviderKind::Codex,
+        model: None,
+        mode: Default::default(),
     }
 }
 

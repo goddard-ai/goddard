@@ -1582,7 +1582,7 @@ impl Waku {
             context_window,
         )) = self
             .selected_session()
-            .filter(|session| session.detail_loaded && !session.agent_created)
+            .filter(|session| session.detail_loaded && updates_new_task_defaults(session))
             .map(|session| {
                 (
                     session.project_id,
@@ -6353,7 +6353,7 @@ impl Waku {
     fn remember_selected_model_traits(&mut self) {
         let Some((provider, model, reasoning_effort, service_tier, context_window)) = self
             .model_picker_session()
-            .filter(|session| !session.agent_created)
+            .filter(|session| updates_new_task_defaults(session))
             .and_then(|session| {
                 Some((
                     session.provider,
@@ -6577,7 +6577,7 @@ impl Waku {
                     to: model.clone(),
                 });
             }
-            if !session.agent_created {
+            if updates_new_task_defaults(session) {
                 self.state.last_provider = provider;
                 self.state.last_auto_route = false;
                 self.state.last_model = Some(model.clone());
@@ -6629,7 +6629,7 @@ impl Waku {
         }
         session.auto_route = true;
         session.updated_at = unix_time();
-        if !session.agent_created {
+        if updates_new_task_defaults(session) {
             self.state.last_auto_route = true;
         }
         self.save();
@@ -7599,7 +7599,7 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = Some(effort.clone());
-            if !session.agent_created {
+            if updates_new_task_defaults(session) {
                 self.state.last_reasoning_effort = Some(effort);
             }
             self.remember_selected_model_traits();
@@ -7618,7 +7618,7 @@ impl Waku {
         {
             let session_id = session.id;
             session.reasoning_effort = None;
-            if !session.agent_created {
+            if updates_new_task_defaults(session) {
                 self.state.last_reasoning_effort = None;
             }
             self.remember_selected_model_traits();
@@ -7634,7 +7634,7 @@ impl Waku {
         {
             let session_id = session.id;
             session.service_tier = Some(tier.clone());
-            if !session.agent_created {
+            if updates_new_task_defaults(session) {
                 self.state.last_service_tier = Some(tier);
             }
             self.remember_selected_model_traits();
@@ -7650,7 +7650,7 @@ impl Waku {
         {
             let session_id = session.id;
             session.context_window = Some(window.clone());
-            if !session.agent_created {
+            if updates_new_task_defaults(session) {
                 self.state.last_context_window = Some(window);
             }
             self.remember_selected_model_traits();

@@ -72,7 +72,7 @@ use crate::persistence::{
     PersistedSidebarGroup, PersistedState, PersistedTerminal, PersistedTranscriptScrollPosition,
     PersistedWindowState, RecentModelUse, SidebarDraftPreviewColor, SidebarGrouping,
     SidebarOrdering, SidebarProjectOrdering, StateStore, TaskReadDelay, TerminalLinkModifier,
-    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel,
+    UpdateChannel, VoiceBriefingSummaryModel, VoiceBriefingTtsModel, updates_new_task_defaults,
 };
 use crate::query::{Query, QueryCache};
 use crate::review_diff::{Snapshot as ReviewDiffSnapshot, Source as ReviewDiffSource};

@@ -543,7 +543,7 @@ impl Waku {
         self.state
             .sessions
             .iter()
-            .filter(|session| session.provider == provider)
+            .filter(|session| session.provider == provider && updates_new_task_defaults(session))
             .filter_map(|session| session.model.as_deref().map(|m| (m, session.updated_at)))
             .max_by_key(|(_, updated_at)| *updated_at)
             .map(|(model, _)| model.to_owned())
@@ -607,6 +607,7 @@ impl Waku {
                     window,
                 )
             }
+            None if session.boss_managed => (None, None, None, None),
             None => match self.mru_model_for(target) {
                 Some(model) => {
                     let (effort, tier, window) = self.state.model_traits_for(target, &model);
@@ -863,7 +864,7 @@ impl Waku {
             .state
             .sessions
             .iter()
-            .find(|session| session.id == session_id && !session.agent_created)
+            .find(|session| session.id == session_id && updates_new_task_defaults(session))
             && let Some(model) = session.model.clone()
         {
             self.state.last_provider = provider;

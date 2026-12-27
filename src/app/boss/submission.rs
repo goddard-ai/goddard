@@ -631,20 +631,7 @@ impl Waku {
             self.show_toast(tr!("boss.unreachable"));
             return;
         };
-        let cached = self
-            .state
-            .sessions
-            .iter()
-            .find(|session| session.id == command.session_id);
-        let operation = BossOperation::Open {
-            provider: cached
-                .map(|session| session.provider)
-                .unwrap_or(ProviderKind::Codex),
-            model: cached.and_then(|session| session.model.clone()),
-            mode: cached
-                .map(|session| session.runtime_mode)
-                .unwrap_or(self.state.last_runtime_mode),
-        };
+        let operation = boss_open_operation();
         let queue_background = self.live_deliverable_page().is_some();
         let old = command.session_id;
         let mut command = command;

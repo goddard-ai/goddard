@@ -682,7 +682,7 @@ impl Waku {
                 if let Some(session) = self.state.session_mut(session_id) {
                     if session.active_turn_id().is_some() {
                         if !session.incognito
-                            && !session.agent_created
+                            && updates_new_task_defaults(session)
                             && !session.is_side_chat()
                             && session.turns.last().is_some_and(|turn| {
                                 turn.turn_count == 1 && !turn.provider_turn_started

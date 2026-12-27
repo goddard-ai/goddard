@@ -841,6 +841,7 @@ pub(super) fn merge_session_catalog_row(
     local.side_chat_of = remote.side_chat_of;
     local.spawn_group_root = local.spawn_group_root.or(remote.spawn_group_root);
     local.agent_created |= remote.agent_created;
+    local.boss_managed |= remote.boss_managed;
     // A hydrated session's workspace is at least as fresh as the
     // stored column the projection carries — and may hold an unsaved
     // move — so only skeletons adopt it.
@@ -9796,7 +9797,7 @@ impl Waku {
         // draft's carryover never runs — the routed combo records instead,
         // once the decision lands.
         let first_model_use =
-            (!session.agent_created && !session.has_started() && !session.auto_route)
+            (updates_new_task_defaults(session) && !session.has_started() && !session.auto_route)
                 .then(|| self.session_model_combo(session))
                 .flatten()
                 .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast));
@@ -10233,7 +10234,7 @@ impl Waku {
                     session.service_tier.clone_from(&service_tier);
                     session.context_window.clone_from(&context_window);
                     session.updated_at = unix_time();
-                    (provider_changed, !session.agent_created)
+                    (provider_changed, updates_new_task_defaults(session))
                 })
                 .unwrap_or_default();
             if remember_defaults {
@@ -10252,7 +10253,7 @@ impl Waku {
                 .state
                 .sessions
                 .iter()
-                .find(|session| session.id == session_id && !session.agent_created)
+                .find(|session| session.id == session_id && updates_new_task_defaults(session))
                 .and_then(|session| {
                     self.session_model_combo(session)
                         .map(|(model_id, effort, fast)| (session.provider, model_id, effort, fast))
