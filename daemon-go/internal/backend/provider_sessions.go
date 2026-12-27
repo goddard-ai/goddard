@@ -145,7 +145,7 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	if !list {
 		nativeID := cursor.SessionID
-		if provider == "codex" {
+		if provider == "codex" || provider == "amp" {
 			nativeID = cursor.ThreadID
 		}
 		if nativeID == nil {
@@ -154,6 +154,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "amp":
+			history, err = b.loadAmpSession(ctx, binary, directory, *nativeID)
 		case "codex":
 			history, err = b.loadCodexSession(ctx, binary, *nativeID)
 		case "copilot":
@@ -196,6 +198,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "amp":
+		items, err = b.listAmpSessions(ctx, binary, int(min(*limit, 500)))
 	case "codex":
 		items, err = b.listCodexSessions(ctx, binary, int(min(*limit, 500)))
 	case "copilot":
@@ -231,7 +235,7 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	if b.Sessions != nil {
 		imported := b.Sessions.ImportedProviderIDs(provider)
 		key := "sessionId"
-		if provider == "codex" {
+		if provider == "codex" || provider == "amp" {
 			key = "threadId"
 		}
 		items = slices.DeleteFunc(items, func(item nativeSessionSummary) bool { return imported[item.Cursor[key]] })
@@ -256,13 +260,14 @@ func scanNativeLines(ctx context.Context, reader io.Reader, visit func([]byte)) 
 }
 
 type nativeEvent struct {
-	role, text string
-	resume     *string
-	prompt     bool
-	at         uint64
+	keepFirstTimestamp bool
+	role, text         string
+	resume             *string
+	prompt             bool
+	at                 uint64
 }
 
-// Claude and Copilot both retain completed turn markers for the entire
+// Claude, Copilot and Amp retain completed turn markers for the entire
 // session, but expose messages only from the last 100 turns.
 func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 	if n.prompt {
@@ -288,7 +293,9 @@ func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 		prev := &h.Messages[len(h.Messages)-1]
 		if prev.TurnID == t.ID && prev.Role == "assistant" {
 			prev.Content += "\n\n" + n.text
-			prev.Created = max(prev.Created, n.at)
+			if !n.keepFirstTimestamp {
+				prev.Created = max(prev.Created, n.at)
+			}
 			return nil
 		}
 	}

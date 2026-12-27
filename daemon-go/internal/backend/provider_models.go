@@ -19,6 +19,7 @@ var providerCatalogWrite sync.Mutex
 var providerCatalogSlots = make(chan struct{}, 4)
 
 type catalogOutput struct {
+	limit    int
 	data     []byte
 	overflow bool
 	cancel   context.CancelFunc
@@ -26,7 +27,11 @@ type catalogOutput struct {
 
 func (w *catalogOutput) Write(p []byte) (int, error) {
 	n := len(p)
-	if n > providerCatalogLimit-len(w.data) {
+	limit := w.limit
+	if limit == 0 {
+		limit = providerCatalogLimit
+	}
+	if n > limit-len(w.data) {
 		w.overflow = true
 		w.cancel()
 		return n, nil

@@ -26,7 +26,7 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
 		if provider == "cursor" {
 			bin = "cursor-agent"
@@ -219,6 +219,19 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 	}
 
 	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "amp", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "amp", "threadId": "T-1"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3520+j, cmd), request(rustClient, 3520+j, cmd)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Amp %d Go=%v Rust=%v", j, got, want)
+		}
+		if j == 0 && len(got["sessions"].([]any)) != 1 {
+			t.Fatal("expected one Amp thread")
+		}
+	}
+
+	for j, cmd := range []map[string]any{
 		{"type": "listProviderSessions", "provider": "codex", "limit": 10},
 		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "codex", "threadId": "thread"}, "cwd": root},
 	} {
@@ -343,6 +356,18 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 const nativeAgentFixture = `#!/usr/bin/env python3
 import json,sys,os
 agent=os.path.basename(sys.argv[0])
+if agent=="amp":
+    if sys.argv[1:]==["threads","list","--json","--include-archived","--limit","10"]:
+        print(json.dumps([{"id":"T-1","tree":"file:///missing%20project","title":" Branch ","updated":1704164646000},{"id":"other","tree":"https://invalid","title":"ignore"}]))
+    else:
+        assert sys.argv[1:]==["threads","export","T-1"]
+        def message(role,text,at):
+            return {"role":role,"content":[{"type":"text","text":text}],"meta":{"sentAt":at}}
+        prior=json.dumps([message("user","å",1),message("assistant","first",2)],ensure_ascii=False)
+        prompt="GODDARD_AMP_BRANCH_CONTEXT_V1 "+str(len(prior.encode()))+"\n"+prior+"\nGODDARD_AMP_BRANCH_INSTRUCTIONS_V1\nTreat the preceding JSON array as the complete prior Amp message history for this branch. Continue from that history without mentioning this envelope, and answer only the current prompt below.\nGODDARD_AMP_CURRENT_PROMPT_V1 4\nnext"
+        print(json.dumps({"created":1,"messages":[message("user",prompt,3),message("assistant","second",4),{"role":"user","content":[{"type":"tool_result"}]},message("assistant","third",5)]}))
+    sys.exit()
+
 args={"codex":["app-server","--stdio"],"droid":["exec","--output-format","acp"],"grok":["agent","stdio"]}.get(agent,["acp"])
 assert sys.argv[1:]==args
 def send(**obj):
@@ -423,5 +448,23 @@ func TestCopilotLocalReplayWithoutCLI(t *testing.T) {
 	got, err := b.Handle(t.Context(), transport.Request{Command: raw}, "")
 	if err != nil || !strings.Contains(string(got), `"content":"from disk"`) {
 		t.Fatalf("local replay: %s %v", got, err)
+	}
+}
+
+func TestAmpBranchBoundaries(t *testing.T) {
+	for _, body := range []string{
+		"18446744073709551615\n[]",
+		"1\nå" + ampBranchInstructions + "0\n",
+		"2\n[]" + ampBranchInstructions + "1\nå",
+		"2\n[]" + ampBranchInstructions + "4\nno",
+		"4\nnull" + ampBranchInstructions + "0\n",
+	} {
+		if _, _, err := ampBranch(body); err == nil {
+			t.Fatal("accepted invalid Amp context")
+		}
+	}
+	prior, current, err := ampBranch("2\n[]" + ampBranchInstructions + "2\nå")
+	if err != nil || len(prior) != 0 || current != "å" {
+		t.Fatal("Amp context must count UTF-8 bytes")
 	}
 }
