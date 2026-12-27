@@ -1,0 +1,1 @@
+- One now dismisses stale questions and controls as soon as a task runtime is replaced, before reconnecting.

@@ -758,28 +758,31 @@ export function createLiveRuntimeStore(
       handoff?.accept(event)
     }
 
+    function retireRuntime() {
+      if (visit !== currentVisit) return
+      checking = null
+      snapshotGeneration++
+      handoff?.stop()
+      handoff = undefined
+      state$.work?.retire()
+      connection = undefined
+      state$.runtimeId = null
+      state$.live = null
+      state$.previews = []
+      state$.permission = null
+      state$.daemonRequest = null
+      retireInput(state$.userInput)
+      state$.userInput = null
+      state$.loadingEarlier = false
+      state$.loadingPayload = null
+      state$.supportsUserInputActions = false
+      state$.supportsSteer = false
+    }
+
     observer = createTaskObserver(client, {
       allowUnfiltered: true,
       onEvent: handleEvent,
-      onRuntimeRetired: () => {
-        if (visit !== currentVisit) return
-        snapshotGeneration++
-        handoff?.stop()
-        handoff = undefined
-        state$.work?.retire()
-        connection = undefined
-        state$.runtimeId = null
-        state$.live = null
-        state$.previews = []
-        state$.permission = null
-        state$.daemonRequest = null
-        retireInput(state$.userInput)
-        state$.userInput = null
-        state$.loadingEarlier = false
-        state$.loadingPayload = null
-        state$.supportsUserInputActions = false
-        state$.supportsSteer = false
-      },
+      onRuntimeRetired: retireRuntime,
       onRuntime: (runtimeId, supports, supportsSteer) => {
         if (visit !== currentVisit) return
         if (!client.taskViewsAvailable && connection?.runtimeId !== runtimeId)
@@ -812,7 +815,10 @@ export function createLiveRuntimeStore(
       missing: () => reportMissingRuntime(client, task.id),
       replaced: () => {
         if (visit !== currentVisit) return
-        state$.work?.retire()
+        // Drop the old subscription before backoff. A late taskViewSnapshot
+        // must not reinstall its prompts while we wait for the new runtime.
+        void observer?.select(null)
+        retireRuntime()
         recover('The task runtime changed. Reconnecting…')
       },
     })
