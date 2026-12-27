@@ -30,6 +30,7 @@ type WorkspaceFileBackend struct {
 	integrations           repositoryIntegrationGate
 	landingQueue           *landingQueue
 	OnLandingActivity      func(error)
+	NotifyPush             func(origin string, branches []string)
 	ReadSubmissionSettings func() ([]byte, error)
 	SubmissionDataRoot     string
 	SubmissionProjectless  *storage.ProjectlessStore
@@ -46,6 +47,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		return nil, errors.New("invalid command type")
 	}
 	switch kind {
+	case "getProjectSyncInfo", "pushProjectSync", "pullProjectSync":
+		if agent != "" {
+			return nil, errors.New("project sync requires user authority")
+		}
+		return b.projectSync(ctx, kind, request.Command)
 	case "loadSkills", "trashSkills", "setSkillsEnabled":
 		return handleSkills(ctx, kind, request.Command, agent)
 	}
