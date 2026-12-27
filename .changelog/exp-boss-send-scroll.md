@@ -1,0 +1,1 @@
+- Sending a prompt in Boss chat keeps your place in the conversation.

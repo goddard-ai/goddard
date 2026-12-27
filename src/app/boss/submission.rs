@@ -510,15 +510,15 @@ impl Waku {
         if let Some(preview) = submission.transcript_preview() {
             if panel_request.is_some() {
                 self.show_employee_prompt_preview(session, preview, cx);
+                if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
+                    self.scroll_transcript_to_bottom(cx);
+                }
             } else {
                 let previews = self.boss_ui.chat_previews.entry(key).or_default();
                 if !previews.iter().any(|message| message.id == id) {
                     previews.push(preview);
                     self.refresh_runtime_submission_indicator(session, cx);
                 }
-            }
-            if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
-                self.scroll_transcript_to_bottom(cx);
             }
         }
         let prompt = Prompt {

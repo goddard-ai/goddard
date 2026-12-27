@@ -15331,7 +15331,7 @@ mod live_employee_approvals {
         cx: &mut gpui::TestAppContext,
     ) {
         use waku_client::boss::{BossOperation, BossResult};
-        use waku_protocol::boss_chat::Routing;
+        use waku_protocol::boss_chat::{Event, EventContent, Routing};
 
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
@@ -15368,11 +15368,32 @@ mod live_employee_approvals {
             command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
         )));
 
+        update_app(vcx, &view, |waku, _, _| waku.state.boss_experiment_enabled = true);
+        let request_id = Uuid::new_v4();
+        let events = (0..30).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Answer { intent: None, text: format!("Answer {index}") },
+        }).collect();
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
         update_app(vcx, &view, |waku, _, cx| {
-            waku.state.boss_experiment_enabled = true;
+            waku.pin_transcript_for_disclosure();
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: 6,
+                offset_in_item: px(5.0),
+            });
+            let before_send = waku.active_transcript_rows().logical_scroll_top();
             for text in prompts {
                 waku.submit_composer_submission(ComposerSubmission::plain(text.into()), cx);
             }
+            let after_send = waku.active_transcript_rows().logical_scroll_top();
+            assert_eq!(after_send.item_ix, before_send.item_ix);
+            assert_eq!(after_send.offset_in_item, before_send.offset_in_item);
             let rows = waku.selected_transcript_row_kinds();
             assert_eq!(rows.iter().filter(|row| matches!(row, TranscriptRowKind::PendingPrompt(_))).count(), 2);
             assert_eq!(rows.iter().filter(|row| **row == TranscriptRowKind::WorkingIndicator).count(), 1);
