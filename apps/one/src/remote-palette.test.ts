@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { remoteDateGroups } from './remote-date-groups'
-import { remotePaletteTasks } from './remote-palette'
+import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 
 test('palette results distinguish matching remote titles and route by original host identity', () => {
   const task = {
@@ -42,4 +42,21 @@ test('palette results distinguish matching remote titles and route by original h
   expect(west!.target.sessionId).toBe(task.id)
   identities.set('west', {})
   expect(remotePaletteTasks(catalogs, targets).has(west!.task.id)).toBe(false)
+})
+
+test('only ordinary archived task visits request restoration', () => {
+  const identity = {}
+  const row = { id: 'same', project_id: 'repo' }
+  const archived = { ...row, archived_at: 123, metadata_revision: 9 }
+  expect(remoteTaskVisit('east', identity, archived).archive).toEqual({ at: 123, revision: 9 })
+  for (const task of [
+    row,
+    { ...archived, boss_managed: true },
+    { ...archived, friend_peer_id: 'peer' },
+    { ...archived, side_chat_of: 'parent' },
+  ]) {
+    expect(remoteTaskVisit('east', identity, task)).toEqual({
+      hostId: 'east', identity, sessionId: 'same', projectId: 'repo',
+    })
+  }
 })

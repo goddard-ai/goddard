@@ -14,6 +14,20 @@ export type RemotePaletteTask = {
   detail: string
 }
 
+// A cached routing row has no archive metadata. Only a confirmed catalog
+// can supply the revision needed to restore an ordinary archived task.
+export function remoteTaskVisit(
+  hostId: string,
+  identity: object,
+  task: Pick<AgentSession, 'id' | 'project_id' | 'archived_at' | 'metadata_revision' |
+    'boss_managed' | 'friend_peer_id' | 'side_chat_of'>,
+): RemoteTaskTarget {
+  const target = { hostId, identity, projectId: task.project_id, sessionId: task.id }
+  if (task.archived_at == null || task.boss_managed || task.friend_peer_id || task.side_chat_of)
+    return target
+  return { ...target, archive: { at: task.archived_at, revision: task.metadata_revision ?? 0 } }
+}
+
 // Scoped IDs only participate in local ranking. Preserve the original host
 // identity for selection and use original task IDs on the wire.
 export function remotePaletteTasks(
@@ -40,13 +54,7 @@ export function remotePaletteTasks(
     result.set(id, {
       task: { ...row.task, id, project_id: scopedProject } as AgentSession,
       client: row.status ? null : catalogs.clientFor(hostId),
-      target:
-        row.task.archived_at == null
-          ? row.target
-          : {
-              ...row.target,
-              archive: { at: row.task.archived_at, revision: row.task.metadata_revision ?? 0 },
-            },
+      target: row.task.archived_at == null ? row.target : remoteTaskVisit(hostId, identity, row.task),
       project,
       projectLabel,
       projectPath: metadata?.path,

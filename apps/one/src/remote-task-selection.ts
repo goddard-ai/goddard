@@ -1,5 +1,6 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { proxy, readonly, subscribe } from 'onyxia/valtio'
+import type { FindMatch } from './live-transcript-find'
 import type { TranscriptPosition } from './transcript-position'
 import type { InputDraft } from './input-draft'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
@@ -19,6 +20,11 @@ export function createRemoteTaskSelection(
   const positions = new WeakMap<object, Map<string, TranscriptPosition>>()
   const inputDrafts = new WeakMap<object, Map<string, InputDraft>>()
   const transcript = createTranscriptStore()
+  // Explicit message navigation survives a dropped transport. Parked reading
+  // positions belong to the view and must never replace this selection.
+  const landingTranscript = createTranscriptStore()
+  let landingTarget: string | FindMatch | undefined
+  let landingSequence = 0
   const state = proxy({
     hostId: null as string | null,
     sessionId: null as string | null,
@@ -40,6 +46,22 @@ export function createRemoteTaskSelection(
     if (client && selected) void transcript.open(client, selected.sessionId)
   })
 
+  function clearLanding() {
+    landingTarget = undefined
+    state.landing = null
+    landingTranscript.clear()
+  }
+
+  function openLanding(target: string | FindMatch) {
+    if (!client || !selected) return
+    landingTarget = target
+    state.landing = {
+      visit: ++landingSequence,
+      messageId: typeof target === 'string' ? target : target.entryId,
+    }
+    void landingTranscript.open(client, selected.sessionId, target)
+  }
+
   function releaseTask() {
     draftCurrent = null
     state.draftProjectId = null
@@ -50,7 +72,7 @@ export function createRemoteTaskSelection(
     status = undefined
     live.clear()
     transcript.clear()
-    state.landing = null
+    clearLanding()
     state.hostId = null
     state.sessionId = null
     state.offline = false
@@ -73,9 +95,13 @@ export function createRemoteTaskSelection(
     if (changed) {
       live.clear()
       transcript.clear()
+      landingTranscript.clear()
       client = current.client
       state.offline = !client
-      if (client) void transcript.open(client, selected.sessionId)
+      if (client) {
+        void transcript.open(client, selected.sessionId)
+        if (landingTarget) void landingTranscript.open(client, selected.sessionId, landingTarget)
+      }
     }
     if (client) void live.open(client, current.task as AgentSession)
   }
@@ -84,6 +110,7 @@ export function createRemoteTaskSelection(
   return {
     state: readonly(state),
     transcript,
+    landingTranscript,
     live,
     clear,
     beginDraft(hostId: string, projectId: string, current: () => boolean, worktree?: DraftWorktree, incognito = false, privateId?: string) {
@@ -149,8 +176,11 @@ export function createRemoteTaskSelection(
         ...bindAttention(live, () => selected === owner && client === transport && transport.connected),
       }
     },
+    reveal(target: string | FindMatch, current: () => boolean) {
+      if (current()) openLanding(target)
+    },
     consumeLanding(visit: number) {
-      if (state.landing?.visit === visit) state.landing = null
+      if (state.landing?.visit === visit) clearLanding()
     },
     async select(target: RemoteTaskTarget, messageId?: string, current = () => true) {
       if (disposed || !current()) return false
@@ -162,7 +192,7 @@ export function createRemoteTaskSelection(
           return false
         if (selected?.identity !== target.identity || selected?.sessionId !== target.sessionId)
           client = null
-        state.landing = messageId ? { visit: request, messageId } : null
+        clearLanding()
         draftCurrent = null
         state.draftProjectId = null
         state.draftWorktree = null
@@ -171,6 +201,7 @@ export function createRemoteTaskSelection(
         state.hostId = target.hostId
         state.sessionId = target.sessionId
         sync()
+        if (messageId) openLanding(messageId)
         return true
       } catch (error) {
         if (request !== generation || !current()) return false

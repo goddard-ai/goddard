@@ -1,6 +1,7 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'errors.task_link_unknown',
   'command_palette.new_task',
   'command_palette.new_task_in',
   'command_palette.new_task_in_same_worktree',

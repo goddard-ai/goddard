@@ -1,7 +1,7 @@
 import { remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
 import { waitForLinkedTask } from './desktop-deep-link'
-import { remotePaletteTasks } from './remote-palette'
+import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
 import type { ResponsePayload, WakuClient } from '@waku/client'
@@ -46,7 +46,7 @@ test('catalog routing follows each host through disconnect, repoint and removal'
   expect(identity).not.toBeNull()
   await remotes.connect('host')
   expect(catalogs.routing.clientForSession(local, 'shared-task')).toBe(localClient)
-  expect(catalogs.routing.clientForSession(owner, 'shared-task')).toBe(clients.get('first'))
+  expect(catalogs.routing.clientForSession(owner, 'shared-task')).toBe(clients.get('first')!)
   disconnect()
   expect(remotes.identityFor('host')).toBe(identity)
   expect(catalogs.hosts.host?.catalog?.sessions[0]?.id).toBe('shared-task')
@@ -54,8 +54,8 @@ test('catalog routing follows each host through disconnect, repoint and removal'
     'remote daemon is disconnected',
   )
   const reconnected = await catalogs.connectRemoteProject('host', 'shared-project', '/repo')
-  expect(reconnected.identity).toBe(identity)
-  expect(reconnected.client).toBe(clients.get('first'))
+  expect(reconnected.identity).toBe(identity!)
+  expect(reconnected.client).toBe(clients.get('first')!)
   await expect(catalogs.connectRemoteProject('host', 'shared-project', '/other')).rejects.toThrow(
     'Could not connect to this remote project',
   )
@@ -65,7 +65,7 @@ test('catalog routing follows each host through disconnect, repoint and removal'
   expect(() => catalogs.routing.clientForSession(owner, 'shared-task')).toThrow('owner is unknown')
   expect(catalogs.routing.clientForSession(local, 'shared-task')).toBe(localClient)
   await remotes.connect('host')
-  expect(catalogs.routing.clientForSession(owner, 'shared-task')).toBe(clients.get('second'))
+  expect(catalogs.routing.clientForSession(owner, 'shared-task')).toBe(clients.get('second')!)
   remotes.setHosts([])
   expect(remotes.identityFor('host')).toBeNull()
   expect(() => catalogs.routing.clientForSession(owner, 'shared-task')).toThrow('owner is unknown')
@@ -229,7 +229,7 @@ test('remote selection fences late reconnects and reopens only the selected host
   resume()
   expect(await pending).toBe(false)
   expect(selection.state.hostId).toBe('b')
-  expect(catalogs.selectedRemoteProject()?.identity).toBe(remotes.identityFor('b'))
+  expect(catalogs.selectedRemoteProject()?.identity).toBe(remotes.identityFor('b')!)
   expect(reads).toEqual(['b'])
   drops.get('b')!()
   expect(selection.state.offline).toBe(true)
@@ -543,7 +543,9 @@ test('archived palette selection restores on the original host only after revisi
   task = { ...task, metadata_revision: 4 }
   await expect(catalogs.connectRemoteTask(stale.target)).rejects.toThrow('changed elsewhere')
   expect(calls).toEqual(['loadTaskState'])
-  expect((await catalogs.connectRemoteTask(result().target)).client).toBe(client)
+  const fresh = remoteTaskVisit('east', stale.target.identity, task)
+  expect(fresh).toEqual(result().target)
+  expect((await catalogs.connectRemoteTask(fresh)).client).toBe(client)
   expect(calls).toEqual(['loadTaskState', 'loadTaskState', 'applySidebarIntent'])
   expect(catalogs.remoteSidebarTasks()[0]?.task.id).toBe('same')
   expect(result()).toBeUndefined()

@@ -184,3 +184,65 @@ test('palette message landings belong to one successful selection and cannot cle
   expect(selection.state.landing).toBeNull()
   selection.dispose()
 })
+
+test('remote message visits survive transport loss and ignore the dropped connection’s reply', async () => {
+  const hosts = proxy({ online: true })
+  const delayed = Promise.withResolvers<void>()
+  const reads: string[] = []
+  function transport(name: string) {
+    return {
+      connected: true,
+      transcriptWindowsAvailable: true,
+      runtimeEventsEnabled: true,
+      subscribe: () => () => {},
+      async request(command: any) {
+        if (command.type !== 'readTranscriptWindow') return { type: 'ack' }
+        const target = command.request.target
+        const entries = []
+        if (target.kind === 'around') {
+          reads.push(name + '/' + target.entryId)
+          if (name === 'first') await delayed.promise
+          entries.push({ data: { kind: 'message', message: { id: target.entryId, content: name } } })
+        }
+        return { type: 'transcriptWindow', window: { sessionId: 'same', entries } }
+      },
+    } as unknown as WakuClient
+  }
+  let client = transport('first')
+  const selection = createRemoteTaskSelection(
+    hosts,
+    async () => ({ client }),
+    () => ({ client: hosts.online ? client : null, task: { id: 'same', status: 'idle' } }),
+  )
+  const target = { hostId: 'east', identity: {}, sessionId: 'same', projectId: 'repo' }
+  function reconnect(name: string) {
+    hosts.online = false
+    client = transport(name)
+    hosts.online = true
+  }
+  try {
+    await selection.select(target, 'linked')
+    const visit = selection.state.landing!.visit
+    const stale = selection.captureVisit('east', 'same', client)
+    reconnect('second')
+    await Bun.sleep(0)
+    delayed.resolve()
+    await Bun.sleep(0)
+    expect(selection.state.landing?.visit).toBe(visit)
+    const saved = selection.landingTranscript.data
+    expect(saved?.kind === 'window' && saved.window.entries[0]?.data).toMatchObject({
+      message: { id: 'linked', content: 'second' },
+    })
+    selection.reveal('obsolete', stale)
+    selection.reveal({ entryId: 'match' }, selection.captureVisit('east', 'same', client))
+    selection.consumeLanding(visit)
+    reconnect('third')
+    expect(selection.landingTranscript.targetMessage).toBe('match')
+    selection.consumeLanding(selection.state.landing!.visit)
+    reconnect('fourth')
+    expect(selection.landingTranscript.targetMessage).toBeNull()
+    expect(reads).toEqual(['first/linked', 'second/linked', 'second/match', 'third/match'])
+  } finally {
+    selection.dispose()
+  }
+})

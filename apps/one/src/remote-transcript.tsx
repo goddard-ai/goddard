@@ -1,3 +1,5 @@
+import { remoteTaskVisit } from './remote-palette'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { landCandidate } from './land-suggestion'
 import type { TaskPanel } from './task-panel'
 import type { TurnReviewRequest } from './workspace-review-data'
@@ -34,7 +36,7 @@ import type {
   WakuClient,
 } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace-mount'
@@ -136,15 +138,17 @@ export function RemoteTranscript({
   const [forkRecoveryMessage, setForkRecoveryMessage] = useState<string | null>(null)
   const { selection, forks } = workspace.catalogs
   const forkState = useSnapshot(forks.state)
+  const locale = useContext(DesktopLanguage)
   const { hostId, sessionId, draftProjectId, draftWorktree, draftIncognitoId, offline, connecting, landing } = useSnapshot(
     selection.state,
   )
   const client = hostId ? workspace.remotes.clientFor(hostId) : null
   // Keep the live view subscribed while the user reads an older match.
-  const search = useMemo(() => createTranscriptStore(), [hostId, sessionId, client])
-  useEffect(() => () => search.clear(), [search])
+  const parked = useMemo(() => createTranscriptStore(), [hostId, sessionId, client, landing?.visit])
+  useEffect(() => () => parked.clear(), [parked])
+  const search = landing ? selection.landingTranscript : parked
   const result = useSnapshot(search)
-  const [visit, setVisit] = useState(0)
+  const visit = landing?.visit ?? 0
   const latestVisit = useRef(visit)
   latestVisit.current = visit
   const [rewindWarning, setRewindWarning] = useState<string | null>(null)
@@ -157,7 +161,7 @@ export function RemoteTranscript({
   useEffect(() => {
     if (!findOpen) setLiveFindLanding(null)
   }, [findOpen])
-  const searching = !!result.targetMessage
+  const searching = !!landing || !!result.targetMessage
   const store = searching ? search : selection.transcript
   const transcript = useSnapshot(store)
   const runtime = useSnapshot(selection.live)
@@ -208,13 +212,6 @@ export function RemoteTranscript({
     } catch {}
   }
   const checked = useRef<typeof search | null>(null)
-  useEffect(() => {
-    if (!landing || !client || !sessionId || offline || connecting) return
-    checked.current = search
-    selection.consumeLanding(landing.visit)
-    setVisit((n) => n + 1)
-    void search.open(client, sessionId, landing.messageId)
-  }, [landing, client, sessionId, offline, connecting, selection, search])
   const savedPosition = identity && sessionId
     ? selection.position(identity, sessionId) ?? positionStorage?.positions.get(sessionId)
     : undefined
@@ -228,7 +225,6 @@ export function RemoteTranscript({
     checked.current = search
     if (missing && hostId && identity && !search.targetMessage) {
       const current = selection.captureVisit(hostId, sessionId, client)
-      setVisit(0)
       void search.open(client, sessionId, missing, () => {
         if (current()) saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
       })
@@ -324,16 +320,7 @@ export function RemoteTranscript({
       if (!id) return workspace.catalogs.startRemoteDraft(hostId, identity, projectId)
       const destination = catalog.sessions.find((item) => item.id === id)
       if (!destination || destination.project_id !== projectId) return false
-      return selection.select({
-        hostId,
-        identity,
-        projectId,
-        sessionId: id,
-        archive:
-          destination.archived_at == null
-            ? undefined
-            : { at: destination.archived_at, revision: destination.metadata_revision ?? 0 },
-      })
+      return selection.select(remoteTaskVisit(hostId, identity, destination))
     },
   }
   if (draftProjectId && project)
@@ -407,8 +394,10 @@ export function RemoteTranscript({
   const dock = git && !task.boss_managed ? remoteDock(identity, task.id, git.target.cwd) : null
   const title = task.title.trim()
   const returnToLatest = () => {
+    if (!current() || selection.state.landing?.visit !== landing?.visit) return
     saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
-    search.clear()
+    if (landing) selection.consumeLanding(landing.visit)
+    else parked.clear()
   }
   const rewindDisabled = {
     rewindReplacementRecorded: false,
@@ -474,16 +463,17 @@ export function RemoteTranscript({
             onClose={closeFind}
             onOutputFind={setOutputFind}
             onFind={(match) => {
+              if (!current()) return
               const liveMatch = match.live
               if (liveMatch) {
                 if (activeLive?.session.id !== sessionId) return
-                search.clear()
+                if (landing) selection.consumeLanding(landing.visit)
+                else parked.clear()
                 setLiveFindLanding({ taskId: sessionId, key: crypto.randomUUID(), ...liveMatch })
                 return
               }
               setLiveFindLanding(null)
-              setVisit((n) => n + 1)
-              void search.open(client, sessionId, match)
+              selection.reveal(match, current)
             }}
           />
         )}
@@ -517,8 +507,7 @@ export function RemoteTranscript({
             onTurnPage={messageId => {
               if (!current()) return
               setLiveFindLanding(null)
-              setVisit(n => n + 1)
-              void search.open(client, sessionId, messageId)
+              selection.reveal(messageId, current)
             }}
             onTurnTail={searching ? returnToLatest : undefined}
             workspace={workspace}
@@ -591,16 +580,11 @@ export function RemoteTranscript({
                 (session) => session.id === link.taskId,
               )
               if (!linked) {
-                setTaskLinkError('This task link points to an unknown task.')
+                setTaskLinkError(desktopText(locale, 'errors.task_link_unknown'))
                 return
               }
               setTaskLinkError(null)
-              void selection.select({
-                hostId,
-                identity,
-                projectId: linked.project_id,
-                sessionId: linked.id,
-              }, link.messageId).catch(() => {
+              void selection.select(remoteTaskVisit(hostId, identity, linked), link.messageId).catch(() => {
                 const selected = selection.state
                 if (selected.hostId === hostId && selected.sessionId === sessionId &&
                     workspace.remotes.identityFor(hostId) === identity) {

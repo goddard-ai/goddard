@@ -1927,7 +1927,10 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       const target = { hostId, identity, projectId: expected.project_id, sessionId: expected.id }
       if (!await catalogs.selection.select(target))
         throw new Error('One could not select the fixture through its remote catalog.')
-      const transcript = catalogs.selection.transcript
+      await checkTranscript(catalogs.selection.transcript, expected)
+      return target
+    }
+    async function checkTranscript(transcript: typeof catalogs.selection.transcript, expected: AgentSession) {
       const deadline = Date.now() + 5000
       while (transcript.loading && Date.now() < deadline) await Bun.sleep(25)
       const saved = transcript.data
@@ -1939,7 +1942,6 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
           entry.data.message.content === expected.messages[0]?.content,
         )
       ) throw new Error('One loaded the wrong transcript for a matching remote task ID.')
-      return target
     }
     const primary = await select(primaryHost.id, task)
     const secondary = await select(peerHost.id, peerTask)
@@ -1983,9 +1985,18 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
     const verifyAttachments = await stageRemoteAttachments(right.client, left.client, remoteTask, visit)
     await verifyAttachments(right.client)
     await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerWorktree, async () => {
+      const message = peerTask.messages[0]!
+      const selection = catalogs.selection
+      selection.reveal(message.id, visit)
+      const landing = selection.state.landing
+      if (!landing) throw new Error('The remote message visit did not start.')
       right.client.disconnect()
       await catalogs.reconnectHost(peerHost.id)
       const replacement = (await catalogs.connectRemoteTask(secondary)).client
+      await checkTranscript(selection.landingTranscript, peerTask)
+      if (selection.state.landing?.visit !== landing.visit)
+        throw new Error('The message visit did not recover on the original remote.')
+      selection.consumeLanding(landing.visit)
       await verifyAttachments(replacement)
       return replacement
     })

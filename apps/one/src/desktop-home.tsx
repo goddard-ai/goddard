@@ -257,7 +257,7 @@ import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
-import { remotePaletteTasks } from './remote-palette'
+import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
@@ -960,8 +960,7 @@ function DesktopWorkspace() {
       return
     }
     if (!taskState.sessions.some((task) => task.id === notificationTarget.taskId)) return
-    navigationVersion.current++
-    setSelectedTaskId(notificationTarget.taskId)
+    void openTaskVisit(notificationTarget.taskId)
     One.Notifications.acknowledgeResponse(notificationTarget.identifier)
     setNotificationTarget(null)
   }, [notificationTarget, connectedClient, taskState])
@@ -996,11 +995,11 @@ function DesktopWorkspace() {
       }
       const catalog = catalogs.hosts[remote.hostId]?.catalog
       const task = catalog && 'type' in catalog && catalog.sessions.find(
-        (row) => row.id === notificationTarget.taskId && row.archived_at == null,
+        (row) => row.id === notificationTarget.taskId,
       )
       if (task) {
         setFocusedProjectId(null)
-        selectRemoteTask({ hostId: remote.hostId, identity, projectId: task.project_id, sessionId: task.id })
+        selectRemoteTask(remoteTaskVisit(remote.hostId, identity, task))
       } else setWorkspaceError('The notified remote task is unavailable.')
       acknowledge()
     })().catch(() => {
@@ -2122,8 +2121,10 @@ function DesktopWorkspace() {
       setSelectedTask(null)
       setWorkspaceError(null)
       return true
-    }).catch(() => {
-      if (current()) setWorkspaceError('Could not connect to this remote task.')
+    }).catch((cause) => {
+      if (current()) setWorkspaceError(
+        target.archive && cause instanceof Error ? cause.message : 'Could not connect to this remote task.',
+      )
       return false
     })
   }
@@ -3492,12 +3493,14 @@ function DesktopWorkspace() {
     }
   }
 
-  async function openPaletteTask(id: string, messageId?: string) {
-    const client = connectedClientRef.current
+  async function openTaskVisit(id: string, messageId?: string, signal?: AbortSignal) {
+    const client = connectedClient
     const selected = taskState?.sessions.find((task) => task.id === id)
-    if (!client || !selected) return
+    if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
     const version = ++navigationVersion.current
-    if (selected.archived_at != null) {
+    const current = () => !signal?.aborted && navigationVersion.current === version &&
+      connectedClientRef.current === client
+    if (selected.archived_at != null && !selected.boss_managed && !selected.friend_peer_id && !selected.side_chat_of) {
       try {
         const restored = await undoTaskArchive(
           {
@@ -3505,11 +3508,12 @@ function DesktopWorkspace() {
             daemon: daemonIdentity,
             clientId: sidebarClientId.current,
             generation: () => ++sidebarGeneration.current,
+            // Finish an accepted workspace restore even if navigation moves on.
             current: () => connectedClientRef.current === client,
           },
           selected,
         )
-        if (connectedClientRef.current !== client) throw new Error('The daemon connection changed.')
+        if (connectedClientRef.current !== client) return
         setTaskState((previous) =>
           previous
             ? {
@@ -3520,7 +3524,7 @@ function DesktopWorkspace() {
         )
         refreshWorkspace.current?.()
       } catch (cause) {
-        if (connectedClientRef.current === client) {
+        if (current()) {
           setWorkspaceError(
             cause instanceof Error ? cause.message : 'Could not restore the archived task.',
           )
@@ -3529,7 +3533,8 @@ function DesktopWorkspace() {
         return
       }
     }
-    if (navigationVersion.current !== version || connectedClientRef.current !== client) return
+    if (!current()) return
+    if (focusedProjectId !== selected.project_id) setFocusedProjectId(null)
     setSearchLanding(messageId ? { taskId: id, messageId, key: crypto.randomUUID() } : null)
     setSelectedTaskId(id)
     return true
@@ -3856,11 +3861,11 @@ function DesktopWorkspace() {
 
   async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }, signal?: AbortSignal) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {
-      return openLocalTranscriptTaskLink(link)
+      return openLocalTranscriptTaskLink(link, signal)
     }
 
     if (!remoteWorkspace) {
-      return openLocalTranscriptTaskLink(link)
+      return openLocalTranscriptTaskLink(link, signal)
     }
     const { catalogs, remotes } = remoteWorkspace
     const owners = new Map(Object.keys(catalogs.hosts).map((id) => [id, catalogs.identityFor(id)]))
@@ -3870,7 +3875,7 @@ function DesktopWorkspace() {
       if (!identity || identity !== owners.get(hostId) || !catalog) return []
       const task = catalog.sessions.find((row) => row.id === link.taskId)
       return task ? [{
-        hostId, identity, projectId: task.project_id, sessionId: task.id,
+        ...remoteTaskVisit(hostId, identity, task),
         cached: !('type' in catalog),
       }] : []
     })
@@ -3888,7 +3893,7 @@ function DesktopWorkspace() {
     }
     let target = matches[0]
     if (!target) {
-      return openLocalTranscriptTaskLink(link)
+      return openLocalTranscriptTaskLink(link, signal)
     }
     if (target.cached) {
       const { hostId, identity } = target
@@ -3911,7 +3916,7 @@ function DesktopWorkspace() {
       const match = confirmed[0]
       if (!match || match.cached || match.identity !== identity) {
         setWorkspaceError(remotes.clientFor(hostId)
-          ? 'This task link points to an unknown task.'
+          ? desktopText(desktopPreferences.locale, 'errors.task_link_unknown')
           : 'Could not connect to this remote task.')
         return
       }
@@ -3922,20 +3927,17 @@ function DesktopWorkspace() {
       return { store: remoteDraftStore(target.identity), projectId: target.projectId }
   }
 
-  function openLocalTranscriptTaskLink({ taskId, messageId }: {
+  async function openLocalTranscriptTaskLink({ taskId, messageId }: {
     taskId?: string
     messageId?: string
-  }) {
+  }, signal?: AbortSignal) {
     const task = taskId && taskState?.sessions.find((item) => item.id === taskId)
     if (!task) {
-      setWorkspaceError('This task link points to an unknown task.')
+      setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
       return
     }
-    navigationVersion.current++
-    if (focusedProjectId !== task.project_id) setFocusedProjectId(null)
-    setSearchLanding(messageId ? { taskId: task.id, messageId, key: crypto.randomUUID() } : null)
-    setSelectedTaskId(task.id)
-    return { store: drafts$, projectId: task.project_id }
+    if (await openTaskVisit(task.id, messageId, signal))
+      return { store: drafts$, projectId: task.project_id }
   }
 
   const paletteAttention = commandPaletteOpen
@@ -4832,7 +4834,7 @@ function DesktopWorkspace() {
         open(task, project) {
           setResumePicker(null)
           if (task.archived_at != null) {
-            void openPaletteTask(task.id)
+            void openTaskVisit(task.id)
             return
           }
           setTaskState((current) => current && ({
@@ -4859,11 +4861,7 @@ function DesktopWorkspace() {
           if (!identity || !current()) return
           setResumePicker(null)
           setFocusedProjectId(null)
-          await openRemoteTask({
-            hostId, identity, projectId: task.project_id, sessionId: task.id,
-            archive: task.archived_at == null ? undefined
-              : { at: task.archived_at, revision: task.metadata_revision ?? 0 },
-          })
+          await openRemoteTask(remoteTaskVisit(hostId, identity, task))
           remoteFocus.current?.()
         },
       }
@@ -7931,7 +7929,7 @@ function DesktopWorkspace() {
                   startDraft(selectedTask.project_id, true)
                   return true
                 }
-                return (await openPaletteTask(id)) === true
+                return (await openTaskVisit(id)) === true
               },
             }}
             workspaceTarget={composerWorkspace(selectedTask, draftTask?.id === selectedTask.id)}
@@ -8675,7 +8673,7 @@ function DesktopWorkspace() {
           localFiles={daemonConfig.kind === 'unconfigured'}
           openFriendChat={async (id) => {
             if (connectedClientRef.current !== connectedClient) return false
-            if (await openPaletteTask(id) !== true) return false
+            if (await openTaskVisit(id) !== true) return false
             setDaemonSettings(null)
             return true
           }}
@@ -8833,7 +8831,7 @@ function DesktopWorkspace() {
             syncPreviousFocus.current = null
           }}
           onSelectTask={(id, messageId) => {
-            void openPaletteTask(id, messageId)
+            void openTaskVisit(id, messageId)
           }}
           onFocusProject={setFocusedProjectId}
           onNextUnread={

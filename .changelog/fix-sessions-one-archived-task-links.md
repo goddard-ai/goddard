@@ -1,0 +1,1 @@
+- In the One desktop preview, opening an archived task link restores the task, and remote message links keep their place across reconnects.
