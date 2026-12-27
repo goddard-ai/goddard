@@ -516,6 +516,7 @@ export function RemoteTranscript({
             key={searching ? key + ':match:' + visit : key}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
+            revealMessageRow={searching && !landingActivityId ? landingRowKey : undefined}
             {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
             referencePath={git?.target.cwd ?? null}

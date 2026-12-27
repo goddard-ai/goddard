@@ -9,6 +9,7 @@ import {
   atomVisibleText,
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
+import { MessageBubble } from './user-message-bubble'
 import { TranscriptMarkdown } from './transcript-code-block'
 import { useCommitOverview } from './git-commit-overview'
 import type { CommitRequest } from './git-commit-overview-state'
@@ -146,6 +147,7 @@ export function TranscriptView({
   onRemovePreview,
   revealActivityId,
   revealActivityRow,
+  revealMessageRow,
   outputFind,
   liveFindLanding,
   workspacePath,
@@ -202,6 +204,7 @@ export function TranscriptView({
   onRemovePreview?: (id: string) => Promise<void>
   revealActivityId?: string
   revealActivityRow?: string
+  revealMessageRow?: string | null
   outputFind?: OutputFind | null
   liveFindLanding?: { key: string; rowKey: string; activityId?: string } | null
   workspacePath?: string | null
@@ -510,7 +513,9 @@ export function TranscriptView({
       new Set(
         revealActivityId && revealActivityRow
           ? [revealActivityRow, `item-${revealActivityId}`]
-          : [],
+          : revealMessageRow
+            ? [revealMessageRow]
+            : [],
       ),
   )
   // Row virtualization can remount an old result while the user scrolls away.
@@ -546,6 +551,9 @@ export function TranscriptView({
     if (liveFindLanding.activityId) {
       const activityId = liveFindLanding.activityId
       setExpanded((previous) => new Set([...previous, rows[index]!.key, `item-${activityId}`]))
+    } else if (rows[index]?.kind === 'message') {
+      const key = rows[index]!.key
+      setExpanded((previous) => new Set([...previous, key]))
     }
     setFollowTail(false)
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
@@ -810,7 +818,12 @@ export function TranscriptView({
               onSubmit={onSubmitRewind}
             />
           ) : row.message.role !== 'user' || content.trim() ? (
-            <div className="transcript-message">
+            <MessageBubble
+              user={row.message.role === 'user'}
+              source={content}
+              expanded={expanded.has(row.key)}
+              onExpand={() => setExpanded((previous) => new Set([...previous, row.key]))}
+            >
               <TranscriptMarkdown
                 source={content}
                 run={onRunCodeBlock}
@@ -835,7 +848,7 @@ export function TranscriptView({
                   openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
                 })}
               />
-            </div>
+            </MessageBubble>
           ) : null}
           {row.message.role !== 'user' && attachments}
           {removablePreviews?.has(row.message.id) && onRemovePreview && (

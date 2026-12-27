@@ -6929,6 +6929,7 @@ function DesktopWorkspace() {
             liveFindLanding={liveFindLanding?.taskId === selectedTask.id ? liveFindLanding : null}
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
+            revealMessageRow={explicitLanding && !landingActivityId ? landingRowKey : undefined}
             steerPreviews={steerPreviews}
             removablePreviews={queuedPreviewIds}
             onRemovePreview={(id) => followUps$.remove(selectedTask.id, id)}

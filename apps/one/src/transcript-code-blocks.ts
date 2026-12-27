@@ -16,8 +16,24 @@ function hasScopedDefinitions(node: MarkdownNode): boolean {
     (node.children?.some((child) => child.type === 'definition' || hasScopedDefinitions(child)) ?? false)
 }
 
+function parseMarkdown(source: string) {
+  return fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
+}
+
+function containsTable(node: MarkdownNode): boolean {
+  if (node.type === 'table') return true
+  if (node.type !== 'blockquote' && node.type !== 'list' && node.type !== 'listItem') return false
+  return node.children?.some(containsTable) ?? false
+}
+
+export function hasMessageTable(source: string) {
+  // A GFM delimiter row has a pipe beside a (possibly aligned) dash run.
+  if (!/(?:\|[ \t]*:?-|-:?[ \t]*\|)/.test(source)) return false
+  return parseMarkdown(source).children.some(containsTable)
+}
+
 export function markdownSplitContext(source: string) {
-  const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
+  const tree = parseMarkdown(source)
   // A footnote's numbering and backlinks depend on the whole document.
   if (tree.children.some(hasScopedDefinitions)) return null
   const definitions = tree.children.flatMap((node) => {
