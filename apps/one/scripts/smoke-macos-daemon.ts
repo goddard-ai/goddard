@@ -45,6 +45,7 @@ import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
+import { readFileImage } from '../src/file-image'
 import { createGitFileEditor } from '../src/git-file-editor-store'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
@@ -2046,6 +2047,12 @@ async function runSmoke() {
   if (gitOnly) {
     const daemon = makeDaemon()
     const client = await connect(daemon)
+    // Verify the binary wire format without loading a real image or a renderer.
+    const probe = 'binary-probe.png'
+    await writeFile(join(data, probe), Uint8Array.of(0, 255, 128))
+    const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
+    if (binary.source !== 'data:image/png;base64,AP+A')
+      throw new Error('The binary workspace read did not preserve the original bytes.')
     await checkPagedHistory(client)
     await checkFirstCommit(client)
     await checkWorktreeCommit(client, repository)
@@ -2053,7 +2060,7 @@ async function runSmoke() {
     await checkArchiveRestoration(client, project, data)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
+    console.log('Bundled daemon passed binary workspace reads, paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
   if (!promptOnly) {

@@ -1,0 +1,1 @@
+- The One desktop Files panel previews worktree images from local and remote projects and lets you switch between SVG previews and editable source.

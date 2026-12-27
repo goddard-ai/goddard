@@ -1,3 +1,5 @@
+import { fileImageType } from './file-image'
+import { FileImagePreview, useFileImage } from './file-image-preview'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { FileWireframes, FileWireframeView } from './file-wireframe-view'
@@ -77,6 +79,19 @@ export function GitFilePreview({
     wireframes.cwd === cwd && (state.root ?? target.root) === cwd &&
     target.source === 'worktree' && wireframePath(target.path) ? wireframes : null
   const [sourceKey, setSourceKey] = useState<string | null>(null)
+  // Standalone previews have no Git panel to forward workspace changes.
+  const [standaloneRevision, setStandaloneRevision] = useState(0)
+  const standalone = panelRevision === undefined
+  useEffect(() => {
+    if (standalone)
+      return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1))
+  }, [standalone, client, taskId])
+  const workspaceRevision = panelRevision ?? standaloneRevision
+  const imageType = fileImageType(target)
+  const svg = imageType === 'svg+xml'
+  const showImage = !!imageType && (!svg || (sourceKey !== key &&
+    (!target.position || target.position.id === previewPosition)))
+  const image = useFileImage(client, cwd, target, key, showImage, workspaceRevision, state.base)
   const showWireframe = !!wireframeFile && sourceKey !== key && (!target.position || target.position.id === previewPosition)
   const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
   useEffect(() => {
@@ -85,6 +100,7 @@ export function GitFilePreview({
   const [previewError, setPreviewError] = useState<string | null>(null)
   const showMarkdown = markdownFile && markdownPreference.enabled &&
     (!target.position || target.position.id === previewPosition)
+  const previewing = showMarkdown || showWireframe || showImage
   const owner = treeOwner ?? treeScope ?? daemon
   const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
   useWorkspaceTreePersistence(tree, treeScope ?? null, taskId, cwd, privateTask)
@@ -97,8 +113,8 @@ export function GitFilePreview({
   const lastRepository = useRef<{ scope: string; root: string | null }>({ scope, root: null })
   if (lastRepository.current.scope !== scope) lastRepository.current = { scope, root: null }
   if (target.root) lastRepository.current.root = null
-  else if (state.root) lastRepository.current.root = state.root
-  const repository = target.root ? null : (state.root ?? lastRepository.current.root)
+  else if (image?.root || state.root) lastRepository.current.root = image?.root ?? state.root
+  const repository = target.root ? null : (image?.root ?? state.root ?? lastRepository.current.root)
   useEffect(() => {
     if (!repository && !target.root) return
     tree.reveal(
@@ -176,27 +192,19 @@ export function GitFilePreview({
   }, [])
   const appliedPosition = useRef<string | null>(null)
   useEffect(() => {
-    editor.setClient(client)
-    editor.start()
+    if (!showImage || editor.getSnapshot().base !== null) editor.setClient(client)
+    if (!showImage) editor.start()
     return () => {
       queueMicrotask(() => fileEditors.release(key, editor))
     }
-  }, [client, editor, key])
-  // Standalone previews have no Git panel to forward workspace changes.
-  const [standaloneRevision, setStandaloneRevision] = useState(0)
-  const standalone = panelRevision === undefined
-  useEffect(() => {
-    if (standalone)
-      return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1))
-  }, [standalone, client, taskId])
-  const workspaceRevision = panelRevision ?? standaloneRevision
+  }, [client, editor, key, showImage])
   const previousWorkspace = useRef({ editor, workspaceRevision })
   useEffect(() => {
     const previous = previousWorkspace.current
     previousWorkspace.current = { editor, workspaceRevision }
-    if (previous.editor === editor && previous.workspaceRevision !== workspaceRevision &&
+    if (!showImage && previous.editor === editor && previous.workspaceRevision !== workspaceRevision &&
         target.source === 'worktree') void editor.reloadIfClean()
-  }, [editor, workspaceRevision, target.source])
+  }, [editor, workspaceRevision, target.source, showImage])
   const lastWireframeRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!target.wireframeRequest || lastWireframeRequest.current === target.wireframeRequest) return
@@ -244,7 +252,7 @@ export function GitFilePreview({
   }
   const openLineJumpRef = useRef(openLineJump)
   useLayoutEffect(() => { openLineJumpRef.current = openLineJump })
-  const canJump = state.base !== null && !state.loading && !showMarkdown && !showWireframe
+  const canJump = state.base !== null && !state.loading && !previewing
   useLayoutEffect(() => {
     if (!canJump) return
     return registerLineJump(() => openLineJumpRef.current())
@@ -325,14 +333,15 @@ export function GitFilePreview({
                     : ''}
             </strong>
             {target.source === 'worktree' && dirty && <span>Unsaved</span>}
-            {(markdownFile || wireframeFile) && (
+            {(markdownFile || wireframeFile || svg) && (
               <button type="button" className={styles.treeToggle}
-                aria-label={showMarkdown || showWireframe ? 'Show source' : wireframeFile ? 'Preview wireframe' : 'Preview Markdown'}
-                aria-pressed={showMarkdown || showWireframe}
+                aria-label={desktopText(locale, previewing ? 'files.edit_markdown_source'
+                  : svg ? 'files.preview_image' : wireframeFile ? 'files.preview_wireframe' : 'files.preview_markdown')}
+                aria-pressed={previewing}
                 onClick={() => {
-                  if (wireframeFile) {
+                  if (wireframeFile || svg) {
                     setPreviewPosition(target.position?.id)
-                    setSourceKey(showWireframe ? key : null)
+                    setSourceKey(previewing ? key : null)
                     setFindOpen(false)
                     setLineJump(null)
                     return
@@ -350,8 +359,8 @@ export function GitFilePreview({
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                   strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                  {showMarkdown || showWireframe
-                    ? <path d="m8 6-6 6 6 6m8-12 6 6-6 6" />
+                  {previewing
+                    ? <path d="m15 5 4 4M3 21l5-1L21 7a2.83 2.83 0 0 0-4-4L4 16z" />
                     : <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12Zm10-3a3 3 0 1 0 0 6 3 3 0 0 0 0-6Z" />}
                 </svg>
               </button>
@@ -417,7 +426,7 @@ export function GitFilePreview({
               </LineJumpButton>
             </div>
           )}
-          {findOpen && previousFindOwner.current === findOwnerKey && (
+          {!showImage && findOpen && previousFindOwner.current === findOwnerKey && (
             <FileFind
               text={state.text}
               targetKey={JSON.stringify([findOwnerKey, key])}
@@ -437,7 +446,7 @@ export function GitFilePreview({
             />
           )}
           {target.source !== 'worktree' && <span>Read-only</span>}
-          {state.error && <p role="alert">{state.error}</p>}
+          {state.error && (!showImage || dirty || state.uncertain) && <p role="alert">{state.error}</p>}
           {state.uncertain && (
             <div role="alert">
               The save outcome is unknown. Check the file before saving again.{' '}
@@ -456,7 +465,7 @@ export function GitFilePreview({
               )}
             </div>
           )}
-          {fileAnnotations && target.source === 'worktree' && annotationPath && state.base !== null && (
+          {!showImage && fileAnnotations && target.source === 'worktree' && annotationPath && state.base !== null && (
             <AnnotationOffer
               key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask, showMarkdown, showWireframe])}
               owner={body}
@@ -516,7 +525,9 @@ export function GitFilePreview({
             />
           )}
           {annotationError && <p role="alert">{annotationError}</p>}
-          {state.loading ? (
+          {showImage ? (
+            <FileImagePreview key={key} name={target.path} source={image?.source} error={image?.error} />
+          ) : state.loading ? (
             <p role="status">Loading file…</p>
           ) : state.base === null ? (
             <button type="button" onClick={() => editor.retryLoad()}>
