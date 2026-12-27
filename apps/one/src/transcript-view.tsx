@@ -47,7 +47,9 @@ import {
   messageCopyText,
 } from './message-copy'
 import { createButton } from 'onyxia/pandacss'
-import { capturePosition, positionIndex, transcriptFollowEnd, type TranscriptPosition } from './transcript-position'
+import {
+  capturePosition, firstLiveTurnRow, positionIndex, transcriptFollowEnd, watchesLiveTurn, type TranscriptPosition,
+} from './transcript-position'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
 import { PastedTextAttachment } from './pasted-text-attachment'
@@ -358,9 +360,18 @@ export function TranscriptView({
     initialIndex === undefined ? { kind: 'tail' } : initial.current!,
   )
   const savePosition = useRef(onSavePosition)
-  savePosition.current = onSavePosition
   const frames = useRef(new Map<string, number>())
   const scroll = useRef({ first: 0, y: 0, followingEnd: true })
+  const liveTurn = activeWork ? tailTurn?.id : undefined
+  const liveStart = useMemo(() => firstLiveTurnRow(visibleRows, liveTurn), [visibleRows, liveTurn])
+  savePosition.current = saved => {
+    if (saved.kind === 'tail') return onSavePosition(saved)
+    const { first, y } = scroll.current
+    const tailWhileBusy = watchesLiveTurn(
+      liveStart, first, frames.current.get(keys[liveStart] ?? ''), y, rail.height,
+    )
+    onSavePosition({ ...saved, tailWhileBusy })
+  }
   const foldAnchor = useRef<{ key: string; fallback: string; offset: number } | null>(null)
   const toggleTurn = useCallback((id: string, fallback: string) => {
     const { first, y } = scroll.current

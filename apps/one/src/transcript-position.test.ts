@@ -1,5 +1,7 @@
+import type { PresentedRow } from './transcript-tail'
+import type { Message } from '@waku/client'
 import { expect, test } from 'bun:test'
-import { capturePosition, missingTranscriptEntry, positionIndex, showTranscriptBottom } from './transcript-position'
+import { firstLiveTurnRow, resumeAtLiveTail, watchesLiveTurn, capturePosition, missingTranscriptEntry, positionIndex, showTranscriptBottom } from './transcript-position'
 
 test('restores a row by identity after rows are prepended', () => {
   const position = capturePosition(['a', 'b'], 1, 210, 235, false, 4)
@@ -68,4 +70,32 @@ test('a short historical page still offers a route back to the live transcript',
   const viewport = { height: 400, content: 200, offset: 0, tail: true }
   expect(showTranscriptBottom(viewport, true)).toBe(true)
   expect(showTranscriptBottom(viewport, false)).toBe(false)
+})
+
+test('only the part of a running turn inside the viewport triggers tail following', () => {
+  const rows: PresentedRow[] = [
+    { kind: 'reasoning', turnId: 'old', key: 'a', content: 'previous' },
+    { kind: 'activity-group', turnId: 'live', key: 'b', items: [] },
+    { kind: 'reasoning', turnId: 'live', key: 'c', content: 'current' },
+  ]
+  const start = firstLiveTurnRow(rows, 'live')
+  expect(start).toBe(1)
+  const message = { turn_id: 'live' } as Message
+  expect(firstLiveTurnRow([{ kind: 'message', key: 'prompt', message, partial: false }], 'live')).toBe(0)
+  expect(firstLiveTurnRow(rows)).toBe(-1)
+  expect(watchesLiveTurn(-1, 0, undefined, 100, 200)).toBe(false)
+  expect(watchesLiveTurn(start, 0, undefined, 100, 200)).toBe(false)
+  expect(watchesLiveTurn(start, 0, 300, 100, 200)).toBe(false)
+  expect(watchesLiveTurn(start, 0, 299, 100, 200)).toBe(true)
+  expect(watchesLiveTurn(start, 2, undefined, 400, 200)).toBe(true)
+})
+
+test('a saved glimpse of a live turn follows only while the task is still busy', () => {
+  const position = { kind: 'row', key: 'message-old', viewOffset: -21, tailWhileBusy: true } as const
+  for (const status of ['connecting', 'working', 'waiting', 'background'] as const)
+    expect(resumeAtLiveTail(position, status)).toBe(true)
+  expect(resumeAtLiveTail(position, 'idle')).toBe(false)
+  expect(resumeAtLiveTail(position, 'failed')).toBe(false)
+  expect(resumeAtLiveTail(position)).toBe(false)
+  expect(resumeAtLiveTail({ ...position, tailWhileBusy: false }, 'working')).toBe(false)
 })

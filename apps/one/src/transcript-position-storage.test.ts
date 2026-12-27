@@ -45,3 +45,15 @@ test('persists durable anchors only in the active preview scope', () => {
   }]])
   expect(readTranscriptPositions(storage, 'other').size).toBe(0)
 })
+
+test('a live turn anchor retains the fallback entry and offset across a restart', () => {
+  const storage = fixture()
+  const positions = new Map()
+  const anchor = { kind: 'row', key: '', entryId: 'previous', viewOffset: -18, tailWhileBusy: true } as const
+  rememberTranscriptPosition(positions, 'task', anchor)
+  writeTranscriptPositions(storage, 'remote', positions, () => true)
+  expect(readTranscriptPositions(storage, 'remote').get('task')).toEqual(anchor)
+  rememberTranscriptPosition(positions, 'task', { kind: 'tail' })
+  writeTranscriptPositions(storage, 'remote', positions, () => true)
+  expect(readTranscriptPositions(storage, 'remote').size).toBe(0)
+})

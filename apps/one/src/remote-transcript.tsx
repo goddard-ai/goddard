@@ -17,7 +17,7 @@ import { composerGoal } from './goal-command'
 import type { CompactTarget } from './compact-context'
 import { watchTaskRead } from './task-read.macos'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
-import { missingTranscriptEntry, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
+import { missingTranscriptEntry, resumeAtLiveTail, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
 import { readTranscriptPositions, rememberTranscriptPosition, writeTranscriptPositions } from './transcript-position-storage'
 import { desktopTaskCanRestore } from './desktop-task-selection'
 import {
@@ -211,10 +211,17 @@ export function RemoteTranscript({
       writeTranscriptPositions(localStorage, positionStorage.scope, positionStorage.positions, (id) => eligible.has(id))
     } catch {}
   }
+  const host = hostId ? hosts[hostId] : undefined
+  const catalog = host?.catalog
+  const task =
+    catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
   const checked = useRef<typeof search | null>(null)
-  const savedPosition = identity && sessionId
+  const parkedPosition = identity && sessionId
     ? selection.position(identity, sessionId) ?? positionStorage?.positions.get(sessionId)
     : undefined
+  const resumeTail = !searching && checked.current !== search &&
+    resumeAtLiveTail(parkedPosition, activeLive?.session.status ?? task?.status)
+  const savedPosition = resumeTail ? { kind: 'tail' as const } : parkedPosition
   const missing =
     !searching && checked.current !== search && data?.kind === 'window'
       ? missingTranscriptEntry(savedPosition, data.window)
@@ -223,13 +230,15 @@ export function RemoteTranscript({
     if (!positionsReady || !client || !sessionId || offline || checked.current === search || (!data && !searching))
       return
     checked.current = search
+    if (resumeTail && hostId && identity)
+      saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
     if (missing && hostId && identity && !search.targetMessage) {
       const current = selection.captureVisit(hostId, sessionId, client)
       void search.open(client, sessionId, missing, () => {
         if (current()) saveRemotePosition(hostId, identity, sessionId, { kind: 'tail' })
       })
     }
-  }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity, positionsReady])
+  }, [search, client, sessionId, offline, data, searching, missing, selection, hostId, identity, positionsReady, resumeTail])
   const drafts = identity ? remoteDraftStore(identity) : null
   useEffect(() => {
     if (!identity || !hostId || !drafts) return
@@ -277,10 +286,6 @@ export function RemoteTranscript({
   useEffect(() => {
     if (activeLive) queue?.observeLive(activeLive.session)
   }, [queue, activeLive])
-  const host = hostId ? hosts[hostId] : undefined
-  const catalog = host?.catalog
-  const task =
-    catalog && 'type' in catalog ? catalog.sessions.find((item) => item.id === sessionId) : null
   const forkScope = useRemoteTreeScope(workspace.remotes, hostId, identity || null)
   const landingCheckout = git ? JSON.stringify([git.target.daemon, git.target.cwd]) : null
   const gitOwner = useRemoteGitOwner(landingCheckout, forkScope)

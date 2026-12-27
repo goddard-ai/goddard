@@ -1,5 +1,35 @@
+import type { AgentSession } from '@waku/client'
+import type { PresentedRow } from './transcript-tail'
+
 export type TranscriptPosition =
   { kind: 'tail' } | { kind: 'row'; key: string; viewOffset: number; revision?: number; entryId?: string; tailWhileBusy?: boolean }
+
+export function resumeAtLiveTail(position: TranscriptPosition | undefined, status?: AgentSession['status']) {
+  return position?.kind === 'row' && position.tailWhileBusy === true &&
+    (status === 'working' || status === 'connecting' || status === 'waiting' || status === 'background')
+}
+
+export function firstLiveTurnRow(rows: readonly PresentedRow[], turnId?: string) {
+  if (!turnId) return -1
+  return rows.findIndex(row => {
+    switch (row.kind) {
+      case 'message': return row.message.turn_id === turnId
+      case 'turn-fold': return row.turn.id === turnId
+      case 'activity-group':
+      case 'reasoning': return row.turnId === turnId
+      case 'working': return false
+    }
+  })
+}
+
+// The live turn extends to the end. A measured row in overscan alone
+// doesn't mean the reader could see it when they left the task.
+export function watchesLiveTurn(
+  start: number, first: number, startY: number | undefined, scrollY: number, height: number,
+) {
+  return start >= 0 && height > 0 &&
+    (first >= start || (startY !== undefined && startY < scrollY + height))
+}
 
 export function capturePosition(
   keys: readonly string[],

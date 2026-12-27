@@ -1,0 +1,1 @@
+- In the One desktop preview, returning to a task follows the live turn if it was visible when you left, or restores your reading position if the turn has finished.

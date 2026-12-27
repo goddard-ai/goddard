@@ -298,7 +298,7 @@ import {
 import type { SavedTranscript } from './transcript-data'
 import { transcriptTaskLink } from './transcript-task-link'
 import { transcriptLanding } from './transcript-landing'
-import { transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
+import { resumeAtLiveTail, transcriptPositionEntryId, type TranscriptPosition } from './transcript-position'
 import styles from './desktop-home.style'
 import '../styled-system/styles.css'
 import '../app/global.css'
@@ -1526,9 +1526,8 @@ function DesktopWorkspace() {
     }
     const parked = positions.current.get(selectedTaskId)
     const task = terminalHistoryOwners.current.taskState?.sessions.find((row) => row.id === selectedTaskId)
-    const tail = parked?.kind === 'row' && parked.tailWhileBusy &&
-      ['working', 'connecting', 'waiting', 'background'].includes(task?.status ?? '')
-    if (tail) rememberTranscriptPosition(positions.current, selectedTaskId, { kind: 'tail' })
+    const tail = !explicitLanding && resumeAtLiveTail(parked, task?.status)
+    if (tail) saveDesktopTranscriptPosition(selectedTaskId, { kind: 'tail' })
     setParkedLanding(null)
     let active = true
     const restore = !explicitLanding && !tail && parked?.kind === 'row' && !!transcriptPositionEntryId(parked)
