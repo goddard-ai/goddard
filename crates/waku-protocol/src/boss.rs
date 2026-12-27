@@ -1533,7 +1533,30 @@ pub struct WaveNotification {
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
+pub struct EmployeeRuntimeSnapshot {
+    pub status: crate::model::SessionStatus,
+    pub updated_at: u64,
+    pub access_mode: crate::model::RuntimeMode,
+    pub workspace: crate::model::SessionWorkspace,
+    pub context_usage: Option<crate::model::ContextUsage>,
+    pub queued_prompts: usize,
+    pub open_turn: bool,
+    pub recent_activity: Vec<String>,
+    pub recent_files: Vec<String>,
+    pub last_update: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct BossEmployee {
+    /// Stable across re-admission and renaming. Allocated from the admission sequence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub number: Option<u64>,
+    /// Notification routing only. Never grants supervisor permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub controller_id: Option<Uuid>,
     pub session_id: Uuid,
     pub supervisor_id: Uuid,
     pub identity: BossIdentity,
@@ -1772,6 +1795,13 @@ impl From<EmployeeStatus> for EmployeeLifecycleWire {
 }
 
 impl BossEmployee {
+    pub fn handle(&self) -> String {
+        match self.number {
+            Some(number) => format!("{}#{number}", self.identity.name),
+            None => self.identity.name.clone(),
+        }
+    }
+
     /// Authoritative queue order: forced admissions, descending priority,
     /// then the durable FIFO sequence.
     pub fn admission_order(&self, other: &Self) -> std::cmp::Ordering {
@@ -3516,6 +3546,12 @@ pub enum BossOperation {
         action: crate::chains::ChainOperation,
     },
     View,
+    /// A single authorized employee, optionally with a bounded runtime snapshot.
+    InspectEmployee {
+        selector: String,
+        #[serde(default)]
+        runtime: bool,
+    },
     /// Inspect settled employees for changes still awaiting handoff.
     TaskHandoffs,
     /// A compact text summary of employee state, without session transcripts.
@@ -4292,6 +4328,12 @@ pub enum BossResult {
     TaskHandoffs {
         rows: Vec<BossTaskHandoff>,
     },
+    EmployeeInspection {
+        employee: Box<BossEmployee>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        runtime: Option<Box<EmployeeRuntimeSnapshot>>,
+    },
     Roster {
         roster: String,
     },
@@ -4438,6 +4480,9 @@ pub enum BossResult {
     rename_all_fields = "camelCase"
 )]
 pub enum EmployeeControl {
+    SetAccess {
+        mode: crate::model::RuntimeMode,
+    },
     /// Classify or reclassify an assignment without restarting it or changing
     /// its completion behavior, plan authority, grants, or retention.
     SetPurpose {

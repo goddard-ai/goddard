@@ -32,12 +32,24 @@ impl WakuBackend {
         if matches!(&action, EmployeeControl::StartNow) {
             return self.control_employee_start_now(caller, session_id);
         }
-        self.boss.with_operation_lock(|| {
+        let direction = matches!(
+            &action,
+            EmployeeControl::Prompt { .. }
+                | EmployeeControl::Steer { .. }
+                | EmployeeControl::Stop
+                | EmployeeControl::SetModel { .. }
+                | EmployeeControl::SetWorkspace { .. }
+                | EmployeeControl::SetAccess { .. }
+        );
+        self.boss.with_employee_direction(caller.filter(|_| direction), session_id, || {
             self.boss.require_control(caller, session_id)?;
             if matches!(&action, EmployeeControl::Prompt { .. } | EmployeeControl::Steer { .. })
                 && let Some(reason) = self.boss.document().employee_prompt_control(session_id).reason
             {
                 bail!("{reason}");
+            }
+            if let EmployeeControl::SetAccess { mode } = action {
+                return self.control_employee_access(caller, session_id, mode, events);
             }
             if let EmployeeControl::SetPurpose { purpose } = &action {
                 self.boss.set_employee_purpose(session_id, *purpose)?;
@@ -326,7 +338,8 @@ impl WakuBackend {
                         waku_protocol::boss::EmployeeSettle::Stopped,
                     )?;
                 }
-                EmployeeControl::SetModel { .. }
+                EmployeeControl::SetAccess { .. }
+                | EmployeeControl::SetModel { .. }
                 | EmployeeControl::SetPermissions { .. }
                 | EmployeeControl::SetPersona { .. }
                 | EmployeeControl::SetWorkspace { .. }
@@ -340,6 +353,128 @@ impl WakuBackend {
             self.post_actor_blocker_decision(decision)?;
             Ok(BossResult::Saved)
         })
+    }
+
+    pub(super) fn employee_snapshot(
+        &self,
+        id: Uuid,
+    ) -> anyhow::Result<Option<waku_protocol::boss::EmployeeRuntimeSnapshot>> {
+        let Some(mut session) = self
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        self.task_store.hydrate(&mut session)?;
+        let activities = session
+            .transcript_blocks
+            .iter()
+            .rev()
+            .flat_map(|block| block.activities.iter().rev())
+            .filter(|activity| activity.reasoning.is_none());
+        let recent_activity = activities
+            .clone()
+            .filter_map(|a| a.condensed_text(320))
+            .take(5)
+            .collect();
+        let mut recent_files = Vec::new();
+        for change in activities.flat_map(|a| &a.file_changes) {
+            if !recent_files.contains(&change.path) {
+                recent_files.push(change.path.clone());
+                if recent_files.len() == 20 {
+                    break;
+                }
+            }
+        }
+        let last_update = session
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !m.hidden && m.role == crate::model::MessageRole::Assistant)
+            .map(|m| crate::model::truncate_chars(m.visible_content(), 600));
+        Ok(Some(waku_protocol::boss::EmployeeRuntimeSnapshot {
+            status: session.status,
+            updated_at: session.updated_at,
+            access_mode: session.runtime_mode,
+            workspace: session.workspace,
+            context_usage: session.context_usage,
+            queued_prompts: session.queued_messages.len(),
+            open_turn: self.agent.has_open_turn(id),
+            recent_activity,
+            recent_files,
+            last_update,
+        }))
+    }
+
+    fn control_employee_access(
+        &self,
+        caller: Option<Uuid>,
+        id: Uuid,
+        mode: crate::model::RuntimeMode,
+        events: &EventSink,
+    ) -> anyhow::Result<BossResult> {
+        use waku_protocol::boss::EmployeeLifecycle;
+        anyhow::ensure!(
+            caller.is_none_or(|c| self.boss.is_boss(c) || self.boss.is_chat_coordinator(c)),
+            "only the Boss or a human can change employee access"
+        );
+        anyhow::ensure!(
+            !self.employee_requires_verification(id) || mode == crate::model::RuntimeMode::Auto,
+            "verified employees require Auto access"
+        );
+        anyhow::ensure!(
+            self.chain_binding(id).is_none(),
+            "chain employee access is fixed"
+        );
+        let lifecycle = self.runtime_lifecycles.session(id);
+        let _owner = lifecycle.lock();
+        let employee = self.boss.employee(id).context("employee unavailable")?;
+        anyhow::ensure!(
+            matches!(
+                employee.lifecycle(),
+                EmployeeLifecycle::Queued | EmployeeLifecycle::Working
+            ) && !employee.workspace_transition
+                && !employee.cancelled,
+            "employee is not ready for an access change"
+        );
+        let mut state = self.task_state.lock();
+        let session = state.session_mut(id).context("employee session missing")?;
+        self.task_store.hydrate(session)?;
+        let previous = session.runtime_mode;
+        if previous == mode {
+            return Ok(BossResult::Saved);
+        }
+        let interrupted = self.agent.has_open_turn(id);
+        session.runtime_mode = mode;
+        session.updated_at = crate::model::unix_time();
+        state.mark_session_dirty(id);
+        if let Err(error) = self.task_store.save(&mut state) {
+            if let Some(session) = state.session_mut(id) {
+                session.runtime_mode = previous;
+            }
+            return Err(error.into());
+        }
+        drop(state);
+        // Retire the old driver even when idle. A provider can cache access
+        // policy at launch and must never continue under the previous grant.
+        let removed = self.remove_runtime(id, None, false);
+        drop_detached(removed);
+        if interrupted {
+            record_daemon_interrupt(&self.task_state, &self.task_store, id, None)?;
+            self.queue_agent_prompt_hidden(
+                id,
+                "Your access mode changed. Verify partial work and continue the same assignment."
+                    .into(),
+                caller,
+                events,
+            )
+            .context("access changed but the employee could not resume")?;
+        }
+        Ok(BossResult::Saved)
     }
 
     fn actor_blocker_decision(

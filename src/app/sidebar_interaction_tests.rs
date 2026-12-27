@@ -284,6 +284,8 @@ fn boss_employee_fixture(
     job_title: &str,
 ) -> waku_protocol::boss::BossEmployee {
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose,
         assignment_kind: Default::default(),
         plan_binding: None,

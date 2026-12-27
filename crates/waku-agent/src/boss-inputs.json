@@ -193,6 +193,26 @@
           "type": "object",
           "properties": {
             "type": {
+              "const": "inspectEmployee"
+            },
+            "selector": {
+              "type": "string"
+            },
+            "runtime": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "required": [
+            "type",
+            "selector"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
               "const": "taskHandoffs"
             }
           },
@@ -1544,6 +1564,22 @@
     },
     "EmployeeControl": {
       "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "setAccess"
+            },
+            "mode": {
+              "$ref": "#/definitions/RuntimeMode"
+            }
+          },
+          "required": [
+            "type",
+            "mode"
+          ],
+          "additionalProperties": false
+        },
         {
           "type": "object",
           "properties": {
@@ -4684,6 +4720,25 @@
           "required": [
             "type",
             "rows"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "employeeInspection"
+            },
+            "employee": {
+              "protocolType": "BossEmployee"
+            },
+            "runtime": {
+              "protocolType": "EmployeeRuntimeSnapshot"
+            }
+          },
+          "required": [
+            "type",
+            "employee"
           ],
           "additionalProperties": false
         },

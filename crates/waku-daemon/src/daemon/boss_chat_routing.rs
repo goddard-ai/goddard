@@ -573,7 +573,9 @@ impl WakuBackend {
                     .filter(|employee| current.contains(&employee.session_id) && !employee.cancelled)
                     .take(4)
                     .map(|employee| json!({
-                        "taskId": employee.session_id, "title": truncate_chars(&employee.job_title, 160),
+                        "taskId": employee.session_id, "handle": employee.handle(),
+                        "outcomeId": employee.assignment.as_ref().map(|a| a.outcome_id),
+                        "status": employee.lifecycle(), "title": truncate_chars(&employee.job_title, 160),
                         "blocker": employee.blocker.as_deref()
                             .or_else(|| employee.expiry.as_ref()?.pending_question.as_deref())
                             .map(|text| truncate_chars(text, 480))

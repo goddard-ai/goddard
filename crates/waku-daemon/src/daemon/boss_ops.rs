@@ -661,7 +661,7 @@ impl WakuBackend {
                 self.control_boss_employee(caller, session_id, action, events)
             }
             BossOperation::Resume { session_id } => {
-                self.boss.with_operation_lock(|| {
+                self.boss.with_employee_direction(caller, session_id, || {
                     // Same gate `control` uses — the human, the boss, or
                     // the employee's own supervisor decides.
                     self.boss.require_control(caller, session_id)?;
@@ -693,6 +693,7 @@ impl WakuBackend {
                 let caller =
                     caller.ok_or_else(|| anyhow!("only a Boss employee can report a blocker"))?;
                 let chain_bound = self.chain_binding(caller).is_some();
+                let previous = self.boss.direct_chat_blocker(caller, message.trim());
                 let (employee, chat_event) =
                     self.boss.report_blocker_with_chat(caller, message, !chain_bound)?;
                 if let Some(id) = chat_event {
@@ -709,7 +710,10 @@ impl WakuBackend {
                         ),
                         None,
                     )?;
-                    return Ok(BossResult::Saved);
+                    // Reposting the same visible blocker must not wake a second turn.
+                    if previous == Some(id) {
+                        return Ok(BossResult::Saved);
+                    }
                 }
                 // A chain-bound blocker stays quiet — the attempt's sealed
                 // disposition carries it as one incident's exception.
@@ -718,7 +722,7 @@ impl WakuBackend {
                 {
                     let prompt = format!(
                         "Employee {} ({}) reports a blocker that needs your attention: {}",
-                        employee.identity.name,
+                        employee.handle(),
                         employee.session_id,
                         employee.blocker.as_deref().unwrap_or_default()
                     );
@@ -735,6 +739,16 @@ impl WakuBackend {
                     )?;
                 }
                 Ok(BossResult::Saved)
+            }
+            BossOperation::InspectEmployee { selector, runtime } => {
+                let employee = self.boss.inspect_employee(caller, &selector)?;
+                let runtime = if runtime {
+                    self.boss.authorize_transcript(caller, employee.session_id)?;
+                    self.employee_snapshot(employee.session_id)?.map(Box::new)
+                } else {
+                    None
+                };
+                Ok(BossResult::EmployeeInspection { employee: Box::new(employee), runtime })
             }
             BossOperation::Transcript { session_id, turn } => {
                 self.boss.authorize_transcript(caller, session_id)?;

@@ -1,0 +1,1 @@
+- Change an employee’s access mode with `goddard-agent boss employee access`. Active work resumes automatically, and verified employees still require Auto.

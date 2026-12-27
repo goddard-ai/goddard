@@ -43,6 +43,20 @@ state, schedules resources, advances chains when their conditions are met,
 routes events and publishes routine results. A Boss turn should be able to end
 as soon as delegation succeeds, even if the work will take hours.
 
+## Change an employee's settings without replacing the assignment
+
+The Boss can change the model, reasoning effort, access mode, worktree and
+base branch while an employee is working. Validate the requested setting
+before interrupting the turn. Keep the same employee and transcript, apply
+the change, then resume automatically when capacity and provider checks
+permit. If restart fails, make the failure visible and preserve the pending
+work. The user should never need to restate the assignment.
+
+Use `boss employee model` with `--effort`, `boss employee access` and
+`boss employee workspace` with `baseBranch`. Verified employees require
+Auto access. Assistants keep their read-only workspace. Switching the base
+creates a new worktree and leaves existing edits in the old checkout.
+
 ## Give the Boss enough context to choose its next action
 
 Include the current request, explicit reply target, attached project,
@@ -70,8 +84,8 @@ Preserve the number across renames and never reuse it.
 
 Goddard automatically routes employee notifications to the last Boss
 coordinator that directed the employee. Spawning establishes control.
-An accepted steering, stop or resume command transfers it. Reading state
-leaves it unchanged. If the controller is unavailable, route pending decisions
+An accepted steering, reconfiguration, stop or resume command transfers it.
+Reading state leaves it unchanged. If the controller is unavailable, route pending decisions
 with their request context to a replacement. No explicit watch is required.
 
 Recording a notification and starting a Boss turn are separate decisions.

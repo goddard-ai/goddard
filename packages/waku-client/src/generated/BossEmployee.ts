@@ -13,7 +13,15 @@ import type { PlanBlockerNotice } from "./PlanBlockerNotice";
 import type { PlanReadiness } from "./PlanReadiness";
 import type { SummonTicket } from "./SummonTicket";
 
-export type BossEmployee = { sessionId: string, supervisorId: string, identity: BossIdentity, jobTitle: string, personaId: string,
+export type BossEmployee = {
+/**
+ * Stable across re-admission and renaming. Allocated from the admission sequence.
+ */
+number?: number,
+/**
+ * Notification routing only. Never grants supervisor permissions.
+ */
+controllerId?: string, sessionId: string, supervisorId: string, identity: BossIdentity, jobTitle: string, personaId: string,
 /**
  * The work kind fixed at summon; records written before it existed
  * deserialize as `Errand`.

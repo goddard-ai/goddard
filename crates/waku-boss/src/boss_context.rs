@@ -143,7 +143,8 @@ pub fn employee_roster(
                 employee.identity.name.to_lowercase(),
                 format!(
                     "{} ({}) — {provider}/{model}, {status}{expiry} {elapsed}, {location}{flags}",
-                    employee.identity.name, employee.job_title
+                    employee.handle(),
+                    employee.job_title
                 ),
                 status,
                 queued,
@@ -399,7 +400,7 @@ pub fn work_context(
                 .unwrap_or("idle");
             digest.push_str(&format!(
                 "  - {} ({}) — {status}{}{}\n",
-                entry.identity.name,
+                entry.handle(),
                 truncate_chars(&entry.job_title, TITLE_CAP),
                 if entry.expired() { " — finished" } else { "" },
                 if entry.blocker.is_some() {
@@ -408,6 +409,16 @@ pub fn work_context(
                     ""
                 },
             ));
+            if let Some(link) = &entry.assignment {
+                digest.push_str(&format!("    outcome: {}\n", link.outcome_id));
+            }
+            if let Some(text) = entry
+                .blocker
+                .as_deref()
+                .or_else(|| entry.expiry.as_ref()?.pending_question.as_deref())
+            {
+                digest.push_str(&format!("    blocker: {}\n", truncate_chars(text, 240)));
+            }
         }
         if extra > 0 {
             digest.push_str(&format!(
@@ -521,7 +532,7 @@ pub fn work_context(
 
 fn bounded_brief(mut brief: String, cap: usize) -> String {
     if brief.chars().count() > cap {
-        let tail = "\n…Work brief shortened. Use `goddard-agent boss context` or `boss roster` and targeted transcript reads for details; `goddard-agent boss projects list` returns the complete registered project catalog.\n";
+        let tail = "\n…Work brief shortened. Use `goddard-agent boss context` or `boss roster` and `boss inspect EMPLOYEE_ID` for details; `goddard-agent boss projects list` returns the complete registered project catalog.\n";
         brief = truncate_chars(&brief, cap - tail.chars().count());
         if let Some(line_end) = brief.rfind('\n') {
             brief.truncate(line_end);
@@ -774,6 +785,8 @@ mod tests {
 
     fn employee(session_id: Uuid, name: &str, expired: bool, supervisor_id: Uuid) -> BossEmployee {
         BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,

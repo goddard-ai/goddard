@@ -5,8 +5,9 @@ import type { EmployeePurpose } from "./EmployeePurpose";
 import type { PermissionOverrides } from "./PermissionOverrides";
 import type { ProviderKind } from "./ProviderKind";
 import type { ResourceSet } from "./ResourceSet";
+import type { RuntimeMode } from "./RuntimeMode";
 
-export type EmployeeControl = { "type": "setPurpose", purpose: EmployeePurpose, } | { "type": "prompt", prompt: string,
+export type EmployeeControl = { "type": "setAccess", mode: RuntimeMode, } | { "type": "setPurpose", purpose: EmployeePurpose, } | { "type": "prompt", prompt: string,
 /**
  * How the prompt reaches a working employee: `interrupt`
  * (default) steers into an open turn and parks behind one when

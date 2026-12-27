@@ -1555,6 +1555,34 @@ mod tests {
         assert!(service.document().chat_requests[0].delegated_prompts.contains(&request));
 
         let id = employee.session_id;
+        // Inspecting from the main Boss or rejecting a direction must leave
+        // notifications with the originating coordinator.
+        let main = Uuid::new_v4();
+        service.set_session_id(main).unwrap();
+        let target = || {
+            let current = service
+                .inspect_employee(Some(main), &id.to_string())
+                .unwrap();
+            assert_eq!(current.supervisor_id, coordinator);
+            service.report_target(&current)
+        };
+        assert_eq!(target(), Some(coordinator));
+        assert!(
+            service
+                .with_employee_direction(Some(main), id, || {
+                    Err::<(), _>(anyhow::anyhow!("rejected"))
+                })
+                .is_err()
+        );
+        assert_eq!(target(), Some(coordinator));
+        service
+            .with_employee_direction(Some(main), id, || Ok(()))
+            .unwrap();
+        assert_eq!(target(), Some(main));
+        service
+            .with_employee_direction(Some(coordinator), id, || Ok(()))
+            .unwrap();
+        assert_eq!(target(), Some(coordinator));
         let (_, blocker) = service
             .report_blocker_with_chat(id, "Choose a version".into(), true)
             .unwrap();

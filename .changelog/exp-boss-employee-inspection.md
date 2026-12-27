@@ -1,0 +1,1 @@
+- Use `goddard-agent boss inspect June#42` to check an employee’s assignment, recent work and access mode, using the handle from `boss roster`.

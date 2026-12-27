@@ -13,7 +13,13 @@ templates: substitute your values. Examples are never executed. Text inputs use 
 readable text everywhere, including pipes; --output json selects structured output.
 --output text explicitly selects readable text."#;
 
-const WORKFLOW: &str = r#"Summon starts a new job; accepted/queued is not finished and is not a failure. Do not summon
+const WORKFLOW: &str = r#"Use boss search to resolve references, boss roster to find handles and boss inspect to check one employee.
+Address employees by UUID, number or Name#number. Names can repeat. Use boss spawn assistant for answers,
+boss spawn actor with an outcome for implementation, and boss chain for dependent phases.
+Use boss steer, stop or resume to direct work. The last directing Boss receives actionable reports automatically.
+Use boss employee model for model and effort, access for runtime permissions and workspace for checkout and base branch.
+Active work resumes after reconfiguration. A new worktree leaves uncommitted files in the previous checkout.
+Summon starts a new job; accepted/queued is not finished and is not a failure. Do not summon
 duplicates while waiting. Boss prompts deliver immediately: default interrupt and explicit queue both steer a live
 turn, or cancel and deliver after settlement when steering is unsupported. Idle employees
 resume through admission; queued assignments still respect capacity. Human and non-Boss
@@ -66,15 +72,14 @@ fn group(path: &str) -> &str {
         return "Companion operations";
     }
     match path.split_whitespace().nth(1).unwrap_or("") {
-        "context" | "view" | "roster" | "transcript" | "projects" | "report-blocker" => {
-            "Understand current work"
-        }
-        "assist" | "act" | "prompt" | "stop" | "resume" | "employee" => {
+        "search" | "inspect" | "context" | "view" | "roster" | "transcript" | "projects"
+        | "report-blocker" => "Understand current work",
+        "spawn" | "steer" | "assist" | "act" | "prompt" | "stop" | "resume" | "employee" => {
             "Delegate and manage employees"
         }
         "persona" => "Maintain roles",
         "file" | "memory" => "Maintain persistent knowledge",
-        "plan" => "Plan and track outcomes",
+        "outcome" | "plan" => "Plan and track outcomes",
         "deliverable" | "speak" | "browse" | "open" | "terminal" => "Publish and communicate",
         "automation" | "resource-policy" => "Schedule and allocate capacity",
         _ => "Customize and compose",
@@ -187,9 +192,18 @@ fn purpose(path: &str) -> &str {
         "wireframe comment list" => "List a bounded page of this task's wireframe comment threads.",
         "wireframe comment read" => "Read one thread, including user replies and removed anchors.",
         "wireframe comment reply" => "Append an agent reply with a stable retry identity.",
-        "boss assist" => "Delegate an answer to a read-only Assistant.",
-        "boss act" => "Assign work to an Actor under an outcome.",
-        "boss prompt" | "prompt" => "Send work or a correction with explicit delivery semantics.",
+        "boss spawn assistant" | "boss assist" => "Delegate an answer to a read-only Assistant.",
+        "boss spawn actor" | "boss act" => "Assign work to an Actor under an outcome.",
+        "boss outcome" => "Create an outcome with explicit success criteria.",
+        "boss employee access" => {
+            "Set access and resume interrupted work. Verified employees require Auto."
+        }
+        "boss inspect" => {
+            "Read an employee by handle, number or UUID. Use --full for the saved record or --turn N for evidence."
+        }
+        "boss steer" | "boss prompt" | "prompt" => {
+            "Send work or a correction with explicit delivery semantics."
+        }
         "boss transcript" | "read" => "Read retained transcript turns without starting work.",
         "boss roster" => "Inspect employee status; --all includes finished employees.",
         "boss view" => {
@@ -207,7 +221,9 @@ fn purpose(path: &str) -> &str {
         "boss open" => "Human-only: open or configure the Boss session.",
         "create" => "Create a separate task only when the human requests it.",
         "search" => "Search task transcripts in the credential's project scope.",
-        "history search" => "Search retained tasks, employees and Boss chats, including archives.",
+        "boss search" | "history search" => {
+            "Search retained tasks, employees and Boss chats, including archives."
+        }
         "map" => "Retrieve ranked code context; read returned source before editing.",
         "workspace files" => "List files in the assigned workspace, optionally filtered by a glob.",
         "workspace grep" => {

@@ -162,6 +162,7 @@ export type { EmployeeGoal } from "./EmployeeGoal";
 export type { EmployeeLifecycle } from "./EmployeeLifecycle";
 export type { EmployeePromptControl } from "./EmployeePromptControl";
 export type { EmployeePurpose } from "./EmployeePurpose";
+export type { EmployeeRuntimeSnapshot } from "./EmployeeRuntimeSnapshot";
 export type { EmployeeSettle } from "./EmployeeSettle";
 export type { EvalAnswer } from "./EvalAnswer";
 export type { EvalQuestion } from "./EvalQuestion";

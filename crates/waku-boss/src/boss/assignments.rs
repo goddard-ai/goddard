@@ -1248,6 +1248,9 @@ mod tests {
             .unwrap();
         let mut expected = serde_json::to_value(employee).unwrap();
         expected["purpose"] = serde_json::json!("helping");
+        // This legacy fixture predates admission numbers. Opening assigns
+        // its first stable handle without changing the recorded purpose.
+        expected["number"] = serde_json::json!(1);
         drop(service);
         let reopened = BossService::open(root.clone()).unwrap();
         assert_eq!(

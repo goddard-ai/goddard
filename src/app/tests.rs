@@ -12323,6 +12323,8 @@ mod live_employee_approvals {
         job_title: &str,
     ) -> waku_client::boss::BossEmployee {
         waku_client::boss::BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,

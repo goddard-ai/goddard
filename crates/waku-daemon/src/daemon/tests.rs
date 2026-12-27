@@ -12945,6 +12945,89 @@ fn setmodel_selection_survives_stale_saves_broadcast_hydration_and_reload() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn boss_employee_access_interrupts_only_after_validation_and_preserves_work() {
+    use crate::model::RuntimeMode;
+    use waku_protocol::boss::{BossOperation, BossResult, EmployeeControl, EmployeeGoal};
+    let root = std::env::temp_dir().join(format!("boss-access-{}", Uuid::new_v4()));
+    let (backend, boss) = summon_test_backend(&root);
+    let mut employee = backend
+        .boss
+        .prepare_employee(
+            boss,
+            None,
+            "Inspect access".into(),
+            None,
+            false,
+            EmployeeGoal::Errand,
+            None,
+        )
+        .unwrap();
+    let id = employee.session_id;
+    employee.set_lifecycle(waku_protocol::boss::EmployeeLifecycle::Working, 0);
+    backend.boss.add_employee(employee).unwrap();
+    {
+        let mut state = backend.task_state.lock();
+        let mut session = AgentSession::new(state.projects[0].id, ProviderKind::Codex);
+        session.id = id;
+        session.runtime_mode = RuntimeMode::Auto;
+        session.boss_managed = true;
+        session.begin_turn("Keep this assignment");
+        session.status = SessionStatus::Working;
+        state.push_session(session);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    backend
+        .agent
+        .note_driver_event(id, &DriverEvent::TurnStarted);
+    let access = |caller| {
+        backend.handle_boss_operation(
+            Some(caller),
+            BossOperation::Control {
+                session_id: id,
+                action: EmployeeControl::SetAccess {
+                    mode: RuntimeMode::Ask,
+                },
+            },
+            &EventSink::detached(),
+        )
+    };
+    set_test_employee_defaults(&backend, true);
+    assert!(access(boss).is_err());
+    assert!(backend.agent.has_open_turn(id));
+    set_test_employee_defaults(&backend, false);
+    assert!(access(id).is_err());
+    assert!(backend.agent.has_open_turn(id));
+    // The fixture has no provider binary. A failed restart must preserve
+    // both the new setting and a durable continuation.
+    assert!(format!("{:#}", access(boss).unwrap_err()).contains("could not resume"));
+    let handle = backend.boss.employee(id).unwrap().handle();
+    let BossResult::EmployeeInspection {
+        employee,
+        runtime: Some(runtime),
+    } = backend
+        .handle_boss_operation(
+            Some(boss),
+            BossOperation::InspectEmployee {
+                selector: handle,
+                runtime: true,
+            },
+            &EventSink::detached(),
+        )
+        .unwrap()
+    else {
+        panic!("missing employee snapshot")
+    };
+    assert_eq!(employee.session_id, id);
+    assert!(!employee.cancelled);
+    assert!(!runtime.open_turn);
+    assert_eq!(runtime.access_mode, RuntimeMode::Ask);
+    assert_eq!(runtime.queued_prompts, 1);
+    assert!(backend.agent.has_queued(id));
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// `setModel` on a working employee is one atomic reconfigure: the open
 /// turn closes as an intentional interruption — never a failure — the
 /// ticket re-enters admission on the new pair carrying a "verify and

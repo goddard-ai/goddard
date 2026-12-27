@@ -293,6 +293,8 @@ mod tests {
         service
             .update(|state| {
                 state.employees.push(BossEmployee {
+                    number: None,
+                    controller_id: None,
                     purpose: None,
                     assignment_kind: Default::default(),
                     plan_binding: None,

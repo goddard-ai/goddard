@@ -211,7 +211,11 @@ impl BossService {
         let now = waku_protocol::model::unix_time();
         validate_employee_name(state, &employee.identity.name)?;
         plan_contract::validate_binding(state, employee)?;
-        state.next_sequence = state.next_sequence.saturating_add(1);
+        state.next_sequence = state
+            .next_sequence
+            .checked_add(1)
+            .context("employee sequence exhausted")?;
+        employee.number = Some(state.next_sequence);
         ticket.sequence = state.next_sequence;
         employee.set_lifecycle(EmployeeLifecycle::Queued, now);
         employee.queued_at = Some(now);

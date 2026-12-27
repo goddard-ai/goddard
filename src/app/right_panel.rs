@@ -4476,6 +4476,8 @@ mod tests {
         blocker: Option<&str>,
     ) -> waku_protocol::boss::BossEmployee {
         waku_protocol::boss::BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,

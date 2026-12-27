@@ -1489,7 +1489,7 @@ impl WakuBackend {
                 .iter()
                 .filter(|n| n.supervisor_notified_at.is_none())
             {
-                let Some(target) = self.boss.report_target_for(employee.supervisor_id) else {
+                let Some(target) = self.boss.report_target(&employee) else {
                     continue;
                 };
                 let already = self.boss_lineage_message_landed(target, notice.id);
@@ -2445,6 +2445,7 @@ impl WakuBackend {
         let lifecycle = self.runtime_lifecycles.session(session_id);
         let _owner = lifecycle.lock();
         match action {
+            EmployeeControl::SetAccess { .. } => unreachable!("handled before queue dispatch"),
             EmployeeControl::Prompt { prompt, delivery } => {
                 if prompt.trim().is_empty() {
                     bail!("employee prompts cannot be empty");

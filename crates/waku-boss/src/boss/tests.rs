@@ -323,6 +323,8 @@ fn boss_can_set_and_clear_employee_icon_override() {
     service
         .update(|state| {
             state.employees.push(BossEmployee {
+                number: None,
+                controller_id: None,
                 purpose: None,
                 assignment_kind: Default::default(),
                 plan_binding: None,
@@ -706,6 +708,8 @@ fn employees_can_read_only_pinned_documents_and_cannot_mutate_personas() {
     service
         .update(|state| {
             state.employees.push(BossEmployee {
+                number: None,
+                controller_id: None,
                 purpose: None,
                 assignment_kind: Default::default(),
                 plan_binding: None,
@@ -857,6 +861,8 @@ fn every_employee_reads_plans_regardless_of_persona() {
         service
             .update(|state| {
                 state.employees.push(BossEmployee {
+                    number: None,
+                    controller_id: None,
                     purpose: None,
                     assignment_kind: Default::default(),
                     plan_binding: None,
@@ -1577,6 +1583,8 @@ fn deliverables_publish_dismiss_and_survive_restart() {
     service
         .update(|state| {
             state.employees.push(BossEmployee {
+                number: None,
+                controller_id: None,
                 purpose: None,
                 assignment_kind: Default::default(),
                 plan_binding: None,
@@ -2523,6 +2531,8 @@ fn employee_rename_and_avatar_regeneration_are_owner_only() {
     service
         .update(|state| {
             state.employees.push(BossEmployee {
+                number: None,
+                controller_id: None,
                 purpose: None,
                 assignment_kind: Default::default(),
                 plan_binding: None,

@@ -157,18 +157,51 @@ impl BossService {
         Ok(revived)
     }
 
-    /// Where an employee's report lands: its live supervisor, escalating to
-    /// the boss session when the supervisor cannot take prompts — expired,
-    /// retired from the roster, archived after finalization, or never an
-    /// employee.
+    /// Serialize accepted directions and notification ownership. Supervisory
+    /// permissions and the original chat request never move with the controller.
+    pub fn with_employee_direction<T>(
+        &self,
+        caller: Option<Uuid>,
+        session: Uuid,
+        apply: impl FnOnce() -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        self.with_operation_lock(|| {
+            let controller = caller.filter(|id| self.is_boss(*id) || self.is_chat_coordinator(*id));
+            let result = apply()?;
+            if let Some(controller) = controller
+                && self
+                    .employee_including_retired(session)
+                    .is_some_and(|e| e.controller_id.unwrap_or(e.supervisor_id) != controller)
+            {
+                self.update(|state| {
+                    let employee = state
+                        .employees
+                        .iter_mut()
+                        .find(|e| e.session_id == session)
+                        .or_else(|| {
+                            std::sync::Arc::make_mut(&mut state.retired_employees)
+                                .iter_mut()
+                                .find(|e| e.session_id == session)
+                        })
+                        .ok_or_else(|| anyhow!("employee missing after control"))?;
+                    employee.controller_id = Some(controller);
+                    Ok(())
+                })?;
+            }
+            Ok(result)
+        })
+    }
+
+    /// New employees inherit their summoning supervisor until redirected.
     pub fn report_target(&self, employee: &BossEmployee) -> Option<Uuid> {
-        self.report_target_for(employee.supervisor_id)
+        self.report_target_for(employee.controller_id.unwrap_or(employee.supervisor_id))
     }
 
     /// The supervisor's live session, or the boss session when it cannot
     /// take prompts — the escalation wave-resolution notices share.
     pub fn report_target_for(&self, supervisor: Uuid) -> Option<Uuid> {
-        let supervisor_is_planning = self.is_planning(supervisor)
+        let coordinator_available = (self.is_planning(supervisor)
+            || self.is_chat_coordinator(supervisor))
             && self
                 .session_active
                 .lock()
@@ -183,7 +216,7 @@ impl BossService {
                     | EmployeeLifecycle::Working
             )
         });
-        if supervisor_admitted || supervisor_is_planning {
+        if supervisor_admitted || coordinator_available {
             Some(supervisor)
         } else {
             self.document().session_id
@@ -758,6 +791,8 @@ mod tests {
             .requeue_employee(interrupted.session_id, ticket(), |_| {})
             .unwrap();
         let record = service.employee(interrupted.session_id).unwrap();
+        assert!(record.number.is_some());
+        assert_ne!(record.number, record.ticket.as_ref().map(|t| t.sequence));
         assert!(record.expiry.is_none());
         assert_eq!(record.ticket.as_ref().unwrap().interruptions.len(), 1);
         fs::remove_dir_all(root).unwrap();
@@ -823,7 +858,22 @@ mod tests {
 
         let restored = BossService::open(root.clone()).unwrap();
         assert!(!restored.is_employee(session_id));
+        let handle = restored
+            .employee_including_retired(session_id)
+            .unwrap()
+            .handle();
+        assert!(handle.contains('#'));
+        assert!(restored.inspect_employee(None, &name).is_err());
+        assert!(
+            restored
+                .inspect_employee(Some(Uuid::new_v4()), &handle)
+                .is_err()
+        );
         assert!(restored.resurrect(session_id).unwrap());
+        assert_eq!(
+            restored.inspect_employee(None, &handle).unwrap().session_id,
+            session_id
+        );
         assert!(restored.is_employee(session_id));
         assert_eq!(restored.employee(session_id).unwrap().identity.name, name);
         fs::remove_dir_all(root).unwrap();

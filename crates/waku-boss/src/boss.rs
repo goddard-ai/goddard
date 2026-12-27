@@ -190,6 +190,7 @@ impl BossService {
         fs::create_dir_all(self.root.join("files/memory"))?;
         let mut state = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
         let now = waku_protocol::model::unix_time();
+        assign_employee_numbers(&mut state)?;
         reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         for employee in &mut state.employees {
@@ -265,6 +266,7 @@ impl BossService {
                 state.name_cursor = cursor;
             }
         }
+        assign_employee_numbers(&mut state)?;
         reconcile_identity_names(&mut state);
         reconcile_persona_defaults(&mut state);
         // Older documents recorded only the expired flag, not when the
@@ -519,10 +521,15 @@ impl BossService {
         Ok(())
     }
 
-    pub fn add_employee(&self, employee: BossEmployee) -> anyhow::Result<()> {
+    pub fn add_employee(&self, mut employee: BossEmployee) -> anyhow::Result<()> {
         let now = waku_protocol::model::unix_time();
         self.update(|state| {
             validate_employee_name(state, &employee.identity.name)?;
+            state.next_sequence = state
+                .next_sequence
+                .checked_add(1)
+                .context("employee sequence exhausted")?;
+            employee.number = Some(state.next_sequence);
             state.employees.push(employee.clone());
             record_assignment_admission(state, &employee, now);
             Ok(())
@@ -1229,6 +1236,43 @@ impl BossService {
         Ok(())
     }
 
+    /// Resolve only visible records, including retained employees. A handle
+    /// with a stale name must never address a different employee silently.
+    pub fn inspect_employee(
+        &self,
+        caller: Option<Uuid>,
+        selector: &str,
+    ) -> anyhow::Result<BossEmployee> {
+        let owner = caller.is_none_or(|id| self.has_boss_authority(id));
+        let state = self.state.lock();
+        let mut visible = state
+            .employees
+            .iter()
+            .chain(state.retired_employees.iter())
+            .filter(|e| owner || caller == Some(e.session_id) || caller == Some(e.supervisor_id));
+        if let Ok(id) = Uuid::parse_str(selector) {
+            return visible
+                .find(|e| e.session_id == id)
+                .cloned()
+                .context("employee unavailable");
+        }
+        let (name, digits) = selector.rsplit_once('#').unwrap_or(("", selector));
+        let number = digits
+            .parse::<u64>()
+            .context("use an employee UUID, number or Name#number from boss roster")?;
+        let mut matching = visible.filter(|e| e.number == Some(number));
+        let employee = matching.next().context("employee number unavailable")?;
+        anyhow::ensure!(
+            matching.next().is_none(),
+            "ambiguous employee number, use UUID"
+        );
+        anyhow::ensure!(
+            name.is_empty() || employee.identity.name.eq_ignore_ascii_case(name),
+            "employee name no longer matches, refresh boss roster"
+        );
+        Ok(employee.clone())
+    }
+
     pub fn authorize_transcript(&self, caller: Option<Uuid>, target: Uuid) -> anyhow::Result<()> {
         let Some(caller) = caller else {
             return Ok(());
@@ -1452,6 +1496,8 @@ impl BossService {
             Ok(())
         })?;
         Ok(BossEmployee {
+            number: None,
+            controller_id: None,
             purpose: None,
             assignment_kind: Default::default(),
             plan_binding: None,
@@ -2425,6 +2471,7 @@ impl BossService {
             | BossOperation::RetryRotation
             | BossOperation::Clear
             | BossOperation::ReportBlocker { .. }
+            | BossOperation::InspectEmployee { .. }
             | BossOperation::Transcript { .. }
             | BossOperation::HistorySearch { .. }
             | BossOperation::Speak { .. }
@@ -3229,6 +3276,7 @@ impl BossService {
     fn reload_state(&self, state: &mut BossState) -> anyhow::Result<()> {
         let mut fresh = self.storage.load(&self.root)?.unwrap_or_else(fresh_state);
         let now = waku_protocol::model::unix_time();
+        assign_employee_numbers(&mut fresh)?;
         reconcile_identity_names(&mut fresh);
         reconcile_persona_defaults(&mut fresh);
         for employee in &mut fresh.employees {
@@ -4206,6 +4254,27 @@ fn validate_employee_name(state: &BossState, name: &str) -> anyhow::Result<()> {
         !leadership_names(state).any(|used| same_identity_name(used, name)),
         "name is already used by Boss or Counsel"
     );
+    Ok(())
+}
+
+fn assign_employee_numbers(state: &mut BossState) -> anyhow::Result<()> {
+    // Old ticket sequences can change on resume. Allocate once above the
+    // high-water mark and persist alongside the other startup migrations.
+    let mut assign = |employees: &mut [BossEmployee]| -> anyhow::Result<()> {
+        for employee in employees.iter_mut().filter(|e| e.number.is_none()) {
+            state.next_sequence = state
+                .next_sequence
+                .checked_add(1)
+                .context("employee sequence exhausted")?;
+            employee.number = Some(state.next_sequence);
+        }
+        Ok(())
+    };
+    assign(&mut state.employees)?;
+    // Storage relies on Arc identity to retain untouched history verbatim.
+    if state.retired_employees.iter().any(|e| e.number.is_none()) {
+        assign(std::sync::Arc::make_mut(&mut state.retired_employees).as_mut_slice())?;
+    }
     Ok(())
 }
 

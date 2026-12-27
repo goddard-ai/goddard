@@ -89,13 +89,20 @@ fn boss_view_defaults_to_a_digest_and_serves_named_slices() {
                 else {
                     panic!("expected request");
                 };
-                let WireCommand::Boss {
-                    operation: operation @ BossOperation::View,
-                } = request.command
+                let WireCommand::Boss { operation } = request.command
                 else {
                     panic!("expected Boss view");
                 };
-                let result = service.handle(None, operation).unwrap();
+                let result = match operation {
+                    BossOperation::View => service.handle(None, operation).unwrap(),
+                    BossOperation::InspectEmployee { selector, runtime: true } => {
+                        waku_protocol::boss::BossResult::EmployeeInspection {
+                            employee: Box::new(service.inspect_employee(None, &selector).unwrap()),
+                            runtime: None,
+                        }
+                    }
+                    _ => panic!("expected a read-only view or inspection"),
+                };
                 socket
                     .send(tungstenite::Message::Text(
                         serde_json::to_string(&ServerMessage::Response {
@@ -188,6 +195,36 @@ fn boss_view_defaults_to_a_digest_and_serves_named_slices() {
             String::from_utf8_lossy(&output.stderr)
         );
 
+        // The handle from the roster should work without a live provider.
+        let boss = Uuid::new_v4();
+        service.set_session_id(boss).unwrap();
+        let employee = service
+            .prepare_employee(
+                boss,
+                None,
+                "Review the CLI".into(),
+                None,
+                false,
+                waku_protocol::boss::EmployeeGoal::Errand,
+                None,
+            )
+            .unwrap();
+        let id = employee.session_id;
+        service.add_employee(employee).unwrap();
+        let roster = cli(&address, &["boss", "roster", "--all"]);
+        let roster: serde_json::Value = serde_json::from_slice(&roster.stdout).unwrap();
+        let handle = roster["employees"][0]["handle"].as_str().unwrap();
+        assert!(handle.contains('#'));
+        let result = cli(&address, &["boss", "inspect", handle]);
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let inspection: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(inspection["taskId"], id.to_string());
+        assert_eq!(inspection["title"], "Review the CLI");
+        assert!(inspection.get("employee").is_none());
         done.store(true, Ordering::Relaxed);
     });
 

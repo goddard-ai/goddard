@@ -48,13 +48,17 @@ pub(super) fn availability(path: &str) -> Value {
         "boss act" => {
             json!({"roles":["boss","planning","human","employee"],"conditions":["Boss experiment enabled","Employee requires summonEmployees grant and active supervisor","Employee permissions are clamped to its grants","--boss-authority grants Boss-level operation authority for the admission — boss or human callers only, fixed at summon, ends with the assignment"]})
         }
-        "boss prompt" | "boss stop" | "boss resume" => {
+        "boss steer" | "boss prompt" | "boss stop" | "boss resume" => {
             json!({"roles":["boss","planning","human","employee-supervisor"],"conditions":["Target is an owned employee; scoped caller is active","resume requires an expired record"]})
         }
         "boss transcript" => {
             json!({"roles":["boss","planning","human","employee"],"conditions":["Employee may read itself and supervised descendants only"]})
         }
-        "boss view" | "boss persona list" | "boss persona show" | "boss roster" => {
+        "boss inspect" => {
+            json!({"roles":["boss","planning","human","employee"],"conditions":["Limited to visible employees and authorized transcript details"]})
+        }
+        "boss view" | "boss persona list" | "boss persona show"
+        | "boss roster" => {
             json!({"roles":if path == "boss roster" {json!(["boss","planning","human"])} else {json!(["boss","planning","human","employee"])},"notes":"Employee views are filtered to its visible roles and employees; roster --all uses that filtered view."})
         }
         "boss projects list" | "boss projects resolve" => {
@@ -71,6 +75,9 @@ pub(super) fn availability(path: &str) -> Value {
         }
         path if path.starts_with("boss memory ") || path.starts_with("memory ") => {
             json!({"roles":["boss","planning","human","employee","task"],"conditions":["Named bucket and operation must be granted","Project access does not grant personal bucket access","Bucket creation and migration require owner authority"]})
+        }
+        "boss employee access" => {
+            json!({"roles":["boss","human"],"conditions":["Verified employees require Auto"]})
         }
         path if path.starts_with("boss employee ") => {
             json!({"roles":["boss","planning","human","employee-supervisor"],"conditions":["Target employee is controlled by caller","Grant increases cannot exceed employee supervisor's grants","Identity rename/icon require owner authority"]})
@@ -212,6 +219,8 @@ pub(super) fn aggregate() -> Value {
                 "boss persona show",
                 "boss resource-policy show",
             ],
+            "inspectEmployee" => &["boss inspect"],
+            "createOutcome" => &["boss outcome"],
             "roster" => &["boss roster"],
             "context" => &["boss context"],
             "open" => &["boss open"],
@@ -219,7 +228,12 @@ pub(super) fn aggregate() -> Value {
             "browse" => &["boss browse"],
             "terminal" => &["boss terminal"],
             "finalizePlan" => &["boss plan finalize"],
-            "summon" => &["boss assist", "boss act"],
+            "summon" => &[
+                "boss assist",
+                "boss act",
+                "boss spawn assistant",
+                "boss spawn actor",
+            ],
             "automation" => &[
                 "boss automation list",
                 "boss automation create",
@@ -234,7 +248,9 @@ pub(super) fn aggregate() -> Value {
             "setPlanOutcome" => &["boss plan outcome"],
             "control" => &[
                 "boss prompt",
+                "boss steer",
                 "boss stop",
+                "boss employee access",
                 "boss employee model",
                 "boss employee permissions",
                 "boss employee workspace",
@@ -245,7 +261,7 @@ pub(super) fn aggregate() -> Value {
             "resume" => &["boss resume"],
             "reportBlocker" => &["boss report-blocker"],
             "transcript" => &["boss transcript"],
-            "historySearch" => &["history search"],
+            "historySearch" => &["history search", "boss search"],
             "rename" => &["boss rename"],
             "renameEmployee" => &["boss employee rename"],
             "regenerateAvatar" => &["boss avatar regenerate"],
@@ -316,6 +332,7 @@ pub(super) fn aggregate() -> Value {
             | "setOutcomeWaiting"
             | "attachPlan" => "state",
             "open" | "createPlan" => "session",
+            "inspectEmployee" => "employeeInspection",
             "roster" => "roster",
             "context" => "context",
             "browse" => "browse",

@@ -339,6 +339,8 @@ fn plan_document_deliverables_stay_out_of_the_library() {
 
 fn boss_employee(created_at: Option<u64>) -> waku_protocol::boss::BossEmployee {
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose: None,
         assignment_kind: Default::default(),
         plan_binding: None,
@@ -797,6 +799,8 @@ fn employee(
 ) -> waku_protocol::boss::BossEmployee {
     let session_id = Uuid::from_u128(id);
     waku_protocol::boss::BossEmployee {
+        number: None,
+        controller_id: None,
         purpose: None,
         assignment_kind: Default::default(),
         plan_binding: None,

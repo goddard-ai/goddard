@@ -565,6 +565,7 @@ impl Backend for WakuBackend {
                         | Command::AgentWorkspaceInspect { .. }
                         | Command::Boss {
                             operation: BossOperation::ReadFile { .. }
+                                | BossOperation::InspectEmployee { .. }
                                 | BossOperation::Transcript { .. }
                                 | BossOperation::ReportBlocker { .. }
                                 | BossOperation::Context
