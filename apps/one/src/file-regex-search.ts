@@ -13,10 +13,9 @@ export type RegexReplaceRequest = RegexRequest & {
   only?: FileMatch
 }
 
-// RE2 uses ASCII shorthands and capture names. Keep Rust names in the
+// RE2 uses ASCII capture names. Keep Rust names in the
 // replacement namespace and give the engine a unique ASCII name per group.
 function translatePattern(pattern: string, names: Map<string, string>) {
-  const wordClass = '\\p{Alphabetic}\\p{M}\\p{Nd}\\p{Pc}\\x{200C}\\x{200D}'
   let result = ''
   let inClass = false
   for (let i = 0; i < pattern.length; i++) {
@@ -41,40 +40,10 @@ function translatePattern(pattern: string, names: Map<string, string>) {
       i = end
       continue
     }
-    if (char === '[') {
-      inClass = true
-      result += char
-      continue
-    }
-    if (char === ']') {
-      inClass = false
-      result += char
-      continue
-    }
-    if (char !== '\\' || i + 1 === pattern.length) {
-      result += char
-      continue
-    }
-    const escaped = pattern[++i]!
-    if (escaped === 'w') {
-      result += inClass ? wordClass : `[${wordClass}]`
-      continue
-    }
-    if (escaped === 'W') {
-      if (inClass)
-        throw new Error(
-          'Negated Unicode word classes inside a character class are not available.',
-        )
-      result += `[^${wordClass}]`
-      continue
-    }
-    const classes: Record<string, string> = {
-      d: '\\p{Nd}',
-      D: '\\P{Nd}',
-      s: '\\p{White_Space}',
-      S: '\\P{White_Space}',
-    }
-    result += classes[escaped] ?? `\\${escaped}`
+    if (char === '[') inClass = true
+    if (char === ']') inClass = false
+    result += char
+    if (char === '\\' && i + 1 < pattern.length) result += pattern[++i]
   }
   return result
 }

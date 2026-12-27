@@ -17,6 +17,21 @@ diff --git a/build/index.js b/build/index.js
 +			// The DFA caches transitions by ASCII word ranges. Use the NFA for Unicode boundaries.
 +			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK ||
 +				(op === Inst.EMPTY_WIDTH && (prog.getInst(pc).arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)))) {
+@@ -5550,1 +5555,13 @@
+-		cc.appendGroup(g, (this.flags & RE2Flags.FOLD_CASE) !== 0);
++		// Complement the full Unicode shorthand before unioning it into the enclosing class.
++		if (p === "\\w" || p === "\\W") {
++			Parser.wordClass ??= new CharClass()
++				.appendTable(Parser.unicodeTable("Alphabetic").tab)
++				.appendTable(Parser.unicodeTable("M").tab)
++				.appendTable(Parser.unicodeTable("Nd").tab)
++				.appendTable(Parser.unicodeTable("Pc").tab)
++				.appendRange(0x200c, 0x200d).cleanClass().toArray();
++			cc.appendClassWithSign(Parser.wordClass, g.sign);
++		} else {
++			const name = p === "\\d" || p === "\\D" ? "Nd" : "White_Space";
++			cc.appendTableWithSign(Parser.unicodeTable(name).tab, g.sign);
++		}
 diff --git a/build/index.cjs b/build/index.cjs
 --- a/build/index.cjs
 +++ b/build/index.cjs
@@ -36,3 +51,18 @@ diff --git a/build/index.cjs b/build/index.cjs
 +			// The DFA caches transitions by ASCII word ranges. Use the NFA for Unicode boundaries.
 +			if (op === Inst.LB_WRITE || op === Inst.LB_CHECK ||
 +				(op === Inst.EMPTY_WIDTH && (prog.getInst(pc).arg & (Utils.EMPTY_WORD_BOUNDARY | Utils.EMPTY_NO_WORD_BOUNDARY)))) {
+@@ -5551,1 +5556,13 @@
+-		cc.appendGroup(g, (this.flags & RE2Flags.FOLD_CASE) !== 0);
++		// Complement the full Unicode shorthand before unioning it into the enclosing class.
++		if (p === "\\w" || p === "\\W") {
++			Parser.wordClass ??= new CharClass()
++				.appendTable(Parser.unicodeTable("Alphabetic").tab)
++				.appendTable(Parser.unicodeTable("M").tab)
++				.appendTable(Parser.unicodeTable("Nd").tab)
++				.appendTable(Parser.unicodeTable("Pc").tab)
++				.appendRange(0x200c, 0x200d).cleanClass().toArray();
++			cc.appendClassWithSign(Parser.wordClass, g.sign);
++		} else {
++			const name = p === "\\d" || p === "\\D" ? "Nd" : "White_Space";
++			cc.appendTableWithSign(Parser.unicodeTable(name).tab, g.sign);
++		}

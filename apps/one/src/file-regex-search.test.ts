@@ -94,9 +94,27 @@ test('regex shorthand classes use desktop Unicode semantics', () => {
   expect(
     findFileRegex({ text, query: '[\\w]+', ...flags }).matches,
   ).toHaveLength(2)
-  expect(() => findFileRegex({ text, query: '[\\W]', ...flags })).toThrow(
-    'not available',
-  )
+})
+
+test('Unicode shorthand complements combine with other members before class negation', () => {
+  const text = 'é𐐀_٣ -🌲a\u0301\u200c'
+  const input = { text, query: '[\\W_]+', ...flags }
+  expect(findFileRegex(input).matches).toEqual([
+    { start: 3, end: 4 },
+    { start: 5, end: 9 },
+  ])
+  expect(
+    replaceFileRegex({ ...input, query: '[^\\W\\d_]+', replacement: 'X' }),
+  ).toEqual({
+    text: 'X_٣ -🌲X',
+    count: 2,
+  })
+  expect(
+    replaceFileRegex({ ...input, query: '[\\s\\S]+', replacement: 'all' }).text,
+  ).toBe('all')
+  expect(
+    findFileRegex({ ...input, text: 'W\\', query: '[\\\\W]' }).matches,
+  ).toHaveLength(2)
 })
 
 test('regex case folding and replacement preserve Unicode text', () => {

@@ -1,0 +1,1 @@
+- In the One desktop preview, Find and Replace supports Unicode regex character classes such as `[\W_]` for punctuation, spaces, underscores, and other non-word characters.
