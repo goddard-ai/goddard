@@ -18,7 +18,7 @@ function fixture() {
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   } as unknown as Storage
-  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, conflict: false, queued: false, canceled: false, owner: task.id }
+  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, canceled: false, owner: task.id }
   const writes: any[] = []
   const job = () => ({
     id,
@@ -33,6 +33,8 @@ function fixture() {
     position: 2,
     result: state.queued
       ? null
+      : state.already
+      ? { type: 'land', outcome: { alreadyLanded: { base: 'main' } } }
       : state.conflict
       ? { type: 'land', outcome: { conflict: { base: 'main', in_progress: 'rebase', files: ['a.ts'] } } }
       : { type: 'land', outcome: { landed: { base: 'main', commits: [], ahead: 1 } } },
@@ -77,7 +79,7 @@ function fixture() {
           writes.push({ operation, taskId })
           return reply({
             type: 'land',
-            outcome: { conflict: { base: 'main', in_progress: 'rebase', files: ['a.ts'] } },
+            outcome: state.already ? { alreadyLanded: { base: 'main' } } : { conflict: { base: 'main', in_progress: 'rebase', files: ['a.ts'] } },
           })
         default:
           throw new Error(operation.type)
@@ -260,4 +262,18 @@ test('joining a job with another operation id never initiates automatic resoluti
   let attempts = 0
   await landTask(f.owner, f.task, 'east', f.storage, () => true, () => {}, () => {}, () => { attempts++ })
   expect(attempts).toBe(0)
+})
+
+test('only the original already-landed submission can request a commit reminder', async () => {
+  for (const mode of ['legacy', 'queued', 'joined', 'landed', 'conflict']) {
+    const f = fixture()
+    f.client.landingQueueAvailable = mode !== 'legacy'
+    f.state.already = mode !== 'landed' && mode !== 'conflict'
+    f.state.conflict = mode === 'conflict'
+    if (mode === 'joined') f.client.createOperationId = () => 'another'
+    let reminders = 0
+    await landTask(f.owner, f.task, 'east', f.storage, () => true, () => {}, () => {},
+      undefined, () => { reminders++ })
+    expect(reminders).toBe(mode === 'legacy' || mode === 'queued' ? 1 : 0)
+  }
 })

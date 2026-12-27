@@ -6,6 +6,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  autoCommitReminderOnLand: boolean
   autoResolveLandConflicts: boolean
   autoResolveInChat: boolean
   syncWithMerge: boolean
@@ -41,6 +42,7 @@ export function readMacDesktopPreferences(): {
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const defaults = {
+    autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
     autoResolveInChat: false,
     syncWithMerge: false,
@@ -87,6 +89,7 @@ export function readMacDesktopPreferences(): {
     const settings: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!settings || typeof settings !== 'object') return defaults
     const value = settings as {
+      auto_commit_reminder_on_land?: unknown
       auto_resolve_land_conflicts?: unknown
       auto_resolve_in_chat?: unknown
       sync_with_merge?: unknown
@@ -139,6 +142,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,
       autoResolveLandConflicts: value.auto_resolve_land_conflicts === true,
       autoResolveInChat: value.auto_resolve_in_chat === true,
       syncWithMerge: value.sync_with_merge === true,

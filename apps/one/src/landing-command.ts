@@ -102,6 +102,7 @@ export async function landTask(
   changed: () => void,
   warn: (detail: string) => void,
   stopped?: (attempt: LandingResolution['attempt']) => void,
+  alreadyLanded?: () => void,
 ) {
   const workspace = task.workspace
   if (workspace?.kind !== 'worktree' || workspace.adoptedBy)
@@ -201,10 +202,12 @@ export async function landTask(
         return true
       }
       id = admitted.id
+      if (submitted === id && 'alreadyLanded' in outcome && current()) alreadyLanded?.()
       if (submitted === id && 'conflict' in outcome) stopped?.({ jobId: id })
     } else {
       show(label)
       outcome = await legacyLand(client, owner, base, storage, stopped)
+      if ('alreadyLanded' in outcome && current()) alreadyLanded?.()
     }
     if ('landed' in outcome)
       show('Landed on ' + outcome.landed.base, { type: 'landed', ...outcome.landed })

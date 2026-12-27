@@ -1,10 +1,11 @@
-import type { LandingResolution } from './auto-resolve-landing'
+import type { LandingOwner, LandingResolution } from './auto-resolve-landing'
 import { Tooltip } from 'one/ui'
 import styles from './git-panel-toggle.style'
 import type { PickerConflict } from './palette-sync'
 import type { TaskPanel } from './task-panel'
 import { createContext, useContext } from 'react'
 
+export const CommitReminder = createContext<((owner: LandingOwner) => void) | undefined>(undefined)
 export const AutoResolveLanding = createContext<((conflict: LandingResolution) => Promise<void>) | undefined>(undefined)
 export const AutoResolveSync = createContext<((conflict: PickerConflict) => void) | undefined>(undefined)
 

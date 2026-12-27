@@ -1,4 +1,4 @@
-import { AutoResolveLanding } from './git-panel-toggle'
+import { AutoResolveLanding, CommitReminder } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
 import { submitQueuedLanding } from './landing-command'
@@ -125,6 +125,7 @@ function QueuedLanding({
   showDialog,
 }: Props) {
   const automatic = useContext(AutoResolveLanding)
+  const remind = useContext(CommitReminder)
   const store = landingStore(client)
   const subscribe = useCallback(
     (listener: () => void) => store.subscribe(taskId, cwd, listener),
@@ -219,6 +220,11 @@ function QueuedLanding({
       (id) => { submitted = id },
     ).then(async (result) => {
       const job = store.get(taskId, cwd).job
+      if (remind && submitted && job?.id === submitted && job.taskId === taskId &&
+          'alreadyLanded' in result && current() && await verifyLandingCheckout(client, cwd, job) && current()) {
+        remind({ scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
+          landingTaskId: taskId, historyGeneration, incognito })
+      }
       if (automatic && submitted && job?.id === submitted && 'conflict' in result && current() &&
           await verifyLandingCheckout(client, cwd, job) && ownsLandingConflict(job, taskId, cwd, client) &&
           // Merge Instead already holds the recovery guard for this submission.
@@ -450,6 +456,7 @@ function LegacyLanding({
   showDialog,
 }: Props) {
   const automatic = useContext(AutoResolveLanding)
+  const remind = useContext(CommitReminder)
   const key = `goddard.one.legacy-landing:${JSON.stringify([daemon, cwd])}`
   const [state, setState] = useState<string | null>(() => {
     try {
@@ -545,6 +552,9 @@ function LegacyLanding({
         }
       } else {
         clearState(marker)
+        if ('alreadyLanded' in outcome && current())
+          remind?.({ scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
+            landingTaskId: taskId, historyGeneration, incognito })
         setNotice('Landing completed.')
       }
     } catch (cause) {

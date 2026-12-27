@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { readComposerPreferences, type WakuClient } from '@waku/client'
 import { type LandingResolution, type OwnerDelivery } from './auto-resolve-landing'
 import { startSyncResolution } from './auto-resolve-sync'
+import { remindAfterLanding } from './landing-commit-reminder'
 import { newTask } from './new-task'
 import { claimRemoteGitOwner } from './remote-git-owner'
 import { pendingGitOperation } from './git-operation'
@@ -30,7 +31,14 @@ function fixture() {
     conflict: { base: 'main', in_progress: 'rebase', files: ['file'] },
   })
   data.set(key, record)
-  const state = { head: 'stopped', active: true, loseAck: false, disconnect: () => {} }
+  const state = {
+    reminder: false,
+    dirty: true,
+    head: 'stopped',
+    active: true,
+    loseAck: false,
+    disconnect: () => {},
+  }
   const sent: string[] = []
   const queued: string[] = []
   const calls: string[] = []
@@ -61,6 +69,14 @@ function fixture() {
           return { type: 'sessionRuntime', runtimeId: 'running' }
         case 'workspace':
           expect(command.operation.cwd).toBe('/wt')
+          if (command.operation.type === 'inspectCheckoutStatus') {
+            expect(command.operation.base).toBeNull()
+            expect(id).toBe(task.id)
+            return {
+              type: 'workspace',
+              result: { type: 'checkoutStatus', status: { uncommitted_changes: state.dirty } },
+            }
+          }
           if (command.operation.type === 'inspectBranchMetadata')
             return {
               type: 'workspace',
@@ -71,7 +87,9 @@ function fixture() {
             }
           return { type: 'workspace', result: { type: 'ack' } }
         case 'promptWithConfiguration':
-          expect(command.prompt).toContain('Then land the result')
+          if (state.reminder)
+            expect(command.prompt).toBe("Commit your changes if you haven't already")
+          else expect(command.prompt).toContain('Then land the result')
           sent.push(id!)
           if (state.loseAck) throw new Error('offline')
           return { type: 'ack' }
@@ -100,7 +118,8 @@ function fixture() {
     queue: () => ({
       allowsComposerSend: (_, owner) => owner === client,
       async enqueue(owner, text) {
-        expect(text).toContain('git rebase --continue')
+        if (state.reminder) expect(text).toBe("Commit your changes if you haven't already")
+        else expect(text).toContain('git rebase --continue')
         queued.push(owner.id)
         return 'message'
       },
@@ -117,6 +136,11 @@ function fixture() {
     )
   return {
     run,
+    remind: () => {
+      state.reminder = true
+      data.delete(key)
+      return remindAfterLanding(recovery, storage, delivery)
+    },
     task,
     sessions,
     sent,
@@ -183,4 +207,92 @@ test('HEAD changes, reconnects and uncertain delivery retain manual recovery', a
     expect(f.pending()).toBeTrue()
     expect(pendingGitOperation(f.checkout)).toBeUndefined()
   }
+})
+
+test('a dirty worktree gets one commit prompt in the existing chat or follow-up queue', async () => {
+  for (const busy of [true, false]) {
+    const f = fixture()
+    f.task.messages[0]!.content = 'Finished.'
+    if (busy) f.task.status = 'working'
+    expect(await f.remind()).toBeTrue()
+    expect(f.sent).toEqual(busy ? [] : [f.task.id])
+    expect(f.queued).toEqual(busy ? [f.task.id] : [])
+    expect(f.calls[0]).toBe('inspectCheckoutStatus')
+    expect(f.calls).not.toContain('saveTaskState')
+    expect(pendingGitOperation(f.checkout)).toBeUndefined()
+  }
+})
+
+test('skip clean checkouts, unavailable owners and a checkout cleaned during attachment', async () => {
+  for (const mode of ['clean', 'unstarted', 'cleaned', 'changed']) {
+    const f = fixture()
+    f.task.messages[0]!.content = 'Finished.'
+    if (mode === 'clean') f.state.dirty = false
+    if (mode === 'unstarted') f.task.messages = []
+    if (mode === 'changed') f.task.history_generation = 1
+    if (mode === 'cleaned')
+      f.delivery.observe = async () => {
+        f.state.dirty = false
+      }
+    if (mode === 'changed' || mode === 'cleaned') await expect(f.remind()).rejects.toThrow()
+    else expect(await f.remind()).toBeFalse()
+    if (mode === 'clean') expect(f.calls).toEqual(['inspectCheckoutStatus'])
+    expect(f.sent).toEqual([])
+    expect(f.queued).toEqual([])
+    expect(pendingGitOperation(f.checkout)).toBeUndefined()
+  }
+})
+
+test('commit reminders check the last visible message, expanding atoms and excluding UUIDs', async () => {
+  for (const [content, payload, send] of [
+    ['Committed as ABCDEF1', '', false],
+    ['\uFFF9session:abcdef1\uFFFA', 'session 00000000-1111-2222-3333-444444444444', true],
+    ['\uFFF9paste\uFFFA', 'git show abc1234', false],
+    ['abc123', '', true],
+    ['landed', '', false],
+  ] as const) {
+    const f = fixture()
+    const last = f.task.messages[0]!
+    last.content = 'provider context abcdef1'
+    last.display_content = content
+    last.atoms = [{ label: 'chip', payload }]
+    if (content === 'landed')
+      last.notice = {
+        type: 'landed',
+        base: 'main',
+        commits: [
+          {
+            sha: 'abc1234',
+            short_sha: 'abc1234',
+            subject: 'Change',
+            body: '',
+            author: '',
+            author_email: '',
+            authored_at: 0,
+            additions: 1,
+            deletions: 0,
+          },
+        ],
+        ahead: 1,
+      }
+    expect(await f.remind()).toBe(send)
+    expect(f.sent.length).toBe(send ? 1 : 0)
+  }
+})
+
+test('a task opened directly on the worktree is eligible but the parent project is not', async () => {
+  const f = fixture()
+  f.task.quarantined = true
+  f.task.messages[0]!.content = 'Finished.'
+  for (const project of ['project', 'fresh']) {
+    f.sessions.push({
+      ...f.task,
+      id: project,
+      project_id: project,
+      quarantined: false,
+      workspace: { kind: 'local' },
+    })
+  }
+  expect(await f.remind()).toBeTrue()
+  expect(f.sent).toEqual(['fresh'])
 })

@@ -1,3 +1,4 @@
+import type { LandingOwner } from './auto-resolve-landing'
 import type { AutomaticConflict } from './auto-resolve-sync'
 import { pickerConflict, type SyncResolution } from './palette-sync'
 import { BasePushFailure } from './landed-push-action'
@@ -74,6 +75,7 @@ export function paletteGit(
   remoteOwner?: string | null,
   autoResolve?: (conflict: SyncResolution) => void,
   autoWorktree?: (conflict: AutomaticConflict) => void,
+  remind?: (owner: LandingOwner) => void,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -157,6 +159,7 @@ export function paletteGit(
     }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
+    let reminder: LandingOwner | undefined
     let stopped: AutomaticConflict | null = null
     const visit = watchGitCheckout(client, () => current() && ready())
     const panel = gitPanelFor(checkout)
@@ -193,6 +196,14 @@ export function paletteGit(
               scope: { client, daemon, cwd, current, remoteOwner }, target: { cwd },
               landingTaskId: task.id, historyGeneration: task.history_generation ?? 0,
               incognito: !!task.incognito, attempt,
+            }
+          },
+          () => {
+            if (!remind || !visit.current()) return
+            reminder = {
+              scope: { client, daemon, cwd, current, remoteOwner },
+              landingTaskId: task.id, historyGeneration: task.history_generation ?? 0,
+              incognito: !!task.incognito,
             }
           },
         )
@@ -291,6 +302,7 @@ export function paletteGit(
       visit.stop()
       finish()
       panel?.changing(false)
+      if (reminder) remind?.(reminder)
       if (stopped) {
         if ('landingTaskId' in stopped) autoWorktree?.(stopped)
         else if ('baseTaskId' in stopped) (autoWorktree ?? autoResolve)?.(stopped)

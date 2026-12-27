@@ -12,13 +12,15 @@ import { remoteGitOwnerMatches } from './remote-git-owner'
 import type { RemoteQueue } from './remote-follow-ups'
 import { sendRemotePrompt } from './send-prompt'
 
-export type LandingResolution = {
+export type LandingOwner = {
   scope: SyncScope
-  target: { cwd: string }
   landingTaskId: string
-  panelBase?: string
   historyGeneration: number
   incognito: boolean
+}
+export type LandingResolution = LandingOwner & {
+  target: { cwd: string }
+  panelBase?: string
   attempt: { jobId: string } | { record: string }
 }
 export type OwnerDelivery = {
@@ -35,7 +37,8 @@ export async function sendToWorktreeOwner(
   delivery: OwnerDelivery,
   current: () => boolean,
   recheck: () => Promise<void>,
-  landing?: LandingResolution,
+  landing?: LandingOwner,
+  shouldSend?: (owner: AgentSession) => boolean,
 ) {
   const response = await client.request({ type: 'hydrateSession', sessionId: taskId })
   let task = response.type === 'session' ? response.session : null
@@ -56,16 +59,21 @@ export async function sendToWorktreeOwner(
     const catalog = await client.request({ type: 'loadTaskState' })
     if (!current() || catalog.type !== 'taskState')
       throw new Error('Could not verify the worktree owner.')
-    const candidate = catalog.sessions.find(
-      (row) =>
-        row.id !== taskId &&
-        row.archived_at == null &&
-        !row.quarantined &&
-        hasTaskStarted(row) &&
-        row.workspace?.kind === 'worktree' &&
-        !row.workspace.adoptedBy &&
-        row.workspace.path === cwd,
+    // A task opened directly on the worktree directory has a local workspace.
+    const localProjects = new Set(
+      catalog.projects
+        .filter((project) => project.kind !== 'friends' && project.path === cwd)
+        .map((project) => project.id),
     )
+    const eligible = (row: AgentSession) =>
+      row.id !== taskId &&
+      row.archived_at == null &&
+      !row.quarantined &&
+      hasTaskStarted(row) &&
+      (row.workspace?.kind === 'worktree'
+        ? !row.workspace.adoptedBy && row.workspace.path === cwd
+        : row.workspace?.kind === 'local' && localProjects.has(row.project_id))
+    const candidate = catalog.sessions.find(eligible)
     if (!candidate) return false
     const live = await client.request({ type: 'hydrateSession', sessionId: candidate.id })
     task = live.type === 'session' ? live.session : null
@@ -73,15 +81,14 @@ export async function sendToWorktreeOwner(
       !current() ||
       !task ||
       task.id !== candidate.id ||
-      task.archived_at != null ||
-      task.quarantined ||
-      !hasTaskStarted(task) ||
-      task.workspace?.kind !== 'worktree' ||
-      task.workspace.adoptedBy ||
-      task.workspace.path !== cwd
+      task.project_id !== candidate.project_id ||
+      (task.history_generation ?? 0) !== (candidate.history_generation ?? 0) ||
+      !!task.incognito !== !!candidate.incognito ||
+      !eligible(task)
     )
       throw new Error('The worktree owner changed.')
   }
+  if (shouldSend && !shouldSend(task)) return false
   const owner = task
   const queue = delivery.queue(owner.id)
   if (!queue) throw new Error('The task queue is unavailable.')
