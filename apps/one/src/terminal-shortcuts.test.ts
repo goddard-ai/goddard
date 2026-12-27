@@ -2,6 +2,7 @@ import { closeBindings, closeMatcher } from './close-shortcuts'
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
 import {
+  panelShortcutHint,
   terminalShortcutMatcher,
   terminalShortcuts,
   workspacePushBindings,
@@ -74,7 +75,7 @@ test('terminal overrides survive WebKit serialization and stay scoped to normal 
   expect(JSON.parse(serialized)).toEqual(bindings)
   const { match } = shell(JSON.parse(serialized))
   expect(match(cmd('t'))).toBeNull()
-  expect(match(cmd('b'))).toBeNull()
+  expect(match(cmd('b'))).toBe('sidebar')
   expect(match(cmd('j'))).toBeNull()
   expect(match(cmd('u'))).toBe('new')
   expect(match(split)).toBeNull()
@@ -204,5 +205,81 @@ test('unbound and conflicting Enter bindings cannot activate the destructive clo
     { command_id: 'dialog.terminal_close.dismiss', operation: 'add', sequence: [['enter']] },
   ]) {
     expect(closeKeys(override).match(enter, false, false)).toBe('prefix')
+  }
+})
+
+test('workspace and WebKit panel toggles recognize physical Option letters and ignore repeats', () => {
+  const bindings = terminalShortcuts()
+  expect(panelShortcutHint(bindings, 'right')).toBe('⌘⌥B')
+  expect(panelShortcutHint(bindings, 'sidebar')).toBe('⌘B')
+  const { match } = terminalShortcutMatcher(bindings)
+  for (const terminal of [false, true]) {
+    const right = { ...cmd('∫'), code: 'KeyB', altKey: true }
+    expect(match(right, terminal)).toBe('right')
+    expect(match({ ...right, shiftKey: true }, terminal)).toBeNull()
+    expect(match({ ...right, code: 'KeyG', key: '©' }, terminal)).toBe('git')
+    expect(match(cmd('b'), terminal)).toBe('sidebar')
+    expect(match({ ...right, repeat: true }, terminal)).toBe('prefix')
+    expect(match({ ...right, isComposing: true }, terminal)).toBeNull()
+  }
+})
+
+test('workspace and WebKit use the same saved panel keys, hints and conflict rules', () => {
+  const bindings = profile(
+    { command_id: 'app.toggle_sidebar', operation: 'unbind', context: '' },
+    {
+      command_id: 'app.toggle_right_panel',
+      operation: 'replace',
+      sequence: [
+        ['cmd', 'u'],
+        ['cmd', 'p'],
+      ],
+    },
+    { command_id: 'app.toggle_git_panel', operation: 'add', sequence: [['cmd', 'd']] },
+    { command_id: 'app.toggle_git_panel', operation: 'add', sequence: [['cmd', 't']] },
+  )
+  expect(panelShortcutHint(bindings, 'sidebar')).toBeUndefined()
+  expect(panelShortcutHint(bindings, 'right')).toBe('⌘U ⌘P')
+  for (const terminal of [false, true]) {
+    const matcher = terminalShortcutMatcher(JSON.parse(JSON.stringify(bindings)))
+    expect(matcher.match(cmd('b'), terminal)).toBeNull()
+    expect(matcher.match({ ...cmd('b'), altKey: true }, terminal)).toBeNull()
+    expect(matcher.match(cmd('d'), terminal)).toBe('git')
+    expect(matcher.match(cmd('t'), terminal)).toBe('prefix')
+    expect(matcher.match(cmd('u'), terminal)).toBe('prefix')
+    expect(matcher.match(cmd('p'), terminal)).toBe('right')
+    matcher.match(cmd('u'), terminal)
+    matcher.reset()
+    expect(matcher.match(cmd('p'), terminal)).toBe('finder')
+  }
+})
+
+test('palette and finder bindings follow overrides inside their own overlay and never leak panel keys', () => {
+  const matcher = terminalShortcutMatcher(
+    profile(
+      { command_id: 'app.command_palette', operation: 'replace', sequence: [['cmd', 'o']] },
+      {
+        command_id: 'app.file_finder',
+        operation: 'replace',
+        sequence: [
+          ['cmd', 'u'],
+          ['cmd', 'f'],
+        ],
+      },
+    ),
+  )
+  for (const terminal of [false, true]) {
+    expect(matcher.match(cmd('k'), terminal)).toBeNull()
+    expect(matcher.match(cmd('p'), terminal)).toBeNull()
+    expect(matcher.match(cmd('o'), terminal)).toBe('palette')
+    expect(matcher.match(cmd('o'), terminal, 'palette')).toBe('palette')
+    expect(matcher.match(cmd('o'), terminal, 'finder')).toBeNull()
+    for (const overlay of [undefined, 'palette', 'finder'] as const) {
+      expect(matcher.match(cmd('u'), terminal, overlay)).toBe('prefix')
+      expect(matcher.match(cmd('f'), terminal, overlay)).toBe('finder')
+      if (overlay) expect(matcher.match(cmd('b'), terminal, overlay)).toBeNull()
+    }
+    expect(matcher.match(cmd('u'), terminal)).toBe('prefix')
+    expect(matcher.match(cmd('f'), terminal, 'palette')).toBeNull()
   }
 })

@@ -282,14 +282,14 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, taskPanelShortcut, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
+import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, panelShortcutAvailable, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
 import { LandingTasks, CommitReminder, AutoResolveLanding, AutoResolveSync, GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
-import { terminalShortcutMatcher } from './terminal-shortcuts'
+import { terminalShortcutMatcher, isPanelShortcut, type PanelShortcut } from './terminal-shortcuts'
 import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
@@ -1724,19 +1724,6 @@ function DesktopWorkspace() {
       width: layout?.width ?? SIDEBAR_DEFAULT_WIDTH,
     }))
   }
-  useEffect(() => {
-    const toggle = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (event.defaultPrevented || event.isComposing || event.repeat ||
-          !event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
-          event.key.toLowerCase() !== 'b') return
-      event.preventDefault()
-      toggleSidebar()
-    }
-    document.addEventListener('keydown', toggle)
-    return () => document.removeEventListener('keydown', toggle)
-  }, [])
-
   const [lastDesktopProjectId, setLastDesktopProjectId] = useState<string | null>(null)
   const [desktopSelectionReady, setDesktopSelectionReady] = useState(false)
   const [remoteSelectionToRestore, setRemoteSelectionToRestore] = useState<RemoteDesktopSelection | null>(null)
@@ -3652,34 +3639,6 @@ function DesktopWorkspace() {
     imageViewerOpen,
   ])
 
-  useEffect(() => {
-    const onKeyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (
-        event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === 'k' &&
-        !event.defaultPrevented &&
-        !event.isComposing &&
-        !document.querySelector('[role="alertdialog"]') &&
-        !fileFinderOpen &&
-        !remoteFinderOpen &&
-        !finderProjectPickerOpen &&
-        !projectPickerOpen &&
-        !customCommandsPage &&
-        !imageViewerOpen
-      ) {
-        event.preventDefault()
-        setPaletteTerminalId(focusedTerminalId)
-        setCommandPaletteOpen((open) => !open)
-      }
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [projectPickerOpen, customCommandsPage, imageViewerOpen, fileFinderOpen, remoteFinderOpen, finderProjectPickerOpen, focusedTerminalId])
-
   function canToggleFileFinder() {
     if (((!remoteSelected || selectedTerminalId) && (!connectedClient || phase !== 'connected')) ||
         projectPickerOpen || imageViewerOpen) return false
@@ -3740,50 +3699,6 @@ function DesktopWorkspace() {
     }
     setFileFinderOpen((open) => open ? false : 'workspace')
   }
-
-  useEffect(() => {
-    const onKeyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (
-        !event.metaKey ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.shiftKey ||
-        event.isComposing ||
-        event.key.toLowerCase() !== 'p' ||
-        event.defaultPrevented ||
-        !canToggleFileFinder()
-      )
-        return
-      event.preventDefault()
-      if (!event.repeat) toggleFileFinder()
-    }
-    document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
-  }, [
-    selectedTask,
-    terminalRoot?.scope,
-    terminalFinderClient,
-    finderCwd,
-    connectedClient,
-    phase,
-    projectPickerOpen,
-    imageViewerOpen,
-    fileFinderOpen,
-    finderProjectPickerOpen,
-    finderProjects,
-    finderProject,
-    remoteFinderProjects,
-    commandPaletteOpen,
-    remoteSelected,
-    selectedTerminalId,
-    remoteFinderOpen,
-    remoteRow,
-    remoteWorkspace,
-    activeRemoteDraft,
-    remoteTaskFileScope?.key,
-    remoteFinderClient,
-  ])
 
   // A remote draft can be selected before its composer publishes a file finder.
   // Resolve its owner from selection so consecutive links stay on the same host.
@@ -6064,6 +5979,16 @@ function DesktopWorkspace() {
       taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
     }))
   }
+  function panelShortcut(action: PanelShortcut) {
+    if (commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+        promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
+        document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+    if (action === 'sidebar') return toggleSidebar()
+    if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
+        !panelShortcutAvailable(action, desktopPreferences.gitPanel, taskPanelAvailable, pageTabs.length)) return
+    toggleTaskPanel(action)
+  }
+
   function toggleTaskPanel(next: TaskPanel) {
     if (next === 'right' && selectedTab &&
         (!activeTab || (activeTab.kind === 'terminal' && !showSideTerminal)) && mode !== 'chooser') {
@@ -6169,19 +6094,17 @@ function DesktopWorkspace() {
       if (
         event.defaultPrevented ||
         event.isComposing ||
-        commandPaletteOpen ||
         scriptPicker ||
         projectPickerOpen ||
         customCommandsPage ||
         promptTemplateBody !== null ||
-        finderProjectPickerOpen ||
         imageViewerOpen ||
         terminalToClose
       ) {
         terminalKeys.current?.reset()
         return
       }
-      if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
+      if (!commandPaletteOpen && !finderProjectPickerOpen && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey &&
           event.key.toLowerCase() === 'g') {
         if (focusedTerminalId || selectedTerminalId || remoteTerminalFocused.current ||
             daemonSettings || fileFinderOpen || remoteFinderOpen ||
@@ -6195,7 +6118,34 @@ function DesktopWorkspace() {
       }
       const terminalScope = selectedTerminalId ||
         (remoteSelected ? remoteTerminalFocused.current : focusedTerminalId)
-      const action = terminalKeys.current?.match(event, !!terminalScope)
+      const overlay = fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen
+        ? 'finder' : commandPaletteOpen ? 'palette' : undefined
+      const action = terminalKeys.current?.match(event, !!terminalScope, overlay)
+      if (action && document.querySelector('[role="alertdialog"]')) {
+        terminalKeys.current?.reset()
+        return
+      }
+      if (action === 'finder') {
+        if (canToggleFileFinder()) {
+          event.preventDefault()
+          toggleFileFinder()
+        }
+        return
+      }
+      if (action === 'palette') {
+        event.preventDefault()
+        setPaletteTerminalId(focusedTerminalId)
+        setCommandPaletteOpen((open) => !open)
+        return
+      }
+      if (overlay) {
+        if (action === 'prefix') event.preventDefault()
+        return
+      }
+      if (isPanelShortcut(action)) {
+        event.preventDefault()
+        return panelShortcut(action)
+      }
       if (action) {
         if (daemonSettings || fileFinderOpen || remoteFinderOpen ||
             document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
@@ -6255,14 +6205,6 @@ function DesktopWorkspace() {
         return
       }
       if (event.altKey) {
-        const panel = taskPanelShortcut(event, desktopPreferences.gitPanel)
-        if (panel) {
-          if ((!taskPanelAvailable && !(panel === 'right' && pageTabs.length)) || daemonSettings || fileFinderOpen || remoteFinderOpen ||
-              document.querySelector('[role="dialog"], [role="menu"]')) return
-          event.preventDefault()
-          if (!event.repeat) toggleTaskPanel(panel)
-          return
-        }
         if (!event.shiftKey && event.code === 'KeyT' && !focusedTerminalId &&
             !selectedTerminalId && !remoteSelected && daemonConfig.kind === 'unconfigured' && selectedTask) {
           event.preventDefault()
@@ -7059,6 +7001,7 @@ function DesktopWorkspace() {
             onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
+            panelShortcut={panelShortcut}
             openFinder={() => { if (canToggleFileFinder()) toggleFileFinder() }}
             openPalette={(id) => {
               setPaletteTerminalId(id)
@@ -7430,6 +7373,7 @@ function DesktopWorkspace() {
                   }
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
+                    if (isPanelShortcut(shortcut)) return panelShortcut(shortcut)
                     if (shortcut === 'close') {
                       if (selectedTerminalId || showSideTerminal) requestCloseGroup(terminal.id)
                       else requestCloseTerminal(terminal.id)

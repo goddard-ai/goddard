@@ -1,3 +1,4 @@
+import { isPanelShortcut, type TerminalShortcut } from './terminal-shortcuts'
 import { encodeUtf8 } from './utf8'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { CustomCommand, WakuClient } from '@waku/client'
@@ -5,6 +6,8 @@ import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
 import { TerminalTitleParser } from './terminal-title'
 import { initialTerminalShell, type TerminalShellEvent } from './terminal-shell-state'
+
+export type TerminalBridgeShortcut = TerminalShortcut | 'close' | 'stop-task'
 
 /** Owns message ordering and the lifetime of one renderer and daemon PTY. */
 export class TerminalBridge {
@@ -31,9 +34,7 @@ export class TerminalBridge {
       shellEvent?: (event: TerminalShellEvent) => void
       exit: () => void
       error: (message: string) => void
-      shortcut?: (
-        shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'finder' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
-      ) => void
+      shortcut?: (shortcut: TerminalBridgeShortcut) => void
       focus?: (focused: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
@@ -208,7 +209,8 @@ export class TerminalBridge {
     }
     if (
       message.type === 'shortcut' &&
-      (message.shortcut === 'close' ||
+      (isPanelShortcut(message.shortcut) ||
+        message.shortcut === 'close' ||
         message.shortcut === 'cycle' ||
         message.shortcut === 'maximize' ||
         message.shortcut === 'split' ||

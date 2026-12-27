@@ -239,7 +239,7 @@ document.addEventListener(
     if (!shortcut) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    if (!event.repeat || shortcut !== 'finder') send({ type: 'shortcut', shortcut })
+    if (!event.repeat) send({ type: 'shortcut', shortcut })
   },
   true,
 )

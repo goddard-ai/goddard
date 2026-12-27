@@ -28,8 +28,6 @@ export function terminalWindowShortcut(event: Parameters<typeof shellControlKey>
   if (!event.metaKey || event.shiftKey || event.ctrlKey || event.altKey || event.isComposing) return null
   switch (event.key.toLowerCase()) {
     case 'w': return 'close'
-    case 'k': return 'palette'
-    case 'p': return 'finder'
     default: return null
   }
 }

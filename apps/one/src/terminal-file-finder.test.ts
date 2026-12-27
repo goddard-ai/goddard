@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { terminalFileRoot } from './terminal-file-finder'
 
 const groups = [{ first: 'one', second: 'two', down: false }]
-const terminals = [
+const terminals: Parameters<typeof terminalFileRoot>[2] = [
   { id: 'one', cwd: '/start', launchDirectory: '/split', shell: { workingDirectory: '' } },
   { id: 'two', owner: 'private', cwd: '/repo', shell: { workingDirectory: '/repo/nested' } },
   { id: 'other', cwd: '/elsewhere', shell: { workingDirectory: '' } },
@@ -47,7 +47,12 @@ test('do not resolve an invalid shell location against a hidden task checkout', 
 
 test('terminal command-P reaches the finder without claiming shell control keys or composition', async () => {
   const { terminalWindowShortcut } = await import('../terminal/control-keys')
+  const { terminalShortcutMatcher, terminalShortcuts } = await import('./terminal-shortcuts')
+  const matcher = terminalShortcutMatcher(terminalShortcuts())
   const key = {
+    code: 'KeyP',
+    repeat: false,
+    defaultPrevented: false,
     key: 'p',
     metaKey: true,
     ctrlKey: false,
@@ -55,7 +60,7 @@ test('terminal command-P reaches the finder without claiming shell control keys 
     shiftKey: false,
     isComposing: false,
   }
-  expect(terminalWindowShortcut(key)).toBe('finder')
+  expect(matcher.match(key, true)).toBe('finder')
   for (const change of [
     { ctrlKey: true },
     { metaKey: false },
@@ -63,7 +68,7 @@ test('terminal command-P reaches the finder without claiming shell control keys 
     { shiftKey: true },
     { isComposing: true },
   ])
-    expect(terminalWindowShortcut({ ...key, ...change })).toBeNull()
-  expect(terminalWindowShortcut({ ...key, key: 'k' })).toBe('palette')
+    expect(matcher.match({ ...key, ...change }, true)).toBeNull()
+  expect(matcher.match({ ...key, key: 'k' }, true)).toBe('palette')
   expect(terminalWindowShortcut({ ...key, key: 'w' })).toBe('close')
 })

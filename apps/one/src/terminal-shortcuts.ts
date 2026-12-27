@@ -1,14 +1,36 @@
-import { resolveShortcut, type ShortcutKey } from './composer-shortcuts'
-import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
+import { resolveShortcut, shortcutResolver, type ShortcutKey } from './composer-shortcuts'
+import { optionLetter, shortcutLabel, shortcutSequence, type Binding } from './shortcut-sequence'
 
-export type TerminalShortcut = 'new' | 'cycle' | 'focus' | 'split' | 'split-down' | 'maximize'
+export type PanelShortcut = 'sidebar' | 'right' | 'git'
+
+export function isPanelShortcut(action: unknown): action is PanelShortcut {
+  return action === 'sidebar' || action === 'right' || action === 'git'
+}
+
+export type TerminalShortcut =
+  | PanelShortcut
+  | 'finder'
+  | 'palette'
+  | 'new'
+  | 'cycle'
+  | 'focus'
+  | 'split'
+  | 'split-down'
+  | 'maximize'
 
 export function terminalShortcuts(bytes?: ArrayBuffer) {
   const bindings: Binding<TerminalShortcut>[] = []
+  const resolve = shortcutResolver(bytes)
   function add(action: TerminalShortcut, command: string, keys: string[], context?: string) {
-    for (const sequence of resolveShortcut(bytes, command, context, context, keys))
+    for (const sequence of resolve(command, context, context ?? '', keys))
       bindings.push({ action, keys: sequence })
   }
+  // These commands must also work while a WebKit PTY owns keyboard focus.
+  add('palette', 'app.command_palette', ['secondary', 'k'])
+  add('finder', 'app.file_finder', ['secondary', 'p'])
+  add('sidebar', 'app.toggle_sidebar', ['secondary', 'b'])
+  add('right', 'app.toggle_right_panel', ['secondary', 'alt', 'b'])
+  add('git', 'app.toggle_git_panel', ['secondary', 'alt', 'g'])
   add('new', 'terminal.new', ['secondary', 't'])
   add('cycle', 'workspace.toggle_terminals', ['secondary', 'shift', 't'])
   add('focus', 'workspace.focus_terminal', ['secondary', 'j'], '!BossChat')
@@ -21,6 +43,16 @@ export function terminalShortcuts(bytes?: ArrayBuffer) {
     'StandaloneTerminal || (RightPanel > Terminal)',
   )
   return bindings
+}
+
+export function panelShortcutHint(
+  bindings: Binding<TerminalShortcut>[] | undefined,
+  action: PanelShortcut,
+) {
+  const keys = bindings?.findLast((binding) => binding.action === action)?.keys
+  if (!keys) return undefined
+  // Preserve the existing order of the modifiers in the panel controls.
+  return shortcutLabel(keys).replaceAll('⌥⌘', '⌘⌥')
 }
 
 export function workspacePushBindings(bytes?: ArrayBuffer): Binding<'push-base'>[] {
@@ -38,6 +70,8 @@ export function terminalShortcutMatcher(
 ) {
   // The same chord belongs to Push Base outside the terminal.
   const workspace = [...bindings.filter(({ action }) => action !== 'maximize'), ...push]
+  const palette = bindings.filter(({ action }) => action === 'palette' || action === 'finder')
+  const finder = palette.filter(({ action }) => action === 'finder')
   const sequence = shortcutSequence<TerminalShortcut | 'push-base'>()
   return {
     bindings,
@@ -50,8 +84,16 @@ export function terminalShortcutMatcher(
         isComposing: boolean
       },
       inTerminal: boolean,
+      overlay?: 'palette' | 'finder',
     ) {
-      const active = inTerminal ? bindings : workspace
+      const active =
+        overlay === 'finder'
+          ? finder
+          : overlay === 'palette'
+            ? palette
+            : inTerminal
+              ? bindings
+              : workspace
       return sequence.match(optionLetter(event), event.isComposing, active)
     },
   }

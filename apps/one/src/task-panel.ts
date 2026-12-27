@@ -5,15 +5,13 @@ export function recoveryPanel(panel: TaskPanel | null) {
   return panel === 'landing' || panel === 'sync' ? panel : undefined
 }
 
-export function taskPanelShortcut(
-  event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>,
+export function panelShortcutAvailable(
+  action: 'git' | 'right',
   gitEnabled: boolean,
-): TaskPanel | null {
-  if (!event.metaKey || event.ctrlKey || !event.altKey || event.shiftKey) return null
-  // Option can change the produced character on macOS.
-  if (event.code === 'KeyB' || event.key.toLowerCase() === 'b') return 'right'
-  if (gitEnabled && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) return 'git'
-  return null
+  taskAvailable: boolean,
+  tabs: number,
+) {
+  return action === 'git' ? gitEnabled && taskAvailable : taskAvailable || tabs > 0
 }
 
 export function taskPanelElement() {

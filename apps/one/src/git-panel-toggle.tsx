@@ -5,7 +5,9 @@ import { Tooltip } from 'one/ui'
 import styles from './git-panel-toggle.style'
 import type { PickerConflict } from './palette-sync'
 import type { TaskPanel } from './task-panel'
-import { createContext, useContext } from 'react'
+import { panelShortcutHint } from './terminal-shortcuts'
+import { desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { createContext, useContext, useEffect, useState } from 'react'
 
 export const LandingTasks = createContext<(client: WakuClient) => LandingCatalog | undefined>(() => undefined)
 export const CommitReminder = createContext<((owner: LandingOwner) => void) | undefined>(undefined)
@@ -28,6 +30,8 @@ export function TaskPanelToggles({
   panel: TaskPanel | null
   toggle: (panel: TaskPanel) => void
 }) {
+  const [hint, setHint] = useState<string>()
+  useEffect(() => setHint(panelShortcutHint(desktopTerminalShortcuts(), 'right')), [])
   return (
     <>
       <GitPanelToggle open={panel === 'git'} toggle={() => toggle('git')} />
@@ -54,7 +58,7 @@ export function TaskPanelToggles({
           </svg>
         </Tooltip.Trigger>
         <Tooltip.Popup side="bottom" className={styles.tip}>
-          Toggle right panel ⌘⌥B
+          Toggle right panel{hint && ' ' + hint}
         </Tooltip.Popup>
       </Tooltip.Root>
     </>

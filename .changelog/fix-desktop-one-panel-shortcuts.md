@@ -1,0 +1,1 @@
+- Saved sidebar, right panel, Git panel, command palette and file finder shortcuts now work from the One workspace and its local and remote terminals.

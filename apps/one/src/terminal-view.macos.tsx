@@ -21,7 +21,7 @@ import { terminalHistory } from './terminal-history.macos'
 import { createTerminalHistoryBinding } from './terminal-history-binding'
 import { DesktopLanguage, type FindResult } from './desktop-language'
 import { TerminalFind } from './terminal-find'
-import { TerminalBridge } from './terminal-bridge'
+import { TerminalBridge, type TerminalBridgeShortcut } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
 import type { TerminalShellEvent, TerminalShellState } from './terminal-shell-state'
@@ -95,9 +95,7 @@ export function TerminalView({
   onExit: () => void
   onError: (message: string) => void
   onRecovered?: (message: string) => void
-  onShortcut: (
-    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'finder' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
-  ) => void
+  onShortcut: (shortcut: TerminalBridgeShortcut) => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void

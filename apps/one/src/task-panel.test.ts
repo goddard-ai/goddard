@@ -1,29 +1,12 @@
 import { expect, test } from 'bun:test'
 import {
   focusReviewTree,
-  taskPanelShortcut,
+  panelShortcutAvailable,
   workspaceCloseTarget,
   panelChoices,
   rightPanelOpen,
   requestedTaskPanel,
 } from './task-panel'
-
-test('the right panel remains accessible with Git history disabled on macOS', () => {
-  const key = {
-    metaKey: true,
-    altKey: true,
-    ctrlKey: false,
-    shiftKey: false,
-    code: 'KeyB',
-    key: '∫',
-  }
-  expect(taskPanelShortcut(key, false)).toBe('right')
-  expect(taskPanelShortcut({ ...key, altKey: false, key: 'b' }, true)).toBeNull()
-  expect(taskPanelShortcut({ ...key, shiftKey: true }, true)).toBeNull()
-  const history = { ...key, code: 'KeyG', key: '©' }
-  expect(taskPanelShortcut(history, false)).toBeNull()
-  expect(taskPanelShortcut(history, true)).toBe('git')
-})
 
 test('a late review takes focus only from its own loading panel', () => {
   const panel = {} as HTMLElement
@@ -91,4 +74,13 @@ test('Close addresses the topmost workspace layer before the window', () => {
   expect(workspaceCloseTarget({ ...tab, panel: 'files' })).toBe('tab')
   expect(workspaceCloseTarget(tab)).toBe('tab')
   expect(workspaceCloseTarget(empty)).toBe('window')
+})
+
+test('right panel shortcuts can reopen existing tabs independently of Git availability', () => {
+  expect(panelShortcutAvailable('right', false, true, 0)).toBe(true)
+  expect(panelShortcutAvailable('git', false, true, 0)).toBe(false)
+  expect(panelShortcutAvailable('git', true, true, 0)).toBe(true)
+  expect(panelShortcutAvailable('git', true, false, 1)).toBe(false)
+  expect(panelShortcutAvailable('right', false, false, 1)).toBe(true)
+  expect(panelShortcutAvailable('right', true, false, 0)).toBe(false)
 })

@@ -9,6 +9,7 @@ import type { useRemoteGit } from './remote-git-panel'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { RemoteDock, RemoteTerminalCommand } from './remote-terminals'
 import type { TerminalActions } from './terminal-checkout'
+import { isPanelShortcut, type PanelShortcut } from './terminal-shortcuts'
 import { TerminalView } from './terminal-view.macos'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalCardHeader } from './terminal-card-header'
@@ -27,6 +28,7 @@ export type RemoteTerminalProps = {
   terminalActions: Map<string, TerminalActions>
   openPalette: (id: string) => void
   openFinder: () => void
+  panelShortcut: (action: PanelShortcut) => void
   stopTaskFromTerminal?: () => void
 }
 
@@ -165,6 +167,7 @@ export function RemoteTerminalDock({
   terminalActions,
   openPalette,
   openFinder,
+  panelShortcut,
   stopTaskFromTerminal,
   focusComposer,
   closeState,
@@ -459,6 +462,7 @@ export function RemoteTerminalDock({
                   }}
                   onShortcut={(shortcut) => {
                     if (!active || !git.current() || closing) return
+                    if (isPanelShortcut(shortcut)) return panelShortcut(shortcut)
                     if (shortcut === 'close') {
                       if (side && split) command({ type: 'closeGroup', id })
                       else requestClose()

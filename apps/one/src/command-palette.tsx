@@ -30,7 +30,7 @@ import { Input } from 'one/ui'
 import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import type { TerminalActions } from './terminal-checkout'
-import type { terminalShortcuts } from './terminal-shortcuts'
+import { panelShortcutHint, type terminalShortcuts } from './terminal-shortcuts'
 import { terminalPaletteCommands } from './terminal-palette-commands'
 import styles from './command-palette.style'
 
@@ -558,12 +558,12 @@ export function CommandPalette({
           onClose()
           onMoveToWorktree()
         }, 'transfer workspace checkout task')
-      add('toggle-sidebar', 'Toggle sidebar', '⌘B', 0, () => {
+      add('toggle-sidebar', 'Toggle sidebar', panelShortcutHint(terminalBindings, 'sidebar'), 0, () => {
         onClose()
         onToggleSidebar()
       }, 'show hide workspace navigation sidebar')
       if (rightPanel)
-        add('toggle-right-panel', rightPanel.open ? 'Hide right panel' : 'Show right panel', '⌘⌥B', 0, () => {
+        add('toggle-right-panel', rightPanel.open ? 'Hide right panel' : 'Show right panel', panelShortcutHint(terminalBindings, 'right'), 0, () => {
           onClose()
           rightPanel.toggle()
         }, 'toggle show hide right panel files diff review changes')
