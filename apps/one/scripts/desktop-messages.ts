@@ -114,6 +114,8 @@ const keys = [
   'settings.conflict_handling_task_chat',
   'settings.land_commit_reminder',
   'settings.land_commit_reminder_description',
+  'menu.quit',
+  'menu.close_window',
   'menu.copy',
   'menu.paste',
   'menu.select_all',
@@ -335,7 +337,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !/^(terminal\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !/^(app_close\.|terminal\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

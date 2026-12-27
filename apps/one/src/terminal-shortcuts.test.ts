@@ -1,8 +1,7 @@
+import { closeBindings, closeMatcher } from './close-shortcuts'
 import { expect, test } from 'bun:test'
 import { terminalHtmlWithFont } from './terminal-font'
 import {
-  terminalCloseBindings,
-  terminalCloseMatcher,
   terminalShortcutMatcher,
   terminalShortcuts,
   workspacePushBindings,
@@ -156,7 +155,7 @@ test('only the desktop workspace can dispatch push base, including saved replace
 
 function closeKeys(...overrides: unknown[]) {
   const bytes = new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides }))
-  return terminalCloseMatcher(terminalCloseBindings(bytes.buffer as ArrayBuffer))
+  return closeMatcher(closeBindings('terminal', bytes.buffer as ArrayBuffer))
 }
 
 const enter = { ...cmd('Enter'), metaKey: false }

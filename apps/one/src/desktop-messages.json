@@ -4,6 +4,11 @@
     "ja": "タスクを読み込み中…",
     "zh-CN": "正在加载任务…"
   },
+  "menu.quit": {
+    "en": "Quit %{app}",
+    "ja": "%{app} を終了",
+    "zh-CN": "退出 %{app}"
+  },
   "menu.copy": {
     "en": "Copy",
     "ja": "コピー",
@@ -18,6 +23,61 @@
     "en": "Select All",
     "ja": "すべてを選択",
     "zh-CN": "全选"
+  },
+  "menu.close_window": {
+    "en": "Close Window",
+    "ja": "ウインドウを閉じる",
+    "zh-CN": "关闭窗口"
+  },
+  "app_close.quit_title": {
+    "en": "Quit %{app}?",
+    "ja": "%{app} を終了しますか？",
+    "zh-CN": "退出 %{app}？"
+  },
+  "app_close.close_title": {
+    "en": "Close this window?",
+    "ja": "このウインドウを閉じますか？",
+    "zh-CN": "关闭此窗口？"
+  },
+  "app_close.busy_sessions_one": {
+    "en": "1 task still has work in progress.",
+    "ja": "1 件のタスクの作業が進行中です。",
+    "zh-CN": "1 个任务仍在进行中。"
+  },
+  "app_close.busy_sessions_many": {
+    "en": "%{count} tasks still have work in progress.",
+    "ja": "%{count} 件のタスクの作業が進行中です。",
+    "zh-CN": "%{count} 个任务仍在进行中。"
+  },
+  "app_close.busy_terminals_one": {
+    "en": "1 terminal is running a command.",
+    "ja": "1 つのターミナルでコマンドを実行中です。",
+    "zh-CN": "1 个终端正在运行命令。"
+  },
+  "app_close.busy_terminals_many": {
+    "en": "%{count} terminals are running commands.",
+    "ja": "%{count} つのターミナルでコマンドを実行中です。",
+    "zh-CN": "%{count} 个终端正在运行命令。"
+  },
+  "app_close.sessions_consequence_local": {
+    "en": "Tasks on this computer stop running — you can resume them when you reopen %{app}.",
+    "ja": "このコンピューター上のタスクは停止します。%{app} を開き直すと再開できます。",
+    "zh-CN": "本机任务将停止运行——重新打开 %{app} 后可继续。"
+  },
+  "app_close.sessions_consequence_remote": {
+    "en": "Tasks on remote hosts keep running.",
+    "ja": "リモートホスト上のタスクは実行を続けます。",
+    "zh-CN": "远程主机上的任务会继续运行。"
+  },
+  "app_close.terminals_consequence": {
+    "en": "Terminal processes die with the app.",
+    "ja": "ターミナルのプロセスはアプリとともに終了します。",
+    "zh-CN": "终端进程会随应用退出而终止。"
+  },
+  "app_close.hide_consequence": {
+    "en": "The window hides — work keeps running in the background.",
+    "ja": "ウインドウは非表示になります。作業はバックグラウンドで続行します。",
+    "zh-CN": "窗口将被隐藏——工作会在后台继续。"
   },
   "command_palette.new_task": {
     "en": "New task",

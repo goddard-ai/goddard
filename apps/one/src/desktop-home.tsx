@@ -128,6 +128,7 @@ import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
 import { ContextMenu } from 'one/ui'
+import { AppCloseDialog } from './app-close-dialog.macos'
 import { TerminalCloseDialog } from './terminal-close-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ComputerOverlay } from './computer-overlay'
@@ -6117,7 +6118,7 @@ function DesktopWorkspace() {
       blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         fileFinderOpen || remoteFinderOpen || inboxOpen || (daemonSettings && !projectFile) ||
-        document.querySelector('[role="dialog"], [role="menu"]')),
+        document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')),
       projectFile: !!projectFile,
       floating, paneFocused: !!pane, panel: taskPanel,
       mainTerminal: !!selectedTerminalId,
@@ -8330,6 +8331,11 @@ function DesktopWorkspace() {
           />
         </DesktopSidePanel>
       )}
+      <AppCloseDialog
+        managed={daemonConfig.kind === 'unconfigured'}
+        tasks={taskState?.sessions ?? []}
+        panes={terminals}
+      />
       <TerminalCloseDialog
         targets={terminalToClose}
         title={closingTerminal?.customTitle || closingTerminal?.title}

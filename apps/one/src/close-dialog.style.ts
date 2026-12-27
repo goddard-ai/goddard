@@ -20,6 +20,9 @@ export default {
   }),
   title: css({ fontSize: 'calc(14px * var(--ui-font-scale, 1))', fontWeight: 400 }),
   description: css({
+    display: 'flex',
+    flexDirection: 'column',
+    gap: '4px',
     color: 'var(--text-secondary)',
     fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
     lineHeight: 'calc(17px * var(--ui-font-scale, 1))',

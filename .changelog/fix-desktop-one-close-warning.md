@@ -1,0 +1,1 @@
+- Closing the One desktop window keeps work running in the background. Closing or quitting warns about active local tasks and terminal commands.
