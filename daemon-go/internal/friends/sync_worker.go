@@ -427,3 +427,8 @@ func (n *Network) saveBranch(l link, name, action string, stop *Stop) error {
 		return err
 	})
 }
+
+// NoteRepoActivity requests an early poll. A busy worker still polls on its timer.
+func (n *Network) NoteRepoActivity() {
+	_ = n.queueSync(syncJob{poll: true})
+}

@@ -30,6 +30,7 @@ type WorkspaceFileBackend struct {
 	integrations           repositoryIntegrationGate
 	landingQueue           *landingQueue
 	OnLandingActivity      func(error)
+	NoteRepoActivity       func()
 	NotifyReview           func(origin string, notes bool)
 	NotifyPush             func(origin string, branches []string)
 	ReadSubmissionSettings func() ([]byte, error)
@@ -38,7 +39,7 @@ type WorkspaceFileBackend struct {
 	backups                repositoryIntegrationGate
 }
 
-func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
+func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Request, agent string) (response json.RawMessage, err error) {
 	fields, err := commandFields(request.Command, false)
 	if err != nil {
 		return nil, err
@@ -82,6 +83,14 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	var action string
 	if json.Unmarshal(op["type"], &action) != nil {
 		return nil, errors.New("invalid workspace operation")
+	}
+	switch action {
+	case "commit", "push", "pushBase", "land", "rebaseOnto":
+		defer func() {
+			if err == nil && b.NoteRepoActivity != nil {
+				b.NoteRepoActivity()
+			}
+		}()
 	}
 	switch action {
 	case "createProjectlessWorkspace", "migrateProjectlessWorkspace", "archiveProjectlessWorkspace", "restoreProjectlessWorkspace", "deleteProjectlessWorkspace":
@@ -136,6 +145,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return workspaceHistoryOperation(ctx, action, fields["operation"])
+	case "commit", "push", "basePushState", "pushBase", "syncBase", "fetchUpstream", "pullUpstream":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceUpstream(ctx, action, fields["operation"])
 	case "fetchRemote", "deleteBranches", "pruneWorktrees", "repairWorktrees":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
