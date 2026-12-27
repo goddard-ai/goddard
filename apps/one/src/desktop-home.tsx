@@ -237,7 +237,9 @@ import { pickMacAttachments, pickMacProjectFolder } from './attachment-picker.ma
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
-import { DesktopFavorites, rememberedWindows, type FavoriteSlot } from './model-favorites'
+import { currentCombo, recentModels } from './favorite-cycle'
+import { sidebarProviderModels } from './sidebar-model-detail'
+import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteSlot } from './model-favorites'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { notificationOverrides, saveNotificationEdit, type NotificationEdit } from './notification-settings'
@@ -440,6 +442,17 @@ function DesktopWorkspace() {
     plannedBase?: string | null
     standalone?: boolean
   } | null>(null)
+  const recentWrites = useRef(Promise.resolve())
+  const [recentUses, setRecentUses] = useState<ModelFavorite[]>([])
+  const recentKey = 'one.recentModels.' + desktopPreferencesOwner
+  useEffect(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(recentKey) ?? '[]')
+      setRecentUses((items) => recentModels(items, saved))
+    } catch {
+      // Legacy recent uses can still be imported when storage is unavailable.
+    }
+  }, [recentKey])
   const [modelWindows, setModelWindows] = useState(() => new Map<string, string | null>())
   const [desktopPreferences, setDesktopPreferences] = useState({
     favorites: [] as FavoriteSlot[],
@@ -479,8 +492,27 @@ function DesktopWorkspace() {
     dormantAfterDays: 7 as number | null,
   })
   const favorites = useMemo(
-    () => ({ slots: desktopPreferences.favorites, windows: modelWindows }),
-    [desktopPreferences.favorites, modelWindows],
+    () => ({
+      slots: desktopPreferences.favorites,
+      windows: modelWindows,
+      recent: recentUses,
+      record(client: WakuClient, task: AgentSession) {
+        // Local and remote lookups may finish in the opposite order from first sends.
+        const lookup = sidebarProviderModels(client, task.provider).catch(() => [])
+        recentWrites.current = recentWrites.current.then(async () => {
+          const combo = currentCombo(task, await lookup)
+          if (!combo) return
+          setRecentUses((items) => recentModels([combo], items))
+          try {
+            const saved = JSON.parse(localStorage.getItem(recentKey) ?? '[]')
+            localStorage.setItem(recentKey, JSON.stringify(recentModels([combo], saved)))
+          } catch {
+            // Keep the in-memory history when storage is unavailable.
+          }
+        })
+      },
+    }),
+    [desktopPreferences.favorites, modelWindows, recentUses, recentKey],
   )
   const githubInboxDelivery = useMemo(
     () => createMacGithubInboxDelivery(daemonIdentity),
@@ -1629,6 +1661,8 @@ function DesktopWorkspace() {
       try {
         legacy = readMacDesktopState()
         setModelWindows(rememberedWindows(legacy))
+        const imported = (legacy as { recent_model_uses?: unknown } | null)?.recent_model_uses
+        setRecentUses((items) => recentModels(items, imported))
         planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
         importedWorkspaceModes.current = legacyWorkspaceModes(legacy)

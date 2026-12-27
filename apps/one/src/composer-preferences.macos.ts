@@ -171,7 +171,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
-      favorites: favoriteSlots(settings),
+      favorites: favoriteSlots(settings, Infinity),
       suggestLand: landSuggestionsEnabled(value),
       autoFetchRemotes: value.auto_fetch_remotes !== false,
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,

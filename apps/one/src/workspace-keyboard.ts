@@ -1,3 +1,4 @@
+import type { FavoriteOption } from './favorite-cycle'
 import type { AgentSession, ProviderModel } from '@waku/client'
 import { modelAndEffort } from './sidebar-model-detail'
 import { desktopText, type DesktopLocale } from './desktop-language'
@@ -72,7 +73,7 @@ export function effortOptions(
 }
 
 export type ChoiceCursor = {
-  rows: (WorkspaceOption | EffortOption)[]
+  rows: (WorkspaceOption | EffortOption | FavoriteOption)[]
   index: number
   armed: boolean
 }
@@ -87,16 +88,24 @@ export function openChoices(rows: ChoiceCursor['rows'], armed: boolean, directio
   return armed ? stepChoice(cursor, direction) : { ...cursor, index: Math.max(0, cursor.index) }
 }
 
-export function effortKeys(bytes?: ArrayBuffer) {
+export function effortKeys(bytes?: ArrayBuffer, mode: 'favorites' | 'effort' = 'effort') {
   const context = 'ComposerExists && !Terminal'
   const controls = (['forward', 'backward'] as const).flatMap((action) => {
     const backward = action === 'backward'
+    const favorite = mode === 'favorites'
+    const actionName = favorite ? 'model.cycle_favorite' : 'model.cycle_effort'
     return resolveShortcut(
       bytes,
-      backward ? 'model.cycle_effort_backward' : 'model.cycle_effort',
+      backward ? actionName + '_backward' : actionName,
       context,
       context,
-      backward ? ['secondary', 'shift', 'e'] : ['secondary', 'e'],
+      favorite
+        ? backward
+          ? ['alt', 'shift', 'tab']
+          : ['alt', 'tab']
+        : backward
+          ? ['secondary', 'shift', 'e']
+          : ['secondary', 'e'],
     ).map((keys) => ({ keys, action }))
   })
   const sequence = shortcutSequence<'forward' | 'backward'>()

@@ -95,6 +95,7 @@ const caches = new WeakMap<
       expires: number
       promise: Promise<ProviderModel[]>
       interests: Set<() => boolean>
+      enabled: boolean
       pending: boolean
     }
   >
@@ -102,7 +103,7 @@ const caches = new WeakMap<
 const queues = new WeakMap<WakuClient, Promise<void>>()
 
 /** Share bounded probes between visible rows on the same daemon. */
-export function sidebarProviderModels(
+function lookupProvider(
   client: WakuClient,
   provider: ProviderKind,
   interested: () => boolean = () => true,
@@ -112,7 +113,7 @@ export function sidebarProviderModels(
   const existing = cache.get(provider)
   if (existing && (existing.pending || existing.expires > Date.now())) {
     if (existing.pending) existing.interests.add(interested)
-    return existing.promise
+    return existing
   }
   const interests = new Set([interested])
   const wanted = () => [...interests].some((current) => current())
@@ -137,9 +138,11 @@ export function sidebarProviderModels(
       { timeoutMs: 8000 },
     )
     if (response.type !== 'providerProbe') throw new Error('Could not load provider models.')
+    entry.enabled =
+      !!response.probe.installed && !settings.settings.disabled_providers?.includes(provider)
     return response.probe.models
   })
-  const entry = { expires: Date.now() + 120_000, promise, interests, pending: true }
+  const entry = { expires: Date.now() + 120_000, promise, interests, pending: true, enabled: false }
   cache.set(provider, entry)
   const tail = promise.then(
     () => {
@@ -157,5 +160,23 @@ export function sidebarProviderModels(
   void tail.then(() => {
     if (queues.get(client) === tail) queues.delete(client)
   })
-  return promise
+  return entry
+}
+
+export function sidebarProviderModels(
+  client: WakuClient,
+  provider: ProviderKind,
+  interested?: () => boolean,
+) {
+  return lookupProvider(client, provider, interested).promise
+}
+
+export async function favoriteCatalog(
+  client: WakuClient,
+  provider: ProviderKind,
+  interested: () => boolean,
+) {
+  const entry = lookupProvider(client, provider, interested)
+  const models = await entry.promise
+  return { models, enabled: entry.enabled }
 }

@@ -4,6 +4,9 @@ import { createButton } from 'onyxia/pandacss'
 import type { AgentSession } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { ProviderMark } from './provider-mark'
+import { zapMark } from './provider-marks'
+import { providers } from './sidebar-model-detail'
 import { PickerIcon } from './picker-icon'
 import {
   effortKeys,
@@ -55,7 +58,7 @@ export function KeyboardChoicePicker({
   choose,
   terminalFocused,
 }: {
-  mode: 'effort' | 'workspace'
+  mode: 'effort' | 'workspace' | 'favorites'
   host?: RefObject<WorkspaceCommand | null> | null
   rows: ChoiceCursor['rows']
   blocked: boolean
@@ -88,11 +91,11 @@ export function KeyboardChoicePicker({
   }
   useLayoutEffect(() => {
     const profile =
-      mode === 'effort'
-        ? effortKeys(desktopShortcutProfile())
+      mode !== 'workspace'
+        ? effortKeys(desktopShortcutProfile(), mode)
         : workspaceKeys(desktopShortcutProfile())
     const held = (event: KeyboardEvent) =>
-      mode === 'effort' ? event.metaKey : workspaceHold(event)
+      mode === 'favorites' ? event.altKey : mode === 'effort' ? event.metaKey : workspaceHold(event)
     const command = {
       hint: profile.hint,
       open: () => show(openChoices(latest.current.rows, false)),
@@ -176,16 +179,25 @@ export function KeyboardChoicePicker({
           <Dialog.Title className={styles.title}>
             {desktopText(
               locale,
-              mode === 'effort'
-                ? 'keyboard_options.choose_reasoning_effort'
-                : 'keyboard_options.choose_workspace',
+              mode === 'favorites'
+                ? 'keyboard_options.favorite_models'
+                : mode === 'effort'
+                  ? 'keyboard_options.choose_reasoning_effort'
+                  : 'keyboard_options.choose_workspace',
             )}
           </Dialog.Title>
           <div className={styles.list}>
             {cursor?.rows.map((row, index) => (
               <Row
                 type="button"
-                key={row.kind === 'effort' ? (row.value ?? 'default-effort') : row.kind}
+                data-favorite={row.kind === 'favorite'}
+                key={
+                  row.kind === 'favorite'
+                    ? JSON.stringify(row.combo)
+                    : row.kind === 'effort'
+                      ? (row.value ?? 'default-effort')
+                      : row.kind
+                }
                 aria-disabled={disabled}
                 ref={(node) => {
                   buttons.current[index] = node
@@ -198,16 +210,48 @@ export function KeyboardChoicePicker({
                 onMouseMove={() => highlight(index)}
                 onClick={() => finish(index)}
               >
-                {row.kind !== 'effort' && (
-                  <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
+                {row.kind === 'favorite' ? (
+                  <>
+                    <span className={styles.label}>
+                      <span className={styles.name}>
+                        <span className={styles.truncate}>{row.label}</span>
+                        {row.detail && <span className={styles.trait}>{row.detail}</span>}
+                        {row.combo.fast && (
+                          <svg
+                            role="img"
+                            aria-label={desktopText(locale, 'keyboard_options.fast')}
+                            width={11.5}
+                            height={11.5}
+                            viewBox={zapMark.viewBox}
+                            fill="currentColor"
+                          >
+                            {zapMark.paths.map((path, i) => (
+                              <path key={i} {...path} />
+                            ))}
+                          </svg>
+                        )}
+                      </span>
+                      <span className={styles.provider}>
+                        <ProviderMark name={providers[row.combo.provider].icon} size={12} />
+                        {row.subtitle}
+                      </span>
+                    </span>
+                    {row.hint && <span className={styles.hint}>{row.hint}</span>}
+                  </>
+                ) : (
+                  <>
+                    {row.kind !== 'effort' && (
+                      <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
+                    )}
+                    <span className={styles.label}>
+                      {row.label}
+                      {row.kind === 'effort' && row.description && (
+                        <span className={styles.description}>{row.description}</span>
+                      )}
+                    </span>
+                    {row.selected && <PickerIcon icon="check" size={12} />}
+                  </>
                 )}
-                <span className={styles.label}>
-                  {row.label}
-                  {row.kind === 'effort' && row.description && (
-                    <span className={styles.description}>{row.description}</span>
-                  )}
-                </span>
-                {row.selected && <PickerIcon icon="check" size={12} />}
               </Row>
             ))}
           </div>

@@ -161,6 +161,14 @@ export const providerMarks = {
     ]
   }
 } as const
+export const zapMark = {
+  "viewBox": "0 0 24 24",
+  "paths": [
+    {
+      "d": "M4 14a1 1 0 0 1-.78-1.63l9-11A.5.5 0 0 1 13 1.7l-1 6.8a1 1 0 0 0 1 1.15h6a1 1 0 0 1 .78 1.63l-9 11A.5.5 0 0 1 10 22.3l1-6.8a1 1 0 0 0-1-1.15z"
+    }
+  ]
+} as const
 export const goddardMark = {
   "viewBox": "0 0 74 58",
   "paths": [

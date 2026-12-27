@@ -1,0 +1,1 @@
+- In One, hold Option and press Tab or Shift-Tab to cycle through favorite models and a recent choice. Release Option to select or press Escape to cancel.

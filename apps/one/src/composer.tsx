@@ -1,3 +1,4 @@
+import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
 import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
@@ -195,6 +196,7 @@ function EditableComposer({
     store: Store
   } | null>(null)
   const locale = useContext(DesktopLanguage)
+  const favorites = useContext(DesktopFavorites)
   const [temporarySend, setTemporarySend] = useState<{
     taskId: string
     privateTask: boolean
@@ -600,6 +602,7 @@ function EditableComposer({
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
       if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
+      if (draftProjectId && !task.incognito && !task.auto_route) favorites.record?.(client, task)
       if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
       return true
     } catch (cause) {

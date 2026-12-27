@@ -9,7 +9,7 @@ import {
 } from '@waku/client'
 import { providers, sidebarCatalogModel, suffixEffort } from './sidebar-model-detail'
 import { shortcutResolver, type ShortcutKey } from './composer-shortcuts'
-import { shortcutSequence, optionLetter } from './shortcut-sequence'
+import { shortcutLabel, shortcutSequence, optionLetter } from './shortcut-sequence'
 import { effortLocked } from './model-settings'
 
 export type ModelFavorite = {
@@ -21,9 +21,11 @@ export type ModelFavorite = {
 
 export type FavoriteSlot = ModelFavorite | 'auto' | null
 export const DesktopFavorites = createContext<{
+  recent: ModelFavorite[]
+  record?: (client: WakuClient, task: AgentSession) => void
   slots: FavoriteSlot[]
   windows: Map<string, string | null>
-}>({ slots: [], windows: new Map() })
+}>({ recent: [], slots: [], windows: new Map() })
 
 function modelEntry(item: unknown): item is { provider: ProviderKind; model: string } {
   if (!item || typeof item !== 'object') return false
@@ -38,10 +40,10 @@ function modelEntry(item: unknown): item is { provider: ProviderKind; model: str
 }
 
 // Never compact malformed entries or renumber slots after the Auto row.
-export function favoriteSlots(settings: unknown): FavoriteSlot[] {
+export function favoriteSlots(settings: unknown, limit = 9): FavoriteSlot[] {
   const saved = settings as { favorite_models?: unknown; auto_favorite_position?: unknown } | null
   const slots: FavoriteSlot[] = Array.isArray(saved?.favorite_models)
-    ? saved.favorite_models.slice(0, 9).map((item: unknown) => {
+    ? saved.favorite_models.slice(0, limit).map((item: unknown) => {
         if (!modelEntry(item)) return null
         const { provider, model, effort, fast } = item as ModelFavorite
         if (effort != null && typeof effort !== 'string') return null
@@ -50,9 +52,9 @@ export function favoriteSlots(settings: unknown): FavoriteSlot[] {
       })
     : []
   const auto = saved?.auto_favorite_position
-  if (typeof auto === 'number' && Number.isSafeInteger(auto) && auto >= 0 && auto < 9)
+  if (typeof auto === 'number' && Number.isSafeInteger(auto) && auto >= 0 && auto < limit)
     slots.splice(auto, 0, 'auto')
-  return slots.slice(0, 9)
+  return slots.slice(0, limit)
 }
 
 export function rememberedWindows(state: unknown) {
@@ -85,6 +87,7 @@ export function favoriteKeys(bytes?: ArrayBuffer) {
   )
   const sequence = shortcutSequence<string>()
   return {
+    hints: new Map(keys.map(({ action, keys }) => [Number(action) - 1, shortcutLabel(keys)])),
     reset: sequence.reset,
     match(event: ShortcutKey & { code?: string; repeat?: boolean; isComposing?: boolean }) {
       const stroke =
@@ -104,11 +107,10 @@ export function favoriteKeys(bytes?: ArrayBuffer) {
   }
 }
 
-export function favoritePatch(
-  task: AgentSession,
+export function normalizeFavorite(
   favorite: ModelFavorite,
   models: readonly ProviderModel[],
-  windows: ReadonlyMap<string, string | null>,
+  fillDefault = true,
 ) {
   const { provider } = favorite
   const match = sidebarCatalogModel(models, favorite.model, provider)
@@ -117,13 +119,25 @@ export function favoritePatch(
   const effort =
     favorite.effort ??
     (match?.suffix ? suffixEffort(match.suffix, match.model)?.id : undefined) ??
-    metadata?.default_reasoning_effort ??
-    metadata?.reasoning_efforts[0]?.id ??
+    (fillDefault
+      ? (metadata?.default_reasoning_effort ?? metadata?.reasoning_efforts[0]?.id)
+      : null) ??
     null
   const fast =
     favorite.fast ||
     (match?.suffix.split('-').includes('fast') &&
       match.model.service_tiers.some((tier) => tier.id === 'fast'))
+  return { provider, model, effort, fast: !!fast }
+}
+
+export function favoritePatch(
+  task: AgentSession,
+  favorite: ModelFavorite,
+  models: readonly ProviderModel[],
+  windows: ReadonlyMap<string, string | null>,
+  fillDefault = true,
+) {
+  const { provider, model, effort, fast } = normalizeFavorite(favorite, models, fillDefault)
   return {
     provider,
     model,
@@ -146,6 +160,7 @@ export async function resolveFavorite(
   favorite: ModelFavorite,
   windows: ReadonlyMap<string, string | null>,
   current: () => boolean,
+  fillDefault = true,
 ) {
   const valid = () => client.connected && current()
   if (!valid() || effortLocked(task.status)) return
@@ -185,7 +200,7 @@ export async function resolveFavorite(
   if (locked && latest.provider !== provider)
     throw new Error('Switching providers on a started task requires conversation compaction.')
   if (!locked && (disabled || !response.probe.installed)) return
-  const patch = favoritePatch(latest, favorite, response.probe.models, windows)
+  const patch = favoritePatch(latest, favorite, response.probe.models, windows, fillDefault)
   if (sameSessionRuntimeOptions(latest, { ...latest, ...patch }) && !latest.auto_route) return
   return { latest, patch }
 }

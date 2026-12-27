@@ -160,6 +160,8 @@ const keys = [
   'workspace.local',
   'workspace.new_worktree',
   'keyboard_options.choose_workspace',
+  'keyboard_options.favorite_models',
+  'keyboard_options.fast',
   'keyboard_options.choose_reasoning_effort',
   'keyboard_options.default_effort',
   'keyboard_options.default_effort_description',

@@ -1,12 +1,20 @@
 import { DesktopLanguage } from './desktop-language'
 import { KeyboardChoicePicker } from './workspace-keyboard-picker'
 import { effortOptions } from './workspace-keyboard'
-import { sidebarProviderModels } from './sidebar-model-detail'
+import { favoriteCycleOptions } from './favorite-cycle'
+import { sessionProviderLocked, type ProviderKind } from '@waku/client'
+import { favoriteCatalog, sidebarProviderModels } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
 import { chooseEffort, effortLocked, providerModels, selectedModel } from './model-settings'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { DesktopFavorites, favoriteKeys, modelKey, resolveFavorite } from './model-favorites'
+import {
+  DesktopFavorites,
+  type ModelFavorite,
+  favoriteKeys,
+  modelKey,
+  resolveFavorite,
+} from './model-favorites'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import styles from './model-options.style'
 
@@ -86,19 +94,56 @@ export function ModelOptions({
   }
   const efforts = effortOptions(locale, task, models)
   const locked = effortLocked(task.status) || (liveStatus !== undefined && effortLocked(liveStatus))
-  const { slots, windows } = useContext(DesktopFavorites)
+  const { slots, windows, recent } = useContext(DesktopFavorites)
+  const providerLocked = !!target && !target.draft && sessionProviderLocked(task)
+  const [catalogs, setCatalogs] = useState<{
+    client: WakuClient
+    hints: Map<number, string>
+    values: Map<ProviderKind, Awaited<ReturnType<typeof favoriteCatalog>>>
+  }>()
+  const cycleEnabled =
+    !!(slots.length || recent.length) && !disabled && !locked && target !== null && client.connected
+  useEffect(() => {
+    setCatalogs(undefined)
+    if (!cycleEnabled) return
+    let active = true
+    const kinds = new Set<ProviderKind>()
+    for (const item of [...slots, ...recent])
+      if (item && item !== 'auto' && (!providerLocked || item.provider === task.provider))
+        kinds.add(item.provider)
+    const values = new Map<ProviderKind, Awaited<ReturnType<typeof favoriteCatalog>>>()
+    const hints = favoriteKeys(desktopShortcutProfile()).hints
+    for (const provider of kinds) {
+      void favoriteCatalog(client, provider, () => active)
+        .then(
+          (catalog) => {
+            if (active) values.set(provider, catalog)
+          },
+          () => {
+            /* A failed probe must not hide other providers. */
+          },
+        )
+        .then(() => {
+          if (active) setCatalogs({ client, values: new Map(values), hints })
+        })
+    }
+    return () => {
+      active = false
+    }
+  }, [cycleEnabled, slots, recent, task.provider, providerLocked, client])
+  const pickFavorite = useRef<((item: ModelFavorite, fillDefault: boolean) => void) | null>(null)
   const latest = useRef({ target, onChange, terminalFocused, saving })
   useLayoutEffect(() => {
     latest.current = { target, onChange, terminalFocused, saving }
   })
   useLayoutEffect(() => {
-    if (!slots.length || disabled || locked || target === null) return
+    if (!cycleEnabled) return
     const profile = favoriteKeys(desktopShortcutProfile())
     let mounted = true
     let pending = false
     function down(raw: Event) {
       const event = raw as KeyboardEvent
-      const owner = latest.current.target
+      if (!slots.length) return
       if (
         event.defaultPrevented ||
         event.isComposing ||
@@ -129,11 +174,25 @@ export function ModelOptions({
         setError('Automatic model routing is unavailable in this preview.')
         return
       }
+      pickFavorite.current?.(favorite, true)
+    }
+    pickFavorite.current = (favorite, fillDefault) => {
+      const owner = latest.current.target
+      if (pending || latest.current.saving || latest.current.terminalFocused?.() || owner === null)
+        return
       const current = () => mounted && (owner === undefined || !!owner?.current())
       pending = true
       setSaving(true)
       setError(null)
-      void resolveFavorite(client, task, owner?.draft ?? true, favorite, windows, current)
+      void resolveFavorite(
+        client,
+        task,
+        owner?.draft ?? true,
+        favorite,
+        windows,
+        current,
+        fillDefault,
+      )
         .then(async (result) => {
           if (!result || !current() || !client.connected) return
           const { latest: session, patch } = result
@@ -156,6 +215,7 @@ export function ModelOptions({
     document.addEventListener('keydown', down, true)
     window.addEventListener('blur', profile.reset)
     return () => {
+      pickFavorite.current = null
       mounted = false
       document.removeEventListener('keydown', down, true)
       window.removeEventListener('blur', profile.reset)
@@ -166,6 +226,7 @@ export function ModelOptions({
     }
   }, [
     slots,
+    cycleEnabled,
     windows,
     client,
     task.id,
@@ -182,25 +243,61 @@ export function ModelOptions({
     locked,
     target === null,
   ])
-  const picker = efforts.length > 0 && target !== null && (
-    <KeyboardChoicePicker
-      key={JSON.stringify([
-        task.id,
-        task.provider,
-        task.model,
-        task.reasoning_effort,
-        task.service_tier,
-        locked,
-      ])}
-      mode="effort"
-      rows={efforts}
-      blocked={disabled || saving || !client.connected}
-      disabled={locked}
-      terminalFocused={terminalFocused}
-      choose={(row) => {
-        if (row.kind === 'effort') void update({ reasoning_effort: row.value }, true)
-      }}
-    />
+  const choices =
+    cycleEnabled && catalogs?.client === client
+      ? favoriteCycleOptions(
+          locale,
+          task,
+          providerLocked,
+          slots,
+          recent,
+          catalogs.values,
+          catalogs.hints,
+        )
+      : []
+  const picker = (
+    <>
+      {choices.length > 0 && (
+        <KeyboardChoicePicker
+          key={JSON.stringify([
+            task.project_id,
+            task.id,
+            task.provider,
+            task.model,
+            task.reasoning_effort,
+            task.service_tier,
+            providerLocked,
+          ])}
+          mode="favorites"
+          rows={choices}
+          blocked={saving}
+          terminalFocused={terminalFocused}
+          choose={(row) => {
+            if (row.kind === 'favorite') pickFavorite.current?.(row.combo, !row.recent)
+          }}
+        />
+      )}
+      {efforts.length > 0 && target !== null && (
+        <KeyboardChoicePicker
+          key={JSON.stringify([
+            task.id,
+            task.provider,
+            task.model,
+            task.reasoning_effort,
+            task.service_tier,
+            locked,
+          ])}
+          mode="effort"
+          rows={efforts}
+          blocked={disabled || saving || !client.connected}
+          disabled={locked}
+          terminalFocused={terminalFocused}
+          choose={(row) => {
+            if (row.kind === 'effort') void update({ reasoning_effort: row.value }, true)
+          }}
+        />
+      )}
+    </>
   )
   if (keyboardOnly)
     return (

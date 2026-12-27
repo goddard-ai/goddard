@@ -2609,6 +2609,11 @@
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
   },
+  "keyboard_options.favorite_models": {
+    "en": "Favorite and recent models",
+    "ja": "お気に入りと最近使用したモデル",
+    "zh-CN": "收藏和最近使用的模型"
+  },
   "keyboard_options.choose_reasoning_effort": {
     "en": "Choose reasoning effort",
     "ja": "推論レベルを選択",
@@ -2648,6 +2653,11 @@
     "en": "Use this model's default reasoning effort",
     "ja": "このモデルのデフォルトの推論レベルを使用",
     "zh-CN": "使用此模型的默认推理强度"
+  },
+  "keyboard_options.fast": {
+    "en": "Fast",
+    "ja": "高速",
+    "zh-CN": "快速"
   },
   "keyboard_options.keyboard_hint": {
     "en": "↑ ↓ Move · Enter Select · Esc Close",
