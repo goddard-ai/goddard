@@ -2,6 +2,14 @@ import { css } from '../styled-system/css/index.mjs'
 
 export default {
   header: css({ display: 'flex', flexShrink: 0, alignItems: 'center', gap: '6px', padding: '8px' }),
+  path: css({
+    minWidth: 0,
+    fontSize: '0.9167rem',
+    color: 'var(--text-tertiary)',
+    whiteSpace: 'nowrap',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  }),
   picker: css({
     display: 'flex',
     flexShrink: 0,

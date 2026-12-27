@@ -30,3 +30,19 @@ export function wireframeShell(
   // in HTML must never expand to template contents.
   return assets.template.replaceAll('{{nonce}}', nonce).replace('{{config}}', () => config)
 }
+
+// Neither the trusted controller nor the authored srcdoc needs network access.
+// WKWebView installs this rule before loading either document.
+export const wireframeRules = JSON.stringify([
+  { trigger: { 'url-filter': '.*' }, action: { type: 'block' } },
+])
+
+export function wireframeReady(body: unknown, instance: string, document: string) {
+  if (typeof body !== 'string' || body.length > 65536) return false
+  try {
+    const message = JSON.parse(body)
+    return message?.instance === instance && message.document === document && message.type === 'ready'
+  } catch {
+    return false
+  }
+}

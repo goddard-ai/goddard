@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import {
+  revisedScreen,
   watchDesktopWireframes,
   readPlanCompanion,
   watchPlanCompanion,
@@ -159,4 +160,22 @@ test('desktop opt-in guards remote reads and disabling retires outstanding resul
   expect(published[1]).toBeNull()
   expect(remote.calls).toHaveLength(4)
   stop()
+})
+
+test('HTML screen selection follows stable IDs through reorder and resets across documents', async () => {
+  const f = fixture([html])
+  const source = (id: string, screens: string[]) =>
+    `<meta name="goddard-wireframe-version" content="1"><meta name="goddard-wireframe-id" content="${id}">` +
+    screens.map((screen) => `<section data-wireframe-screen="${screen}"></section>`).join('')
+  f.state.read = async () => source('plan', ['tasks', 'empty'])
+  const original = await readPlanCompanion(f.client, plan)
+  for (const [id, screens, expected] of [
+    ['plan', ['empty', 'tasks'], 1],
+    ['plan', ['empty'], 0],
+    ['other', ['empty', 'tasks'], 0],
+  ] as const) {
+    f.state.read = async () => source(id, [...screens])
+    const updated = await readPlanCompanion(f.client, plan)
+    expect(revisedScreen(original, 0, updated!)).toBe(expected)
+  }
 })

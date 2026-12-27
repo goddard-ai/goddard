@@ -9,7 +9,12 @@ export function writeWireframeResource(repository: string, directory: string) {
   const assets: WireframeAssets = {
     template: shell('shell.html')
       .replace('{{css}}', () => shell('shell.css'))
-      .replace('{{controller}}', () => shell('shell.js')),
+      .replace(
+        '{{controller}}',
+        () =>
+          'window.ipc = { postMessage: body => window.webkit.messageHandlers.wireframe.postMessage(body) };\n' +
+          shell('shell.js'),
+      ),
     base: readFileSync(
       join(repository, 'crates/waku-protocol/src/wireframe_html/base.css'),
       'utf8',

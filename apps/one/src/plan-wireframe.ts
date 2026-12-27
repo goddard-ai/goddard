@@ -105,3 +105,24 @@ export function watchDesktopWireframes(
     unsubscribe?.()
   }
 }
+
+export function revisedScreen(
+  previous: PlanPreview,
+  index: number,
+  next: NonNullable<PlanPreview>,
+) {
+  if ('error' in next) return 0
+  if (next.type === 'json') return Math.min(index, Math.max(0, next.document.screens.length - 1))
+  if (
+    !previous ||
+    'error' in previous ||
+    previous.type !== 'html' ||
+    previous.document.id !== next.document.id
+  )
+    return 0
+  const id = previous.document.screens[index]?.id
+  return Math.max(
+    0,
+    next.document.screens.findIndex((screen) => screen.id === id),
+  )
+}

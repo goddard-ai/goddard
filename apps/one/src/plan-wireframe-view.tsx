@@ -1,7 +1,8 @@
 import type { WakuClient } from '@waku/client'
 import { memo, useEffect, useRef, useState } from 'react'
+import { HtmlWireframeView } from './html-wireframe-view.macos'
 import { GitActionIcon } from './git-action-icon'
-import { watchDesktopWireframes, type PlanPreview } from './plan-wireframe'
+import { revisedScreen, watchDesktopWireframes, type PlanPreview } from './plan-wireframe'
 import type { WireNode, WireScreen } from './wireframe'
 import { fitScreen, scrollWireframe, wireNodeStyle } from './wireframe-layout'
 import styles from './plan-wireframe-view.style'
@@ -29,7 +30,17 @@ export function usePlanWireframe(source: PlanSource, path: string) {
     return watchDesktopWireframes(desktop, owner, path, (preview) => {
       setState((previous) => {
         if (!preview) return null
-        const count = 'document' in preview ? preview.document.screens.length : 0
+        // Task broadcasts also arrive when the companion has not changed.
+        const last = previous?.preview
+        if (
+          'type' in preview &&
+          preview.type === 'html' &&
+          last &&
+          'type' in last &&
+          last.type === 'html' &&
+          last.document.revision === preview.document.revision
+        )
+          return previous
         return {
           desktop,
           owner,
@@ -37,7 +48,7 @@ export function usePlanWireframe(source: PlanSource, path: string) {
           session,
           preview,
           selected: previous?.selected ?? false,
-          index: Math.min(previous?.index ?? 0, Math.max(0, count - 1)),
+          index: revisedScreen(last ?? null, previous?.index ?? 0, preview),
         }
       })
     })
@@ -69,6 +80,9 @@ export function usePlanWireframe(source: PlanSource, path: string) {
             </button>
           )
         })}
+        {state.preview && 'type' in state.preview && state.preview.type === 'html' && (
+          <span className={styles.path}>{state.preview.path}</span>
+        )}
       </div>
     ),
     body: state.selected ? (
@@ -100,9 +114,12 @@ function Preview({
     )
   if (preview.type === 'html')
     return (
-      <div role="status" className={styles.status}>
-        HTML wireframe preview is unavailable.
-      </div>
+      <HtmlWireframeView
+        key={preview.document.revision}
+        model={preview.document}
+        index={index}
+        choose={choose}
+      />
     )
   const screens = preview.document.screens
   const screen = screens[index]
