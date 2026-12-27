@@ -1,9 +1,9 @@
 import { expect, test } from 'bun:test'
-import { wireframeReady } from './html-wireframe-shell'
+import { wireframeEvent } from './html-wireframe-shell'
 
 test('only the current document and webview can signal readiness', () => {
   const event = { instance: 'a', document: 'plan', type: 'ready' }
-  const accept = (value: unknown) => wireframeReady(value, 'a', 'plan')
+  const accept = (value: unknown) => wireframeEvent(value, 'a', 'plan')?.type === 'ready'
   expect(accept(JSON.stringify(event))).toBe(true)
   for (const other of [
     { instance: 'b' },

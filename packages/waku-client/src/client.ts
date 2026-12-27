@@ -159,6 +159,7 @@ export class WakuClient {
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
   private pairingListeners = new Set<(state: PairingState) => void>();
   private bossSpeechListeners = new Set<(request: BossSpeechRequest) => void>();
+  private wireframeCommentListeners = new Set<(session: string, document: string) => void>();
   private bossBrowseListeners = new Set<(request: BossBrowseRequest) => void>();
   private connectionStateListeners = new Set<ConnectionStateListener>();
   private sequences = new Map<string, LastSequence>();
@@ -526,6 +527,11 @@ export class WakuClient {
     return () => this.bossBrowseListeners.delete(listener);
   }
 
+  subscribeWireframeComments(listener: (session: string, document: string) => void): () => void {
+    this.wireframeCommentListeners.add(listener);
+    return () => this.wireframeCommentListeners.delete(listener);
+  }
+
   /** Observes connection changes, including remote socket closure. */
   subscribeConnectionState(listener: ConnectionStateListener): () => void {
     this.connectionStateListeners.add(listener);
@@ -638,6 +644,10 @@ export class WakuClient {
         parts: message.parts,
       };
       for (const listener of this.bossSpeechListeners) listener(request);
+      return;
+    }
+    if (message.type === "wireframeCommentsChanged") {
+      for (const listener of this.wireframeCommentListeners) listener(message.sessionId, message.document);
       return;
     }
     if (message.type === "bossBrowseRequested") {

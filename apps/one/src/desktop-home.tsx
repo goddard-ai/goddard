@@ -5,6 +5,7 @@ import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
 import { savePlanPassage } from './plan-annotation-edit'
 import { planHasContent } from './plan-document'
+import { stageWireframeFeedback } from './wireframe-feedback'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
 import { approvalPrompt, approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
@@ -5027,6 +5028,19 @@ function DesktopWorkspace() {
           taskId: planningTask.id, sequence: (current?.sequence ?? 0) + 1,
         }))
       },
+      async stage(text: string, focus: boolean) {
+        const client = approval.client
+        if (!client) throw new Error('The planning task changed.')
+        const target = remoteRow?.target
+        const current = () => planVisit === navigationVersion.current && !!(target && remoteWorkspace
+          ? remoteFinderVisit?.() && remoteWorkspace.remotes.identityFor(target.hostId) === target.identity &&
+            remoteWorkspace.remotes.clientFor(target.hostId) === client
+          : !remoteSelected && selectedTaskRef.current?.id === planningTask.id &&
+            connectedClientRef.current === client)
+        const store = target ? remoteDraftStore(target.identity) : drafts$
+        await stageWireframeFeedback(client, store, planningTask, text, current)
+        if (focus && current()) this.focus()
+      },
       async commit(passage: AnnotationPassage, comment: string | null) {
         const target = remoteRow?.target
         const current = target && remoteWorkspace
@@ -7115,7 +7129,7 @@ function DesktopWorkspace() {
       ))}
       {planVisible && activeTab.kind === 'plan' && activeTab.path === planPath && (
         <PlanPanel key={activeTab.id + ':' + planRefresh}
-          source={{ desktop: connectedClient, owner: approval.client, session: approval.session }}
+          source={{ desktop: connectedClient, owner: approval.client, session: approval.session, feedback: planAnnotations }}
           document={planDocument} displayed={displayed} annotations={planAnnotations}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}

@@ -1,8 +1,9 @@
 import type { WakuClient } from '@waku/client'
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { HtmlWireframeView } from './html-wireframe-view.macos'
 import { GitActionIcon } from './git-action-icon'
 import { revisedScreen, watchDesktopWireframes, type PlanPreview } from './plan-wireframe'
+import type { FeedbackTarget } from './wireframe-comments'
 import type { WireNode, WireScreen } from './wireframe'
 import { fitScreen, scrollWireframe, wireNodeStyle } from './wireframe-layout'
 import styles from './plan-wireframe-view.style'
@@ -11,10 +12,16 @@ export type PlanSource = {
   desktop: WakuClient | null
   owner: WakuClient | null
   session: string | null
+  feedback?: FeedbackTarget
 }
 
 export function usePlanWireframe(source: PlanSource, path: string) {
   const { desktop, owner, session } = source
+  const documentId = useRef<string | null>(null)
+  const viewState = useMemo<{ current: Record<string, unknown> | null }>(
+    () => ({ current: null }),
+    [desktop, owner, session, path],
+  )
   const [state, setState] = useState<{
     desktop: WakuClient
     owner: WakuClient
@@ -28,6 +35,10 @@ export function usePlanWireframe(source: PlanSource, path: string) {
     setState(null)
     if (!desktop || !owner || !session) return
     return watchDesktopWireframes(desktop, owner, path, (preview) => {
+      const id =
+        preview && 'type' in preview && preview.type === 'html' ? preview.document.id : null
+      if (id !== documentId.current) viewState.current = null
+      documentId.current = id
       setState((previous) => {
         if (!preview) return null
         // Task broadcasts also arrive when the companion has not changed.
@@ -52,7 +63,7 @@ export function usePlanWireframe(source: PlanSource, path: string) {
         }
       })
     })
-  }, [desktop, owner, path, session])
+  }, [desktop, owner, path, session, viewState])
   if (
     !state ||
     state.path !== path ||
@@ -87,6 +98,8 @@ export function usePlanWireframe(source: PlanSource, path: string) {
     ),
     body: state.selected ? (
       <Preview
+        source={source}
+        viewState={viewState}
         preview={state.preview}
         index={state.index}
         choose={(index) => setState((current) => current && { ...current, index })}
@@ -96,10 +109,14 @@ export function usePlanWireframe(source: PlanSource, path: string) {
 }
 
 function Preview({
+  source,
+  viewState,
   preview,
   index,
   choose,
 }: {
+  source: PlanSource
+  viewState: { current: Record<string, unknown> | null }
   preview: PlanPreview
   index: number
   choose: (index: number) => void
@@ -112,15 +129,21 @@ function Preview({
         {preview.error}
       </div>
     )
-  if (preview.type === 'html')
+  if (preview.type === 'html' && source.owner && source.session)
     return (
       <HtmlWireframeView
         key={preview.document.revision}
         model={preview.document}
+        viewState={viewState}
+        client={source.owner}
+        session={source.session}
+        path={preview.path}
+        feedback={source.feedback}
         index={index}
         choose={choose}
       />
     )
+  if (preview.type !== 'json') return null
   const screens = preview.document.screens
   const screen = screens[index]
   if (!screen)

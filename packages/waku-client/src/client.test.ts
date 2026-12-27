@@ -418,6 +418,18 @@ describe("WakuClient", () => {
     expect(revisions).toEqual([7]);
   });
 
+  test("routes wireframe discussion broadcasts until the preview closes", async () => {
+    const { client, sockets } = fixture();
+    const socket = await connect(client, sockets);
+    const seen: string[][] = [];
+    const stop = client.subscribeWireframeComments((session, document) => seen.push([session, document]));
+    const event = { type: "wireframeCommentsChanged", sessionId: "task", document: "design" } as const;
+    socket.receive(event);
+    stop();
+    socket.receive(event);
+    expect(seen).toEqual([["task", "design"]]);
+  });
+
   test("delivers boss speech and browse broadcasts to their subscribers", async () => {
     const { client, sockets } = fixture();
     const socket = await connect(client, sockets);

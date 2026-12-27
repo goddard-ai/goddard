@@ -37,12 +37,20 @@ export const wireframeRules = JSON.stringify([
   { trigger: { 'url-filter': '.*' }, action: { type: 'block' } },
 ])
 
-export function wireframeReady(body: unknown, instance: string, document: string) {
-  if (typeof body !== 'string' || body.length > 65536) return false
+export function wireframeEvent(
+  body: unknown,
+  instance: string,
+  document: string,
+): Record<string, unknown> | null {
+  if (typeof body !== 'string' || body.length > 65536) return null
   try {
     const message = JSON.parse(body)
-    return message?.instance === instance && message.document === document && message.type === 'ready'
+    return message?.instance === instance &&
+      message.document === document &&
+      typeof message.type === 'string'
+      ? message
+      : null
   } catch {
-    return false
+    return null
   }
 }

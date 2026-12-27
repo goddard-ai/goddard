@@ -6,11 +6,13 @@ import {
   WKWebView,
   WKWebViewConfiguration,
 } from 'one/macos/WebKit'
-import { useEffect, useState } from 'react'
-import type { HtmlWireframe } from './html-wireframe'
+import { useEffect, useRef, useState } from 'react'
+import type { WireframeCommentThread } from '@waku/client'
+import type { Discussion, FeedbackTarget } from './wireframe-comments'
+import { attachDiscussion } from './wireframe-discussion.macos'
 import {
   scriptJson,
-  wireframeReady,
+  wireframeEvent,
   wireframeRules,
   wireframeShell,
   type WireframeAssets,
@@ -60,22 +62,34 @@ async function restrictedConfiguration() {
 
 export function HtmlWireframeView({
   model,
+  viewState,
+  client,
+  session,
+  path,
+  feedback,
   index,
   choose,
-}: {
-  model: HtmlWireframe
+}: Discussion & {
+  feedback?: FeedbackTarget
+  viewState: { current: Record<string, unknown> | null }
   index: number
   choose: (next: number) => void
 }) {
   const [view, setView] = useState<WKWebView | null>(null)
   const [ready, setReady] = useState(false)
   const [error, setError] = useState(false)
+  const [threads, setThreads] = useState<WireframeCommentThread[]>([])
+  const [commentMode, setCommentMode] = useState(viewState.current?.commentMode === true)
+  const latest = useRef({ feedback, choose, index })
+  latest.current = { feedback, choose, index }
   const screen = model.screens[index] ?? model.screens[0]
   useEffect(() => {
     if (error) return
     let disposed = false
     let page: WKWebView | undefined
     let handler: Awaited<WKWebViewConfiguration['userContentController']> | undefined
+    let discussion: ReturnType<typeof attachDiscussion> | undefined
+    let messages = Promise.resolve()
     const instance = crypto.randomUUID()
     const timer = setTimeout(() => {
       if (!disposed) setError(true)
@@ -93,12 +107,33 @@ export function HtmlWireframeView({
       await controller.addName(
         {
           userContentControllerDidReceive: (_sender, message) => {
-            void (async () => {
-              if (disposed || !(await (await message.frameInfo).isMainFrame)) return
-              if (!wireframeReady(await message.body, instance, model.id) || disposed) return
-              clearTimeout(timer)
-              setReady(true)
-            })().catch(fail)
+            messages = messages
+              .then(async () => {
+                if (disposed || !(await (await message.frameInfo).isMainFrame)) return
+                const event = wireframeEvent(await message.body, instance, model.id)
+                if (!event || disposed || !page) return
+                if (event.type === 'viewState' && event.state && typeof event.state === 'object') {
+                  viewState.current = event.state as Record<string, unknown>
+                }
+                if (event.type === 'ready' && !discussion) {
+                  clearTimeout(timer)
+                  discussion = attachDiscussion(
+                    page,
+                    { client, session, path, model },
+                    {
+                      feedback: () => latest.current.feedback,
+                      threads: setThreads,
+                      select(next, mode) {
+                        setCommentMode(mode)
+                        if (next !== latest.current.index) latest.current.choose(next)
+                      },
+                      fail,
+                    },
+                  )
+                  setReady(true)
+                } else await discussion?.receive(event)
+              })
+              .catch(fail)
           },
         },
         'wireframe',
@@ -108,31 +143,31 @@ export function HtmlWireframeView({
         return
       }
       handler = controller
-      const html = wireframeShell(assets, model, instance, themeVariables())
+      const html = wireframeShell(assets, model, instance, themeVariables(), {
+        ...viewState.current,
+        screen: model.screens[latest.current.index]?.id,
+      })
       setView(page)
       await page.loadHTMLString(html, null)
     })().catch(fail)
     return () => {
       disposed = true
+      discussion?.stop()
       clearTimeout(timer)
       void page?.stopLoading().catch(() => {})
       void handler?.removeScriptMessageHandlerForName('wireframe').catch(() => {})
     }
-  }, [model, error])
+  }, [client, session, path, model, error, viewState])
 
-  useEffect(() => {
-    if (!view || !ready || error) return
-    let active = true
+  function invoke(
+    method: 'selectScreen' | 'selectThread' | 'startComment' | 'setCommentMode',
+    value: string | boolean | null,
+  ) {
+    if (!view || !ready) return
     void view
-      .evaluateJavaScript('window.goddardWireframe.selectScreen(' + scriptJson(screen.id) + ')')
-      .catch(() => {
-        if (active) setError(true)
-      })
-    return () => {
-      active = false
-    }
-  }, [view, ready, error, screen.id])
-
+      .evaluateJavaScript('window.goddardWireframe.' + method + '(' + scriptJson(value) + ')')
+      .catch(() => setError(true))
+  }
   useEffect(() => {
     if (!view || !ready || error) return
     let active = true
@@ -177,12 +212,58 @@ export function HtmlWireframeView({
           value={screen.id}
           onChange={(event) => {
             const next = model.screens.findIndex((item) => item.id === event.target.value)
-            if (next >= 0) choose(next)
+            if (next >= 0) invoke('selectScreen', model.screens[next].id)
           }}
         >
           {model.screens.map((item) => (
             <option key={item.id} value={item.id}>
               {item.name}
+            </option>
+          ))}
+        </select>
+        <select
+          disabled={!ready || !feedback}
+          className={styles.menu}
+          aria-label="Add comment"
+          value=""
+          onChange={(event) => {
+            const value = event.target.value
+            if (value === 'toggle') invoke('setCommentMode', !commentMode)
+            else if (value === 'screen') invoke('startComment', null)
+            else if (value.startsWith('anchor:')) invoke('startComment', value.slice(7))
+          }}
+        >
+          <option value="" disabled>
+            Add comment
+          </option>
+          <option value="toggle">
+            {commentMode ? 'Stop selecting an element' : 'Select an element in the preview'}
+          </option>
+          <option value="screen">Screen comment</option>
+          {screen.anchors.map((anchor) => (
+            <option key={anchor.id} value={'anchor:' + anchor.id}>
+              {anchor.label || anchor.id}
+            </option>
+          ))}
+        </select>
+        <select
+          disabled={!ready}
+          className={styles.menu}
+          aria-label="Comments"
+          value=""
+          onChange={(event) => {
+            if (threads.some((thread) => thread.id === event.target.value))
+              invoke('selectThread', event.target.value)
+          }}
+        >
+          <option value="" disabled>
+            Comments
+          </option>
+          {!threads.length && <option disabled>No comments yet</option>}
+          {threads.map((thread) => (
+            <option key={thread.id} value={thread.id}>
+              {thread.unread ? 'Unread · ' : ''}
+              {thread.label || 'Screen comment'}
             </option>
           ))}
         </select>

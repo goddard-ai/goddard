@@ -10,6 +10,13 @@ export default {
     padding: '4px 8px',
     borderBottom: '1px solid var(--hairline)',
   }),
+  menu: css({
+    maxWidth: '35%',
+    color: 'var(--text)',
+    fontSize: '1rem',
+    borderRadius: '8px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   screen: css({
     flex: 1,
     minWidth: 0,
