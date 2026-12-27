@@ -4,7 +4,7 @@ import type { CustomCommand, WakuClient } from '@waku/client'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
 import { TerminalTitleParser } from './terminal-title'
-import type { TerminalShellEvent } from './terminal-shell-state'
+import { initialTerminalShell, type TerminalShellEvent } from './terminal-shell-state'
 
 /** Owns message ordering and the lifetime of one renderer and daemon PTY. */
 export class TerminalBridge {
@@ -44,15 +44,20 @@ export class TerminalBridge {
     },
     resume = false,
     command?: CustomCommand,
+    shell = initialTerminalShell(cwd, !!command),
   ) {
-    this.checkout = new TerminalCheckout(client, cwd)
+    // SSH can replace the entire renderer after the daemon drained the
+    // original begin and cwd markers. Keep the pane's last known state.
+    this.checkout = new TerminalCheckout(client, shell)
+    if (resume) this.events.shellEvent?.({ type: 'disconnected' })
     let completed = false
     const titles = new TerminalTitleParser((event) => {
       if (this.disposed) return
       if (event.type === 'title') this.events.title(event.title)
       else {
-        if (this.checkout.observe(event)) completed = true
-        this.events.shellEvent?.(event)
+        const observed = this.checkout.observe(event)
+        if (observed.completed) completed = true
+        this.events.shellEvent?.(observed.event)
       }
     })
     this.session = new TerminalSession(

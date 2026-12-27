@@ -1,5 +1,9 @@
 import type { WakuClient } from '@waku/client'
-import { applyTerminalShellEvent, type TerminalShellState } from './terminal-shell-state'
+import {
+  applyTerminalShellEvent,
+  type TerminalShellEvent,
+  type TerminalShellState,
+} from './terminal-shell-state'
 
 export const checkoutCommands = [
   [
@@ -74,33 +78,31 @@ async function resolveCheckout(
 }
 
 export class TerminalCheckout {
-  private shell: TerminalShellState
   private pending?: { source: string; destination: string }
-  private previous?: string
   private revision = 0
 
   constructor(
     private client: WakuClient,
-    cwd: string,
-  ) {
-    this.shell = { workingDirectory: cwd, running: false, lastExit: null }
-  }
+    private shell: TerminalShellState,
+  ) {}
 
   // Detect completion here, before React batches a begin and end from the
   // same PTY chunk. An unmatched shell startup prompt is not a command.
-  observe(event: Parameters<typeof applyTerminalShellEvent>[1]): boolean {
+  observe(event: TerminalShellEvent) {
     const before = this.shell
+    if (event.type === 'cwd' && event.path !== before.workingDirectory) {
+      this.revision++
+      const pending = this.pending
+      this.pending = undefined
+      // Only a confirmed palette switch updates the pane's return path.
+      if (pending?.destination === event.path && pending.source !== event.path)
+        event = { ...event, previousCheckout: pending.source }
+    }
     this.shell = applyTerminalShellEvent(before, event)
-    if (before.workingDirectory === this.shell.workingDirectory)
-      return event.type === 'command-exit' || (event.type === 'end' && before.running && !this.shell.running)
-    this.revision++
-    if (
-      this.pending?.destination === this.shell.workingDirectory &&
-      this.pending.source !== this.pending.destination
-    )
-      this.previous = this.pending.source
-    this.pending = undefined
-    return false
+    const completed =
+      event.type === 'command-exit' ||
+      (event.type === 'end' && before.running && !this.shell.running)
+    return { event, completed }
   }
 
   invalidate() {
@@ -115,7 +117,7 @@ export class TerminalCheckout {
   ) {
     const revision = ++this.revision
     const cwd = this.shell.workingDirectory
-    const checkout = await resolveCheckout(this.client, cwd, target, this.previous)
+    const checkout = await resolveCheckout(this.client, cwd, target, this.shell.previousCheckout)
     return async () => {
       const currentMode = await mode()
       if (revision !== this.revision) throw new Error('Terminal directory changed; try again')

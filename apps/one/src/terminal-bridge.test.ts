@@ -434,6 +434,7 @@ test('checkout waits for WebKit messages and cancels only when queued input arri
 
 test('replacement SSH renderer rejects a delayed input token from the prior client', async () => {
   const writes: string[] = []
+  const signals: string[] = []
   const renderer = (resume: boolean) => new TerminalBridge({
     subscribe: () => () => {},
     request: async () => ({ type: 'ack' }),
@@ -441,6 +442,7 @@ test('replacement SSH renderer rejects a delayed input token from the prior clie
   } as unknown as WakuClient, 'same-pty', 'task', '/work', {
     write: async () => {},
     title() {},
+    shellEvent: event => signals.push(event.type),
     exit() {},
     error: message => { throw new Error(message) },
   }, resume)
@@ -456,6 +458,7 @@ test('replacement SSH renderer rejects a delayed input token from the prior clie
   await Bun.sleep(0)
   await replacement.close()
   expect(writes).toEqual(['fresh'])
+  expect(signals).toEqual(['disconnected'])
 })
 
 for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost reply'] as const) {
@@ -553,6 +556,71 @@ test('shell completions refresh the task and checkout even when both markers arr
     expect(refreshed).toEqual(['task', 'shared', 'task', 'shared'])
   } finally {
     for (const stop of unwatch) stop()
+    await bridge.close()
+  }
+})
+
+test('replacement checkout honors the last busy shell and directory until fresh markers arrive', async () => {
+  const paths: string[] = []
+  const writes: string[] = []
+  const errors: string[] = []
+  let emit!: (event: unknown) => void
+  const client = {
+    subscribe(_id: string, _runtime: string, next: typeof emit) {
+      emit = next
+      return () => {}
+    },
+    async request({ operation }: { operation?: { type: string; cwd: string } }) {
+      if (!operation) return { type: 'ack' }
+      paths.push(operation.cwd)
+      return {
+        type: 'workspace',
+        result:
+          operation.type === 'inspectBranchMetadata'
+            ? { type: 'branchMetadata', snapshot: { repository: operation.cwd } }
+            : { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+      }
+    },
+    async notify({ data }: { data: string }) {
+      writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(
+    client,
+    'same-pty',
+    'task',
+    '/launch',
+    {
+      write: async () => {},
+      title() {},
+      exit() {},
+      error: (message) => errors.push(message),
+    },
+    true,
+    undefined,
+    { workingDirectory: '/active', running: true, lastExit: null },
+  )
+  try {
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await Bun.sleep(0)
+    bridge.navigate('primary', async () => 'plain')
+    await Bun.sleep(0)
+    expect(writes).toEqual([])
+    expect(errors[0]).toContain('idle shell')
+    expect(paths).toEqual(['/active', '/active'])
+    emit({
+      event: {
+        kind: 'terminalOutput',
+        payload: {
+          data: btoa('\x1b]0;goddard-shell:end:0\x07\x1b]0;goddard-shell:cwd:/updated\x07'),
+        },
+      },
+    })
+    bridge.navigate('primary', async () => 'plain')
+    await Bun.sleep(0)
+    expect(paths.slice(2)).toEqual(['/updated', '/updated'])
+    expect(writes).toEqual(['\x03', "cd -- '/main'", '\r'])
+  } finally {
     await bridge.close()
   }
 })

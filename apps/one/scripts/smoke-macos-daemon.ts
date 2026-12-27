@@ -1,3 +1,4 @@
+import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-shell-state'
 import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
 import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
 import { listExistingWorktrees } from '../src/workspace-picker'
@@ -2039,18 +2040,22 @@ async function checkTerminal(
   let failure: string | undefined
   let messages = Promise.resolve()
   let cancelled = false
+  let refusedBusyCheckout = false
+  let shell = initialTerminalShell(worktree, false)
   const renderer = (resume: boolean) => new TerminalBridge(client, id, undefined, worktree, {
     pendingMessages: () => messages,
     async write(base64) {
       output += decoder.decode(Buffer.from(base64, 'base64'), { stream: true })
     },
     title() {},
+    shellEvent(event) { shell = applyTerminalShellEvent(shell, event) },
     exit() { failure = 'The smoke test terminal exited early.' },
     error(message) {
       if (message.includes('terminal input changed')) cancelled = true
+      else if (message.includes('idle shell prompt')) refusedBusyCheckout = true
       else failure = message
     },
-  }, resume)
+  }, resume, undefined, shell)
   let terminal = renderer(false)
   const write = (command: string, epoch = terminal.inputEpoch) =>
     terminal.receive({ type: 'input', data: command + '\n' }, epoch)
@@ -2169,6 +2174,35 @@ async function checkTerminal(
     if ((await readFile(location, 'utf8')).trim() !== await realpath(worktree) ||
         existsSync(join(repository, 'terminal-location')))
       throw new Error('Delayed terminal input ran outside its original worktree.')
+
+    // Drain the begin marker on an intermediate connection. The next
+    // renderer must remember the command even when the replay is empty.
+    write(
+      "printf '\\033]0;goddard-shell:begin\\007'; touch busy-started; " +
+      "while [ ! -f busy-release ]; do sleep 0.02; done; " +
+      "touch busy-finished; printf '\\033]0;goddard-shell:end:0\\007'",
+    )
+    await waitFor(() => shell.running && existsSync(join(worktree, 'busy-started')),
+      'The terminal did not report the busy command.')
+    terminal.detach()
+    async function replaceClient() {
+      if (reconnect) client = await reconnect()
+      else {
+        client.disconnect()
+        await client.connect()
+      }
+    }
+    await replaceClient()
+    const drain = await client.request({ type: 'resizeTerminal', cols: 91, rows: 37 }, id, id)
+    if (drain.type !== 'ack') throw new Error('The intermediate terminal claim failed.')
+    await replaceClient()
+    terminal = renderer(true)
+    terminal.receive({ type: 'ready', cols: 91, rows: 37 })
+    terminal.navigate('primary', async () => 'plain')
+    await waitFor(() => refusedBusyCheckout, 'A replacement renderer allowed a busy checkout switch.')
+    await writeFile(join(worktree, 'busy-release'), '')
+    await waitFor(() => !shell.running && existsSync(join(worktree, 'busy-finished')),
+      'Terminal checkout navigation interrupted the running command.')
   } finally {
     if (client.connected) await terminal.close()
     else terminal.detach()

@@ -1,10 +1,13 @@
 import type { TerminalTitleEvent } from './terminal-title'
 
 export type TerminalShellEvent =
-  Exclude<TerminalTitleEvent, { type: 'title' }> | { type: 'disconnected' }
+  | Exclude<TerminalTitleEvent, { type: 'title' | 'cwd' }>
+  | { type: 'cwd'; path: string; previousCheckout?: string }
+  | { type: 'disconnected' }
 
 export type TerminalShellState = {
   workingDirectory: string
+  previousCheckout?: string
   running: boolean
   initial?: 'launching' | 'restoring'
   lastExit: number | null
@@ -39,13 +42,15 @@ export function applyTerminalShellEvent(
       // The next attachment may miss a begin marker from the disconnected interval.
       return state.running ? state : { ...state, initial: 'restoring' }
     case 'cwd':
-      if (state.initial === 'restoring')
-        return { ...state, workingDirectory: event.path, initial: undefined }
-      return event.path === state.workingDirectory
-        ? state
-        : { ...state, workingDirectory: event.path }
+      if (event.path === state.workingDirectory && state.initial !== 'restoring') return state
+      return {
+        ...state,
+        workingDirectory: event.path,
+        previousCheckout: event.previousCheckout ?? state.previousCheckout,
+        initial: state.initial === 'restoring' ? undefined : state.initial,
+      }
     case 'begin':
-      return { workingDirectory: state.workingDirectory, running: true, lastExit: state.lastExit }
+      return { ...state, running: true, initial: undefined }
     case 'end':
       // A custom command is busy even before its first begin. Bash emits
       // an unmatched end at startup, which must not mark that launch idle.
@@ -53,7 +58,7 @@ export function applyTerminalShellEvent(
       if (state.initial === 'restoring') return { ...state, initial: undefined }
       return state.running ? { ...state, running: false, lastExit: event.code } : state
     case 'command-exit':
-      return { workingDirectory: state.workingDirectory, running: false, lastExit: event.code }
+      return { ...state, running: false, initial: undefined, lastExit: event.code }
   }
 }
 

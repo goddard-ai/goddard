@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
+import { applyTerminalShellEvent, initialTerminalShell } from './terminal-shell-state'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 
 function fixture(path = "/root/it's here", remote: string | null = 'release') {
@@ -31,7 +32,12 @@ function fixture(path = "/root/it's here", remote: string | null = 'release') {
       }
     },
   } as unknown as WakuClient
-  const checkout = new TerminalCheckout(client, '/feature/sub')
+  let shell = initialTerminalShell('/feature/sub', false)
+  let checkout = new TerminalCheckout(client, shell)
+  function reconnect() {
+    shell = applyTerminalShellEvent(shell, { type: 'disconnected' })
+    checkout = new TerminalCheckout(client, shell)
+  }
   async function navigate(target: CheckoutTarget, mode = 'plain') {
     const apply = await checkout.prepare(
       target,
@@ -44,9 +50,19 @@ function fixture(path = "/root/it's here", remote: string | null = 'release') {
   }
   function move(path: string) {
     repository = path
-    checkout.observe({ type: 'cwd', path })
+    const { event } = checkout.observe({ type: 'cwd', path })
+    shell = applyTerminalShellEvent(shell, event)
   }
-  return { navigate, move, checkout, calls, writes }
+  return {
+    navigate,
+    move,
+    reconnect,
+    get checkout() {
+      return checkout
+    },
+    calls,
+    writes,
+  }
 }
 
 test('primary escapes paths and previous returns to the source root only after shell confirmation', async () => {
@@ -86,4 +102,20 @@ test('stale, busy, full-screen and unsafe checkouts write nothing', async () => 
   f.checkout.observe({ type: 'begin' })
   await expect(f.navigate('default')).rejects.toThrow('idle shell')
   expect(f.writes).toEqual([])
+})
+
+test('only a confirmed checkout survives renderer replacement as the previous worktree', async () => {
+  const f = fixture('/main')
+  await f.navigate('primary')
+  f.reconnect()
+  f.move('/main')
+  await expect(f.navigate('previous')).rejects.toThrow('no previous')
+
+  await f.navigate('default')
+  f.move('/release')
+  f.move('/release/sub')
+  f.reconnect()
+  await f.navigate('previous')
+  expect(f.calls.at(-1)).toMatchObject({ cwd: '/release/sub' })
+  expect(f.writes.slice(-3)).toEqual(['\x03', "cd -- '/main'", '\r'])
 })

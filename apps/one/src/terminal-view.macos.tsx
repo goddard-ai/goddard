@@ -24,7 +24,7 @@ import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
-import type { TerminalShellEvent } from './terminal-shell-state'
+import type { TerminalShellEvent, TerminalShellState } from './terminal-shell-state'
 
 /** An isolated native WebKit surface for the local terminal renderer. */
 export function TerminalView({
@@ -39,7 +39,7 @@ export function TerminalView({
   active,
   focusPane,
   resume,
-  savedDirectory,
+  shell,
   restoreRoot = cwd,
   legacyScrollbackId,
   historyScope,
@@ -48,7 +48,6 @@ export function TerminalView({
   historyId,
   retain,
   docked,
-  running,
   escapeDeadline,
   terminalActions,
   focusRequest,
@@ -75,7 +74,7 @@ export function TerminalView({
   cwd: string
   active: boolean
   focusPane: boolean
-  savedDirectory: string
+  shell: TerminalShellState
   restoreRoot?: string
   historyScope: string | null
   historyAllowed?: () => boolean
@@ -85,7 +84,6 @@ export function TerminalView({
   resume: boolean
   retain: () => boolean
   docked: boolean
-  running: boolean
   escapeDeadline: number
   terminalActions: Map<string, TerminalActions>
   focusRequest: number
@@ -104,6 +102,7 @@ export function TerminalView({
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
   onDisposed: (closed: boolean) => void
 }) {
+  const { running } = shell
   const [view, setView] = useState<WKWebView | null>(null)
   const [rendererReady, setRendererReady] = useState(false)
   const { terminalFontSize } = useSnapshot(desktopFonts)
@@ -118,8 +117,8 @@ export function TerminalView({
   const locale = useContext(DesktopLanguage)
   const [bar, setBar] = useState<ReturnType<typeof createTerminalCommand> | null>(null)
   const [barFocus, setBarFocus] = useState(0)
-  const commandOwner = useRef({ commandTask, savedDirectory, active, locale })
-  commandOwner.current = { commandTask, savedDirectory, active, locale }
+  const commandOwner = useRef({ commandTask, shell, active, locale })
+  commandOwner.current = { commandTask, shell, active, locale }
   const [menu, setMenu] = useState<ReturnType<typeof terminalMenu>>(null)
   const [menuFocus, setMenuFocus] = useState(0)
   const finding = find !== null || bar !== null
@@ -139,7 +138,7 @@ export function TerminalView({
   const started = useRef(resume)
   const attemptedCommand = useRef(false)
   const firstRestore = useRef(resume)
-  const originalDirectory = useRef(savedDirectory)
+  const originalDirectory = useRef(shell.workingDirectory)
   const latestClient = useRef(client)
   latestClient.current = client
   const latestHistory = useRef({ scope: historyScope, id: historyId })
@@ -326,6 +325,7 @@ export function TerminalView({
         },
         started.current || attemptedCommand.current,
         command,
+        commandOwner.current.shell,
       )
       currentBridge.current = bridge
       const preferences = readMacDesktopPreferences()
@@ -383,7 +383,7 @@ export function TerminalView({
                       const owner = commandOwner.current
                       if (!input || !owner.active) return
                       const task = owner.commandTask()
-                      const directory = owner.savedDirectory || cwd
+                      const directory = owner.shell.workingDirectory || cwd
                       setFind(null)
                       void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
                       setBarFocus(value => value + 1)
@@ -391,7 +391,7 @@ export function TerminalView({
                         client, task, cwd: directory,
                         shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
                         current: () => !disposed && input.current() && commandOwner.current.active &&
-                          (commandOwner.current.savedDirectory || cwd) === directory &&
+                          (commandOwner.current.shell.workingDirectory || cwd) === directory &&
                           commandOwner.current.commandTask()?.id === task?.id,
                         context: () => webview.evaluateJavaScript('window.terminalCommandContext()'),
                         mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),

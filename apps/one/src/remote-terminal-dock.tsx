@@ -408,7 +408,7 @@ export function RemoteTerminalDock({
                   historyScope={closeState?.scope ?? null}
                   historyAllowed={() => git.current() && !git.task.incognito}
                   historyId={item.scrollbackId ?? id}
-                  savedDirectory={item.shell.workingDirectory}
+                  shell={item.shell}
                   resume={item.started}
                   retain={() => !pane.closing}
                   onStarted={() => {
@@ -417,7 +417,6 @@ export function RemoteTerminalDock({
                   focusPane={selected === id}
                   active={active}
                   docked={active}
-                  running={item.shell.running}
                   escapeDeadline={armed.id === id ? armed.deadline : 0}
                   terminalActions={terminalActions}
                   focusRequest={focus}

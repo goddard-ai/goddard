@@ -1,0 +1,1 @@
+- After reconnecting, terminal checkout actions remember the current directory and previous worktree and leave running commands alone.

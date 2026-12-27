@@ -7292,7 +7292,7 @@ function DesktopWorkspace() {
                   ])}
                   legacyScrollbackId={terminal.remote || daemonConfig.kind === 'external' ? undefined : terminal.legacyScrollbackId}
                   resume={!!terminal.resume}
-                  savedDirectory={terminal.shell.workingDirectory}
+                  shell={terminal.shell}
                   onMissing={(workingDirectory) => restoreMissingTerminal({
                     ...terminal, shell: { ...terminal.shell, workingDirectory },
                   })}
@@ -7305,7 +7305,6 @@ function DesktopWorkspace() {
                   focusPane={terminal.id === (zoomed ?? (paneFocus && frames.has(paneFocus) ? paneFocus : surfaceId))}
                   active={terminalIsVisible(terminal)}
                   docked={!selectedTerminalId && terminalIsVisible(terminal)}
-                  running={terminal.shell.running}
                   escapeDeadline={
                     terminalEscapeArm?.id === terminal.id ? terminalEscapeArm.deadline : 0
                   }
