@@ -14,7 +14,17 @@ export async function stopOwnedTask(client: WakuClient, taskId: string, current:
     return stopRecoveringTask(client, taskId, current)
   if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
     throw new Error('The task has no active runtime.')
-  const result = await client.request({ type: 'cancel' }, taskId, attached.runtimeId)
+  await stopAttachedRuntime(client, taskId, attached.runtimeId)
+}
+
+// The driver and its Computer Use helper have separate cancellation channels.
+// Dispatch both against the same runtime before waiting for either acknowledgement.
+export async function stopAttachedRuntime(client: WakuClient, taskId: string, runtimeId: string) {
+  const [result, computer] = await Promise.all([
+    client.request({ type: 'cancel' }, taskId, runtimeId),
+    client.request({ type: 'cancelComputerUse' }, taskId, runtimeId),
+  ])
+  if (computer.type !== 'ack') throw new Error('The daemon did not acknowledge Computer Use stop.')
   if (result.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
 }
 

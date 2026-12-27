@@ -59,3 +59,35 @@ test('guarded startup keeps the provider resume cursor and returns its requested
   expect(start.options.providerCursor).toEqual(task.provider_cursor)
   expect(runtimeId).toBe(requestRuntime!)
 })
+
+test('provider starts honor both host opt-ins and recheck revocation after the probe', async () => {
+  const enabled = { computer_use_enabled: true, computer_use_experiment_enabled: true }
+  for (const mode of ['replace', 'ifAbsent'] as const) {
+    for (const [initial, latest, expected] of [
+      [{}, enabled, false],
+      [{ ...enabled, computer_use_enabled: false }, enabled, false],
+      [{ ...enabled, computer_use_experiment_enabled: false }, enabled, false],
+      [enabled, { ...enabled, computer_use_experiment_enabled: false }, false],
+      [enabled, { ...enabled, computer_use_enabled: false }, false],
+      [enabled, enabled, true],
+    ] as const) {
+      let probed = false
+      let requested: boolean | undefined
+      const client = {
+        async request(command: any) {
+          if (command.type === 'getSettings')
+            return { type: 'settings', settings: probed ? latest : initial }
+          if (command.type === 'probeProvider') {
+            probed = true
+            return { type: 'providerProbe', probe: { installed: true, path: '/provider' } }
+          }
+          expect(command.type).toBe(mode === 'replace' ? 'start' : 'startIfAbsent')
+          requested = command.options.computerUseEnabled
+          return { type: 'started' }
+        },
+      } as unknown as WakuClient
+      await startTaskRuntime(client, newTask('project'), '/checkout', undefined, mode)
+      expect(requested).toBe(expected)
+    }
+  }
+})

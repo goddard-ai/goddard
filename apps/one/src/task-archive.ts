@@ -1,3 +1,4 @@
+import { stopAttachedRuntime } from './stop-recovering-task'
 import { insideWorkspace } from './archive-cleanup'
 import type { RemoteQueue } from './remote-follow-ups'
 import { withWorkspaceUse } from './workspace-use'
@@ -220,8 +221,7 @@ async function prepareRetirement(
       )
         throw new Error('The running turn changed. Review the task before archiving.')
       requireConnection(context)
-      const stopped = await context.client.request({ type: 'cancel' }, task.id, active.runtimeId)
-      if (stopped.type !== 'ack') throw new Error('The daemon did not acknowledge stop.')
+      await stopAttachedRuntime(context.client, task.id, active.runtimeId)
     }
     task = latest
   }

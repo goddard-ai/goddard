@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { newTask } from './new-task'
-import { stopRecoveringTask } from './stop-recovering-task'
+import { stopAttachedRuntime, stopRecoveringTask } from './stop-recovering-task'
 
 function setup() {
   const running = {
@@ -165,4 +165,24 @@ test('an older daemon with a newly attached runtime does not receive an unchecke
     f.calls.filter((call) => call.command.type === 'cancelRecoveryTurn'),
   ).toHaveLength(1)
   expect(f.calls.some((call) => call.command.type === 'cancel')).toBe(false)
+})
+
+test('a stalled driver cannot delay helper cancellation or redirect it to a new runtime', async () => {
+  const calls: string[][] = []
+  let release!: () => void
+  const stalled = new Promise<void>((resolve) => { release = resolve })
+  const client = {
+    async request(command: { type: string }, task: string, runtime: string) {
+      calls.push([command.type, task, runtime])
+      if (command.type === 'cancel') await stalled
+      return { type: command.type === 'cancel' ? 'ack' : 'unavailable' }
+    },
+  } as unknown as WakuClient
+  const stopping = stopAttachedRuntime(client, 'task', 'original')
+  expect(calls).toEqual([
+    ['cancel', 'task', 'original'],
+    ['cancelComputerUse', 'task', 'original'],
+  ])
+  release()
+  await expect(stopping).rejects.toThrow('Computer Use')
 })

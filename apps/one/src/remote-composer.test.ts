@@ -61,11 +61,12 @@ test('prompt and cancellation use the selected runtime and stop after a host swi
   await actions.send(task, 'hello', [], false)
   expect(calls.slice(-2)).toEqual(['observe', 'promptWithConfiguration'])
   await actions.stop(task)
-  expect(calls.at(-1)).toBe('cancel')
+  expect(calls.slice(-2)).toEqual(['cancel', 'cancelComputerUse'])
   calls.length = 0
   switchAt = 'attachSession'
   await expect(actions.stop(task)).rejects.toThrow('connection changed')
   expect(calls).not.toContain('cancel')
+  expect(calls).not.toContain('cancelComputerUse')
   current = true
   await expect(actions.send(task, 'hello', [], false)).rejects.toThrow('connection changed')
   expect(calls).not.toContain('promptWithConfiguration')

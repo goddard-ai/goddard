@@ -55,6 +55,7 @@ function fixture(worktree = false) {
           expect(id).toBe(task.id)
           return { type: 'sessionRuntime', runtimeId: state.runtime }
         case 'cancel':
+        case 'cancelComputerUse':
           expect([id, runtime]).toEqual(['a', 'first'])
           return { type: 'ack' }
         case 'closeSession':
@@ -122,6 +123,8 @@ test('sweep confirms and stops the current turn before closing and moving the ta
   expect(warnings[0]?.sweep).toBe(true)
   expect(swept?.dormant_at).toBeGreaterThan(0)
   expect(swept?.pinned_at).toBeNull()
+  expect(calls).toContain('cancelComputerUse')
+  expect(calls.indexOf('cancelComputerUse')).toBeLessThan(calls.indexOf('closeSession'))
   expect(calls.indexOf('cancel')).toBeLessThan(calls.indexOf('closeSession'))
   expect(calls.indexOf('closeSession')).toBeLessThan(calls.indexOf('applySidebarIntent'))
 })
@@ -175,6 +178,7 @@ test('confirmed running turn is stopped before saving, a settled turn is left al
     }
     await archiveTask(context, state.task)
     expect(calls.includes('cancel')).toBe(!settled)
+    expect(calls.includes('cancelComputerUse')).toBe(!settled)
     expect(calls.at(-1)).toBe('applySidebarIntent')
   }
 })

@@ -18,6 +18,20 @@ export async function startTaskRuntime(
   })
   if (probe.type !== 'providerProbe' || !probe.probe.installed || !probe.probe.path)
     throw new Error('The selected provider is not installed or could not be found.')
+  // Probing a provider can take long enough for the user to revoke access.
+  // Never upgrade a disabled start, and recheck both opt-ins on the owning host.
+  let computerUseEnabled = false
+  if (
+    settings.settings.computer_use_enabled === true &&
+    settings.settings.computer_use_experiment_enabled === true
+  ) {
+    assertConnection?.()
+    const latest = await client.request({ type: 'getSettings' })
+    computerUseEnabled =
+      latest.type === 'settings' &&
+      latest.settings.computer_use_enabled === true &&
+      latest.settings.computer_use_experiment_enabled === true
+  }
   const runtimeId = crypto.randomUUID()
   assertConnection?.()
   const started = await client.request(
@@ -33,7 +47,7 @@ export async function startTaskRuntime(
         serviceTier: task.service_tier ?? null,
         contextWindow: task.context_window ?? null,
         agentPreset: task.agent_preset ?? null,
-        computerUseEnabled: false,
+        computerUseEnabled,
         readOwnTranscript:
           task.side_chat_of != null ||
           Boolean(task.suspended_provider_sessions?.length) ||
