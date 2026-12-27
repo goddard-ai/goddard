@@ -100,6 +100,11 @@ func skillMetadata(text string) (map[string]string, string) {
 	if !ok || !end {
 		return fields, text
 	}
+	return commandMetadata(block), strings.TrimLeftFunc(strings.TrimLeft(body, "-"), unicode.IsSpace)
+}
+
+func commandMetadata(block string) map[string]string {
+	fields := map[string]string{}
 	var values map[string]any
 	if yaml.Unmarshal([]byte(block), &values) == nil {
 		for k, v := range values {
@@ -125,7 +130,7 @@ func skillMetadata(text string) (map[string]string, string) {
 			}
 		}
 	}
-	return fields, strings.TrimLeftFunc(strings.TrimLeft(body, "-"), unicode.IsSpace)
+	return fields
 }
 
 // Read in filesystem order like Rust read_dir. Stop without loading the rest
