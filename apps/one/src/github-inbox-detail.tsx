@@ -13,6 +13,7 @@ const emptySnapshot = () => empty
 const emptySubscribe = () => () => {}
 
 export function GithubInboxDetail({
+  panelComment,
   thread,
   result,
   error,
@@ -25,10 +26,11 @@ export function GithubInboxDetail({
   startTask,
   fixTask,
 }: {
-  thread: NotificationThread
+  panelComment?: ReturnType<typeof githubCommentStore>
+  thread: Pick<NotificationThread, 'repo' | 'url' | 'repoUrl'>
   result: InboxDetail | null
   error: string | null
-  back(): void
+  back?(): void
   client: WakuClient | null
   owner: string | null
   current(): boolean
@@ -40,14 +42,21 @@ export function GithubInboxDetail({
   const [actionError, setActionError] = useState<string | null>(null)
   const [fixing, setFixing] = useState(false)
   const fixingRef = useRef(false)
-  const comment = useMemo(
+  const inboxComment = useMemo(
     () => (owner && result ? githubCommentStore(owner, result) : null),
     [owner, result?.projectId, result?.cwd, result?.kind, result?.detail.summary.number],
   )
+  const comment = panelComment ?? inboxComment
   const commentState = useSyncExternalStore(
     comment?.subscribe ?? emptySubscribe,
     comment?.getSnapshot ?? emptySnapshot,
   )
+  function sendComment() {
+    if (!comment || !client || !result) return
+    void comment.post(client, result, thread.repo, current).then((posted) => {
+      if (posted && current()) refresh(result)
+    })
+  }
   const detail = result?.detail
   const summary = detail?.summary
   return (
@@ -55,7 +64,7 @@ export function GithubInboxDetail({
       className={styles.page}
       aria-label="GitHub detail"
       onKeyDown={(event) => {
-        if (event.key === 'Escape') {
+        if (back && event.key === 'Escape') {
           event.stopPropagation()
           back()
         }
@@ -63,9 +72,11 @@ export function GithubInboxDetail({
     >
       <div className={styles.document}>
         <div className={styles.header}>
-          <button type="button" className={styles.action} onClick={back} autoFocus>
-            Back to Inbox
-          </button>
+          {back && (
+            <button type="button" className={styles.action} onClick={back} autoFocus>
+              Back to Inbox
+            </button>
+          )}
           {summary && (
             <>
               <Icon name={result?.kind === 'issue' ? 'issue' : 'pull'} /> {summary.state} · #
@@ -205,18 +216,21 @@ export function GithubInboxDetail({
                 value={commentState.draft}
                 onValueChange={(value) => comment?.edit(value)}
                 readOnly={!comment}
+                onKeyDown={(event) => {
+                  if (!panelComment || event.nativeEvent.isComposing) return
+                  if (event.key === 'Escape') panelComment.edit('')
+                  else if (event.key === 'Enter' && !event.shiftKey) sendComment()
+                  else return
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
               />
               <button
                 type="button"
                 className={styles.send}
                 aria-label="Post comment"
                 disabled={!comment || !client || commentState.posting || !commentState.draft.trim()}
-                onClick={() => {
-                  if (!comment || !client || !result) return
-                  void comment.post(client, result, thread.repo, current).then((posted) => {
-                    if (posted && current()) refresh(result)
-                  })
-                }}
+                onClick={sendComment}
               >
                 <Icon name="send" />
               </button>

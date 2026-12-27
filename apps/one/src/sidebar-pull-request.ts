@@ -4,6 +4,8 @@ export type SidebarPullRequestState = 'open' | 'draft' | 'merged' | 'closed'
 export type SidebarPullRequestBadge = {
   state: SidebarPullRequestState
   number: number
+  primary: PullRequestSummary
+  additional: PullRequestSummary[]
   others: number
   title: string
   urls: readonly string[]
@@ -13,7 +15,12 @@ export type SidebarPullRequestBadge = {
 
 /** The desktop's full badge description, including optional status and inbox activity. */
 export function sidebarPullRequestTooltip(badge: SidebarPullRequestBadge, unread: boolean) {
-  const state = { open: 'Open', draft: 'Draft', merged: 'Merged', closed: 'Closed' }[badge.state]
+  const state = {
+    open: 'Open',
+    draft: 'Draft',
+    merged: 'Merged',
+    closed: 'Closed',
+  }[badge.state]
   let text = `PR #${badge.number} — ${state}: ${badge.title}`
   if (badge.others) text += ` (+${badge.others} more)`
   if (badge.checkStatus) text += ` · checks ${badge.checkStatus}`
@@ -29,7 +36,7 @@ export function sidebarPullRequestTooltip(badge: SidebarPullRequestBadge, unread
   return text
 }
 
-function requestClass(entry: PullRequestSummary): SidebarPullRequestState {
+export function requestClass(entry: PullRequestSummary): SidebarPullRequestState {
   return entry.state === 'open' && entry.isDraft ? 'draft' : entry.state
 }
 
@@ -70,6 +77,10 @@ function badgeInWindow(
   return {
     state,
     number: primary.number,
+    primary,
+    additional: owned
+      .filter((entry) => entry.number !== primary.number)
+      .sort((a, b) => a.number - b.number),
     others: owned.length - 1,
     title: primary.title,
     urls: owned.map((entry) => entry.url),
@@ -152,7 +163,11 @@ export async function readSidebarPullRequest(
       const response = await client.request(
         {
           type: 'workspace',
-          operation: { type: 'inspectBranchMetadata', cwd, identity_only: true },
+          operation: {
+            type: 'inspectBranchMetadata',
+            cwd,
+            identity_only: true,
+          },
         },
         undefined,
         undefined,
@@ -165,7 +180,10 @@ export async function readSidebarPullRequest(
   if (!current || !active() || !client.connected) return null
   const entries = await cached(client, JSON.stringify(['pr', cwd, current]), active, async () => {
     const response = await client.request(
-      { type: 'workspace', operation: { type: 'listPullRequests', cwd, head_branch: current } },
+      {
+        type: 'workspace',
+        operation: { type: 'listPullRequests', cwd, head_branch: current },
+      },
       undefined,
       undefined,
       { timeoutMs: 15000 },

@@ -179,6 +179,9 @@ import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
+import { TaskPullRequest } from './task-pull-request'
+import { TaskPullRequestPanel } from './task-pull-request-panel'
+import { taskPullRequestTab } from './task-pull-request-tab'
 import { TaskChangeButton } from './task-change-button'
 import { ProjectOpenIn } from './project-open-in'
 import { projectOpenPath } from './workspace-open-preference'
@@ -230,6 +233,7 @@ import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
+import type { InboxDetail } from './github-inbox-detail-data'
 import { githubTaskPrompt, seedExistingGithubFixDraft, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
 import { githubFixPrompt } from './github-fix-prompt'
 import { fetchGithubFixBranch } from './github-fix-fetch'
@@ -822,6 +826,12 @@ function DesktopWorkspace() {
   const browserVisible = activeTab?.kind === 'browser'
   const planVisible = (activeTab?.kind === 'plan' || activeTab?.kind === 'planFile') && !inboxOpen && !projectFile && !selectedTerminalId
   const pastedTextTabs = pageTabs.filter(tab => tab.kind === 'paste').filter(tab => tab.current())
+  useEffect(() => {
+    if (!desktopPreferences.sidebarPullRequests)
+      setPanelTabs(state => state.tabs.reduce((next, tab) =>
+        tab.kind === 'pullRequest' ? closePanelTab(next, tab) : next, state))
+  }, [desktopPreferences.sidebarPullRequests])
+  const pullRequestVisible = desktopPreferences.sidebarPullRequests && activeTab?.kind === 'pullRequest' && !inboxOpen && !projectFile && !selectedTerminalId
   const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
   useEffect(() => {
     if (panelTabs.tabs.some(tab => tab.kind === 'paste' && !tab.current()))
@@ -5752,6 +5762,49 @@ function DesktopWorkspace() {
   const planSent = useMemo(() => planningTask && approvalSent(planningTask as AgentSession, approval.prompt),
     [planningTask, approval.prompt])
   const panelClient = remoteSelected ? remoteFinderClient : connectedClient
+  const pullProjectPath = remoteSelected
+    ? remoteRow && remoteRow.target.identity === panelIdentity && !remoteRow.status
+      ? remoteWorkspace?.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects.find(project => project.id === remoteRow.target.projectId)?.path
+      : undefined
+    : taskState?.projects.find(project => project.id === panelTask?.project_id)?.path
+  const pullControl = desktopPreferences.sidebarPullRequests && panelTask && !panelTask.boss_managed &&
+    panelClient && pullProjectPath && !selectedTerminalId && !inboxOpen && !projectFile ? (
+      <TaskPullRequest key={pageScope} task={panelTask as AgentSession} client={panelClient} cwd={pullProjectPath}
+        open={entry => activateTab(taskPullRequestTab(pageScope, panelTask.project_id, pullProjectPath, entry))} />
+    ) : null
+  function githubProjectCurrent(item: InboxDetail, remote: boolean) {
+    if (remote) return remoteRow?.target.projectId === item.projectId && remoteFinderCurrentVisit() &&
+      remoteWorkspace?.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects.some(
+        project => project.id === item.projectId && project.path === item.cwd,
+      )
+    return connectedClient?.connected && connectedClientRef.current === connectedClient &&
+      localCatalog.current.taskState?.projects.some(project => project.id === item.projectId && project.path === item.cwd)
+  }
+  function openGithubDraft(item: InboxDetail, remote: boolean, github: { prompt: string; fixBranch?: string | null }) {
+    if (!githubProjectCurrent(item, remote)) throw new Error('The project or daemon connection changed.')
+    if (!remote) return startDraft(item.projectId, true, github)
+    const target = remoteRow?.target
+    if (!target || !startRemoteProjectDraft(target.hostId, target.identity, item.projectId, { github }))
+      throw new Error('Could not open the remote project draft.')
+  }
+  function startGithubTask(item: InboxDetail, fixChecks: boolean, remote: boolean) {
+    openGithubDraft(item, remote, { prompt: githubTaskPrompt(item, fixChecks) })
+  }
+  async function fixGithubTask(item: InboxDetail, repo: string, current: () => boolean, remote: boolean) {
+    const client = remote ? remoteFinderClient : connectedClient
+    const projectCurrent = () => current() && !!githubProjectCurrent(item, remote)
+    if (!client || !projectCurrent() || item.kind !== 'pullRequest')
+      throw new Error('The project or daemon connection changed.')
+    const store = remote && remoteRow ? remoteDraftStore(remoteRow.target.identity) : drafts$
+    if (!['ready', 'disabled'].includes(store.status)) throw new Error('The project draft is still loading.')
+    const prompt = githubFixPrompt(item.detail)
+    const fetched = await fetchGithubFixBranch(client, item, repo, projectCurrent)
+    if (!projectCurrent()) return
+    const note = fetched.error
+      ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
+      : ''
+    openGithubDraft(item, remote, { prompt: prompt + note, fixBranch: fetched.branch })
+  }
   const wireframeCwd = remoteSelected ? remoteTaskFileScope?.cwd : gitCwd
   const { enabled: wireframesEnabled, requests: wireframes, revision: wireframeRevision } =
     useWireframeRequests(connectedClient, remoteWorkspace)
@@ -6864,36 +6917,8 @@ function DesktopWorkspace() {
           projects={taskState?.projects ?? []}
           tasks={taskState?.sessions ?? []}
           owner={primaryTreeScope}
-          startTask={(item, fixChecks) => {
-            const project = localCatalog.current.taskState?.projects.find(
-              (candidate) => candidate.id === item.projectId,
-            )
-            if (!connectedClient?.connected || !project || project.path !== item.cwd)
-              throw new Error('The project or daemon connection changed.')
-            startDraft(project.id, true, { prompt: githubTaskPrompt(item, fixChecks) })
-          }}
-          fixTask={async (item, repo, current) => {
-            const client = connectedClient
-            const projectCurrent = () => {
-              const project = localCatalog.current.taskState?.projects.find(
-                (candidate) => candidate.id === item.projectId,
-              )
-              return current() && !!client?.connected &&
-                connectedClientRef.current === client && project?.path === item.cwd
-            }
-            if (!client || !projectCurrent())
-              throw new Error('The project or daemon connection changed.')
-            if (!['ready', 'disabled'].includes(drafts$.status))
-              throw new Error('The project draft is still loading.')
-            if (item.kind !== 'pullRequest') throw new Error('This is not a pull request.')
-            const prompt = githubFixPrompt(item.detail)
-            const fetched = await fetchGithubFixBranch(client, item, repo, projectCurrent)
-            if (!projectCurrent()) return
-            const note = fetched.error
-              ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
-              : ''
-            startDraft(item.projectId, true, { prompt: prompt + note, fixBranch: fetched.branch })
-          }}
+          startTask={(item, checks) => startGithubTask(item, checks, false)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
           fixOwnedTask={(task, summary, projectPath) => {
             const latest = localCatalog.current.taskState?.sessions.find(
               (candidate) => candidate.id === task.id,
@@ -6976,7 +7001,7 @@ function DesktopWorkspace() {
         checkout={{ client: panelClient, cwd: panelCwd, taskId: selectedTerminalId ? undefined : panelTask?.id }}
         gitVisible={taskPanel === 'git'}
         focusTask={focusPanelTask}
-        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !pasteVisible && panelClient && panelCwd
+        panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
           ? <TaskPanelToggles panel={null} toggle={toggleTaskPanel} /> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
         hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}
@@ -6987,6 +7012,7 @@ function DesktopWorkspace() {
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
             onReview={openTaskReview}
+            pullControl={pullControl}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -7021,7 +7047,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
+            panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -7041,6 +7067,7 @@ function DesktopWorkspace() {
             !selectedTerminalId && !remoteSelected && !inboxOpen && !projectFile && (
               <TaskChangeButton client={connectedClient} task={selectedTask} cwd={gitCwd} onReview={openTaskReview} />
             )}
+          {!remoteSelected && pullControl}
           {openProjectPath && (
             <ProjectOpenIn key={openProjectPath} path={openProjectPath} onError={setWorkspaceError} />
           )}
@@ -7063,7 +7090,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
+            <TaskPanelToggles panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && !showTranscript && (
             <button
@@ -8179,6 +8206,16 @@ function DesktopWorkspace() {
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
+      {pullRequestVisible && (
+        <TaskPullRequestPanel key={activeTab.id} tab={activeTab}
+          valid={() => remoteSelected
+            ? !!remoteFinderVisit?.() && remoteWorkspace?.remotes.clientFor(remoteRow!.target.hostId) === panelClient
+            : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === panelTask?.id}
+          startTask={(item, checks) => startGithubTask(item, checks, !!remoteSelected)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, !!remoteSelected)}
+          client={activeTab.projectId === panelTask?.project_id && activeTab.cwd === pullProjectPath
+            ? panelClient : null} />
+      )}
       {!!pastedTextTabs.length && (
         <PastedTextPanel
           tabs={pastedTextTabs}
@@ -8824,7 +8861,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           rightPanel={taskPanelAvailable ? {
-            open: browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
+            open: browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
@@ -9055,7 +9092,7 @@ function DesktopWorkspace() {
       <ComputerOverlay
         runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
         taskId={selectedTerminalId || inboxOpen || projectFile ? null : panelTask?.id}
-        panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
+        panel={browserVisible || planVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
           ? terminalWidth
           : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0}
         focusComposer={focusPanelTask}

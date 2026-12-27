@@ -1,5 +1,5 @@
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
-import { ContextMenu, Input, Tooltip } from 'one/ui'
+import { ContextMenu, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { subscribe } from 'onyxia/valtio'
 import type { createComposerDraftStore } from './composer-draft-store'
@@ -11,13 +11,8 @@ import { useSidebarOption } from './sidebar-option'
 import { sidebarModelDetail, sidebarProviderModels } from './sidebar-model-detail'
 import type { providerMarks } from './provider-marks'
 import { ProviderMark } from './provider-mark'
-import {
-  invalidateSidebarPullRequests,
-  readSidebarPullRequest,
-  sidebarPullRequestTooltip,
-  type SidebarPullRequestBadge,
-} from './sidebar-pull-request'
-import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
+import { PullRequestBadge, useTaskPullRequest } from './task-pull-request'
+import type { SidebarPullRequestBadge } from './sidebar-pull-request'
 import { usePullRequestUnread } from './github-inbox'
 
 function DetailIcon({ icon }: { icon: SidebarTaskDetail['icon'] | 'fork' }) {
@@ -113,130 +108,6 @@ function TaskDetail({
       {worktree && <DetailIcon icon="fork" />}
       {pullRequest && <PullRequestBadge badge={pullRequest} />}
     </span>
-  )
-}
-
-function PullRequestBadge({ badge }: { badge: SidebarPullRequestBadge }) {
-  const unread = usePullRequestUnread(badge.urls)
-  const color =
-    badge.state === 'open'
-      ? rowStyles.pullOpen
-      : badge.state === 'draft'
-        ? rowStyles.pullDraft
-        : badge.state === 'merged'
-          ? rowStyles.pullMerged
-          : rowStyles.pullClosed
-  const mark = (
-    kind: 'check' | 'pending' | 'failure' | 'changes' | 'review',
-    className: string,
-  ) => (
-    <svg
-      className={className}
-      width="11.5"
-      height="11.5"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {kind === 'check' ? (
-        <path d="M20 6 9 17l-5-5" />
-      ) : kind === 'pending' ? (
-        <>
-          <path d="M5 22h14M5 2h14" />
-          <path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" />
-        </>
-      ) : kind === 'failure' ? (
-        <path d="m6 6 12 12M18 6 6 18" />
-      ) : kind === 'changes' ? (
-        <>
-          <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
-          <path d="M14 2v6h6M9 13h6M12 10v6M9 19h6" />
-        </>
-      ) : (
-        <>
-          <path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" />
-          <circle cx="12" cy="12" r="3" />
-        </>
-      )}
-    </svg>
-  )
-  return (
-    <Tooltip.Root>
-      <Tooltip.Trigger
-        render={<span />}
-        className={`${rowStyles.pullRequest} ${color}`}
-        aria-hidden="true"
-      >
-        {unread && <span className={rowStyles.pullUnread} />}
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="18" cy="18" r="3" />
-          <circle cx="6" cy="6" r="3" />
-          {badge.state === 'open' ? (
-            <>
-              <path d="M13 6h3a2 2 0 0 1 2 2v7" />
-              <path d="M6 9v12" />
-            </>
-          ) : badge.state === 'draft' ? (
-            <>
-              <path d="M18 6V5M18 11v-1M6 9v12" />
-            </>
-          ) : badge.state === 'merged' ? (
-            <path d="M6 21V9a9 9 0 0 0 9 9" />
-          ) : (
-            <>
-              <path d="m15.5 3.5 5 5m-5 0 5-5M18 11.62V15M6 9v12" />
-            </>
-          )}
-        </svg>
-        <span>
-          #{badge.number}
-          {badge.others ? ` +${badge.others}` : ''}
-        </span>
-        {badge.checkStatus &&
-          mark(
-            badge.checkStatus === 'passing'
-              ? 'check'
-              : badge.checkStatus === 'pending'
-                ? 'pending'
-                : 'failure',
-            badge.checkStatus === 'passing'
-              ? rowStyles.checkPassing
-              : badge.checkStatus === 'pending'
-                ? rowStyles.checkPending
-                : rowStyles.checkFailing,
-          )}
-        {badge.reviewDecision &&
-          mark(
-            badge.reviewDecision === 'approved'
-              ? 'check'
-              : badge.reviewDecision === 'changesRequested'
-                ? 'changes'
-                : 'review',
-            badge.reviewDecision === 'approved'
-              ? rowStyles.checkPassing
-              : badge.reviewDecision === 'changesRequested'
-                ? rowStyles.checkFailing
-                : rowStyles.checkPending,
-          )}
-      </Tooltip.Trigger>
-      <Tooltip.Popup className={rowStyles.pullTooltip} side="bottom" sideOffset={6}>
-        {sidebarPullRequestTooltip(badge, unread)}
-      </Tooltip.Popup>
-    </Tooltip.Root>
   )
 }
 
@@ -348,100 +219,13 @@ export function TaskRow({
   const landConflict = task.work_activity?.land_conflict != null
   const status = taskStatusLabel(task.status, unread, landed, landConflict)
   const option = useSidebarOption()
-  const cwd =
-    task.workspace?.kind === 'worktree'
-      ? task.workspace.path
-      : task.workspace?.kind === 'newWorktree'
-        ? null
-        : pullRequestPath
-  const prScope = pullRequestScope ?? modelClient
-  const [savedPullRequest, setSavedPullRequest] = useState<{
-    scope: object
-    cwd: string
-    badge: SidebarPullRequestBadge | null
-  } | null>(null)
-  const previousPullRequest = useRef<{
-    client: WakuClient
-    cwd: string
-    status: AgentSession['status']
-    lastReply: AgentSession['last_reply_at']
-  } | null>(null)
-  useEffect(() => {
-    if (!showPullRequests || !cwd || !modelClient || !prScope || task.boss_managed) return
-    const previous = previousPullRequest.current
-    if (
-      previous &&
-      previous.client === modelClient &&
-      previous.cwd === cwd &&
-      (previous.status !== task.status || previous.lastReply !== task.last_reply_at)
-    )
-      invalidateSidebarPullRequests(modelClient, cwd)
-    previousPullRequest.current = {
-      client: modelClient,
-      cwd,
-      status: task.status,
-      lastReply: task.last_reply_at,
-    }
-    let active = true
-    let running = false
-    let again = false
-    async function refresh() {
-      if (!active || !modelClient?.connected) return
-      if (running) {
-        again = true
-        return
-      }
-      running = true
-      try {
-        const badge = await readSidebarPullRequest(modelClient, task, cwd!, () => active)
-        if (active && modelClient.connected)
-          setSavedPullRequest({ scope: prScope!, cwd: cwd!, badge })
-      } catch {
-        if (active && modelClient.connected)
-          setSavedPullRequest({ scope: prScope!, cwd: cwd!, badge: null })
-      } finally {
-        running = false
-        if (active && again) {
-          again = false
-          void refresh()
-        }
-      }
-    }
-    const invalidate = () => {
-      invalidateSidebarPullRequests(modelClient, cwd!)
-      // Let all rows sharing this checkout evict stale entries before starting one shared read.
-      queueMicrotask(refresh)
-    }
-    const unsubscribe = subscribeWorkspaceInvalidation(modelClient, task.id, invalidate, cwd)
-    const timer = setInterval(refresh, 300_000)
-    window.addEventListener('focus', refresh)
-    void refresh()
-    return () => {
-      active = false
-      unsubscribe()
-      clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-    }
-  }, [
-    showPullRequests,
-    cwd,
+  const pullRequest = useTaskPullRequest(
+    task,
     modelClient,
-    prScope,
-    task.id,
-    task.project_id,
-    task.status,
-    task.last_reply_at,
-    task.history_generation,
-    task.workspace?.kind === 'worktree' ? task.workspace.branch : null,
-    task.boss_managed,
-  ])
-  const pullRequest =
-    showPullRequests &&
-    savedPullRequest &&
-    savedPullRequest.scope === prScope &&
-    savedPullRequest.cwd === cwd
-      ? savedPullRequest.badge
-      : null
+    pullRequestPath,
+    showPullRequests,
+    pullRequestScope,
+  )
   const pullRequestUnread = usePullRequestUnread(pullRequest?.urls)
   const draftText = useSyncExternalStore(
     (changed) => (draftStore && showDraft ? subscribe(draftStore, changed) : () => {}),
@@ -823,9 +607,22 @@ export function TaskRow({
           Copy working directory
         </ContextMenu.Item>
         {moveCount > 0 && (
-          <ContextMenu.Item className={styles.taskMenuItem} onClick={onMoveToWorktree} disabled={!onMoveToWorktree}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <ContextMenu.Item
+            className={styles.taskMenuItem}
+            onClick={onMoveToWorktree}
+            disabled={!onMoveToWorktree}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
               <path d="M2 12h9L21 2M13 2h8v8m-8 4 8 8m-8 0h8v-8" />
             </svg>
             {moveCount > 1 ? `Move ${moveCount} tasks to worktree` : 'Move to worktree'}
@@ -833,8 +630,17 @@ export function TaskRow({
         )}
         {onReclaim && (
           <ContextMenu.Item className={styles.taskMenuItem} onClick={onReclaim}>
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-              strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
               <path d="M4 7h16v13H4zM3 4h18v3H3zM9 12h6" />
             </svg>
             Reclaim space

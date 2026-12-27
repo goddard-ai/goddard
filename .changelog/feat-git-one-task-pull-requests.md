@@ -1,0 +1,1 @@
+- In the One desktop preview, open linked pull requests from a task header and comment in the right panel.

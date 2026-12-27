@@ -272,3 +272,18 @@ test('leaving a row while waiting for an older daemon skips its full-history fal
   await expect(request).rejects.toThrow('cancelled')
   expect(calls).toEqual(['listPullRequests', 'readTranscriptWindow'])
 })
+
+test('the task header lists only secondary PRs in the task window in numeric order', () => {
+  const badge = sidebarPullRequestBadge(
+    [
+      entry(10, 'closed'),
+      entry(8, 'open'),
+      entry(3, 'merged'),
+      entry(1, 'open', false, 99),
+      entry(12, 'open', false, 201),
+    ],
+    task,
+  )!
+  expect(badge.primary.number).toBe(8)
+  expect(badge.additional.map((item) => item.number)).toEqual([3, 10])
+})

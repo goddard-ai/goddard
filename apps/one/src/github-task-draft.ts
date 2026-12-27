@@ -13,7 +13,7 @@ export function githubTaskPrompt(item: InboxDetail, fixChecks: boolean) {
 /** Seed only an empty new-task draft, preserving existing text and attachments. */
 export function seedGithubTaskDraft(
   store: ReturnType<typeof createComposerDraftStore>,
-  task: AgentSession,
+  task: Pick<AgentSession, 'id' | 'project_id' | 'incognito'>,
   prompt: string,
 ) {
   if (!['ready', 'disabled'].includes(store.status))
@@ -27,7 +27,7 @@ export function seedGithubTaskDraft(
 /** Fix keeps an existing draft as a trailing addendum, as the desktop does. */
 export function seedGithubFixDraft(
   store: ReturnType<typeof createComposerDraftStore>,
-  task: AgentSession,
+  task: Pick<AgentSession, 'id' | 'project_id' | 'incognito'>,
   prompt: string,
 ) {
   if (!['ready', 'disabled'].includes(store.status))

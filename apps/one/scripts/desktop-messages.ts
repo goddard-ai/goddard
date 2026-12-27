@@ -166,6 +166,8 @@ const keys = [
   'environment.changes',
   'open_in.open',
   'open_in.choose',
+  'github.more_pull_requests',
+  'github.unavailable',
   'git_panel.open_file_in',
   'sidebar.just_now',
   'sidebar.minutes_ago',

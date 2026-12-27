@@ -1,3 +1,4 @@
+import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
 import type { MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
@@ -27,6 +28,7 @@ export type PanelTab = {
 } & (
   | { kind: 'plan'; path: string; location?: PlanLocation }
   | { kind: 'planFile'; path: string; plan: string; location?: PlanLocation }
+  | TaskPullRequestTab
   | PastedTextTab
   | { kind: 'browser'; url: string }
   | { kind: Exclude<PanelChoice, 'browser'> }

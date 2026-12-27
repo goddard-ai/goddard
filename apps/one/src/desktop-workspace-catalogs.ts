@@ -1,4 +1,5 @@
 import { isProjectlessPath } from './projectless'
+import { seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
 import { composerDraftTarget } from './composer-drafts'
 import { appendDeepLinkPrompt } from './desktop-deep-link'
 import { remoteDraftStore } from './remote-composer'
@@ -276,6 +277,7 @@ export function createDesktopWorkspaceCatalogs(
       incognito?: boolean
       privateId?: string
       linkedPrompt?: string
+      github?: { prompt: string; fixBranch?: string | null }
     }) {
       const source = options?.source
       const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
@@ -291,12 +293,17 @@ export function createDesktopWorkspaceCatalogs(
           return checkout
       }
       if (options?.checkout && (source || options.linkedPrompt)) return false
-      const worktree = options?.checkout ?? worktreeFor()
+      const github = options?.github
+      if (github && (source || options.checkout || options.linkedPrompt || options.incognito ||
+          remotes.identityFor(hostId) !== identity)) return false
+      const worktree = github?.fixBranch
+        ? { kind: 'newWorktree' as const, baseBranch: github.fixBranch }
+        : options?.checkout ?? worktreeFor()
       if (source && !worktree) return false
       const prompt = options?.linkedPrompt
       if (prompt && (source || options.incognito || remotes.identityFor(hostId) !== identity))
         return false
-      const drafts = prompt ? remoteDraftStore(identity) : null
+      const drafts = prompt || github ? remoteDraftStore(identity) : null
       if (drafts && drafts.status !== 'ready' && drafts.status !== 'disabled') return false
       const opened = selection.beginDraft(
         hostId,
@@ -310,6 +317,10 @@ export function createDesktopWorkspaceCatalogs(
         options?.incognito,
         options?.privateId,
       )
+      if (opened && drafts && github) {
+        const seed = github.fixBranch === undefined ? seedGithubTaskDraft : seedGithubFixDraft
+        seed(drafts, { id: projectId, project_id: projectId }, github.prompt)
+      }
       if (opened && drafts && prompt) {
         const target = composerDraftTarget({ id: projectId }, projectId)
         const existing = drafts.drafts[target.id]?.draft.text ?? ''

@@ -96,6 +96,7 @@ export function RemoteTranscript({
   resetFind,
   onFinderDraft,
   onWorkspaceFileLink,
+  pullControl,
   onReview,
   positionNamespace,
   capturePasteAdvance,
@@ -121,6 +122,7 @@ export function RemoteTranscript({
   resetFind: () => void
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
+  pullControl?: import('react').ReactNode
   onReview: (request: TaskReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
@@ -425,6 +427,7 @@ export function RemoteTranscript({
           <TaskChangeButton client={git.client} task={git.task} cwd={git.target.cwd}
             onReview={request => { if (git.current()) onReview(request) }} />
         )}
+        {pullControl}
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
         {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (

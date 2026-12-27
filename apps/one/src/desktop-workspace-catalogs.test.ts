@@ -748,6 +748,13 @@ test('linked prompts append to the selected host’s saved draft and leave priva
       }],
     })
     expect(JSON.stringify(writes)).not.toContain('Private')
+    const github = { prompt: 'Fix PR 47', fixBranch: 'waku/pr-47/test' }
+    expect(catalogs.startRemoteDraft('box', {}, 'repo', { github })).toBe(false)
+    expect(catalogs.startRemoteDraft('box', identity, 'repo', { github })).toBe(true)
+    expect(catalogs.selection.state.draftWorktree).toEqual({ kind: 'newWorktree', baseBranch: github.fixBranch })
+    expect(drafts.drafts['new:repo']?.draft.text).toBe('Fix PR 47\n\nExisting\n\nFirst\n\nSecond')
+    expect(drafts.drafts[privateTarget.id]?.draft.text).toBe('Private')
+    await drafts.save(composerDraftTarget({ id: 'draft' }, 'repo'))
   } finally {
     catalogs.dispose()
     await remotes.stop()

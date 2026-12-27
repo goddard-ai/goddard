@@ -404,6 +404,16 @@
     "ja": "失敗",
     "zh-CN": "失败"
   },
+  "github.more_pull_requests": {
+    "en": "More pull requests",
+    "ja": "その他のプルリクエスト",
+    "zh-CN": "更多拉取请求"
+  },
+  "github.unavailable": {
+    "en": "Couldn't reach GitHub — check `gh`",
+    "ja": "GitHub に接続できません — `gh` を確認してください",
+    "zh-CN": "无法访问 GitHub — 请检查 `gh`"
+  },
   "project.no_project": {
     "en": "Don't work in a project",
     "ja": "プロジェクトを使用しない",
