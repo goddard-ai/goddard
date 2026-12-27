@@ -1,0 +1,1 @@
+- Landed worktree cards show Push and Archive in the header, open commit details from short hashes, and follow the desktop language for push recovery.

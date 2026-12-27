@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { invalidateCheckout } from './workspace-invalidation'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
@@ -15,6 +16,7 @@ export async function retryBasePush(
   failure: BasePushFailure,
   merge: boolean,
   storage: Storage,
+  locale: DesktopLocale = 'en',
 ): Promise<PickerConflict | string> {
   const { client, cwd, daemon, remoteOwner } = scope
   const { base, upstream } = failure
@@ -129,8 +131,8 @@ export async function retryBasePush(
     affected.add(cwd)
     const pushed = await pushLandedBase(client, cwd, base, upstream, current)
     return pushed
-      ? 'Pushed ' + base + ' to ' + upstream
-      : base + ' is already up to date with ' + upstream
+      ? desktopText(locale, 'push_base.pushed', { base, upstream })
+      : desktopText(locale, 'push_base.up_to_date', { base, upstream })
   } finally {
     visit.stop()
     for (const release of locks.reverse()) release()

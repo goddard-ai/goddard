@@ -1,3 +1,4 @@
+import { LandedActions } from './landed-push'
 import { LandingFollowUpAction } from './land-suggestion-chip'
 import { acceptArchive, landingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
 import { landCandidate } from './land-suggestion'
@@ -2626,6 +2627,22 @@ function DesktopWorkspace() {
     setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
   }
 
+  function landedArchiveAction() {
+    const task = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
+    const client = remoteSelected ? remoteFinderClient : connectedClient
+    if (!task || !client || archive.working || !archivableTask(task) || remoteRow?.status) return
+    const visit = navigationVersion.current
+    return {
+      taskId: task.id,
+      client,
+      run() {
+        if (!client.connected || visit !== navigationVersion.current) return
+        if (remoteSelected && remoteRow) archiveRemoteTask(task, remoteRow.target)
+        else if (!remoteSelected && selectedTaskRef.current?.id === task.id) archive.archive([task])
+      },
+    }
+  }
+
   function showPushFailure(failure: BasePushFailure, refresh: () => void) {
     const git = paletteGitCommands(true)
     if (!git?.commit || git.commit.pendingCommit || git.client !== failure.client ||
@@ -2638,7 +2655,7 @@ function DesktopWorkspace() {
     setPushRecovery(null)
     const { failure, scope } = recovery
     try {
-      const result = await retryBasePush(scope, failure, desktopPreferences.syncWithMerge, localStorage)
+      const result = await retryBasePush(scope, failure, desktopPreferences.syncWithMerge, localStorage, desktopPreferences.locale)
       if (!scope.current()) return
       if (typeof result === 'string') pushNotice(result)
       else void recoverSyncConflict(result, 'new')
@@ -2681,7 +2698,7 @@ function DesktopWorkspace() {
           if (!ambientGit.pane) return
           setPaneFocus(ambientGit.pane)
           setTerminalFocusRequest((current) => current + 1)
-        }, owner, autoResolveSync, autoResolveWorktree, commitReminder)
+        }, owner, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale)
     }
     if (selectedTerminalId || (!fromComposer && standaloneDock)) return null
     if (!remoteSelected) {
@@ -2703,7 +2720,7 @@ function DesktopWorkspace() {
             taskId: viewedTask.id,
             sequence: (current?.sequence ?? 0) + 1,
           }))
-        }, undefined, autoResolveSync, autoResolveWorktree, commitReminder)
+        }, undefined, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale)
     }
     if (!remoteWorkspace || !remoteRow || remoteRow.status || paletteRemoteOwner.state !== 'ready' || !paletteRemoteOwner.current()) return null
     const { hostId, projectId, sessionId, identity } = remoteRow.target
@@ -2729,7 +2746,7 @@ function DesktopWorkspace() {
       notify, (openGit, recovery) => {
         if (openGit) openGitResult(recovery)
         void remotes.connect(hostId).catch(() => {})
-      }, () => remoteFocus.current?.(), paletteRemoteScope, autoResolveSync, autoResolveWorktree, commitReminder)
+      }, () => remoteFocus.current?.(), paletteRemoteScope, autoResolveSync, autoResolveWorktree, commitReminder, desktopPreferences.locale)
   }
   const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {
@@ -6154,6 +6171,7 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <LandingFollowUpAction.Provider value={acceptLandingFollowUp}>
+    <LandedActions.Provider value={{ notify: pushNotice, archive: landedArchiveAction() }}>
     <ShowPushFailure.Provider value={showPushFailure}>
     <LandingTasks.Provider value={(client) => {
       if (client === connectedClient) return taskState ?? undefined
@@ -8715,6 +8733,7 @@ function DesktopWorkspace() {
     </CommitReminder.Provider>
     </LandingTasks.Provider>
     </ShowPushFailure.Provider>
+    </LandedActions.Provider>
     </LandingFollowUpAction.Provider>
     </GithubInboxProvider>
     </DesktopLanguage.Provider>

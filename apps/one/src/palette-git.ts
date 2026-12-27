@@ -1,3 +1,4 @@
+import type { DesktopLocale } from './desktop-language'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { LandingFollowUp } from './landing-follow-up'
 import type { LandingOwner } from './auto-resolve-landing'
@@ -78,6 +79,7 @@ export function paletteGit(
   autoResolve?: (conflict: SyncResolution) => void,
   autoWorktree?: (conflict: AutomaticConflict) => void,
   remind?: (owner: LandingOwner) => void,
+  locale: DesktopLocale = 'en',
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -174,7 +176,7 @@ export function paletteGit(
     try {
       if (action === 'push-base') {
         if (!task) return
-        const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected)
+        const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected, locale)
         if (message && current()) {
           notify(message)
           refresh(false)

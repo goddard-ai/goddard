@@ -1,3 +1,4 @@
+import { setLandedPushing } from './landed-status'
 import { beginFollowUpPush } from './landing-follow-up'
 import { beginGitOperation } from './git-operation'
 import type { WakuClient } from '@waku/client'
@@ -40,6 +41,7 @@ export async function pushLandedBase(
       reply.result.state.upstream !== reviewedUpstream
     )
       throw new Error('The upstream changed. Review the push target.')
+    setLandedPushing(client, cwd, base, true)
     settle = beginFollowUpPush(client, cwd, base)
     const response = await client
       .request({
@@ -80,5 +82,6 @@ export async function pushLandedBase(
   } finally {
     settle?.(confirmed)
     finish?.()
+    setLandedPushing(client, cwd, base, false)
   }
 }

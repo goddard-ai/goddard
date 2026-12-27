@@ -188,3 +188,12 @@ test('a fresh follow-up uses the confirmed landing base before its receipt becom
   expect(slot.offer).toBeNull()
   expect(calls.filter(op => op.type === 'pushBase')).toHaveLength(1)
 })
+
+test('worktree push results use the desktop language and original landing target', async () => {
+  const { client, task, state } = fixture()
+  task.workspace = { kind: 'worktree', path: '/repo', name: 'topic', baseBranch: 'main' }
+  const run = () => pushWorkspaceBranch(client, task, '/repo', () => true, undefined, 'zh-CN')
+  expect(await run()).toBe('已将 release 推送到 origin/release')
+  state.ahead = 0
+  expect(await run()).toBe('release 已与 origin/release 保持一致')
+})

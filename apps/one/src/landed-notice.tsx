@@ -1,10 +1,20 @@
-import type { TranscriptNotice, WakuClient } from '@waku/client'
+import type { CommitEntry, TranscriptNotice, WakuClient } from '@waku/client'
+import { createButton } from 'onyxia/pandacss'
+import { useContext } from 'react'
+import { DesktopLanguage } from './desktop-language'
+import { GitActionIcon } from './git-action-icon'
 import { LandedPush } from './landed-push'
+import { landedReceipt } from './landed-receipt'
 import styles from './landed-notice.style'
+
+const Disclosure = createButton(() => styles.disclosure)
+const Toggle = createButton(() => styles.toggle)
+const Hash = createButton(() => styles.hashLink)
 
 export function LandedNotice({
   notice,
   client,
+  taskId,
   cwd,
   current,
   checkout,
@@ -12,9 +22,11 @@ export function LandedNotice({
   showAll,
   onExpandedChange,
   onShowAllChange,
+  onCommit,
 }: {
   notice: Extract<TranscriptNotice, { type: 'landed' }>
   client: WakuClient | null
+  taskId: string
   cwd: string | null
   current?: () => boolean
   checkout?: string
@@ -22,65 +34,74 @@ export function LandedNotice({
   showAll: boolean
   onExpandedChange: (value: boolean) => void
   onShowAllChange: (value: boolean) => void
+  onCommit: (cwd: string, commit: CommitEntry) => void
 }) {
-  const commits = showAll ? notice.commits : notice.commits.slice(0, 5)
-  const unloaded = Math.max(0, notice.ahead - notice.commits.length)
+  const receipt = landedReceipt(useContext(DesktopLanguage), notice, showAll)
   return (
     <div className={styles.card}>
-      <button
-        type="button"
-        className={styles.header}
-        aria-expanded={expanded}
-        onClick={() => onExpandedChange(!expanded)}
-      >
-        <svg
-          width="12"
-          height="12"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="2"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          aria-hidden="true"
+      <div className={styles.header}>
+        <Disclosure
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => onExpandedChange(!expanded)}
         >
-          <circle cx="18" cy="18" r="3" />
-          <circle cx="6" cy="6" r="3" />
-          <path d="M6 21V9a9 9 0 0 0 9 9" />
-        </svg>
-        <span>Landed on {notice.base}</span>
-      </button>
+          <GitActionIcon name="merge" size={12} />
+          <span className={styles.truncated}>{receipt.title}</span>
+        </Disclosure>
+        {client && cwd && current && checkout && (
+          <LandedPush
+            key={JSON.stringify([taskId, checkout, notice.base])}
+            client={client}
+            taskId={taskId}
+            cwd={cwd}
+            base={notice.base}
+            current={current}
+            checkout={checkout}
+          />
+        )}
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={receipt.title}
+          aria-expanded={expanded}
+          className={styles.chevron}
+          onClick={() => onExpandedChange(!expanded)}
+        >
+          <GitActionIcon size={11} name={expanded ? 'collapse' : 'expand'} />
+        </button>
+      </div>
       {expanded && (
         <div className={styles.body}>
-          {client && cwd && (
-            <LandedPush
-              client={client}
-              cwd={cwd}
-              base={notice.base}
-              current={current}
-              checkout={checkout}
-            />
-          )}
-          {commits.map((commit) => (
+          {receipt.commits.map((commit) => (
             <div className={styles.commit} key={commit.sha}>
-              <span className={styles.hash}>{commit.short_sha}</span>
-              <span>{commit.subject}</span>
+              {client && cwd && current ? (
+                <Hash
+                  type="button"
+                  aria-label={commit.sha}
+                  onClick={() => {
+                    if (current()) onCommit(cwd, commit)
+                  }}
+                >
+                  {commit.short_sha}
+                </Hash>
+              ) : (
+                <span className={styles.hash}>{commit.short_sha}</span>
+              )}
+              <span className={styles.truncated}>{commit.subject}</span>
             </div>
           ))}
-          {!showAll && notice.commits.length > 5 && (
-            <button type="button" onClick={() => onShowAllChange(true)}>
-              Show {notice.commits.length - 5} more
-            </button>
-          )}
-          {showAll && notice.commits.length > 5 && (
-            <button type="button" onClick={() => onShowAllChange(false)}>
-              Show less
-            </button>
-          )}
-          {unloaded > 0 && (
-            <p>
-              {unloaded} more {unloaded === 1 ? 'commit' : 'commits'}
-            </p>
+          {receipt.toggle ? (
+            <Toggle type="button" aria-expanded={showAll} onClick={() => onShowAllChange(!showAll)}>
+              {receipt.toggle}
+              <span className={styles.remainder}>{receipt.remainder}</span>
+              <GitActionIcon name={showAll ? 'collapse' : 'expand'} size={11} />
+            </Toggle>
+          ) : (
+            receipt.remainder && (
+              <div className={styles.commit}>
+                <span className={styles.remainder}>{receipt.remainder}</span>
+              </div>
+            )
           )}
         </div>
       )}

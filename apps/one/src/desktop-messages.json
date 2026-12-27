@@ -1014,6 +1014,101 @@
     "ja": "ファイルマネージャーで表示",
     "zh-CN": "在文件管理器中显示"
   },
+  "transcript.landed": {
+    "en": "Landed on %{base}",
+    "ja": "%{base} に取り込みました",
+    "zh-CN": "已合入 %{base}"
+  },
+  "transcript.landed_more": {
+    "en": "…and %{count} more",
+    "ja": "…その他 %{count} 件のコミット",
+    "zh-CN": "…以及另外 %{count} 个提交"
+  },
+  "transcript.show_more_commits": {
+    "en": "Show %{count} more commits",
+    "ja": "さらに %{count} 件のコミットを表示",
+    "zh-CN": "再显示 %{count} 个提交"
+  },
+  "transcript.show_fewer_commits": {
+    "en": "Show fewer commits",
+    "ja": "表示するコミットを減らす",
+    "zh-CN": "收起提交列表"
+  },
+  "transcript.showing_first_commits": {
+    "en": "Showing first %{count} of %{total}",
+    "ja": "%{total} 件中、先頭 %{count} 件を表示",
+    "zh-CN": "仅显示前 %{count}/%{total} 个"
+  },
+  "push_base.button": {
+    "en": "Push",
+    "ja": "プッシュ",
+    "zh-CN": "推送"
+  },
+  "push_base.tooltip": {
+    "en": "Push %{base} to %{upstream}",
+    "ja": "%{base} を %{upstream} にプッシュ",
+    "zh-CN": "将 %{base} 推送到 %{upstream}"
+  },
+  "push_base.pushed_chip": {
+    "en": "Pushed",
+    "ja": "プッシュ済み",
+    "zh-CN": "已推送"
+  },
+  "push_base.pushed": {
+    "en": "Pushed %{base} to %{upstream}",
+    "ja": "%{base} を %{upstream} にプッシュしました",
+    "zh-CN": "已将 %{base} 推送到 %{upstream}"
+  },
+  "push_base.up_to_date": {
+    "en": "%{base} is already up to date with %{upstream}",
+    "ja": "%{base} は %{upstream} と同期済みです",
+    "zh-CN": "%{base} 已与 %{upstream} 保持一致"
+  },
+  "push_base.no_upstream": {
+    "en": "%{base} does not track a remote branch",
+    "ja": "%{base} はリモートブランチを追跡していません",
+    "zh-CN": "%{base} 未跟踪远程分支"
+  },
+  "push_base.no_base": {
+    "en": "Nothing to push — this task has no landed branch",
+    "ja": "プッシュするものがありません — このタスクに取り込み済みのブランチがありません",
+    "zh-CN": "无可推送内容 —— 此任务没有已合入的分支"
+  },
+  "push_base.failed_title": {
+    "en": "Couldn't push %{base}",
+    "ja": "%{base} をプッシュできませんでした",
+    "zh-CN": "无法推送 %{base}"
+  },
+  "push_base.rejected_description": {
+    "en": "%{upstream} has commits %{base} doesn't — sync %{base}, then push again.",
+    "ja": "%{upstream} には %{base} にないコミットがあります — %{base} を同期してから再プッシュしてください。",
+    "zh-CN": "%{upstream} 含有 %{base} 没有的提交 —— 先同步 %{base}，再推送。"
+  },
+  "push_base.failed_description": {
+    "en": "The push failed — the error from Git is below.",
+    "ja": "プッシュに失敗しました — Git のエラーは以下のとおりです。",
+    "zh-CN": "推送失败 —— Git 的错误信息见下方。"
+  },
+  "push_base.sync_failed_description": {
+    "en": "Syncing %{base} failed — the error from Git is below.",
+    "ja": "%{base} の同期に失敗しました — Git のエラーは以下のとおりです。",
+    "zh-CN": "同步 %{base} 失败 —— Git 的错误信息见下方。"
+  },
+  "push_base.sync_and_retry": {
+    "en": "Sync & Retry Push",
+    "ja": "同期してプッシュを再試行",
+    "zh-CN": "同步并重试推送"
+  },
+  "push_base.retry_push": {
+    "en": "Retry Push",
+    "ja": "プッシュを再試行",
+    "zh-CN": "重试推送"
+  },
+  "push_base.copy_error": {
+    "en": "Copy Error",
+    "ja": "エラーをコピー",
+    "zh-CN": "复制错误信息"
+  },
   "git_panel.land_requesting": {
     "en": "Requesting landing…",
     "ja": "取り込みを申請中…",

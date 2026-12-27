@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { beginFollowUpPush, clearLandingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { readCommitHead } from './git-commit-journal'
@@ -11,6 +12,7 @@ export async function pushWorkspaceBranch(
   cwd: string,
   current: () => boolean,
   expected?: LandingFollowUp,
+  locale: DesktopLocale = 'en',
 ) {
   const active = () => client.connected && current()
   if (!active() || task.archived_at != null || task.workspace?.kind === 'newWorktree') return
@@ -56,7 +58,7 @@ export async function pushWorkspaceBranch(
   // A fresh landing can precede its transcript receipt. The suggestion owns
   // the exact base returned by the daemon, even when a prior notice differs.
   const base = expected?.base ?? (notice?.type === 'landed' ? notice.base : live.workspace.baseBranch)
-  if (!base) return 'Nothing to push — this task has no landed branch'
+  if (!base) return desktopText(locale, 'push_base.no_base')
   const status = await client.request({
     type: 'workspace',
     operation: { type: 'basePushState', cwd, base },
@@ -67,14 +69,14 @@ export async function pushWorkspaceBranch(
   const { upstream, ahead } = status.result.state
   if (!upstream) {
     if (expected) clearLandingFollowUp(client, task.id)
-    return base + ' does not track a remote branch'
+    return desktopText(locale, 'push_base.no_upstream', { base })
   }
   if (ahead === 0) {
     beginFollowUpPush(client, cwd, base)?.(true)
-    return base + ' is already up to date with ' + upstream
+    return desktopText(locale, 'push_base.up_to_date', { base, upstream })
   }
   const pushed = await pushLandedBase(client, cwd, base, upstream, active)
   return pushed
-    ? 'Pushed ' + base + ' to ' + upstream
-    : base + ' is already up to date with ' + upstream
+    ? desktopText(locale, 'push_base.pushed', { base, upstream })
+    : desktopText(locale, 'push_base.up_to_date', { base, upstream })
 }

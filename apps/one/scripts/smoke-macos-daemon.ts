@@ -1,3 +1,4 @@
+import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
 import { checkFirstPrompt, checkRemoteFirstPrompt } from './smoke-first-prompt'
@@ -961,7 +962,22 @@ async function checkLandingFollowUp(client: WakuClient, project: Project) {
       git(repo, 'show', 'main:landed.txt') !== 'landed from One\n' ||
       git(upstream, 'rev-parse', 'refs/heads/main') !== original)
     throw new Error('Landing did not offer a separate push for the newly updated base.')
-  await pushWorkspaceBranch(client, task, cwd, current, offer)
+  const counts: Array<number | null> = []
+  const stopReceipt = watchLandedStatus(client, task.id, cwd, offer.base, state => {
+    if (state) counts.push(state.ahead)
+  })
+  async function waitForReceipt(ahead: number) {
+    const deadline = Date.now() + 5000
+    while (counts.at(-1) !== ahead && Date.now() < deadline) await Bun.sleep(20)
+    if (counts.at(-1) !== ahead) throw new Error('Landed card did not reflect the base push state.')
+  }
+  try {
+    await waitForReceipt(1)
+    await pushWorkspaceBranch(client, task, cwd, current, offer)
+    await waitForReceipt(0)
+  } finally {
+    stopReceipt()
+  }
   const archive = slot.offer && { ...slot.offer }
   if (!archive || archive.phase !== 'archive' || archive.id !== offer.id ||
       git(upstream, 'rev-parse', 'refs/heads/main') !== git(repo, 'rev-parse', 'main'))

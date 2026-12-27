@@ -1,4 +1,5 @@
-import { createContext, useEffect, useRef } from 'react'
+import { createContext, useContext, useEffect, useRef } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { AlertDialog } from 'one/ui'
 import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
@@ -26,6 +27,7 @@ export function BasePushDialog({
   retry: () => void
   notify: (message: string) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
     card.current?.focus()
@@ -35,7 +37,7 @@ export function BasePushDialog({
   async function copy() {
     try {
       if (!(await One.Clipboard.setString(message))) throw new Error()
-      notify('Copied')
+      notify(desktopText(locale, 'common.copied'))
     } catch {
       notify('Could not copy the error.')
     }
@@ -51,33 +53,37 @@ export function BasePushDialog({
         <AlertDialog.Backdrop className={commit.scrim} onClick={dismiss} />
         <AlertDialog.Popup ref={card} tabIndex={0} className={styles.card} {...keys}>
           <div className={styles.header}>
-            <AlertDialog.Title className={styles.title}>Couldn't push {base}</AlertDialog.Title>
+            <AlertDialog.Title className={styles.title}>
+              {desktopText(locale, 'push_base.failed_title', { base })}
+            </AlertDialog.Title>
             <AlertDialog.Description className={styles.description}>
-              {kind === 'rejected'
-                ? upstream +
-                  ' has commits ' +
-                  base +
-                  " doesn't — sync " +
-                  base +
-                  ', then push again.'
-                : kind === 'sync'
-                  ? 'Syncing ' + base + ' failed — the error from Git is below.'
-                  : 'The push failed — the error from Git is below.'}
+              {desktopText(
+                locale,
+                kind === 'rejected'
+                  ? 'push_base.rejected_description'
+                  : kind === 'sync'
+                    ? 'push_base.sync_failed_description'
+                    : 'push_base.failed_description',
+                { base, upstream },
+              )}
             </AlertDialog.Description>
             <div className={styles.detail}>{message}</div>
           </div>
           <div className={styles.actions}>
             <Action type="button" onClick={retry}>
               <GitActionIcon size={13} name={kind === 'push' ? 'push' : 'sync'} />
-              {kind === 'push' ? 'Retry Push' : 'Sync & Retry Push'}
+              {desktopText(
+                locale,
+                kind === 'push' ? 'push_base.retry_push' : 'push_base.sync_and_retry',
+              )}
             </Action>
             <Action type="button" onClick={() => void copy()}>
               <GitActionIcon size={13} name="copy" />
-              Copy Error
+              {desktopText(locale, 'push_base.copy_error')}
             </Action>
             <Action type="button" onClick={dismiss}>
               <GitActionIcon size={13} name="close" />
-              Cancel
+              {desktopText(locale, 'common.cancel')}
             </Action>
           </div>
         </AlertDialog.Popup>

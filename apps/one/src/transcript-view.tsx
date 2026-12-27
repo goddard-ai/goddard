@@ -585,6 +585,16 @@ export function TranscriptView({
   const linkRequest = useRef(0)
   const { dispatch: commitDispatch } = useCommitOverview()
   const openedCommit = useRef<CommitRequest | null>(null)
+  function openCommit(cwd: string, commit: CommitRequest['commit']) {
+    if (!client?.connected) return
+    const focus = document.activeElement as HTMLElement | null
+    const request: CommitRequest = {
+      client, cwd, commit, local: revealLocalAttachments,
+      restore: () => focus?.focus(),
+    }
+    openedCommit.current = request
+    commitDispatch({ type: 'open', request })
+  }
   useEffect(() => () => {
     if (openedCommit.current) commitDispatch({ type: 'close', request: openedCommit.current })
     openedCommit.current = null
@@ -876,6 +886,8 @@ export function TranscriptView({
       if (row.message.notice?.type === 'landed')
         return (
           <LandedNotice
+            taskId={task.id}
+            onCommit={openCommit}
             notice={row.message.notice}
             client={client}
             cwd={landingPath ?? workspacePath ?? null}
@@ -1023,16 +1035,7 @@ export function TranscriptView({
                       row.message.turn_id && data.window.entries[0]?.turnId === row.message.turn_id
                     ? data.window : undefined}
                   commitTurnId={row.message.turn_id ?? undefined}
-                  onCommit={(cwd, commit) => {
-                    if (!client?.connected) return
-                    const focus = document.activeElement as HTMLElement | null
-                    const request: CommitRequest = {
-                      client, cwd, commit, local: revealLocalAttachments,
-                      restore: () => focus?.focus(),
-                    }
-                    openedCommit.current = request
-                    commitDispatch({ type: 'open', request })
-                  }}
+                  onCommit={openCommit}
                   onLinkPress={onLinkPress && ((target) => {
                     openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
                   })}

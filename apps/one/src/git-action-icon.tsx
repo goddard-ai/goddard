@@ -6,7 +6,7 @@ export function GitActionIcon({
   size = 15,
 }: {
   name:
-    CommitAction | 'branch' | 'check' | 'loading' | 'sync' | 'down' | 'close' | 'copy' | 'download'
+    CommitAction | 'circle-check' | 'archive' | 'merge' | 'expand' | 'collapse' | 'branch' | 'check' | 'loading' | 'sync' | 'down' | 'close' | 'copy' | 'download'
   size?: number
 }) {
   return (
@@ -22,7 +22,17 @@ export function GitActionIcon({
       strokeLinejoin="round"
       aria-hidden="true"
     >
-      {name === 'close' ? (
+      {name === 'circle-check' ? (
+        <><circle cx="12" cy="12" r="10" /><path d="m9 12 2 2 4-4" /></>
+      ) : name === 'archive' ? (
+        <><rect x="3" y="3" width="18" height="4" rx="1" /><path d="M5 7v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7M10 12h4" /></>
+      ) : name === 'merge' ? (
+        <><circle cx="18" cy="18" r="3" /><circle cx="6" cy="6" r="3" /><path d="M6 21V9a9 9 0 0 0 9 9" /></>
+      ) : name === 'expand' ? (
+        <path d="m9 18 6-6-6-6" />
+      ) : name === 'collapse' ? (
+        <path d="m6 9 6 6 6-6" />
+      ) : name === 'close' ? (
         <path d="M18 6 6 18M6 6l12 12" />
       ) : name === 'download' ? (
         <>
