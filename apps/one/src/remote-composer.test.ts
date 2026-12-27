@@ -60,6 +60,34 @@ test('remote Continue stays hidden and cannot become a follow-up when another cl
   expect(sent).toHaveLength(1)
 })
 
+test('remote Continue retries an unstarted prompt in its original host context', async () => {
+  const selected = {
+    ...task,
+    turns: [{ id: 'first', provider_turn_started: false, status: 'failed' }],
+    messages: [{ id: 'before', role: 'user', turn_id: 'first', content: '/review original' }],
+  } as AgentSession
+  const sent: unknown[] = []
+  const client = {
+    connected: true,
+    async request(command: { type: string }, sessionId?: string, runtimeId?: string) {
+      if (command.type === 'hydrateSession') return { type: 'session', session: selected }
+      if (command.type === 'loadTaskState')
+        return { type: 'taskState', projects: [{ id: 'project', path: '/remote' }] }
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'remote' }
+      if (command.type === 'promptWithConfiguration') sent.push({ command, sessionId, runtimeId })
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const actions = remoteComposerActions(client, () => true, async () => {}, () => {}, async () => [])
+  await actions.send(selected, continuePrompt, [], false, undefined, 'continue')
+  expect(sent).toHaveLength(1)
+  expect(sent[0]).toMatchObject({
+    command: { prompt: '/review original', hidden: false },
+    sessionId: selected.id,
+    runtimeId: 'remote',
+  })
+})
+
 test('prompt and cancellation use the selected runtime and stop after a host switch', async () => {
   const calls: string[] = []
   let current = true

@@ -1,3 +1,4 @@
+import { foldRetries } from './prompt-retries'
 import {
   activityGroupIsLive,
   isContextCompaction,
@@ -70,7 +71,7 @@ export function transcriptRows(data: SavedTranscript): TranscriptRow[] {
     ) {
       markLive(rows.at(-1), data.window.sessionHeader?.status)
     }
-    return withoutCompaction(groupReports(rows))
+    return withoutCompaction(groupReports(foldRetries(data.window.sessionId, rows, data.window.turns)))
   }
   return sessionRows(data.session)
 }
@@ -158,7 +159,7 @@ function sessionRows(
   ) {
     markLive(rows.at(-1), session.status)
   }
-  return withoutCompaction(groupReports(rows))
+  return withoutCompaction(groupReports(foldRetries(session.id, rows, session.turns)))
 }
 
 type ActivityGroup = Extract<TranscriptRow, { kind: 'activity-group' }>

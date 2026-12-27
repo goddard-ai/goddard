@@ -1,0 +1,1 @@
+- In One, Continue resends the original message, attachments and inline content when a turn stopped before the provider started.

@@ -1,4 +1,5 @@
-import { continuePrompt, continueState } from './continue-turn'
+import type { SavedTranscript } from './transcript-data'
+import { continuationTarget, continuePrompt, continueState } from './continue-turn'
 import { FloatingStatus } from './status-markers'
 import { statusStore } from './status-store'
 import { statusPrompt } from './turn-status'
@@ -113,6 +114,7 @@ function EditableComposer({
   workspaceTarget,
   allowAccountReset = false,
   usageLive,
+  savedTranscript,
   landTurn,
   landCheckout,
   goalState,
@@ -147,6 +149,7 @@ function EditableComposer({
   workspaceTarget?: WorkspacePickerTarget
   allowAccountReset?: boolean
   usageLive?: LiveTranscript | null
+  savedTranscript?: SavedTranscript | null
   landTurn?: LandCandidate | null
   landCheckout?: string
   goalState?: AgentSession['thread_goal']
@@ -724,20 +727,22 @@ function EditableComposer({
   const canSuggest = !!client?.connected && !busy && !approval && !draftProjectId &&
     !task.incognito && !task.planning && task.status === 'idle' && !task.queued_messages?.length
   const canPredict = canSuggest && choices.enabled
-  const turnId = task.turns.at(-1)?.id
+  const resumeTask = useMemo(() => continuationTarget(task, usageLive?.session, savedTranscript),
+    [task, usageLive?.session, savedTranscript])
+  const turnId = resumeTask?.turns.at(-1)?.id
   const status = useSnapshot(statusStore(client))[turnId ?? '']
-  const continuation = !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
-    ? continueState(task, choices.markers ? status : undefined)
+  const continuation = resumeTask && !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
+    ? continueState(resumeTask, choices.markers ? status : undefined)
     : undefined
   const resumed = useRef<string | null>(null)
   async function resumeTurn() {
-    if (continuation !== 'ready' || approvalBlocked || !turnId || resumed.current === turnId ||
+    if (!resumeTask || continuation !== 'ready' || approvalBlocked || !turnId || resumed.current === turnId ||
         transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id]) ||
         !store.beginSend(task.id)) return
     const version = slot?.version ?? 0
     setSendError(null)
     try {
-      const receipt = await send(task, continuePrompt, [], false, undefined, 'continue')
+      const receipt = await send(resumeTask, continuePrompt, [], false, undefined, 'continue')
       resumed.current = turnId
       if (receipt) await store.finishQueueSave(draftTarget, receipt)
     } catch (cause) {

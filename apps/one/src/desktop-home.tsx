@@ -8182,6 +8182,7 @@ function DesktopWorkspace() {
             workspaceTarget={composerWorkspace(selectedTask, draftTask?.id === selectedTask.id)}
             allowAccountReset
             usageLive={activeLive}
+            savedTranscript={savedTranscript}
             landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
             landTurn={landCandidate(selectedTask, activeLive?.session, savedTranscript)}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}

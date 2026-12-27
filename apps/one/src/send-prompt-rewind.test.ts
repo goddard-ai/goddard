@@ -1,5 +1,7 @@
 import { promptConfigurationForSession } from '@waku/client'
-import { continuePrompt, continueState } from './continue-turn'
+import { transcriptRows } from './transcript-rows'
+import type { SavedTranscript } from './transcript-data'
+import { continuePrompt, continueState, continuationTarget } from './continue-turn'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
@@ -521,5 +523,171 @@ test('Continue cannot replace a parked message removed or reassigned during runt
       ),
     ).rejects.toThrow('task changed')
     expect(item.calls).not.toContain('promptWithConfiguration')
+  }
+})
+
+function undelivered() {
+  const item = interrupted()
+  const turn = item.selected.turns[0]!
+  turn.provider_turn_started = false
+  item.selected.messages = [
+    {
+      id: 'original',
+      role: 'user',
+      turn_id: turn.id,
+      content: 'Annotation 1:\n> example\n\nreview expanded @a b',
+      display_content: 'review chip',
+      atoms: [{ label: 'chip', payload: 'expanded' }],
+      attachments: [
+        { path: '/work/a b', mention: 'a b', name: 'a b', is_dir: false, is_image: false },
+      ],
+      created_at: 1,
+      streaming: false,
+    },
+  ]
+  return item
+}
+
+test('Continue retries the complete stored prompt with new IDs and renders a single attempt', async () => {
+  const item = undelivered()
+  const original = item.selected.messages[0]!
+  expect(continueState(item.selected)).toBe('ready')
+  const id = await item.send()
+  const request = item.requests.at(-1) as { type: string; turnId: string }
+  expect(request).toMatchObject({
+    type: 'promptWithConfiguration',
+    prompt: original.content,
+    hidden: false,
+    messageId: id,
+    attachments: original.attachments,
+    presentation: {
+      content: original.content,
+      displayContent: original.display_content,
+      atoms: original.atoms,
+      fromDurableQueue: false,
+    },
+  })
+  expect(id).not.toBe(original.id)
+  expect(request.turnId).not.toBe(original.turn_id)
+  expect(item.receipts).toEqual([id!])
+  const session = {
+    ...item.selected,
+    transcript_blocks: [],
+    messages: [
+      original,
+      {
+        ...original,
+        role: 'assistant' as const,
+        id: 'notice',
+        content: 'Stopped',
+        notice: { type: 'status' as const, kind: 'stopped' as const },
+      },
+      { ...original, id: id!, turn_id: request.turnId },
+    ],
+  }
+  expect(transcriptRows({ kind: 'legacy', session }).map((row) => row.key)).toEqual([
+    'message-' + id,
+  ])
+  expect(session.messages).toHaveLength(3)
+  const window = {
+    kind: 'window',
+    window: {
+      sessionId: session.id,
+      turns: session.turns,
+      entries: session.messages.map((message) => ({ data: { kind: 'message', message } })),
+    },
+  } as unknown as SavedTranscript
+  expect(transcriptRows(window).map((row) => row.key)).toEqual(['message-' + id])
+  session.turns[0]!.provider_turn_started = true
+  expect(transcriptRows(window)).toHaveLength(3)
+  session.turns[0]!.provider_turn_started = false
+  session.messages[2]!.id = 'typed-again'
+  expect(transcriptRows({ kind: 'legacy', session })).toHaveLength(3)
+})
+
+test('bounded transcript continuation uses the authoritative message even for a skeleton task', async () => {
+  const item = undelivered()
+  const task = { ...item.selected, turns: [], messages: [] }
+  const saved = {
+    kind: 'window',
+    window: {
+      sessionId: task.id,
+      turns: item.selected.turns,
+      queuedMessages: [],
+      sessionHeader: task,
+      hasMoreAfter: false,
+      entries: [
+        {
+          data: {
+            kind: 'message',
+            message: { ...item.selected.messages[0], content: 'Annotation' },
+          },
+        },
+      ],
+    },
+  } as unknown as Extract<SavedTranscript, { kind: 'window' }>
+  const selected = continuationTarget(task, undefined, saved)!
+  expect(continueState(selected)).toBe('ready')
+  await sendLocalComposerPrompt(
+    item.client,
+    selected,
+    continuePrompt,
+    async () => {},
+    [],
+    undefined,
+    () => {},
+    () => {},
+    true,
+  )
+  expect(item.requests.at(-1)).toMatchObject({ prompt: item.selected.messages[0]!.content })
+  saved.window.hasMoreAfter = true
+  expect(continuationTarget(task, undefined, saved)).toBeUndefined()
+  expect(continuationTarget(task, { ...item.selected, id: 'other' })).toBeUndefined()
+  expect(continuationTarget(task, { ...item.selected, history_generation: 5 })).toBeUndefined()
+  expect(continuationTarget(task, item.selected)?.turns).toEqual(item.selected.turns)
+})
+
+test('an unconfirmed hidden Continue stays hidden, and an agent delivery cannot be replayed', async () => {
+  const item = undelivered()
+  const message = item.selected.messages[0]!
+  message.hidden = true
+  message.content = continuePrompt
+  await item.send()
+  expect(item.requests.at(-1)).toMatchObject({ hidden: true, prompt: continuePrompt })
+  message.sent_by_task = 'another'
+  expect(continueState(item.selected)).toBeUndefined()
+})
+
+test('a late provider start or a replaced prompt cancels resend before recording the attempt', async () => {
+  for (const changeAt of [1, 2]) {
+    for (const change of ['started', 'replaced', 'edited']) {
+      if (change === 'edited' && changeAt === 1) continue
+      const item = fixture(changeAt, (task) => ({
+        ...task,
+        turns: task.turns.map((turn) => ({ ...turn, provider_turn_started: change === 'started' })),
+        messages: task.messages.map((message) => ({
+          ...message,
+          id: change === 'replaced' ? 'other' : message.id,
+          content: change === 'edited' ? 'changed' : message.content,
+        })),
+      }))
+      Object.assign(item.selected, undelivered().selected)
+      const receipts: string[] = []
+      await expect(
+        sendLocalComposerPrompt(
+          item.client,
+          item.selected,
+          continuePrompt,
+          async () => {},
+          [],
+          undefined,
+          () => {},
+          (_, id) => receipts.push(id),
+          true,
+        ),
+      ).rejects.toThrow()
+      expect(item.calls).not.toContain('promptWithConfiguration')
+      expect(receipts).toEqual([])
+    }
   }
 })

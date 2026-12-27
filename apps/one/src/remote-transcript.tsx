@@ -794,6 +794,7 @@ export function RemoteTranscript({
           draftDirectory={directory}
           workspaceTarget={workspaceTarget}
           usageLive={activeLive}
+          savedTranscript={data}
           landCheckout={landingCheckout ?? undefined}
           landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}
           goalState={composerGoal(

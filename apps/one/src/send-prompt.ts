@@ -1,3 +1,4 @@
+import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt } from './continue-turn'
 import { moveNotice } from './project-switch'
 import { createDraftWorktree, type MaterializedWorktree, type MaterializedDraftWorktree } from './draft-workspace'
@@ -228,7 +229,12 @@ async function submitPrompt(
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   assertPromptTarget(selected, task, prepared)
-  const parked = continuing ? checkContinuation(selected, task, continuing === 'settled') : undefined
+  const continuation = continuing ? checkContinuation(selected, task, continuing === 'settled') : undefined
+  const parked = continuation?.queued
+  const resend = continuation?.resend
+  // The hydrated message already contains expanded atoms, annotations and
+  // attachment mentions. Never rebuild it from the bounded transcript preview.
+  const original = resend && JSON.stringify(resend)
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
   if (prepared) assertUnsentFirstTurn(task, prepared, selected)
@@ -295,7 +301,7 @@ async function submitPrompt(
     ? { from: task.workspace_moved_from, to: cwd, projectSwitch: false }
     : null)
   if (move && move.to !== cwd) throw new Error('The task moved again. Reopen it before sending.')
-  const expanded = expandKnownComposerWorkItems(client, mentionCwd, prompt)
+  const expanded = resend?.content ?? expandKnownComposerWorkItems(client, mentionCwd, prompt)
   const providerPrompt = move ? moveNotice(move) + '\n\n' + expanded : expanded
   if (selected.workspace?.kind === 'newWorktree') copyComposerWorkItems(client, mentionCwd, cwd)
   const attached = await client.request({ type: 'attachSession' }, task.id)
@@ -338,7 +344,9 @@ async function submitPrompt(
   await observe()
   await recheckRewindHistory(false)
   if (continuing) {
-    checkContinuation(selected, await loadComposerTarget(client, selected), continuing === 'settled')
+    const latest = checkContinuation(selected, await loadComposerTarget(client, selected), continuing === 'settled')
+    if (JSON.stringify(latest.resend) !== original)
+      throw new Error('The original message changed. Review the task before continuing.')
   }
   // The original message ID retires a hidden queue entry even when it is non-durable.
   const queued = parked ?? followUp
@@ -359,12 +367,13 @@ async function submitPrompt(
     replacementIdentity?.messageId ?? prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
   const turnId = replacementIdentity?.turnId ?? prepared?.turnId ?? crypto.randomUUID()
   const configuration = queued?.configuration ?? promptConfigurationForSession(task)
-  const presentation = queued
+  const stored = resend ?? queued
+  const presentation = stored
     ? {
-        content: queued.content,
-        displayContent: queued.display_content ?? null,
-        atoms: queued.atoms ?? [],
-        fromDurableQueue: parked ? !!parked.durable : !temporaryQueue,
+        content: stored.content,
+        displayContent: stored.display_content ?? null,
+        atoms: stored.atoms ?? [],
+        fromDurableQueue: !!queued?.durable && !temporaryQueue,
       }
     : attachments.length || annotations || providerPrompt !== prompt
       ? {
@@ -378,6 +387,7 @@ async function submitPrompt(
   if (beforePrompt && (task.incognito || task.project_id !== selected.project_id))
     throw new Error('The task changed before submission.')
   beforePrompt?.({ taskId: task.id, turnId, messageId })
+  if (resend) recordRetry(task, resend, messageId)
   try {
     response = await client.request(
       rewindReplacement
@@ -402,8 +412,8 @@ async function submitPrompt(
             prompt: providerPrompt,
             turnId,
             messageId,
-            hidden: !!continuing,
-            attachments: queued?.attachments ?? attachments,
+            hidden: resend ? !!resend.hidden : !!continuing,
+            attachments: stored?.attachments ?? attachments,
             presentation,
           },
       task.id,
