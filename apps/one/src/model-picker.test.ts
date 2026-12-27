@@ -7,6 +7,7 @@ import {
   modelLabel,
   modelPickerKeys,
   modelRows,
+  movePickerFavorite,
   providerQuery,
   readPickerFavorites,
   togglePickerFavorite,
@@ -185,4 +186,27 @@ test('dismissal drops in-flight results and prevents the next probe', async () =
   )
   expect(probes).toBe(1)
   expect(seen).toEqual([])
+})
+
+test('moving a filtered favorite takes the target slot across Auto and hidden providers', () => {
+  const hidden = { provider: 'claude', model: 'beta' } as const
+  const low = { provider: 'codex', model: 'alpha', effort: 'low' } as const
+  const slots = [packed, 'auto' as const, hidden, low]
+  const visible = filterModels(modelRows('en', task, catalog, slots, []), 'provider:codex').filter(
+    (row) => row.favorite !== undefined,
+  )
+  expect(visible.map((row) => row.favorite)).toEqual([0, 3])
+  const moved = movePickerFavorite(slots, visible[0]!.favorite!, visible[1]!.favorite!)
+  expect(moved).toEqual(['auto', hidden, low, packed])
+  expect(movePickerFavorite(moved, 3, 0)).toEqual(slots)
+  expect(movePickerFavorite(slots, 1, 3)).toEqual([packed, hidden, low, 'auto'])
+  expect(slots[0]).toBe(packed)
+  expect(readPickerFavorites(JSON.stringify(moved), [])).toEqual(moved)
+})
+
+test('invalid and unchanged drops preserve the slot array', () => {
+  const slots = [packed, null, packed]
+  for (const target of [-1, 0, 1, 3, NaN, 0.5])
+    expect(movePickerFavorite(slots, 0, target)).toBe(slots)
+  expect(movePickerFavorite(slots, 1, 2)).toBe(slots)
 })

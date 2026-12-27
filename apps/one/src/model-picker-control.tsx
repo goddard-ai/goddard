@@ -17,6 +17,7 @@ import {
   modelLabel,
   modelPickerKeys,
   modelRows,
+  movePickerFavorite,
   providerQuery,
   togglePickerFavorite,
   type ModelRow,
@@ -59,6 +60,23 @@ export function ModelPickerControl({
   const list = useRef<VirtualListHandle>(null)
   const input = useRef<HTMLInputElement>(null)
   const stepped = useRef<ModelRow | null>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
+  const drag = useRef<{
+    pointer: number
+    from: number
+    bounds: DOMRect
+    slots: typeof slots
+    x: number
+    y: number
+    moving: boolean
+  } | null>(null)
+  const [preview, setPreview] = useState<{
+    label: string
+    x: number
+    y: number
+    target?: number
+  } | null>(null)
+  const suppressClick = useRef(false)
   const blocked = disabled || !client?.connected
   const trigger = modelLabel(locale, task, models)
   const all = useMemo(
@@ -71,6 +89,8 @@ export function ModelPickerControl({
   const highlight = active ?? (surface === 'modal' && !query ? selected?.key : undefined)
   const title = desktopText(locale, 'command_palette.choose_model')
   function open(next: typeof surface) {
+    drag.current = null
+    setPreview(null)
     setQuery('')
     setActive(null)
     setParked(new Map())
@@ -179,7 +199,21 @@ export function ModelPickerControl({
         return
       }
       if (!surface) return
-      if (event.key === 'Escape') {
+      if (drag.current?.moving && event.key === 'Escape') {
+        cancelDrag()
+      } else if (
+        event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+      ) {
+        const from = favoriteAt(document.activeElement)
+        if (from === undefined) return
+        const visible = rows.filter((row) => row.favorite !== undefined)
+        const i = visible.findIndex((row) => row.favorite === from)
+        const target = visible[i + (event.key === 'ArrowUp' ? -1 : 1)]
+        if (i >= 0 && target) reorder(from, target.favorite!)
+      } else if (event.key === 'Escape') {
         if (query) search('')
         else open(null)
       } else if (event.key === 'ArrowUp' || event.key === 'ArrowDown')
@@ -225,11 +259,94 @@ export function ModelPickerControl({
       setError(String(cause))
     }
   }
+  function favoriteAt(element: Element | null) {
+    const row = element?.closest('[data-favorite-slot]')
+    if (!row || !bodyRef.current?.contains(row)) return
+    return Number(row.getAttribute('data-favorite-slot'))
+  }
+  function reorder(from: number, to: number) {
+    const next = movePickerFavorite(slots, from, to)
+    if (!saveSlots || next === slots) return
+    try {
+      saveSlots(next)
+      setActive(rows.find((row) => row.favorite === from)?.key ?? null)
+      stepped.current = null
+      setError('')
+    } catch (cause) {
+      setError(String(cause))
+    }
+  }
+  function cancelDrag() {
+    drag.current = null
+    setPreview(null)
+  }
   function renderRow(row: ModelRow) {
     const starred = row.favorite !== undefined
     const shortcut = starred ? profile?.hints.get(row.favorite!) : undefined
     return (
-      <div className={styles.row} data-active={highlight === row.key} data-selected={row.selected}>
+      <div
+        className={styles.row}
+        data-active={highlight === row.key}
+        data-selected={row.selected}
+        data-favorite-slot={row.favorite}
+        data-drop={starred && preview?.target === row.favorite}
+        onPointerDown={(event) => {
+          if (event.button !== 0) return
+          suppressClick.current = false
+          if (row.favorite === undefined || !saveSlots) return
+          const button = (event.target as Element).closest('button')
+          // Capture on the pressed button so ordinary clicks still reach it.
+          ;(button ?? event.currentTarget).setPointerCapture(event.pointerId)
+          drag.current = {
+            bounds: bodyRef.current!.getBoundingClientRect(),
+            pointer: event.pointerId,
+            from: row.favorite,
+            slots,
+            x: event.clientX,
+            y: event.clientY,
+            moving: false,
+          }
+        }}
+        onPointerMove={(event) => {
+          const state = drag.current
+          if (
+            !state ||
+            state.pointer !== event.pointerId ||
+            state.from !== row.favorite ||
+            !(event.buttons & 1)
+          )
+            return
+          if (!state.moving) {
+            if (Math.hypot(event.clientX - state.x, event.clientY - state.y) < 5) return
+            state.moving = true
+            suppressClick.current = true
+          }
+          const { bounds } = state
+          const target = favoriteAt(document.elementFromPoint(event.clientX, event.clientY))
+          setPreview({
+            label: row.label,
+            x: event.clientX - bounds.left + 8,
+            y: event.clientY - bounds.top + 8,
+            target,
+          })
+        }}
+        onPointerUp={(event) => {
+          const state = drag.current
+          if (!state || state.pointer !== event.pointerId) return
+          cancelDrag()
+          if (!state.moving || state.slots !== slots) return
+          const target = favoriteAt(document.elementFromPoint(event.clientX, event.clientY))
+          if (target !== undefined) reorder(state.from, target)
+        }}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
+        onClickCapture={(event) => {
+          if (suppressClick.current && event.detail !== 0) {
+            event.preventDefault()
+            event.stopPropagation()
+          }
+        }}
+      >
         <Pick type="button" aria-pressed={row.selected} onClick={() => pick(row)}>
           <span className={styles.detail}>
             <span className={keyboard.name}>
@@ -273,7 +390,13 @@ export function ModelPickerControl({
     )
   }
   const body = surface && (
-    <div className={styles.body}>
+    <div className={styles.body} ref={bodyRef}>
+      {preview && (
+        <div aria-hidden="true" className={styles.drag} style={{ left: preview.x, top: preview.y }}>
+          <AccessIcon icon="star-filled" size={11} />
+          {preview.label}
+        </div>
+      )}
       <div className={common.header}>
         <div className={common.field}>
           <PickerIcon icon="search" />

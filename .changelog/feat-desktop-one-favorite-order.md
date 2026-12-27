@@ -1,0 +1,1 @@
+- In One, reorder model favorites by dragging one onto another or pressing Option-Up or Option-Down on a focused favorite.

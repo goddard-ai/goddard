@@ -81,6 +81,16 @@ export function togglePickerFavorite(
   return remaining.length === slots.length ? [...slots, combo] : remaining
 }
 
+// Shortcut slots include Auto and providers hidden by the current filter.
+export function movePickerFavorite(slots: FavoriteSlot[], from: number, to: number) {
+  if (from === to || !Number.isInteger(from) || !Number.isInteger(to) || !slots[from] || !slots[to])
+    return slots
+  const next = slots.slice()
+  next.splice(from, 1)
+  next.splice(to, 0, slots[from]!)
+  return next
+}
+
 export function modelRows(
   locale: DesktopLocale,
   task: AgentSession,
