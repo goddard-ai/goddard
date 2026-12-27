@@ -5,7 +5,7 @@ import type { AgentSession } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { ProviderMark } from './provider-mark'
-import { zapMark } from './provider-marks'
+import { accessMarks, zapMark } from './provider-marks'
 import { providers } from './sidebar-model-detail'
 import { PickerIcon } from './picker-icon'
 import {
@@ -58,7 +58,7 @@ export function KeyboardChoicePicker({
   choose,
   terminalFocused,
 }: {
-  mode: 'effort' | 'workspace' | 'favorites'
+  mode: 'effort' | 'workspace' | 'favorites' | 'access'
   host?: RefObject<WorkspaceCommand | null> | null
   rows: ChoiceCursor['rows']
   blocked: boolean
@@ -85,9 +85,15 @@ export function KeyboardChoicePicker({
   }
   function finish(index?: number) {
     const selected = index === undefined ? undefined : current.current?.rows[index]
-    if (selected && latest.current.disabled) return
+    if (selected && latest.current.disabled && mode !== 'access') return
     show(null)
-    if (!blocked && selected && !selected.selected) latest.current.choose(selected)
+    if (
+      !blocked &&
+      !latest.current.disabled &&
+      selected &&
+      (!selected.selected || mode === 'access')
+    )
+      latest.current.choose(selected)
   }
   useLayoutEffect(() => {
     const profile =
@@ -95,7 +101,11 @@ export function KeyboardChoicePicker({
         ? effortKeys(desktopShortcutProfile(), mode)
         : workspaceKeys(desktopShortcutProfile())
     const held = (event: KeyboardEvent) =>
-      mode === 'favorites' ? event.altKey : mode === 'effort' ? event.metaKey : workspaceHold(event)
+      mode === 'favorites'
+        ? event.altKey
+        : mode !== 'workspace'
+          ? event.metaKey
+          : workspaceHold(event)
     const command = {
       hint: profile.hint,
       open: () => show(openChoices(latest.current.rows, false)),
@@ -128,7 +138,7 @@ export function KeyboardChoicePicker({
       e.stopImmediatePropagation()
       if (match === 'prefix') return
       if (match) {
-        const armed = held(e)
+        const armed = held(e) && !(mode === 'access' && latest.current.disabled)
         const direction = match === 'backward' ? -1 : 1
         show(
           active
@@ -179,13 +189,20 @@ export function KeyboardChoicePicker({
           <Dialog.Title className={styles.title}>
             {desktopText(
               locale,
-              mode === 'favorites'
-                ? 'keyboard_options.favorite_models'
-                : mode === 'effort'
-                  ? 'keyboard_options.choose_reasoning_effort'
-                  : 'keyboard_options.choose_workspace',
+              mode === 'access'
+                ? 'keyboard_options.choose_access_control'
+                : mode === 'favorites'
+                  ? 'keyboard_options.favorite_models'
+                  : mode === 'effort'
+                    ? 'keyboard_options.choose_reasoning_effort'
+                    : 'keyboard_options.choose_workspace',
             )}
           </Dialog.Title>
+          {mode === 'access' && (
+            <div className={styles.title}>
+              {desktopText(locale, 'keyboard_options.access_mode')}
+            </div>
+          )}
           <div className={styles.list}>
             {cursor?.rows.map((row, index) => (
               <Row
@@ -194,7 +211,7 @@ export function KeyboardChoicePicker({
                 key={
                   row.kind === 'favorite'
                     ? JSON.stringify(row.combo)
-                    : row.kind === 'effort'
+                    : row.kind === 'effort' || row.kind === 'access'
                       ? (row.value ?? 'default-effort')
                       : row.kind
                 }
@@ -240,12 +257,13 @@ export function KeyboardChoicePicker({
                   </>
                 ) : (
                   <>
-                    {row.kind !== 'effort' && (
+                    {row.kind === 'access' && <AccessIcon icon={row.icon} size={14} />}
+                    {row.kind !== 'access' && row.kind !== 'effort' && (
                       <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
                     )}
                     <span className={styles.label}>
                       {row.label}
-                      {row.kind === 'effort' && row.description && (
+                      {(row.kind === 'effort' || row.kind === 'access') && row.description && (
                         <span className={styles.description}>{row.description}</span>
                       )}
                     </span>
@@ -261,5 +279,16 @@ export function KeyboardChoicePicker({
         </Dialog.Popup>
       </Dialog.Viewport>
     </Dialog.Root>
+  )
+}
+
+export function AccessIcon({ icon, size }: { icon: keyof typeof accessMarks; size: number }) {
+  const mark = accessMarks[icon]
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox={mark.viewBox} fill="currentColor">
+      {mark.paths.map((path, index) => (
+        <path key={index} {...path} />
+      ))}
+    </svg>
   )
 }

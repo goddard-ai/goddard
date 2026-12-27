@@ -1,3 +1,4 @@
+import { accessPreferences } from './access-mode'
 import { cleanupDraftCheckout } from './draft-worktree-cleanup'
 import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
 import { workspaceBaseMemory } from './workspace-base-memory'
@@ -85,8 +86,10 @@ export function RemoteDraftComposer({
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
       const prefs = readComposerPreferences(browserComposerPreferenceStorage(), owner)
+      const transport = workspace.remotes.knownTerminalScope(hostId, identity)
       return {
         ...newTask(projectId, prefs.lastProvider),
+        runtime_mode: accessPreferences(transport ? JSON.stringify(['remote', transport]) : null).initial(projectId),
         workspace: freshWorkspace(),
         ...(incognitoId ? { id: incognitoId, incognito: true } : {}),
         model: prefs.lastModel,
@@ -221,12 +224,14 @@ export function RemoteDraftComposer({
         />
         {client && (
           <ModelOptions
+            accessScope={remoteScope}
             client={client}
             task={draft}
             disabled={busy || moving || !!pending}
             onChange={async (patch) => {
-              if (current() && !operation.current && !submissionBusy.current)
-                setDraft((previous) => previous.id === draft.id ? { ...previous, ...patch } : previous)
+              if (!current() || operation.current || submissionBusy.current || latestDraft.current.id !== draft.id)
+                throw new Error('The draft has changed.')
+              setDraft((previous) => previous.id === draft.id ? { ...previous, ...patch } : previous)
             }}
           />
         )}

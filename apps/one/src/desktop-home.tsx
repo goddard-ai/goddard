@@ -1,3 +1,4 @@
+import { accessPreferences, importAccessDefaults } from './access-mode'
 import { BranchCommandHost } from './branch-keyboard-picker'
 import { BackgroundPanel } from './background-work-view'
 import { LandedActions } from './landed-push'
@@ -1660,6 +1661,7 @@ function DesktopWorkspace() {
     if (daemonConfig.kind === 'unconfigured') {
       try {
         legacy = readMacDesktopState()
+        importAccessDefaults(desktopPreferencesOwner, legacy)
         setModelWindows(rememberedWindows(legacy))
         const imported = (legacy as { recent_model_uses?: unknown } | null)?.recent_model_uses
         setRecentUses((items) => recentModels(items, imported))
@@ -2690,6 +2692,7 @@ function DesktopWorkspace() {
         if (!selected || !sameSessionRuntimeOptions(selected, task))
           throw new Error('Task settings changed. Try again.')
         await changeModelSettings(client, next, {
+          runtime_mode: next.runtime_mode,
           provider: next.provider,
           model: next.model,
           service_tier: next.service_tier,
@@ -3136,6 +3139,7 @@ function DesktopWorkspace() {
     const project = catalog?.projects.find((row) => row.id === projectId)
     const draftBase = existing ?? preset ?? {
       ...newTask(projectId, preferences!.lastProvider),
+      runtime_mode: accessPreferences(selectionScope).initial(projectId),
       workspace: workspaceBaseMemory(
         selectionScope, { project_id: projectId, incognito }, importedWorkspaceBases.current,
       ).initial(
@@ -8057,6 +8061,7 @@ function DesktopWorkspace() {
         )}
         {selectedTask && connectedClient && (
           <ModelOptions
+            accessScope={selectionScope}
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}

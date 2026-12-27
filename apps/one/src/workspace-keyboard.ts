@@ -1,3 +1,4 @@
+import type { AccessOption } from './access-mode'
 import type { FavoriteOption } from './favorite-cycle'
 import type { AgentSession, ProviderModel } from '@waku/client'
 import { modelAndEffort } from './sidebar-model-detail'
@@ -73,7 +74,7 @@ export function effortOptions(
 }
 
 export type ChoiceCursor = {
-  rows: (WorkspaceOption | EffortOption | FavoriteOption)[]
+  rows: (WorkspaceOption | EffortOption | FavoriteOption | AccessOption)[]
   index: number
   armed: boolean
 }
@@ -88,7 +89,24 @@ export function openChoices(rows: ChoiceCursor['rows'], armed: boolean, directio
   return armed ? stepChoice(cursor, direction) : { ...cursor, index: Math.max(0, cursor.index) }
 }
 
-export function effortKeys(bytes?: ArrayBuffer, mode: 'favorites' | 'effort' = 'effort') {
+export function effortKeys(
+  bytes?: ArrayBuffer,
+  mode: 'favorites' | 'effort' | 'access' = 'effort',
+) {
+  if (mode === 'access') {
+    const controls = resolveShortcut(bytes, 'workspace.toggle_runtime_mode_picker', '', '', [
+      'secondary',
+      '.',
+    ]).map((keys) => ({ keys, action: 'forward' as const }))
+    const sequence = shortcutSequence<'forward'>()
+    return {
+      hint: undefined,
+      reset: sequence.reset,
+      match(event: KeyboardEvent) {
+        return sequence.match(event, event.isComposing, controls)
+      },
+    }
+  }
   const context = 'ComposerExists && !Terminal'
   const controls = (['forward', 'backward'] as const).flatMap((action) => {
     const backward = action === 'backward'

@@ -1,0 +1,1 @@
+- In One, press Command-period to choose a task’s access mode. The first Full access selection asks for confirmation.

@@ -814,6 +814,66 @@
     "ja": "ファイルを開く",
     "zh-CN": "打开文件"
   },
+  "mode.supervised": {
+    "en": "Supervised",
+    "ja": "監督モード",
+    "zh-CN": "监督"
+  },
+  "mode.auto_accept_edits": {
+    "en": "Auto-accept edits",
+    "ja": "編集を自動承認",
+    "zh-CN": "自动接受修改"
+  },
+  "mode.auto": {
+    "en": "Auto",
+    "ja": "自動",
+    "zh-CN": "自动"
+  },
+  "mode.full_access": {
+    "en": "Full access",
+    "ja": "フルアクセス",
+    "zh-CN": "完全访问"
+  },
+  "mode.supervised_description": {
+    "en": "Ask before commands and file changes",
+    "ja": "コマンドの実行とファイル変更の前に確認します",
+    "zh-CN": "执行命令或修改文件前先征求许可"
+  },
+  "mode.auto_accept_edits_description": {
+    "en": "Auto-approve edits, ask before other actions",
+    "ja": "編集は自動承認し、その他の操作は事前に確認します",
+    "zh-CN": "自动批准文件修改，执行其他操作前先询问"
+  },
+  "mode.auto_description": {
+    "en": "An AI reviewer approves routine actions; risky ones still ask",
+    "ja": "通常の操作は AI レビュアーが承認し、リスクのある操作は事前に確認します",
+    "zh-CN": "由 AI 审核并批准常规操作；高风险操作仍会询问"
+  },
+  "mode.full_access_description": {
+    "en": "Allow commands and edits without prompts",
+    "ja": "確認なしでコマンドの実行と編集を許可します",
+    "zh-CN": "无需确认即可执行命令和修改文件"
+  },
+  "full_access.confirm_title": {
+    "en": "Enable Full access?",
+    "ja": "フルアクセスを有効にしますか？",
+    "zh-CN": "启用完全访问？"
+  },
+  "full_access.confirm_description": {
+    "en": "The agent can read and edit files and run commands without asking for approval first.",
+    "ja": "エージェントは承認を求めずにファイルの読み取り・編集とコマンドの実行を行えます。",
+    "zh-CN": "代理将可以在不征求许可的情况下读取、编辑文件并运行命令。"
+  },
+  "full_access.confirm_effect": {
+    "en": "The change applies to this task right away and becomes the default for new tasks.",
+    "ja": "この変更は現在のタスクにすぐ適用され、新しいタスクのデフォルトになります。",
+    "zh-CN": "此更改会立即应用于当前任务，并成为新任务的默认模式。"
+  },
+  "full_access.confirm_enable": {
+    "en": "Enable Full access",
+    "ja": "フルアクセスを有効にする",
+    "zh-CN": "启用完全访问"
+  },
   "computer_use.allow_for_task": {
     "en": "Allow for task",
     "ja": "このタスクで許可",
@@ -2618,6 +2678,16 @@
     "en": "Choose reasoning effort",
     "ja": "推論レベルを選択",
     "zh-CN": "选择推理强度"
+  },
+  "keyboard_options.choose_access_control": {
+    "en": "Choose access and environment",
+    "ja": "アクセスと実行環境を選択",
+    "zh-CN": "选择访问权限和运行环境"
+  },
+  "keyboard_options.access_mode": {
+    "en": "Access mode",
+    "ja": "アクセスモード",
+    "zh-CN": "访问模式"
   },
   "keyboard_options.choose_workspace": {
     "en": "Choose a workspace",

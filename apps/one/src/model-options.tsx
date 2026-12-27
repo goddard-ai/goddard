@@ -1,3 +1,5 @@
+import { AccessPicker } from './access-picker'
+import { changeAccess } from './access-mode'
 import { DesktopLanguage } from './desktop-language'
 import { KeyboardChoicePicker } from './workspace-keyboard-picker'
 import { effortOptions } from './workspace-keyboard'
@@ -20,6 +22,7 @@ import styles from './model-options.style'
 
 type Patch = Pick<
   AgentSession,
+  | 'runtime_mode'
   | 'model'
   | 'reasoning_effort'
   | 'service_tier'
@@ -35,6 +38,7 @@ export function ModelOptions({
   task,
   disabled,
   target,
+  accessScope,
   liveStatus,
   terminalFocused,
   onChange,
@@ -43,6 +47,7 @@ export function ModelOptions({
   task: AgentSession
   disabled: boolean
   target?: CompactTarget | null
+  accessScope: string | null
   liveStatus?: AgentSession['status']
   terminalFocused?: () => boolean
   onChange?: (patch: Partial<Patch>) => Promise<void>
@@ -257,6 +262,27 @@ export function ModelOptions({
       : []
   const picker = (
     <>
+      {target !== null && !disabled && client.connected && (
+        <AccessPicker
+          key={JSON.stringify([accessScope, task.id, task.runtime_mode, locked])}
+          project={task.project_id}
+          scope={accessScope}
+          mode={task.runtime_mode}
+          disabled={locked || saving}
+          choose={async (mode) => {
+            if (locked || saving || !client.connected) return false
+            setSaving(true)
+            try {
+              if (target) return await changeAccess(target, mode)
+              if (!onChange) return false
+              await onChange({ runtime_mode: mode })
+              return true
+            } finally {
+              setSaving(false)
+            }
+          }}
+        />
+      )}
       {choices.length > 0 && (
         <KeyboardChoicePicker
           key={JSON.stringify([

@@ -772,6 +772,7 @@ export function RemoteTranscript({
         {annotationError && <div role="alert">{annotationError}</div>}
         {client && compact && compact.client === client && compact.task.id === sessionId && (
           <ModelOptions
+            accessScope={forkScope}
             key={key + ':effort'}
             client={client}
             task={compact.task}
