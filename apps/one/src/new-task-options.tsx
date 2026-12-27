@@ -1,19 +1,14 @@
-import type { AgentSession, ProviderKind, WakuClient } from '@waku/client'
-import { WorktreeBasePicker } from './worktree-base-picker'
+import type { AgentSession, ProviderKind } from '@waku/client'
 import styles from './desktop-home.style'
 export function NewTaskOptions({
   draftTask,
   setDraftTask,
-  connectedClient,
-  projectPath,
   disabled,
 }: {
   draftTask: AgentSession
   setDraftTask: (
     update: AgentSession | ((current: AgentSession | null) => AgentSession | null),
   ) => void
-  connectedClient: WakuClient | null
-  projectPath?: string
   disabled: boolean
 }) {
   return (
@@ -62,22 +57,6 @@ export function NewTaskOptions({
           ))}
         </select>
       </label>
-      {draftTask.workspace?.kind === 'newWorktree' && connectedClient && projectPath && (
-        <WorktreeBasePicker
-          key={draftTask.id}
-          client={connectedClient}
-          projectPath={projectPath}
-          value={draftTask.workspace.baseBranch ?? null}
-          disabled={disabled}
-          onChange={(baseBranch) =>
-            setDraftTask((current) =>
-              current?.id === draftTask.id && current.workspace?.kind === 'newWorktree'
-                ? { ...current, workspace: { kind: 'newWorktree', baseBranch } }
-                : current,
-            )
-          }
-        />
-      )}
     </div>
   )
 }

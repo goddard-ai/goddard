@@ -1,3 +1,4 @@
+import { changeComposerBranch } from './branch-choice'
 import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
 import type { LandingOwner, OwnerDelivery } from './auto-resolve-landing'
@@ -2960,7 +2961,7 @@ function DesktopWorkspace() {
     if (!current()) throw new Error('The draft or its checkout changed.')
     movingDraft.current = task.id
     try {
-      const workspace = await chooseDraftWorkspace(client, task, projectPath, choice, preferences, current)
+      const workspace = await chooseDraftWorkspace(client, task, projectPath, choice, preferences, current, daemonIdentity)
       if (!current()) {
         const location = workspace.kind === 'worktree' ? ' The checkout is at ' + workspace.path + '.' : ''
         throw new Error('The draft changed during the workspace switch.' + location)
@@ -2992,6 +2993,23 @@ function DesktopWorkspace() {
         if (movingWorktree || preparedDrafts.current.has(task.id)) return
         if (!draft) {
           if (choice.kind === 'move') await moveTasksToWorktrees([task], owner, choice.name)
+          if (choice.kind === 'branch') {
+            const client = owner ? remoteFinderClient : connectedClient
+            if (!client) return
+            const current = owner ? () => remoteFinderCurrentVisit() && paletteRemoteOwner.current() : () =>
+              connectedClientRef.current === client && selectedTaskRef.current?.id === task.id
+            const daemon = owner ? paletteRemoteTarget?.daemon : daemonIdentity
+            if (!daemon || (owner && paletteRemoteOwner.state !== 'ready'))
+              throw new Error('Check the remote checkout in the Git panel before switching branches.')
+            try {
+              await changeComposerBranch(client, task, project.path, daemon, choice, false, current, owner ? paletteRemoteScope ?? undefined : undefined)
+            } finally {
+              if (current()) {
+                if (owner) void remoteWorkspace?.remotes.connect(owner.hostId).catch(() => {})
+                else refreshWorkspace.current?.()
+              }
+            }
+          }
           return
         }
         if (!connectedClient || owner || connectedClientRef.current !== connectedClient) return
@@ -7274,8 +7292,6 @@ function DesktopWorkspace() {
           <NewTaskOptions
             draftTask={draftTask}
             setDraftTask={setDraftTask}
-            connectedClient={connectedClient}
-            projectPath={projects.find((project) => project.id === draftTask.project_id)?.path}
             disabled={preparedDrafts.current.has(draftTask.id) || movingDraft.current === draftTask.id}
           />
         )}

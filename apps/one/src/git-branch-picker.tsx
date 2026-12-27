@@ -1,3 +1,4 @@
+import { applyBranchChoice, branchBusy, inspectBranches } from './branch-choice'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { picksWorktreeBase } from './git-base'
 import { beginGitOperation } from './git-operation'
@@ -42,13 +43,9 @@ export function GitBranchPicker({
   useEffect(() => {
     let active = true
     setSnapshot(null)
-    void client
-      .request({ type: 'workspace', operation: { type: 'inspectBranches', cwd } })
-      .then((response) => {
-        if (!active) return
-        if (response.type !== 'workspace' || response.result.type !== 'branches')
-          throw new Error('Could not load branches.')
-        setSnapshot(response.result.snapshot)
+    void inspectBranches(client, cwd)
+      .then((snapshot) => {
+        if (active) setSnapshot(snapshot)
       })
       .catch((cause) => {
         if (active) setError(cause instanceof Error ? cause.message : 'Could not load branches.')
@@ -61,85 +58,41 @@ export function GitBranchPicker({
   async function checkout(branch: string, create = false, reset = false) {
     branch = branch.trim()
     if (
-      pending || disabled || !snapshot || !branch || branch === snapshot.current ||
-      (reset && snapshot.current == null && task.workspace?.kind === 'worktree' &&
+      pending ||
+      disabled ||
+      !snapshot ||
+      !branch ||
+      branch === snapshot.current ||
+      (reset &&
+        snapshot.current == null &&
+        task.workspace?.kind === 'worktree' &&
         branch === task.workspace.baseBranch)
-    ) return
+    )
+      return
     const finish = beginGitOperation(checkoutKey)
     if (!finish) return
     onPendingChange(true)
     setPending(true)
     setError(null)
-    let changed = false
-    let attempted = false
     try {
-      const state = await client.request({ type: 'loadTaskState' })
-      if (state.type !== 'taskState') throw new Error('Could not load task state.')
-      const current = state.sessions.find((item) => item.id === task.id)
-      if (
-        !current ||
-        current.metadata_revision !== task.metadata_revision ||
-        ['connecting', 'working', 'waiting', 'background'].includes(current.status)
+      await applyBranchChoice(
+        client,
+        task,
+        cwd,
+        {
+          kind: 'branch',
+          name: branch,
+          mode: reset ? 'reset' : create ? 'create' : 'checkout',
+        },
+        false,
+        () => active.current,
       )
-        throw new Error('The task changed or is running. Refresh and try again.')
-      const workspace = current.workspace
-      if (
-        workspace?.kind === 'worktree'
-          ? workspace.path !== cwd ||
-            !!workspace.adoptedBy ||
-            (reset ? !picksWorktreeBase(current) : !create && picksWorktreeBase(current))
-          : reset || (workspace != null && workspace.kind !== 'local') ||
-            state.projects.find((project) => project.id === current.project_id)?.path !== cwd
-      )
-        throw new Error('The task workspace changed. Refresh and try again.')
-      if (!active.current) return
-      attempted = true
-      const response = await client.request({
-        type: 'workspace',
-        operation: reset
-          ? { type: 'resetWorktree', path: cwd, base_ref: branch }
-          : { type: 'checkoutBranch', cwd, branch, create },
-      })
-      if (response.type !== 'workspace' || response.result.type !== 'branchChanged')
-        throw new Error('Could not confirm the branch change.')
-      changed = true
-      if (workspace?.kind === 'worktree') {
-        const previous = {
-          type: 'workspace' as const,
-          workspace,
-          moved_from: current.workspace_moved_from ?? null,
-        }
-        const saved = await client.request({
-          type: 'applySidebarIntent',
-          intent: {
-            client_id: crypto.randomUUID(),
-            generation: 1,
-            operation_id: crypto.randomUUID(),
-            expected_revision: current.metadata_revision ?? 0,
-            expected: { type: 'task', id: current.id, edit: previous },
-            edit: {
-              type: 'task',
-              id: current.id,
-              edit: {
-                ...previous,
-                workspace: reset
-                  ? { ...workspace, branch: null, baseBranch: branch }
-                  : { ...workspace, branch: response.result.snapshot.current },
-              },
-            },
-          },
-        })
-        if (saved.type !== 'sidebarIntent' || saved.result.type !== 'task')
-          throw new Error('The task metadata was not updated.')
-      }
       setCreating(false)
       setName('')
       setResetBase(null)
       onChanged()
     } catch (cause) {
-      setError(
-        `${changed ? 'Branch changed, but task metadata may be out of date. ' : attempted ? 'The checkout may have changed. Check its current branch before retrying. ' : ''}${cause instanceof Error ? cause.message : 'Could not change branches.'}`,
-      )
+      setError(cause instanceof Error ? cause.message : 'Could not change branches.')
       onChanged()
     } finally {
       finish()
@@ -149,10 +102,7 @@ export function GitBranchPicker({
   }
 
   const selectingBase = picksWorktreeBase(task)
-  const unavailable =
-    disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
-  const creationUnavailable =
-    disabled || pending || ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+  const unavailable = disabled || pending || branchBusy(task.status)
   return (
     <div>
       <label>
@@ -212,11 +162,7 @@ export function GitBranchPicker({
         </div>
       )}
       {!creating ? (
-        <button
-          type="button"
-          disabled={creationUnavailable || !snapshot}
-          onClick={() => setCreating(true)}
-        >
+        <button type="button" disabled={unavailable || !snapshot} onClick={() => setCreating(true)}>
           New branch
         </button>
       ) : (
@@ -225,7 +171,7 @@ export function GitBranchPicker({
             aria-label="New branch name"
             value={name}
             onValueChange={setName}
-            disabled={creationUnavailable}
+            disabled={unavailable}
             onKeyDown={(event) => {
               if (event.key === 'Escape') setCreating(false)
               if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
@@ -236,7 +182,7 @@ export function GitBranchPicker({
           />
           <button
             type="button"
-            disabled={creationUnavailable || !name.trim()}
+            disabled={unavailable || !name.trim()}
             onClick={() => void checkout(name, true)}
           >
             Create branch

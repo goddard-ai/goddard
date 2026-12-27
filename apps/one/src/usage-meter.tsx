@@ -170,134 +170,136 @@ export function UsageMeter({
             {title}
           </Tooltip.Popup>
         </Tooltip.Root>
-        <Popover.Popup
-          className={styles.panel}
-          side="top"
-          align="end"
-          sideOffset={6}
-          aria-label="Usage"
-        >
-          {hint && <div className={styles.secondary}>{hint}</div>}
-          <div className={styles.group}>
-            <div className={styles.row}>
-              <span className={styles.label}>Context window</span>
-              <span className={styles.muted}>{value}</span>
+        {open && (
+          <Popover.Popup
+            className={styles.panel}
+            side="top"
+            align="end"
+            sideOffset={6}
+            aria-label="Usage"
+          >
+            {hint && <div className={styles.secondary}>{hint}</div>}
+            <div className={styles.group}>
+              <div className={styles.row}>
+                <span className={styles.label}>Context window</span>
+                <span className={styles.muted}>{value}</span>
+              </div>
+              <Bar percent={percent ?? 0} />
             </div>
-            <Bar percent={percent ?? 0} />
-          </div>
-          {target && (reservedCompact(target.task) || supported) && (
-            <Tooltip.Root>
-              <Tooltip.Trigger render={<Action type="button" onClick={() => compact(target)} />}>
-                <svg
-                  width="12"
-                  height="12"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  className={styles.secondary}
-                  aria-hidden="true"
-                >
-                  <path d="M8 3v3a2 2 0 0 1-2 2H3 M21 8h-3a2 2 0 0 1-2-2V3 M3 16h3a2 2 0 0 1 2 2v3 M16 21v-3a2 2 0 0 1 2-2h3" />
-                </svg>
-                Compact context
-              </Tooltip.Trigger>
-              <Tooltip.Popup className={styles.tooltip}>
-                Compact the conversation context
-              </Tooltip.Popup>
-            </Tooltip.Root>
-          )}
-          {(usage || error || loading) && <div className={styles.divider} />}
-          {usage ? (
-            <>
-              {link ? (
-                <Tooltip.Root>
-                  <Tooltip.Trigger
-                    className={styles.link}
-                    onClick={() => {
-                      void One.Linking.open(link).catch(() =>
-                        onError('Could not open account settings.'),
-                      )
-                    }}
+            {target && (reservedCompact(target.task) || supported) && (
+              <Tooltip.Root>
+                <Tooltip.Trigger render={<Action type="button" onClick={() => compact(target)} />}>
+                  <svg
+                    width="12"
+                    height="12"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className={styles.secondary}
+                    aria-hidden="true"
                   >
-                    <span className={styles.label}>{heading}</span>
-                    <svg width="10" height="10" viewBox="0 0 56 56" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M49.762 28c0-.586-.234-1.125-.703-1.57L33.543 10.938c-.516-.516-1.031-.704-1.594-.704c-1.148 0-2.039.844-2.039 2.016c0 .563.188 1.101.563 1.477l5.25 5.343l7.898 7.196l-5.672-.352H8.301c-1.195 0-2.063.867-2.063 2.086s.867 2.086 2.063 2.086h29.648l5.696-.352l-7.922 7.196l-5.25 5.343c-.375.352-.563.914-.563 1.477c0 1.172.89 2.016 2.04 2.016c.562 0 1.054-.211 1.523-.657L49.059 29.57c.469-.445.703-.984.703-1.57"
-                      />
-                    </svg>
-                  </Tooltip.Trigger>
-                  <Tooltip.Popup className={styles.tooltip}>
-                    Open the account's usage settings
-                  </Tooltip.Popup>
-                </Tooltip.Root>
-              ) : (
-                <span className={styles.muted}>{heading}</span>
-              )}
-              {usage.windows.map((item, index) => (
-                <div className={styles.group} key={index}>
-                  <div className={styles.row}>
-                    <span className={styles.label}>{item.label}</span>
-                    {item.resetsAt != null && (
-                      <span className={styles.muted}>{resetLabel(item.resetsAt, clock)}</span>
-                    )}
-                    <span className={styles.secondary}>{item.percent.toFixed(0)}%</span>
-                  </div>
-                  <Bar percent={item.percent} />
-                </div>
-              ))}
-              {credits && credits.availableCount > 0 && (
-                <div className={styles.group}>
-                  <span className={styles.muted}>
-                    {creditSummary(credits.availableCount, credits.nextExpiresAt)}
-                  </span>
+                    <path d="M8 3v3a2 2 0 0 1-2 2H3 M21 8h-3a2 2 0 0 1-2-2V3 M3 16h3a2 2 0 0 1 2 2v3 M16 21v-3a2 2 0 0 1 2-2h3" />
+                  </svg>
+                  Compact context
+                </Tooltip.Trigger>
+                <Tooltip.Popup className={styles.tooltip}>
+                  Compact the conversation context
+                </Tooltip.Popup>
+              </Tooltip.Root>
+            )}
+            {(usage || error || loading) && <div className={styles.divider} />}
+            {usage ? (
+              <>
+                {link ? (
                   <Tooltip.Root>
                     <Tooltip.Trigger
-                      render={
-                        <Action
-                          type="button"
-                          disabled={redeeming}
-                          onClick={() => {
-                            setOpen(false)
-                            setConfirmation(meter)
-                          }}
-                        />
-                      }
+                      className={styles.link}
+                      onClick={() => {
+                        void One.Linking.open(link).catch(() =>
+                          onError('Could not open account settings.'),
+                        )
+                      }}
                     >
-                      <ResetIcon size={12} />
-                      Use reset
+                      <span className={styles.label}>{heading}</span>
+                      <svg width="10" height="10" viewBox="0 0 56 56" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M49.762 28c0-.586-.234-1.125-.703-1.57L33.543 10.938c-.516-.516-1.031-.704-1.594-.704c-1.148 0-2.039.844-2.039 2.016c0 .563.188 1.101.563 1.477l5.25 5.343l7.898 7.196l-5.672-.352H8.301c-1.195 0-2.063.867-2.063 2.086s.867 2.086 2.063 2.086h29.648l5.696-.352l-7.922 7.196l-5.25 5.343c-.375.352-.563.914-.563 1.477c0 1.172.89 2.016 2.04 2.016c.562 0 1.054-.211 1.523-.657L49.059 29.57c.469-.445.703-.984.703-1.57"
+                        />
+                      </svg>
                     </Tooltip.Trigger>
                     <Tooltip.Popup className={styles.tooltip}>
-                      Spend a banked reset to clear the 5-hour and weekly limits
+                      Open the account's usage settings
                     </Tooltip.Popup>
                   </Tooltip.Root>
-                </div>
-              )}
-            </>
-          ) : loading ? (
-            <div className={styles.loading} role="status" aria-label="Loading plan usage limits">
-              <div className={styles.placeholder} style={{ width: '132px' }} />
-              {[96, 120].map((width) => (
-                <div className={styles.group} key={width}>
-                  <div className={styles.row}>
-                    <div className={styles.placeholder} style={{ width: width + 'px' }} />
-                    <div className={styles.label} />
-                    <div className={styles.placeholder} style={{ width: '64px' }} />
+                ) : (
+                  <span className={styles.muted}>{heading}</span>
+                )}
+                {usage.windows.map((item, index) => (
+                  <div className={styles.group} key={index}>
+                    <div className={styles.row}>
+                      <span className={styles.label}>{item.label}</span>
+                      {item.resetsAt != null && (
+                        <span className={styles.muted}>{resetLabel(item.resetsAt, clock)}</span>
+                      )}
+                      <span className={styles.secondary}>{item.percent.toFixed(0)}%</span>
+                    </div>
+                    <Bar percent={item.percent} />
                   </div>
-                  <Bar percent={0} />
-                </div>
-              ))}
-            </div>
-          ) : error ? (
-            <div className={styles.group}>
-              <span className={styles.muted}>{heading}</span>
-              <span className={styles.secondary}>Unavailable — {error}</span>
-            </div>
-          ) : null}
-        </Popover.Popup>
+                ))}
+                {credits && credits.availableCount > 0 && (
+                  <div className={styles.group}>
+                    <span className={styles.muted}>
+                      {creditSummary(credits.availableCount, credits.nextExpiresAt)}
+                    </span>
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        render={
+                          <Action
+                            type="button"
+                            disabled={redeeming}
+                            onClick={() => {
+                              setOpen(false)
+                              setConfirmation(meter)
+                            }}
+                          />
+                        }
+                      >
+                        <ResetIcon size={12} />
+                        Use reset
+                      </Tooltip.Trigger>
+                      <Tooltip.Popup className={styles.tooltip}>
+                        Spend a banked reset to clear the 5-hour and weekly limits
+                      </Tooltip.Popup>
+                    </Tooltip.Root>
+                  </div>
+                )}
+              </>
+            ) : loading ? (
+              <div className={styles.loading} role="status" aria-label="Loading plan usage limits">
+                <div className={styles.placeholder} style={{ width: '132px' }} />
+                {[96, 120].map((width) => (
+                  <div className={styles.group} key={width}>
+                    <div className={styles.row}>
+                      <div className={styles.placeholder} style={{ width: width + 'px' }} />
+                      <div className={styles.label} />
+                      <div className={styles.placeholder} style={{ width: '64px' }} />
+                    </div>
+                    <Bar percent={0} />
+                  </div>
+                ))}
+              </div>
+            ) : error ? (
+              <div className={styles.group}>
+                <span className={styles.muted}>{heading}</span>
+                <span className={styles.secondary}>Unavailable — {error}</span>
+              </div>
+            ) : null}
+          </Popover.Popup>
+        )}
       </Popover.Root>
       {confirming && target && confirmation && (
         <AlertDialog.Root

@@ -1,3 +1,4 @@
+import { changeComposerBranch, type BranchChoice } from './branch-choice'
 import type {
   AgentSession,
   BranchSnapshot,
@@ -16,6 +17,7 @@ export const workspaceDefaults: WorkspacePreferences = {
 }
 
 export type WorkspaceChoice =
+  | BranchChoice
   | { kind: 'local' }
   | { kind: 'existing'; path: string; name: string; branch: string | null }
   | { kind: 'create'; base: string | null; name: string | null }
@@ -87,11 +89,24 @@ export async function chooseDraftWorkspace(
   choice: WorkspaceChoice,
   preferences: WorkspacePreferences,
   current: () => boolean,
+  daemon = 'local',
+  remoteScope?: string,
 ): Promise<SessionWorkspace> {
   const check = () => {
     if (!current() || !client.connected) throw new Error('The draft or its checkout changed.')
   }
   check()
+  if (choice.kind === 'branch')
+    return changeComposerBranch(
+      client,
+      task,
+      projectPath,
+      daemon,
+      choice,
+      true,
+      current,
+      remoteScope,
+    )
   if (choice.kind === 'local') return { kind: 'local' }
   if (choice.kind === 'existing') {
     const entries = await listExistingWorktrees(client, projectPath)

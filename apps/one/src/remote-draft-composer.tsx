@@ -1,3 +1,6 @@
+import { remoteGitTarget } from './remote-git'
+import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { useRemoteGitOwner } from './remote-git-owner'
 import { chooseDraftWorkspace } from './workspace-picker'
 import type { PendingSubmission } from './remote-submission'
 import { useEffect, useRef, useState } from 'react'
@@ -77,6 +80,9 @@ export function RemoteDraftComposer({
     })
     return initialWorktree ? { ...saved, workspace: initialWorktree } : saved
   })
+  const checkout = remoteGitTarget(hostId, draft, [{ id: projectId, path }])
+  const remoteScope = useRemoteTreeScope(workspace.remotes, hostId, identity)
+  const gitOwner = useRemoteGitOwner(checkout ? JSON.stringify([checkout.daemon, checkout.cwd]) : null, remoteScope)
   const latestDraft = useRef(draft)
   latestDraft.current = draft
   function setDraft(change: AgentSession | ((previous: AgentSession) => AgentSession)) {
@@ -177,9 +183,7 @@ export function RemoteDraftComposer({
         {controls}
         <NewTaskOptions
           draftTask={draft}
-          connectedClient={client}
           disabled={busy || moving || !client}
-          projectPath={path}
           setDraftTask={(change) =>
             setDraft((previous) =>
               typeof change === 'function' ? (change(previous) ?? previous) : change,
@@ -206,7 +210,14 @@ export function RemoteDraftComposer({
               operation.current = 'move'
               setMoving(true)
               try {
-                const next = await chooseDraftWorkspace(client, draft, path, choice, preferences, current)
+                const branch = choice.kind === 'branch' && choice.mode !== 'plan'
+                if (branch && (!checkout || gitOwner.state !== 'ready'))
+                  throw new Error('Check the remote checkout in the Git panel before switching branches.')
+                const next = await chooseDraftWorkspace(
+                  client, draft, path, choice, preferences,
+                  () => current() && (!branch || gitOwner.current()),
+                  checkout?.daemon, remoteScope ?? undefined,
+                )
                 if (!current()) {
                   const location = next.kind === 'worktree' ? ' The checkout is at ' + next.path + '.' : ''
                   throw new Error('The remote draft changed during the workspace switch.' + location)
