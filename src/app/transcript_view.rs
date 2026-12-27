@@ -6267,6 +6267,11 @@ impl Waku {
                     theme.text,
                 )
             }
+            EventContent::Outcome { .. } => (
+                "icons/check.svg",
+                tr!("boss.chat_completed"),
+                theme.success,
+            ),
             _ => (
                 "icons/circle-check.svg",
                 tr!("boss.chat_completed"),
@@ -6601,9 +6606,9 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let (icon_path, title, detail, metadata, project) = match message.notice.as_ref()? {
+        let (status_icon, title, detail, metadata, project) = match message.notice.as_ref()? {
             TranscriptNotice::BossOutcomeCompleted { .. } => (
-                "icons/circle-check.svg",
+                icon("icons/check.svg", 16.0, theme.success),
                 tr!("boss.outcome_completed_card"),
                 message.content.clone(),
                 None,
@@ -6612,7 +6617,7 @@ impl Waku {
             TranscriptNotice::BossNeedsHandoff {
                 project, outcome, ..
             } => (
-                "icons/arrow-right.svg",
+                icon("icons/arrow-right.svg", 16.0, theme.text_secondary),
                 tr!("boss.handoff_filter"),
                 message.content.clone(),
                 outcome.clone().filter(|title| title != &message.content),
@@ -6700,7 +6705,7 @@ impl Waku {
                         .items_center()
                         .min_w_0()
                         .gap(px(8.0))
-                        .child(icon(icon_path, 16.0, theme.text_secondary).flex_none())
+                        .child(status_icon)
                         .child(
                             div()
                                 .flex_none()
