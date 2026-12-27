@@ -7,7 +7,7 @@ import { userInfo } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { AgentSession, Project, WakuClient } from '@waku/client'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
-import { RemoteAuthCancelled } from '../src/remote-daemons'
+import { createRemoteDaemons, RemoteAuthCancelled } from '../src/remote-daemons'
 import { askpassRelay, createAskpassReader } from '../src/ssh-askpass'
 import { createBatchSshPlatform, type SshSystem } from '../src/ssh-batch-platform'
 import { createSshRemoteFactory } from '../src/ssh-transport'
@@ -121,7 +121,9 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       `from="127.0.0.1",restrict,port-forwarding,permitopen="127.0.0.1:*" ${publicKey}`,
       { mode: 0o600 },
     )
-    await writeFile(known, `[127.0.0.1]:${port} ${await readFile(`${hostKey}.pub`, 'utf8')}`)
+    const hostEntry = `[127.0.0.1]:${port}`
+    const hostPublicKey = await readFile(`${hostKey}.pub`, 'utf8')
+    await writeFile(known, release === 'missing' ? '' : `${hostEntry} ${hostPublicKey}`)
     await writeFile(config, [
       'ListenAddress 127.0.0.1',
       `Port ${port}`,
@@ -157,7 +159,9 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     const fixtureOptions = [
       '-F', '/dev/null', '-p', String(port), '-i', clientKey,
       '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
-      '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${known}`,
+      // Leave host-key policy to the actual connection path. No user or
+      // system trust database participates in this loopback fixture.
+      '-o', 'HashKnownHosts=no', '-o', `UserKnownHostsFile=${known}`,
       '-o', 'GlobalKnownHostsFile=/dev/null',
     ]
     const forwardPorts = new Set<number>()
@@ -226,6 +230,32 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       id: 'ssh-fixture',
       name: 'SSH smoke fixture',
       transport: { kind: 'ssh' as const, destination: `${userInfo().username}@127.0.0.1` },
+    }
+    if (release === 'missing') {
+      const start = (interactive: boolean) =>
+        platform.start(host.transport.destination, interactive, connectionDeadline())
+      async function expectRefusal(interactive: boolean, original: string) {
+        await rejects(async () => {
+          const unexpected = await start(interactive)
+          await unexpected.close()
+        }, /Could not establish the SSH connection/)
+        if (await readFile(known, 'utf8') !== original || controls.some((path) => existsSync(path)))
+          throw new Error('Refused SSH connection modified trust or left a control directory.')
+      }
+      await expectRefusal(false, '')
+      const first = await start(true)
+      await first.close()
+      const trusted = await readFile(known, 'utf8')
+      const expected = hostPublicKey.trim().split(/\s+/).slice(0, 2).join(' ')
+      if (trusted.trim() !== `${hostEntry} ${expected}`)
+        throw new Error('Explicit first contact did not pin the fixture host key.')
+      const mismatch = `${hostEntry} ${publicKey}`
+      await writeFile(known, mismatch)
+      await expectRefusal(false, mismatch)
+      await expectRefusal(true, mismatch)
+      await writeFile(known, trusted)
+      // The normal noninteractive bootstrap below must now reuse the pin.
+      console.log('OpenSSH verified first-contact trust and rejected changed host keys in both modes.')
     }
     function checkReleaseRequests() {
       if (
@@ -328,6 +358,41 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         throw new Error('The packaged bootstrap did not reuse the live daemon.')
     } finally {
       await reconnected.close()
+    }
+    if (release === 'missing') {
+      // Retire the actual OpenSSH master outside the registry. The closed
+      // socket must trigger a silent retry without a manual connect call.
+      const registry = createRemoteDaemons(open)
+      const initial = controls.length
+      try {
+        registry.setHosts([host])
+        registry.start()
+        await registry.connect(host.id)
+        const original = registry.clientFor(host.id)
+        const control = controls[initial]
+        if (!original?.connected || !control)
+          throw new Error('The SSH registry did not load the isolated host.')
+        const stopped = await system.run('/usr/bin/ssh', [
+          '-S', join(control, 'control'), '-O', 'exit', host.transport.destination,
+        ], null, connectionDeadline())
+        if (stopped.status !== 0) throw new Error('Could not stop the fixture SSH master.')
+        const deadline = connectionDeadline()
+        while (!deadline.aborted) {
+          const next = registry.clientFor(host.id)
+          if (next && next !== original && next.connected) break
+          await Bun.sleep(50)
+        }
+        const next = registry.clientFor(host.id)
+        const catalog = registry.state.hosts[host.id]?.catalog
+        if (!next?.connected || next === original || original.connected ||
+            controls.length !== initial + 2 || existsSync(control) ||
+            !catalog || !('type' in catalog) || !catalog.sessions.some(row => row.id === task.id) ||
+            await readFile(pidFile, 'utf8') !== pid)
+          throw new Error('SSH master loss did not recover the task on a single replacement link.')
+      } finally {
+        await registry.stop()
+      }
+      console.log('One recovered the remote catalog after losing its OpenSSH master.')
     }
     checkReleaseRequests()
     if (promptCount !== (interactive ? 3 + extraConnections : 0))

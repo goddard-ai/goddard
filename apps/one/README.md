@@ -73,9 +73,13 @@ The ZIP appears at the requested path only after verification passes. If
 another file appears there during the checks, the script leaves it intact.
 
 The SSH test starts a temporary loopback server with fixture keys and data.
-It checks release installation, checksum rejection, bundled-daemon upload
-fallback, passphrase prompts, reconnect, and cleanup. It also repeats the
-archive, landing, and cancellation checks over the SSH connection.
+It verifies that only an explicit first connection accepts a new host key
+and that both connection modes reject a changed key. It uses a temporary
+known-hosts file and leaves your SSH configuration untouched.
+It also checks release installation, checksum rejection, bundled-daemon upload
+fallback, passphrase prompts, automatic reconnection after losing an SSH
+control connection, and cleanup. It repeats the archive, landing, and
+cancellation checks over the SSH connection.
 
 To check daemon upgrade and rollback on fixture data, point the smoke test at an
 installed Rust desktop app:
