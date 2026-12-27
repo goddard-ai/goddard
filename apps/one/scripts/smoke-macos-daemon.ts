@@ -22,7 +22,7 @@ import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalog
 import { createFollowUpStore } from '../src/follow-up-store'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { acknowledgeCommit } from '../src/git-commit-journal'
-import { loadCommitRecovery, loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
+import { loadCommitRecovery, loadCommitReview, resumeCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
@@ -33,6 +33,8 @@ import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
+import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
+import { pushWorkspaceBranch } from '../src/workspace-push'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -55,7 +57,8 @@ import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcrip
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
-const bundle = process.argv[2] ?? fileURLToPath(
+const gitOnly = process.argv[2] === '--git-only'
+const bundle = process.argv[gitOnly ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -138,6 +141,54 @@ async function createRepository(repository: string) {
   git(repository, 'commit', '-m', 'Initial fixture')
 }
 
+function fixtureStorage(): Storage {
+  const entries = new Map<string, string>()
+  return {
+    getItem: (key: string) => entries.get(key) ?? null,
+    setItem: (key: string, value: string) => entries.set(key, value),
+    removeItem: (key: string) => entries.delete(key),
+    clear: () => entries.clear(),
+    key: (index: number) => [...entries.keys()][index] ?? null,
+    get length() { return entries.size },
+  }
+}
+
+async function checkRejectedCommitPush(context: CommitContext, upstream: string, storage: Storage) {
+  const { cwd, checkout } = context
+  const branch = 'refs/heads/smoke-worktree'
+  const before = git(cwd, 'rev-parse', 'HEAD')
+  const subject = 'Commit before rejected push'
+  await writeFile(join(cwd, 'recovery.txt'), 'local commit received\n')
+  git(cwd, 'add', '--', 'recovery.txt')
+  const review = await loadCommitReview(context)
+  // Reject publication in the temporary bare repository, without changing
+  // the client-side tracking ref or simulating a transport error.
+  git(upstream, 'config', 'receive.hideRefs', branch)
+  try {
+    await rejects(runCommitAction(context, review, 'both', subject, false, storage), /reject|hidden ref/i)
+  } finally {
+    git(upstream, 'config', '--unset', 'receive.hideRefs')
+  }
+  const receipt = storage.getItem('goddard.one.pending-commit:' + checkout)
+  const head = git(cwd, 'rev-parse', 'HEAD')
+  if (!receipt || git(upstream, 'rev-parse', branch) !== before ||
+      git(cwd, 'rev-parse', 'HEAD^') !== before || git(cwd, 'log', '-1', '--format=%s').trim() !== subject)
+    throw new Error('The rejected push must leave one local commit and an unchanged upstream.')
+  const recovery = await loadCommitRecovery(context, receipt, storage)
+  if (recovery.head !== head.trim() || acknowledgeCommit(checkout, receipt, context.current, storage).error)
+    throw new Error('The commit dialog could not acknowledge the new local HEAD.')
+  const resumed = await resumeCommitReview(context, recovery, storage)
+  if (resumed.message || resumed.review.counts.has_staged || !resumed.review.counts.can_push ||
+      git(upstream, 'rev-parse', branch) !== before || storage.length)
+    throw new Error('Review did not offer the pending push separately from the completed commit.')
+  await runCommitAction(context, resumed.review, 'push', '', false, storage)
+  if (git(upstream, 'rev-parse', branch) !== head || git(cwd, 'rev-parse', 'HEAD') !== head ||
+      git(cwd, 'diff', '--cached', '--name-only') ||
+      await readFile(join(cwd, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n')
+    throw new Error('The separate push changed local work or did not publish the recovered commit.')
+  return head
+}
+
 async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
   const worktree = remote?.cwd ?? join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
@@ -213,15 +264,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     staged.patch.includes('working copy change') ||
     !unstaged?.patch.includes('-reviewed change\n+working copy change\n')
   ) throw new Error('One did not keep the index and working-copy diffs separate.')
-  const entries = new Map<string, string>()
-  const storage = {
-    getItem: (key: string) => entries.get(key) ?? null,
-    setItem: (key: string, value: string) => entries.set(key, value),
-    removeItem: (key: string) => entries.delete(key),
-    clear: () => entries.clear(),
-    key: (index: number) => [...entries.keys()][index] ?? null,
-    get length() { return entries.size },
-  }
+  const storage = fixtureStorage()
   await writeFile(stagedPath, 'different staged bytes\n')
   git(worktree, 'add', '--', 'staged.txt')
   await writeFile(stagedPath, 'working copy change\n')
@@ -342,7 +385,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     throw new Error('A clean ahead checkout should offer Push changes.')
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Moved HEAD after push review')
-  const expectedHead = git(worktree, 'rev-parse', 'HEAD')
+  const pushedHead = git(worktree, 'rev-parse', 'HEAD')
   await rejects(
     pushReviewedBranch(client, worktree, 'main', pushReview, context.current),
     /commit changed after review/,
@@ -356,11 +399,12 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const readyToPush = await loadCommitReview(context)
   await pushReviewedBranch(client, worktree, 'main', readyToPush, context.current)
   if (
-    git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== expectedHead ||
+    git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== pushedHead ||
     git(worktree, 'diff', '--cached', '--name-only') ||
     await readFile(join(worktree, 'unstaged.txt'), 'utf8') !== 'unreviewed change\n'
   ) throw new Error('Pushing did not preserve the worktree and index while publishing HEAD.')
 
+  const expectedHead = await checkRejectedCommitPush(context, upstream, storage)
   const peer = join(dirname(worktree), 'upstream-writer')
   git(repository, 'clone', '--branch', 'smoke-worktree', upstream, peer)
   git(peer, 'config', 'user.name', 'Goddard Smoke Test')
@@ -588,6 +632,61 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     storage.length
   ) throw new Error('Commit all did not preserve the ignored file or isolate the commit to the worktree.')
 
+}
+
+async function checkLandingFollowUp(client: WakuClient, project: Project) {
+  const repo = project.path
+  const upstream = join(data, 'upstream.git')
+  const cwd = join(data, 'land-and-push')
+  const branch = 'smoke-land'
+  git(repo, 'push', '-u', 'origin', 'main')
+  const original = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'worktree', 'add', '-b', branch, cwd, 'main')
+  await writeFile(join(cwd, 'landed.txt'), 'landed from One\n')
+  git(cwd, 'add', '--', 'landed.txt')
+  git(cwd, 'commit', '-m', 'Land and push fixture')
+  const { task } = prepareNewTask(newTask(project.id), branch)
+  task.workspace = { kind: 'worktree', path: cwd, name: branch, branch, baseBranch: 'main' }
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [project], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not save the landing fixture.')
+  const current = () => client.connected
+  const warnings: string[] = []
+  const conflict = await landTask(client, task, 'local', fixtureStorage(), current, () => {},
+    warning => warnings.push(warning))
+  const slot = landingFollowUp(client)
+  const offer = slot.offer && { ...slot.offer }
+  if (conflict || !offer || offer.phase !== 'push' || offer.base !== 'main' || !matchesFollowUp(task, offer) ||
+      git(repo, 'show', 'main:landed.txt') !== 'landed from One\n' ||
+      git(upstream, 'rev-parse', 'refs/heads/main') !== original)
+    throw new Error('Landing did not offer a separate push for the newly updated base.')
+  await pushWorkspaceBranch(client, task, cwd, current, offer)
+  const archive = slot.offer && { ...slot.offer }
+  if (!archive || archive.phase !== 'archive' || archive.id !== offer.id ||
+      git(upstream, 'rev-parse', 'refs/heads/main') !== git(repo, 'rev-parse', 'main'))
+    throw new Error('The confirmed base push did not offer Archive on its original task.')
+  let generation = 0
+  const context: ArchiveContext = {
+    client, clientId: crypto.randomUUID(), generation: () => ++generation, current,
+    async confirm() { return true },
+  }
+  const catalog = await client.request({ type: 'loadTaskState' })
+  const selected = catalog.type === 'taskState' && catalog.sessions.find(row => row.id === task.id)
+  if (!selected || !matchesFollowUp(selected, archive)) throw new Error('Lost the landed task.')
+  let pending: ReturnType<typeof archiveTask> | undefined
+  acceptArchive(client, archive, () => {
+    pending = archiveTask(context, selected)
+    return true
+  })
+  const receipt = await pending
+  if (receipt?.archived_at == null || slot.offer || warnings.length)
+    throw new Error('Archive did not consume the landing offer cleanly.')
+  const restored = await undoTaskArchive(context, receipt)
+  if (restored.archived_at != null || slot.offer)
+    throw new Error('Undoing archive replayed a landing suggestion.')
 }
 
 async function checkArchiveRestoration(client: WakuClient, project: Project, directory: string) {
@@ -1642,7 +1741,7 @@ async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof pre
     throw new Error('The legacy task or its saved message did not survive the daemon switch.')
 }
 
-try {
+async function runSmoke() {
   const repository = join(data, 'repository')
   await createRepository(repository)
   const project: Project = {
@@ -1653,6 +1752,17 @@ try {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (gitOnly) {
+    const daemon = makeDaemon()
+    const client = await connect(daemon)
+    await checkWorktreeCommit(client, repository)
+    await checkLandingFollowUp(client, project)
+    await checkArchiveRestoration(client, project, data)
+    client.disconnect()
+    await daemon.stop()
+    console.log('Bundled daemon passed isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
+    return
   }
   const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
   const previousExecutable = rollbackApp && join(resolve(rollbackApp), 'Contents/MacOS/Goddard')
@@ -1983,7 +2093,20 @@ try {
     console.log('The preview daemon confirmed the rewind generation and fork receipt after reopening the rolled-back store.')
     console.log('The GPUI daemon read the upgraded project, tasks, recovered rewind draft and fork history, landing history, parked transcript, draft setting, edited task draft and untouched new-task draft.')
   }
+  // Keep the follow-up's task catalog separate from upgrade and rollback fixtures.
+  const followUpData = join(data, 'follow-up-daemon')
+  await mkdir(followUpData)
+  const followUpDaemon = makeDaemon(followUpData)
+  const followUpClient = await connect(followUpDaemon)
+  await checkLandingFollowUp(followUpClient, project)
+  followUpClient.disconnect()
+  await followUpDaemon.stop()
+  console.log('Bundled daemon passed rejected commit-and-push recovery, landing, base push and archive follow-ups.')
   console.log('Bundled daemon passed restart, legacy checkpoint repair, parked transcript restoration, follow-up queue, direct remote, remote attachments and code-block reattachment, local and remote worktree Git and transcript commit review, archive restoration with and without edits, landing reconnect and cancellation, rewind, and terminal checks.')
+}
+
+try {
+  await runSmoke()
 } finally {
   for (const client of clients) client.disconnect()
   await Promise.all([...children].map(async (child) => {
