@@ -3586,6 +3586,7 @@ pub fn apply_session_detail(session: &mut AgentSession, stored: AgentSession) {
     // Effort is a list column; a column-only save may be ahead of the blob.
     session.service_tier = stored.service_tier;
     session.context_window = stored.context_window;
+    session.thread_goal = stored.thread_goal;
     session.context_usage = stored.context_usage;
     session.runtime_event_cursor = stored.runtime_event_cursor;
     // The lineage belongs to these details, never to a newer list-row echo.
@@ -6131,6 +6132,17 @@ mod tests {
             adopted_by: None,
             borrowed: true,
         };
+        let goal = crate::model::ThreadGoal {
+            objective: "Investigate the failure".into(),
+            status: crate::model::ThreadGoalStatus::Active,
+            managed_since_message: None,
+            managed_id: None,
+            managed_last_turn: None,
+            token_budget: Some(10000),
+            tokens_used: 500,
+            time_used_seconds: 12,
+        };
+        state.sessions[0].thread_goal = Some(goal.clone());
         state.sessions[0].begin_turn("Ask");
         state.sessions[0].push_message(MessageRole::Assistant, "an answer");
         state.sessions[0].finish_active_turn(crate::model::TurnStatus::Completed);
@@ -6171,6 +6183,7 @@ mod tests {
 
         reopened.hydrate(&mut restored.sessions[0]).unwrap();
         let session = &restored.sessions[0];
+        assert_eq!(session.thread_goal.as_ref(), Some(&goal));
         assert!(session.detail_loaded);
         assert_eq!(session.turns.len(), 1);
         assert_eq!(
