@@ -26,6 +26,7 @@ export type RemoteTerminalProps = {
   cardHeight: number
   terminalActions: Map<string, TerminalActions>
   openPalette: (id: string) => void
+  openFinder: () => void
   stopTaskFromTerminal?: () => void
 }
 
@@ -163,6 +164,7 @@ export function RemoteTerminalDock({
   cardHeight,
   terminalActions,
   openPalette,
+  openFinder,
   stopTaskFromTerminal,
   focusComposer,
   closeState,
@@ -464,6 +466,7 @@ export function RemoteTerminalDock({
                     } else if (shortcut === 'split' || shortcut === 'split-down')
                       dock.open(id, shortcut === 'split-down')
                     else if (shortcut === 'maximize') expand(id)
+                    else if (shortcut === 'finder') openFinder()
                     else if (shortcut === 'palette') openPalette(id)
                     else if (shortcut === 'cycle') {
                       if (dock.cycle()) hide()

@@ -5,7 +5,7 @@ import { installTerminalFind } from './find.web'
 import { WTerm } from '@wterm/dom'
 import { GhosttyCore } from '@wterm/ghostty'
 import '@wterm/dom/css'
-import { shellControlKey } from './control-keys'
+import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { terminalScrollback } from './scrollback'
 import { clearScrollbackSequence } from './clear-scrollback'
@@ -200,12 +200,11 @@ document.addEventListener(
       selection.selectAllChildren(grid)
       return
     }
-    const shortcut = !event.shiftKey && key === 'w' ? 'close'
-      : !event.shiftKey && key === 'k' ? 'palette' : null
+    const shortcut = terminalWindowShortcut(event)
     if (!shortcut) return
     event.preventDefault()
     event.stopImmediatePropagation()
-    send({ type: 'shortcut', shortcut })
+    if (!event.repeat || shortcut !== 'finder') send({ type: 'shortcut', shortcut })
   },
   true,
 )

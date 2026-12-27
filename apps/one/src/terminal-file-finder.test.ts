@@ -1,0 +1,69 @@
+import { expect, test } from 'bun:test'
+import { terminalFileRoot } from './terminal-file-finder'
+
+const groups = [{ first: 'one', second: 'two', down: false }]
+const terminals = [
+  { id: 'one', cwd: '/start', launchDirectory: '/split', shell: { workingDirectory: '' } },
+  { id: 'two', owner: 'private', cwd: '/repo', shell: { workingDirectory: '/repo/nested' } },
+  { id: 'other', cwd: '/elsewhere', shell: { workingDirectory: '' } },
+]
+test('full-width file search follows the last focused pane and gives zoom priority', () => {
+  expect(terminalFileRoot('one', groups, terminals, null, 'two')).toMatchObject({
+    pane: 'two',
+    owner: 'private',
+    path: '/repo/nested',
+  })
+  expect(terminalFileRoot('one', groups, terminals, 'one', 'two')).toMatchObject({
+    pane: 'one',
+    path: '/split',
+  })
+  expect(terminalFileRoot('one', groups, terminals, 'other', 'other')?.pane).toBe('one')
+  expect(terminalFileRoot(null, groups, terminals, null, 'one')).toBeNull()
+})
+test('directory, owner and pane changes invalidate pending terminal search results', () => {
+  const scope = (items: typeof terminals) =>
+    terminalFileRoot('one', groups, items, null, 'two')?.scope
+  for (const change of [{ owner: 'next' }, { shell: { workingDirectory: '/new' } }]) {
+    expect(
+      scope(terminals.map((row) => (row.id === 'two' ? { ...row, ...change } : row))),
+    ).not.toBe(scope(terminals))
+  }
+  expect(terminalFileRoot('one', groups, terminals, null, 'one')?.scope).not.toBe(scope(terminals))
+  expect(terminalFileRoot('one', groups, terminals.slice(0, 1), null, 'two')).toBeNull()
+})
+test('do not resolve an invalid shell location against a hidden task checkout', () => {
+  for (const path of ['relative', '/invalid\0path']) {
+    expect(
+      terminalFileRoot(
+        'one',
+        [],
+        [{ ...terminals[0]!, shell: { workingDirectory: path } }],
+        null,
+        null,
+      ),
+    ).toBeNull()
+  }
+})
+
+test('terminal command-P reaches the finder without claiming shell control keys or composition', async () => {
+  const { terminalWindowShortcut } = await import('../terminal/control-keys')
+  const key = {
+    key: 'p',
+    metaKey: true,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+  }
+  expect(terminalWindowShortcut(key)).toBe('finder')
+  for (const change of [
+    { ctrlKey: true },
+    { metaKey: false },
+    { altKey: true },
+    { shiftKey: true },
+    { isComposing: true },
+  ])
+    expect(terminalWindowShortcut({ ...key, ...change })).toBeNull()
+  expect(terminalWindowShortcut({ ...key, key: 'k' })).toBe('palette')
+  expect(terminalWindowShortcut({ ...key, key: 'w' })).toBe('close')
+})

@@ -84,7 +84,7 @@ export function TerminalView({
   onExit: () => void
   onError: (message: string) => void
   onShortcut: (
-    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
+    shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'finder' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
   ) => void
   onFocusChange: (focused: boolean) => void
   onEscape: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void

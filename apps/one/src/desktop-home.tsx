@@ -1,3 +1,4 @@
+import { terminalFileRoot } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
@@ -329,7 +330,7 @@ function DesktopWorkspace() {
     setTurnReview(request)
     setTaskPanel(requestedTaskPanel)
   }
-  const [fileFinderOpen, setFileFinderOpen] = useState(false)
+  const [fileFinderOpen, setFileFinderOpen] = useState<false | 'workspace' | 'terminal'>(false)
   const [remoteFinderOpen, setRemoteFinderOpen] = useState(false)
   const [remoteFileRequest, setRemoteFileRequest] = useState<RemoteFileRequest | null>(null)
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
@@ -355,7 +356,8 @@ function DesktopWorkspace() {
     hostIdentity?: object
   } | null>(null)
   const [remoteFinderProjects, setRemoteFinderProjects] = useState<FinderProject[]>([])
-  const [projectFile, setProjectFile] = useState<{
+  const [pickedFile, setProjectFile] = useState<{
+    terminal?: { anchor: string; pane: string; client: WakuClient; privateTask: boolean }
     id: string
     projectId: string
     cwd: string
@@ -474,6 +476,9 @@ function DesktopWorkspace() {
   useEffect(() => () => terminalCloseQueue.dispose(), [terminalCloseQueue])
   const [selectedTaskId, setSelectedTask] = useState<string | null>(null)
   const [selectedTerminalId, setSelectedTerminalId] = useState<string | null>(null)
+  const projectFile = pickedFile?.terminal
+    ? pickedFile.terminal.anchor === selectedTerminalId && pickedFile.terminal.client === connectedClient ? pickedFile : null
+    : selectedTerminalId ? null : pickedFile
   const selectedTerminalRef = useRef(selectedTerminalId)
   selectedTerminalRef.current = selectedTerminalId
   const forkingTasks = useRef(new Set<string>())
@@ -2671,6 +2676,9 @@ function DesktopWorkspace() {
       : selectedTask?.workspace?.kind === 'newWorktree'
         ? null
         : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+  const terminalRoot = terminalFileRoot(selectedTerminalId, paneGroups, terminals, paneZoom, paneFocus)
+  const terminalRootRef = useRef(terminalRoot?.scope)
+  terminalRootRef.current = terminalRoot?.scope
   const finderBase =
     !finderProject && selectedTask?.workspace?.kind === 'newWorktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -2757,18 +2765,19 @@ function DesktopWorkspace() {
           JSON.stringify(project.owner) === JSON.stringify(finderProject.owner),
       )
     ) return
-    setFileFinderOpen(false)
+    setFileFinderOpen((open) => open === 'terminal' ? open : false)
     setFinderProject(null)
-    setProjectFile(null)
+    setProjectFile((file) => file?.terminal ? file : null)
   }, [finderProject, finderProjects])
   useEffect(() => {
-    if (
-      fileFinderOpen &&
-      (!(selectedTask || finderProject) || !finderCwd || !finderClient ||
-        (finderProject ? !finderProjectConnected() : phase !== 'connected'))
-    )
+    if (fileFinderOpen === 'terminal') {
+      if (!terminalRoot || !connectedClient || phase !== 'connected') setFileFinderOpen(false)
+    } else if (fileFinderOpen && (selectedTerminalId || !(selectedTask || finderProject) ||
+        !finderCwd || !finderClient || (finderProject ? !finderProjectConnected() : phase !== 'connected'))) {
       setFileFinderOpen(false)
-  }, [fileFinderOpen, selectedTask, finderProject, finderCwd, finderClient, phase, remoteFinderProjects])
+    }
+  }, [fileFinderOpen, selectedTask, selectedTerminalId, terminalRoot?.scope, connectedClient,
+    finderProject, finderCwd, finderClient, phase, remoteFinderProjects])
   const gitBase =
     selectedTask?.workspace?.kind === 'worktree'
       ? (selectedTask.workspace.baseBranch ?? null)
@@ -3470,6 +3479,68 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [projectPickerOpen, customCommandsPage, imageViewerOpen, fileFinderOpen, remoteFinderOpen, finderProjectPickerOpen, focusedTerminalId])
 
+  function canToggleFileFinder() {
+    if (((!remoteSelected || selectedTerminalId) && (!connectedClient || phase !== 'connected')) ||
+        projectPickerOpen || imageViewerOpen) return false
+    return !!(fileFinderOpen || remoteFinderOpen || finderProjectPickerOpen || commandPaletteOpen ||
+      !document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'))
+  }
+
+  function closeTerminalFinder() {
+    setFileFinderOpen(false)
+    if (terminalRoot && terminalRootRef.current === terminalRoot.scope &&
+        connectedClientRef.current === connectedClient) {
+      setTerminalFocusRequest((current) => current + 1)
+    }
+  }
+
+  function toggleFileFinder() {
+    if (remoteSelected && !selectedTerminalId) {
+      if (!remoteFinderCurrentVisit()) {
+        setWorkspaceError('The remote task workspace is unavailable.')
+        return
+      }
+      if (!remoteFinderOpen) fileFinderPreviousFocus.current = document.activeElement as HTMLElement | null
+      setCommandPaletteOpen(false)
+      setRemoteFinderOpen((open) => !open)
+      return
+    }
+    if (finderProjectPickerOpen) {
+      finderProjectRequest.current++
+      setFinderProjectConnecting(false)
+      setFinderProjectPickerOpen(false)
+      fileFinderPreviousFocus.current?.focus()
+      return
+    }
+    if (!fileFinderOpen)
+      fileFinderPreviousFocus.current = commandPaletteOpen
+        ? null
+        : (document.activeElement as HTMLElement | null)
+    setCommandPaletteOpen(false)
+    if (selectedTerminalId) {
+      if (fileFinderOpen) closeTerminalFinder()
+      else if (terminalRoot) setFileFinderOpen('terminal')
+      else setWorkspaceError('The terminal working directory is unavailable.')
+      return
+    }
+    if (finderProject && !finderProjectConnected()) {
+      finderProjectRequest.current++
+      setFinderProjectError(null)
+      setFinderProjectPickerOpen('files')
+      return
+    }
+    if (!finderCwd) {
+      if (finderProjects.length) {
+        finderProjectRequest.current++
+        setFinderProjectError(null)
+        setFinderProjectPickerOpen('files')
+      }
+      else setWorkspaceError('Add a project to search its files.')
+      return
+    }
+    setFileFinderOpen((open) => open ? false : 'workspace')
+  }
+
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
       const event = raw as unknown as KeyboardEvent
@@ -3480,63 +3551,18 @@ function DesktopWorkspace() {
         event.shiftKey ||
         event.isComposing ||
         event.key.toLowerCase() !== 'p' ||
-        ((!remoteSelected || selectedTerminalId) && (!connectedClient || phase !== 'connected')) ||
-        projectPickerOpen ||
-        imageViewerOpen
-      )
-        return
-      if (
-        !fileFinderOpen &&
-        !remoteFinderOpen &&
-        !finderProjectPickerOpen &&
-        document.querySelector('[role="dialog"], [role="menu"]') &&
-        !commandPaletteOpen
+        event.defaultPrevented ||
+        !canToggleFileFinder()
       )
         return
       event.preventDefault()
-      if (remoteSelected && !selectedTerminalId) {
-        if (!remoteFinderCurrentVisit()) {
-          setWorkspaceError('The remote task workspace is unavailable.')
-          return
-        }
-        if (!remoteFinderOpen) fileFinderPreviousFocus.current = document.activeElement as HTMLElement | null
-        setCommandPaletteOpen(false)
-        setRemoteFinderOpen((open) => !open)
-        return
-      }
-      if (finderProjectPickerOpen) {
-        finderProjectRequest.current++
-        setFinderProjectConnecting(false)
-        setFinderProjectPickerOpen(false)
-        fileFinderPreviousFocus.current?.focus()
-        return
-      }
-      if (!fileFinderOpen)
-        fileFinderPreviousFocus.current = commandPaletteOpen
-          ? null
-          : (document.activeElement as HTMLElement | null)
-      setCommandPaletteOpen(false)
-      if (finderProject && !finderProjectConnected()) {
-        finderProjectRequest.current++
-        setFinderProjectError(null)
-        setFinderProjectPickerOpen('files')
-        return
-      }
-      if (!finderCwd) {
-        if (finderProjects.length) {
-          finderProjectRequest.current++
-          setFinderProjectError(null)
-          setFinderProjectPickerOpen('files')
-        }
-        else setWorkspaceError('Add a project to search its files.')
-        return
-      }
-      setFileFinderOpen((open) => !open)
+      if (!event.repeat) toggleFileFinder()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [
     selectedTask,
+    terminalRoot?.scope,
     finderCwd,
     connectedClient,
     phase,
@@ -5668,6 +5694,15 @@ function DesktopWorkspace() {
     }
   }
 
+  const previewOwner = projectFile?.terminal
+    ? { client: projectFile.terminal.client, scope: daemonIdentity, treeScope: primaryTreeScope,
+        taskId: projectFile.projectId, privateTask: projectFile.terminal.privateTask }
+    : projectFile && finderProject && projectFile.projectId === finderProject.id && projectFile.cwd === finderProject.path
+      ? { client: finderProject.client, scope: finderProject.scope,
+          treeScope: finderProject.owner.kind === 'local' ? primaryTreeScope : finderTreeScope,
+          taskId: 'project:' + projectFile.projectId, privateTask: false }
+      : null
+
   const desktopWindow = useWindow()
   useCommand('closeSurface', () => {
     const remote = !!remoteSelected && !selectedTerminalId
@@ -6620,6 +6655,7 @@ function DesktopWorkspace() {
             onLand={landFromComposer}
             readDelay={desktopPreferences.taskReadDelaySeconds}
             terminalActions={terminalActions.current}
+            openFinder={() => { if (canToggleFileFinder()) toggleFileFinder() }}
             openPalette={(id) => {
               setPaletteTerminalId(id)
               setCommandPaletteOpen(true)
@@ -6836,11 +6872,12 @@ function DesktopWorkspace() {
                   }
                   terminalActions={terminalActions.current}
                   focusRequest={terminalFocusRequest}
-                  onFocusChange={(focused) =>
+                  onFocusChange={(focused) => {
+                    if (focused && selectedTerminalId && terminalIsVisible(terminal)) setPaneFocus(terminal.id)
                     setFocusedTerminalId((current) =>
                       focused ? terminal.id : current === terminal.id ? null : current,
                     )
-                  }
+                  }}
                   onEscape={(action, deadline) => {
                     if (action === 'clear') {
                       setTerminalEscapeArm((current) =>
@@ -6957,6 +6994,9 @@ function DesktopWorkspace() {
                     else if (shortcut === 'split' || shortcut === 'split-down' || shortcut === 'new')
                       splitTerminal(terminal, shortcut === 'split-down')
                     else if (shortcut === 'maximize') toggleTerminalMaximize(terminal)
+                    else if (shortcut === 'finder') {
+                      if (canToggleFileFinder()) toggleFileFinder()
+                    }
                     else if (shortcut === 'palette') {
                       setPaletteTerminalId(terminal.id)
                       setCommandPaletteOpen(true)
@@ -7941,7 +7981,7 @@ function DesktopWorkspace() {
               })
               setProjectFile(null)
               setFinderProjectPickerOpen(false)
-              setFileFinderOpen(true)
+              setFileFinderOpen('workspace')
             } catch {
               if (finderProjectRequest.current === request)
                 setFinderProjectError('Could not connect to the remote project.')
@@ -7951,18 +7991,17 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!inboxOpen && projectFile && finderProject && projectFile.projectId === finderProject.id &&
-        projectFile.cwd === finderProject.path && (
+      {!inboxOpen && projectFile && previewOwner && (
           <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
             <GitFilePreview
-              key={JSON.stringify([finderProject.scope, projectFile.projectId, projectFile.cwd])}
-              client={finderProject.client}
+              key={JSON.stringify([previewOwner.scope, projectFile.projectId, projectFile.cwd])}
+              client={previewOwner.client}
               cwd={projectFile.cwd}
-              daemon={finderProject.scope}
-              taskId={`project:${projectFile.projectId}`}
-              treeScope={finderProject.owner.kind === 'local' ? primaryTreeScope : finderTreeScope}
-              treeOwner={finderProject.scope}
-              privateTask={false}
+              daemon={previewOwner.scope}
+              taskId={previewOwner.taskId}
+              treeScope={previewOwner.treeScope}
+              treeOwner={previewOwner.scope}
+              privateTask={previewOwner.privateTask}
               workspaceRevision={0}
               target={projectFile.target}
               onOpen={(target) => setProjectFile((current) =>
@@ -7972,7 +8011,31 @@ function DesktopWorkspace() {
             />
           </DesktopSidePanel>
         )}
-      {fileFinderOpen && (selectedTask || finderProject) && finderCwd && finderClient &&
+      {fileFinderOpen === 'terminal' && selectedTerminalId && terminalRoot && connectedClient?.connected && (
+        <FileFinder
+          key={terminalRoot.scope}
+          client={connectedClient}
+          root={terminalRoot.path}
+          task={null}
+          previousFocus={fileFinderPreviousFocus.current}
+          canRestoreFocus={() => terminalRootRef.current === terminalRoot.scope && connectedClientRef.current === connectedClient}
+          onClose={closeTerminalFinder}
+          onSelect={(target) => {
+            if (terminalRootRef.current !== terminalRoot.scope || connectedClientRef.current !== connectedClient ||
+                !connectedClient.connected) return
+            const privateTask = !terminalHistoryAllowed(terminalRoot.owner, [
+              ...(terminalHistoryOwners.current.taskState?.sessions ?? []),
+              ...Object.values(terminalHistoryOwners.current.draftTasks),
+            ])
+            setProjectFile({
+              id: crypto.randomUUID(), projectId: 'terminal:' + terminalRoot.pane, cwd: terminalRoot.path, target,
+              terminal: { anchor: selectedTerminalId, pane: terminalRoot.pane, client: connectedClient, privateTask },
+            })
+            setFileFinderOpen(false)
+          }}
+        />
+      )}
+      {fileFinderOpen === 'workspace' && !selectedTerminalId && (selectedTask || finderProject) && finderCwd && finderClient &&
         (finderProject ? finderProjectConnected() : phase === 'connected') && (
         <FileFinder
           key={JSON.stringify([daemonIdentity, finderProject?.id ?? selectedTask?.id, finderScope])}
