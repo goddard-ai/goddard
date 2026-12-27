@@ -1,3 +1,4 @@
+import { displayMessage } from './message-display'
 import { StatusNotice } from './status-notice'
 import { noticeLayout } from './transcript-notice'
 import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
@@ -852,7 +853,7 @@ export function TranscriptView({
       // Only project the edit into this bubble. The daemon still owns the original
       // message until it confirms the rewind and the replacement submission.
       const replacement = edit?.busy ? edit.text.trim() : undefined
-      const content = replacement ?? atomVisibleText(row.message.display_content ?? row.message.content)
+      const content = replacement ?? atomVisibleText(displayMessage(row.message, row.partial).text)
       const rewindTurn = row.message.turn_id
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined

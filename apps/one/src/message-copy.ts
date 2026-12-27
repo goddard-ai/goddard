@@ -1,3 +1,4 @@
+import { displayMessage } from './message-display'
 import {
   assistantResponseFooters,
   atomVisibleText,
@@ -21,7 +22,8 @@ export function canCopyMessage(message: Message, partial: boolean): boolean {
 
 /** Plain-text clipboard fallback matching the desktop's folded-paste expansion. */
 export function messageCopyText(message: Message): string {
-  let rest = message.display_content ?? message.content
+  const { text, atoms } = displayMessage(message)
+  let rest = text
   let result = ''
   let index = 0
   while (true) {
@@ -32,7 +34,7 @@ export function messageCopyText(message: Message): string {
     if (end < 0) break
     result += rest.slice(0, start)
     const span = inner.slice(0, end)
-    const atom = message.atoms?.[index++]
+    const atom = atoms?.[index++]
     const selectors = span.match(/^[\uFE00-\uFE0F]+/)?.[0].length ?? 0
     if (!span.startsWith('\uFFFB') && selectors !== 32 && atom) {
       result += `\n\n> **Pasted text**\n>${atom.payload

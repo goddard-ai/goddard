@@ -1,3 +1,4 @@
+import { displayMessage } from './message-display'
 import { readEarlierTranscriptPage } from './transcript-data'
 import { atomVisibleText, type ActivityItem, type AgentSession, type ReferenceContext, type TranscriptWindow, type WakuClient } from '@waku/client'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -275,18 +276,7 @@ export async function transcriptFinderLinks(
   for (const message of task.messages) {
     if (!active()) return null
     if (!message.hidden) {
-      let text = message.display_content ?? message.content
-      if (message.role === 'user') {
-        const open = '<boss-session-rotation>'
-        const close = '</boss-session-rotation>'
-        let offset = text.indexOf(open)
-        while (offset !== -1) {
-          const end = text.indexOf(close, offset + open.length)
-          if (end === -1) break
-          text = text.slice(0, offset) + text.slice(end + close.length)
-          offset = text.indexOf(open, offset)
-        }
-      }
+      const { text } = displayMessage(message)
       collectMarkdown(atomVisibleText(text), root, paths)
     }
     if (++count % 8 === 0) await new Promise<void>((resolve) => setTimeout(resolve, 0))
