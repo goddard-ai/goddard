@@ -43,7 +43,14 @@ export class TerminalSession {
     // changes immediately, but never claim a PTY until open has been requested.
     if (typeof this.client.subscribeConnectionState === 'function') {
       this.unsubscribeConnection = this.client.subscribeConnectionState((state) => {
-        if (this.disposed || this.exited) return
+        if (this.disposed) return
+        if (this.exited) {
+          if (state === 'disconnected' && this.replayBuffer) {
+            this.connectionEpoch = Symbol()
+            this.flushReplay()
+          }
+          return
+        }
         if (state === 'disconnected') {
           this.disconnected = true
           this.connectionEpoch = Symbol()
@@ -86,7 +93,7 @@ export class TerminalSession {
     this.size = { cols, rows }
     this.initialClaim = this.resume
     this.unsubscribe = this.client.subscribe(this.id, this.id, (event) => {
-      if (this.disposed) return
+      if (this.disposed || this.exited) return
       if (event.event.kind === 'terminalOutput') {
         const payload = event.event.payload as { data?: string }
         if (!payload.data) return
@@ -104,9 +111,11 @@ export class TerminalSession {
         } catch {
           this.events.error('Could not decode terminal output.')
         }
-      } else if (event.event.kind === 'terminalExited' && !this.exited) {
+      } else if (event.event.kind === 'terminalExited') {
+        // Stop input immediately, but the final bytes can still be waiting
+        // for a reconnect acknowledgement or renderer reset.
         this.exited = true
-        this.events.exit()
+        if (!this.replayBuffer) this.events.exit()
       } else if (event.event.kind === 'terminalError') {
         this.events.error(
           typeof event.event.payload === 'string' ? event.event.payload : 'Terminal failed.',
@@ -218,15 +227,16 @@ export class TerminalSession {
   private flushReplay(skip?: number) {
     const buffer = this.replayBuffer
     this.replayBuffer = undefined
-    if (!buffer?.length) return
+    if (!buffer) return
     // Without an acknowledgement keep the screen, but still deduplicate
     // the drained frame and track subsequent live bytes for the next claim.
-    const prefix = skip ?? this.replay.consume(buffer[0]).skip
+    const prefix = skip ?? (buffer.length ? this.replay.consume(buffer[0]).skip : 0)
     for (const [index, bytes] of buffer.entries()) {
       if (index > 0) this.replay.observe(bytes)
       const unseen = index === 0 ? bytes.subarray(prefix) : bytes
       if (unseen.length) this.events.output(unseen)
     }
+    if (this.exited && !this.disposed) this.events.exit()
   }
 
   private async reattach(): Promise<void> {

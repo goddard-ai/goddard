@@ -91,7 +91,12 @@ export class TerminalBridge {
         exit: () => {
           this.exited = true
           this.checkout.invalidate()
-          if (!this.disposed) this.events.exit()
+          // Exiting can unmount WebKit. Let queued writes reach it first.
+          this.output = this.output
+            .then(() => {
+              if (!this.disposed) this.events.exit()
+            })
+            .catch((cause) => this.fail(cause))
         },
         error: (message) => {
           if (!this.disposed) this.events.error(message)

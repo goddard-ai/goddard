@@ -70,7 +70,8 @@ const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
 const gitOnly = process.argv[2] === '--git-only'
 const promptOnly = process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
-const bundle = process.argv[gitOnly || promptOnly || attentionOnly ? 3 : 2] ?? fileURLToPath(
+const terminalOnly = process.argv[2] === '--terminal-only'
+const bundle = process.argv[gitOnly || promptOnly || attentionOnly || terminalOnly ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -1882,6 +1883,36 @@ async function checkTerminal(
   )
 }
 
+async function checkTerminalExit(client: WakuClient) {
+  let output = ''
+  let exited = false
+  let failure: string | undefined
+  const terminal = new TerminalBridge(client, crypto.randomUUID(), undefined, data, {
+    async write(base64) {
+      // Simulate WebKit still processing the last frame when the shell exits.
+      await Bun.sleep(25)
+      output += Buffer.from(base64, 'base64').toString()
+    },
+    title() {},
+    exit() {
+      exited = true
+      if (!/\ngoddard-final-line\r?\n/.test(output))
+        failure = 'The terminal exited before its final line reached the renderer.'
+    },
+    error(message) { failure = message },
+  })
+  try {
+    terminal.receive({ type: 'ready', cols: 80, rows: 24 })
+    terminal.receive({ type: 'input', data: "printf '\\n%s%s\\n' 'goddard-' 'final-line'; exit\n" })
+    const deadline = Date.now() + 5000
+    while (!failure && !exited && Date.now() < deadline) await Bun.sleep(25)
+    if (failure || !exited) throw new Error(failure ?? 'The terminal did not report shell exit.')
+  } finally {
+    if (exited) terminal.detach()
+    else await terminal.close()
+  }
+}
+
 async function checkProjectScriptTerminal(client: WakuClient, repository: string) {
   const linked = join(data, 'script-worktree')
   const makefile = 'smoke:\n\t@pwd -P > script-cwd\n'
@@ -2093,6 +2124,16 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (terminalOnly) {
+    const daemon = makeDaemon()
+    const client = await connect(daemon)
+    await checkTerminal(client)
+    await checkTerminalExit(client)
+    client.disconnect()
+    await daemon.stop()
+    console.log('Bundled daemon passed terminal resize, reconnect, checkout, close and final output checks.')
+    return
   }
   if (gitOnly) {
     const daemon = makeDaemon()
@@ -2421,6 +2462,7 @@ async function runSmoke() {
     template.template === 'Inspect $ARGUMENTS',
   )) throw new Error('The bundled daemon did not discover the desktop prompt template format.')
   await checkTerminal(second)
+  await checkTerminalExit(second)
   await checkCommandTerminal(second, task.id)
   await checkProjectScriptTerminal(second, sibling)
   second.disconnect()

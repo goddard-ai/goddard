@@ -443,3 +443,65 @@ test('replacement SSH renderer rejects a delayed input token from the prior clie
   await replacement.close()
   expect(writes).toEqual(['fresh'])
 })
+
+for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost reply'] as const) {
+  test(`terminal exit follows the final renderer write during ${scenario}`, async () => {
+    let emit!: (event: unknown) => void
+    let connection!: (state: 'connected' | 'disconnected') => void
+    const claim = Promise.withResolvers<{ type: 'ack' }>()
+    const renderer = Promise.withResolvers<void>()
+    const calls: string[] = []
+    const client = {
+      subscribe: (_id: string, _runtime: string, listener: typeof emit) => {
+        emit = listener
+        return () => {}
+      },
+      subscribeConnectionState: (listener: typeof connection) => {
+        connection = listener
+        return () => {}
+      },
+      request: async ({ type }: { type: string }) =>
+        type === 'resizeTerminal' ? claim.promise : { type: 'ack' },
+      notify: async ({ type }: { type: string }) => calls.push(type),
+    } as unknown as WakuClient
+    const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+      write: async (data) => {
+        await renderer.promise
+        calls.push(atob(data))
+      },
+      title() {},
+      exit: () => calls.push('exit'),
+      error: (message) => calls.push(message),
+    })
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await tick()
+    if (scenario !== 'live') {
+      connection('disconnected')
+      connection('connected')
+    }
+    if (scenario !== 'empty replay') {
+      for (const text of ['tail', 'final'])
+        emit({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+    }
+    emit({ event: { kind: 'terminalExited' } })
+    emit({ event: { kind: 'terminalExited' } })
+    bridge.receive({ type: 'input', data: 'ignored' })
+    await tick()
+    expect(calls).toEqual([])
+    if (scenario === 'lost reply') {
+      connection('disconnected')
+      connection('connected')
+      claim.reject(new Error('lost reply'))
+    } else claim.resolve({ type: 'ack' })
+    await tick()
+    if (scenario === 'detach') bridge.detach()
+    if (scenario !== 'empty replay') expect(calls).toEqual([])
+    renderer.resolve()
+    await tick()
+    if (scenario === 'detach') expect(calls).toEqual(['tail'])
+    else if (scenario === 'empty replay') expect(calls).toEqual(['exit'])
+    else expect(calls).toEqual(['tail', 'final', 'exit'])
+    bridge.detach()
+  })
+}

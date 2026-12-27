@@ -1,0 +1,1 @@
+- The One desktop terminal delivers the last command output before reporting exit, including when a command finishes during reconnection.
