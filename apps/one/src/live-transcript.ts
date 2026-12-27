@@ -1,3 +1,4 @@
+import { observeWait, type CompactionWait } from './compaction-wait'
 import {
   reduceRuntimeEvent,
   type AgentSession,
@@ -12,6 +13,7 @@ import { providers } from './sidebar-model-detail'
 
 export type LiveTranscript = {
   sandboxSetup?: string
+  compactionWait?: CompactionWait
   session: AgentSession
   window: TranscriptWindow
   entrySequences: Map<string, number>
@@ -118,10 +120,11 @@ export function applyLiveTranscriptEvent(
       throw new Error('Load the complete streaming message before applying more output.')
     }
   }
+  const compactionWait = observeWait(current.compactionWait, current.session, event, performance.now())
   const result = reduceRuntimeEvent(current.session, event)
   const setup = result.removeRuntime || result.settled || result.error
     ? undefined : sandboxSetup(current, event)
-  return { transcript: { ...current, session: result.session, sandboxSetup: setup }, result }
+  return { transcript: { ...current, session: result.session, sandboxSetup: setup, compactionWait }, result }
 }
 
 /** Prepend a fetched page without replacing output received while it loaded. */
@@ -164,6 +167,7 @@ export function prependLiveHistory(
   }
   return {
     sandboxSetup: current.sandboxSetup,
+    compactionWait: current.compactionWait,
     session: {
       ...current.session,
       messages: [...prefix.session.messages, ...current.session.messages],

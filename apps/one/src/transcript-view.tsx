@@ -1,3 +1,4 @@
+import { waitDeadline } from './compaction-wait'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
 import { displayMessage } from './message-display'
@@ -319,9 +320,10 @@ export function TranscriptView({
   const tailTurn = (tailSession?.turns ?? tailWindow?.turns)?.at(-1)
   const tailStatus = tailSession?.status ?? task.status
   const hasMoreAfter = !!tailWindow?.hasMoreAfter
+  const waitUntil = waitDeadline(live?.compactionWait, tailTurn?.id)
   const activeWork = useMemo(
-    () => workingRow(task.id, tailStatus, tailTurn, live?.sandboxSetup),
-    [task.id, tailStatus, tailTurn, live?.sandboxSetup],
+    () => workingRow(task.id, tailStatus, tailTurn, live?.sandboxSetup, waitUntil),
+    [task.id, tailStatus, tailTurn, live?.sandboxSetup, waitUntil],
   )
   const indicator = useWorkingIndicator(task.id, activeWork, hasMoreAfter)
   const tailQueue = tailSession?.queued_messages ?? tailWindow?.queuedMessages ?? task.queued_messages

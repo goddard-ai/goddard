@@ -35,16 +35,23 @@ export function useWorkingIndicator(
 export function WorkingIndicator({ row }: { row: WorkingRow }) {
   const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
   useEffect(() => {
-    if (row.phase !== 'working' || row.fading || row.setup) return
+    if (
+      row.fading ||
+      row.setup ||
+      row.phase === 'background' ||
+      (row.phase === 'sending' && row.waitUntil == null)
+    )
+      return
     let timer: ReturnType<typeof setTimeout>
     function tick() {
       const ms = Date.now()
       setNow(Math.floor(ms / 1000))
-      timer = setTimeout(tick, 1000 - (ms % 1000))
+      if (row.waitUntil == null || performance.now() < row.waitUntil)
+        timer = setTimeout(tick, 1000 - (ms % 1000))
     }
     tick()
     return () => clearTimeout(timer)
-  }, [row.phase, row.fading, row.setup])
+  }, [row.phase, row.fading, row.setup, row.waitUntil])
   return (
     <div className="transcript-activity">
       <div className={row.fading ? styles.fading : styles.row}>

@@ -14,6 +14,7 @@ export type WorkingRow = {
   startedAt: number
   fading?: boolean
   setup?: string
+  waitUntil?: number
 }
 export type PresentedRow = DisplayRow | WorkingRow
 
@@ -22,6 +23,7 @@ export function workingRow(
   status: AgentSession['status'],
   turn?: AgentTurn,
   setup?: string,
+  waitUntil?: number,
 ): WorkingRow | null {
   if (
     !turn ||
@@ -34,15 +36,18 @@ export function workingRow(
     key: 'working-' + turn.id,
     sessionId,
     setup,
+    waitUntil,
     phase:
       status === 'background' ? 'background' : turn.provider_turn_started ? 'working' : 'sending',
     startedAt: turn.provider_started_at ?? turn.started_at,
   }
 }
 
-export function workingLabel(row: WorkingRow, nowSeconds: number) {
+export function workingLabel(row: WorkingRow, nowSeconds: number, monotonicMs = performance.now()) {
   if (row.setup) return row.setup
   if (row.phase === 'background') return 'Waiting for background tasks'
+  if (row.waitUntil != null && monotonicMs >= row.waitUntil)
+    return 'Waiting · provider may be compacting'
   if (row.phase === 'sending') return 'Sending prompt…'
   return 'Working for ' + formatWorkingElapsed(Math.max(0, nowSeconds - row.startedAt))
 }
