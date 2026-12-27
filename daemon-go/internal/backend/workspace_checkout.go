@@ -59,6 +59,13 @@ func workspaceCheckoutOperation(ctx context.Context, action string, raw json.Raw
 	if err := requiredWorkspaceString(fields, "path", &path); err != nil {
 		return nil, err
 	}
+	if action == "resolveRemoteFile" {
+		file, err := resolveRemoteFile(ctx, cwd, path)
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "remoteFile", "file": file})
+	}
 	if path == "" {
 		return nil, errors.New("workspace path must not be empty")
 	}
@@ -378,4 +385,38 @@ func archivePreview(ctx context.Context, cwd string, base *string, eligibility b
 		return nil, err
 	}
 	return result()
+}
+
+func resolveRemoteFile(ctx context.Context, cwd, path string) (map[string]string, error) {
+	listed, err := captureWorkspaceGit(ctx, cwd, -1, branchMetadataLimit, "ls-files", "--full-name", "-z", "--error-unmatch", "--", ":(literal)"+path)
+	if err != nil || listed.exitCode != 0 {
+		return nil, err
+	}
+	name, _, _ := strings.Cut(strings.ToValidUTF8(string(listed.stdout), "�"), "\x00")
+	if name == "" {
+		return nil, nil
+	}
+	upstream, _ := branchGit(ctx, cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+	reference, tracked := strings.CutPrefix(upstream, "origin/")
+	if !tracked {
+		reference, _ = branchGit(ctx, cwd, "branch", "--show-current")
+	}
+	ref := "refs/remotes/origin/" + reference
+	if reference == "" {
+		// A detached commit is linkable only when a branch on origin contains it.
+		contained, ok := branchGit(ctx, cwd, "for-each-ref", "--count=1", "--contains", "HEAD", "refs/remotes/origin")
+		if !ok || contained == "" {
+			return nil, ctx.Err()
+		}
+		ref, ok = branchGit(ctx, cwd, "rev-parse", "HEAD")
+		if !ok {
+			return nil, ctx.Err()
+		}
+		reference = ref
+	}
+	kind, result, err := branchGitResult(ctx, cwd, "cat-file", "-t", ref+":"+name)
+	if err != nil || result.exitCode != 0 || kind != "blob" {
+		return nil, err
+	}
+	return map[string]string{"reference": reference, "path": name}, nil
 }

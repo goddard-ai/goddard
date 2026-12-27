@@ -87,3 +87,50 @@ func TestWorkspaceCheckoutMatchesRust(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkspaceRemoteFileMatchesRust(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	goClient, rustClient := worktreeOracleClients(t)
+	repo := setupWorktreeRepo(t, t.TempDir())
+	sub := filepath.Join(repo, "packages/app")
+	n := 2800
+	check := func(path, reference string) {
+		t.Helper()
+		n++
+		op := map[string]any{"type": "resolveRemoteFile", "cwd": sub, "path": path}
+		got, want := worktreeRequest(t, goClient, n, op), worktreeRequest(t, rustClient, n, op)
+		if !reflect.DeepEqual(got, want) || got["status"] != "ok" {
+			t.Fatal(got, want)
+		}
+		file := got["payload"].(map[string]any)["result"].(map[string]any)["file"]
+		if reference == "" {
+			if file != nil {
+				t.Fatal(file)
+			}
+			return
+		}
+		if !reflect.DeepEqual(file, map[string]any{"path": "packages/app/" + path, "reference": reference}) {
+			t.Fatal(file)
+		}
+	}
+	git := func(args ...string) string { return worktreeTestGit(t, repo, args...) }
+	check("file.txt", "")
+	git("remote", "add", "origin", filepath.Join(repo, "unused"))
+	git("update-ref", "refs/remotes/origin/feature", "HEAD")
+	check("file.txt", "feature")
+	check("*.txt", "")
+	git("update-ref", "refs/remotes/origin/shared", "HEAD")
+	git("branch", "--set-upstream-to=origin/shared", "feature")
+	check("file.txt", "shared")
+	if err := os.WriteFile(filepath.Join(sub, "new.txt"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "packages/app/new.txt")
+	check("new.txt", "")
+	git("commit", "-m", "not on origin")
+	git("switch", "--detach", "HEAD")
+	check("file.txt", "")
+	git("switch", "--detach", "HEAD^")
+	check("file.txt", git("rev-parse", "HEAD"))
+}

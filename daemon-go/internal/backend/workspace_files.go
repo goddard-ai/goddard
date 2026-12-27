@@ -185,7 +185,7 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return workspaceReclaim(ctx, action, fields["operation"])
-	case "inspectArchivePreview", "inspectCommit", "discardFile", "ignoreFile", "inspectCheckoutStatus", "inspectGitPanel", "readFileAtRef", "stageFile", "unstageFile":
+	case "resolveRemoteFile", "inspectArchivePreview", "inspectCommit", "discardFile", "ignoreFile", "inspectCheckoutStatus", "inspectGitPanel", "readFileAtRef", "stageFile", "unstageFile":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
