@@ -6098,11 +6098,6 @@ impl Waku {
             RequestNotice::Resumed => tr!("boss.request_resumed"),
             RequestNotice::Updated => tr!("boss.request_updated"),
         };
-        let access = if prompt.full_access_source.is_some() {
-            crate::model::RuntimeMode::FullAccess
-        } else {
-            crate::model::RuntimeMode::Ask
-        }.label();
         let project =
             self.boss_chat_context_label(request.and_then(|r| r.project_id).or(prompt.project_id));
         let header = |label, project| {
@@ -6117,7 +6112,7 @@ impl Waku {
         };
         let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?)))
         else {
-            return Some(header(format!("{label} · {access}"), project));
+            return Some(header(label, project));
         };
         let title = self
             .state
@@ -6196,7 +6191,7 @@ impl Waku {
                     .bg(theme.focus_highlight())
                     .border_color(theme.text_secondary)
             })
-            .aria_label(format!("{} · {title} · {status} · {access}", tr!("boss.open_request")))
+            .aria_label(format!("{} · {title} · {status}", tr!("boss.open_request")))
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .on_activation(cx, move |this, _, cx| {
                 this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
@@ -6238,16 +6233,11 @@ impl Waku {
             )
             .child(
                 div()
-                    .w_full()
-                    .min_w_0()
                     .pl(px(36.0))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
+                    .truncate()
                     .text_size(sp(12.0))
                     .line_height(sp(16.0))
-                    .child(div().flex_1().min_w_0().truncate().child(title))
-                    .child(div().flex_none().text_color(theme.text_secondary).child(access)),
+                    .child(title),
             );
         let target = ReplyTarget { event_id: prompt.id, appearance_id: prompt.id };
         let mut actions = div().flex().items_center().gap(px(4.0)).child(self.chat_reply_control(
