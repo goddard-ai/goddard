@@ -67,7 +67,7 @@ function setup(tier = 'priority', current: string | null = null) {
     current: () => state.active,
     observe: async () => {},
     notify: (m) => notices.push(m),
-    saveTier: async (next) => {
+    saveModelOptions: async (next) => {
       saved.push(next)
       if (!target.draft) await saveModelSettings(client, next)
     },

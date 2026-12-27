@@ -6,12 +6,13 @@ import { DesktopLanguage, desktopText } from './desktop-language'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { PickerIcon } from './picker-icon'
 import {
+  effortKeys,
   workspaceOptions,
   workspaceKeys,
   workspaceHold,
-  stepWorkspace,
-  openWorkspaceOptions,
-  type WorkspaceCursor,
+  stepChoice,
+  openChoices,
+  type ChoiceCursor,
 } from './workspace-keyboard'
 import styles from './workspace-keyboard-picker.style'
 
@@ -32,39 +33,69 @@ export function WorkspaceKeyboardPicker({
 }) {
   const locale = useContext(DesktopLanguage)
   const host = useContext(WorkspaceCommandHost)
-  const latest = useRef({ choose, workspace, locale, git })
+  return (
+    <KeyboardChoicePicker
+      mode="workspace"
+      host={host}
+      blocked={blocked}
+      rows={workspaceOptions(locale, workspace, git)}
+      choose={(row) => {
+        if (row.kind === 'local' || (git && row.kind === 'planned')) choose(row.kind)
+      }}
+    />
+  )
+}
+
+export function KeyboardChoicePicker({
+  mode,
+  host,
+  rows,
+  blocked,
+  disabled,
+  choose,
+  terminalFocused,
+}: {
+  mode: 'effort' | 'workspace'
+  host?: RefObject<WorkspaceCommand | null> | null
+  rows: ChoiceCursor['rows']
+  blocked: boolean
+  disabled?: boolean
+  choose: (row: ChoiceCursor['rows'][number]) => void
+  terminalFocused?: () => boolean
+}) {
+  const locale = useContext(DesktopLanguage)
+  const latest = useRef({ choose, rows, disabled, terminalFocused })
   useLayoutEffect(() => {
-    latest.current = { choose, workspace, locale, git }
-  }, [choose, workspace, locale, git])
+    latest.current = { choose, rows, disabled, terminalFocused }
+  })
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
-  const [cursor, setCursor] = useState<WorkspaceCursor | null>(null)
+  const [cursor, setCursor] = useState<ChoiceCursor | null>(null)
   // A release can reach the document before React has mounted the dialog.
-  const current = useRef<WorkspaceCursor | null>(null)
-  function show(next: WorkspaceCursor | null) {
+  const current = useRef<ChoiceCursor | null>(null)
+  function show(next: ChoiceCursor | null) {
     current.current = next
     setCursor(next)
   }
+  function highlight(index: number) {
+    const live = current.current
+    if (live && live.index !== index) show({ ...live, index })
+  }
   function finish(index?: number) {
     const selected = index === undefined ? undefined : current.current?.rows[index]
+    if (selected && latest.current.disabled) return
     show(null)
-    if (
-      !blocked &&
-      selected &&
-      !selected.selected &&
-      selected.kind !== 'current' &&
-      (latest.current.git || selected.kind === 'local')
-    )
-      latest.current.choose(selected.kind)
+    if (!blocked && selected && !selected.selected) latest.current.choose(selected)
   }
   useLayoutEffect(() => {
-    const profile = workspaceKeys(desktopShortcutProfile())
-    function options() {
-      const { locale, workspace, git } = latest.current
-      return workspaceOptions(locale, workspace, git)
-    }
+    const profile =
+      mode === 'effort'
+        ? effortKeys(desktopShortcutProfile())
+        : workspaceKeys(desktopShortcutProfile())
+    const held = (event: KeyboardEvent) =>
+      mode === 'effort' ? event.metaKey : workspaceHold(event)
     const command = {
       hint: profile.hint,
-      open: () => show(openWorkspaceOptions(options(), false)),
+      open: () => show(openChoices(latest.current.rows, false)),
     }
     if (host) host.current = command
     if (blocked) {
@@ -74,7 +105,7 @@ export function WorkspaceKeyboardPicker({
     function down(raw: Event) {
       const e = raw as KeyboardEvent
       const active = current.current
-      if (blocked || e.defaultPrevented || e.isComposing) {
+      if (blocked || latest.current.terminalFocused?.() || e.defaultPrevented || e.isComposing) {
         profile.reset()
         return
       }
@@ -93,20 +124,23 @@ export function WorkspaceKeyboardPicker({
       e.preventDefault()
       e.stopImmediatePropagation()
       if (match === 'prefix') return
-      if (match === 'toggle') {
-        const armed = workspaceHold(e)
+      if (match) {
+        const armed = held(e)
+        const direction = match === 'backward' ? -1 : 1
         show(
-          active ? stepWorkspace({ ...active, armed }, 1) : openWorkspaceOptions(options(), armed),
+          active
+            ? stepChoice({ ...active, armed }, direction)
+            : openChoices(latest.current.rows, armed, direction),
         )
       } else if (active) {
         if (e.key === 'Escape') finish()
         else if (e.key === 'Enter') finish(active.index)
-        else show(stepWorkspace(active, e.key === 'ArrowDown' ? 1 : -1))
+        else show(stepChoice(active, e.key === 'ArrowDown' ? 1 : -1))
       }
     }
     function up(raw: Event) {
       const active = current.current
-      if (active?.armed && !workspaceHold(raw as KeyboardEvent)) {
+      if (active?.armed && !held(raw as KeyboardEvent)) {
         raw.preventDefault()
         raw.stopImmediatePropagation()
         finish(active.index)
@@ -125,7 +159,7 @@ export function WorkspaceKeyboardPicker({
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
     }
-  }, [host, blocked])
+  }, [host, blocked, mode])
   useLayoutEffect(() => {
     if (cursor) buttons.current[cursor.index]?.focus()
   }, [cursor])
@@ -140,30 +174,43 @@ export function WorkspaceKeyboardPicker({
         <Dialog.Backdrop />
         <Dialog.Popup className={styles.card}>
           <Dialog.Title className={styles.title}>
-            {desktopText(locale, 'keyboard_options.choose_workspace')}
+            {desktopText(
+              locale,
+              mode === 'effort'
+                ? 'keyboard_options.choose_reasoning_effort'
+                : 'keyboard_options.choose_workspace',
+            )}
           </Dialog.Title>
-          {cursor?.rows.map((row, index) => (
-            <Row
-              type="button"
-              key={row.kind}
-              ref={(node) => {
-                buttons.current[index] = node
-              }}
-              tabIndex={cursor.index === index ? 0 : -1}
-              autoFocus={cursor.index === index}
-              aria-pressed={row.selected}
-              data-active={cursor.index === index}
-              onFocus={() => {
-                const live = current.current
-                if (live && live.index !== index) show({ ...live, index })
-              }}
-              onClick={() => finish(index)}
-            >
-              <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
-              <span className={styles.label}>{row.label}</span>
-              {row.selected && <PickerIcon icon="check" size={12} />}
-            </Row>
-          ))}
+          <div className={styles.list}>
+            {cursor?.rows.map((row, index) => (
+              <Row
+                type="button"
+                key={row.kind === 'effort' ? (row.value ?? 'default-effort') : row.kind}
+                aria-disabled={disabled}
+                ref={(node) => {
+                  buttons.current[index] = node
+                }}
+                tabIndex={cursor.index === index ? 0 : -1}
+                autoFocus={cursor.index === index}
+                aria-pressed={row.selected}
+                data-active={cursor.index === index}
+                onFocus={() => highlight(index)}
+                onMouseMove={() => highlight(index)}
+                onClick={() => finish(index)}
+              >
+                {row.kind !== 'effort' && (
+                  <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
+                )}
+                <span className={styles.label}>
+                  {row.label}
+                  {row.kind === 'effort' && row.description && (
+                    <span className={styles.description}>{row.description}</span>
+                  )}
+                </span>
+                {row.selected && <PickerIcon icon="check" size={12} />}
+              </Row>
+            ))}
+          </div>
           <Dialog.Description className={styles.hint}>
             {desktopText(locale, 'keyboard_options.keyboard_hint')}
           </Dialog.Description>

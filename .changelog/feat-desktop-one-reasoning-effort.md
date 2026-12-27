@@ -1,0 +1,1 @@
+- Hold Command and press E or Shift-E to cycle reasoning effort in One. Release Command to apply the highlighted option, or press Escape to cancel.

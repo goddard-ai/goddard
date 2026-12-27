@@ -1,4 +1,5 @@
-import type { AgentSession } from '@waku/client'
+import type { AgentSession, ProviderModel } from '@waku/client'
+import { modelAndEffort } from './sidebar-model-detail'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { resolveShortcut } from './composer-shortcuts'
 import { shortcutLabel, shortcutSequence, optionLetter } from './shortcut-sequence'
@@ -34,27 +35,78 @@ export function workspaceOptions(
   return rows
 }
 
-export type WorkspaceCursor = {
-  rows: ReturnType<typeof workspaceOptions>
+export type EffortOption = {
+  kind: 'effort'
+  value: string | null
+  label: string
+  description?: string
+  selected: boolean
+}
+
+export function effortOptions(
+  locale: DesktopLocale,
+  task: Pick<AgentSession, 'provider' | 'model' | 'reasoning_effort'>,
+  models: readonly ProviderModel[],
+): EffortOption[] {
+  const { model, effort } = modelAndEffort(task, models)
+  if (!model?.reasoning_efforts.length) return []
+  const reset = task.provider === 'openCode'
+  const current =
+    effort?.id ??
+    (reset ? null : (model.default_reasoning_effort ?? model.reasoning_efforts[0]!.id))
+  const rows: EffortOption[] = model.reasoning_efforts.map(({ id, label }) => ({
+    kind: 'effort',
+    value: id,
+    label,
+    selected: current === id,
+  }))
+  if (reset)
+    rows.unshift({
+      kind: 'effort',
+      value: null,
+      label: desktopText(locale, 'keyboard_options.default_effort'),
+      description: desktopText(locale, 'keyboard_options.default_effort_description'),
+      selected: current === null,
+    })
+  return rows
+}
+
+export type ChoiceCursor = {
+  rows: (WorkspaceOption | EffortOption)[]
   index: number
   armed: boolean
 }
-export function stepWorkspace(cursor: WorkspaceCursor, direction: number) {
+export function stepChoice(cursor: ChoiceCursor, direction: number) {
   const count = cursor.rows.length
-  return { ...cursor, index: (cursor.index + direction + count) % count }
+  const index =
+    cursor.index < 0 ? (direction < 0 ? count - 1 : 0) : (cursor.index + direction + count) % count
+  return { ...cursor, index }
 }
-export function openWorkspaceOptions(rows: WorkspaceCursor['rows'], armed: boolean) {
-  const cursor = {
-    rows,
-    index: Math.max(
-      0,
-      rows.findIndex((row) => row.selected),
-    ),
-    armed,
+export function openChoices(rows: ChoiceCursor['rows'], armed: boolean, direction = 1) {
+  const cursor = { rows, index: rows.findIndex((row) => row.selected), armed }
+  return armed ? stepChoice(cursor, direction) : { ...cursor, index: Math.max(0, cursor.index) }
+}
+
+export function effortKeys(bytes?: ArrayBuffer) {
+  const context = 'ComposerExists && !Terminal'
+  const controls = (['forward', 'backward'] as const).flatMap((action) => {
+    const backward = action === 'backward'
+    return resolveShortcut(
+      bytes,
+      backward ? 'model.cycle_effort_backward' : 'model.cycle_effort',
+      context,
+      context,
+      backward ? ['secondary', 'shift', 'e'] : ['secondary', 'e'],
+    ).map((keys) => ({ keys, action }))
+  })
+  const sequence = shortcutSequence<'forward' | 'backward'>()
+  return {
+    hint: undefined,
+    reset: sequence.reset,
+    match(event: KeyboardEvent) {
+      return sequence.match(optionLetter(event), event.isComposing, controls)
+    },
   }
-  // The workspace chord starts one row past the current choice. Opening
-  // from the palette has no held modifiers and leaves the selection alone.
-  return armed ? stepWorkspace(cursor, 1) : cursor
 }
 export function workspaceHold(event: Pick<KeyboardEvent, 'metaKey' | 'altKey'>) {
   return event.metaKey && event.altKey

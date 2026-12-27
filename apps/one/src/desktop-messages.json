@@ -2609,6 +2609,11 @@
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
   },
+  "keyboard_options.choose_reasoning_effort": {
+    "en": "Choose reasoning effort",
+    "ja": "推論レベルを選択",
+    "zh-CN": "选择推理强度"
+  },
   "keyboard_options.choose_workspace": {
     "en": "Choose a workspace",
     "ja": "ワークスペースを選択",
@@ -2633,6 +2638,16 @@
     "en": "Create and check out a branch",
     "ja": "ブランチを作成してチェックアウト",
     "zh-CN": "创建并检出分支"
+  },
+  "keyboard_options.default_effort": {
+    "en": "Default",
+    "ja": "デフォルト",
+    "zh-CN": "默认"
+  },
+  "keyboard_options.default_effort_description": {
+    "en": "Use this model's default reasoning effort",
+    "ja": "このモデルのデフォルトの推論レベルを使用",
+    "zh-CN": "使用此模型的默认推理强度"
   },
   "keyboard_options.keyboard_hint": {
     "en": "↑ ↓ Move · Enter Select · Esc Close",

@@ -1,5 +1,7 @@
+import type { CompactTarget } from './compact-context'
 import {
   promptConfigurationForSession,
+  sameSessionRuntimeOptions,
   type AgentSession,
   type ProviderModel,
   type WakuClient,
@@ -48,4 +50,33 @@ export async function saveModelSettings(client: WakuClient, next: AgentSession) 
     )
   )
     throw new Error('The daemon did not save the model settings.')
+}
+
+export function effortLocked(status: AgentSession['status']) {
+  return ['connecting', 'working', 'waiting', 'background'].includes(status)
+}
+
+// The configuration RPC writes every model trait. Refresh the owning task
+// before changing one field, and never write through a superseded visit.
+export async function chooseEffort(target: CompactTarget, effort: string | null) {
+  const { client, task, saveModelOptions } = target
+  const valid = () => client.connected && target.current()
+  if (!saveModelOptions || !valid() || effortLocked(task.status)) return
+  let latest = task
+  if (!target.draft) {
+    const result = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    if (!valid()) return
+    const session = result.type === 'session' && result.session
+    if (
+      !session ||
+      session.id !== task.id ||
+      session.project_id !== task.project_id ||
+      session.archived_at != null ||
+      effortLocked(session.status) ||
+      !sameSessionRuntimeOptions(task, session)
+    )
+      throw new Error('Task settings changed. Try choosing the reasoning effort again.')
+    latest = session
+  }
+  await saveModelOptions({ ...latest, reasoning_effort: effort })
 }

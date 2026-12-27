@@ -2609,7 +2609,7 @@ function DesktopWorkspace() {
       const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
       return {
         client, task, cwd, notify, draft: false,
-        saveTier: async (next) => {
+        saveModelOptions: async (next) => {
           await saveModelSettings(client, next)
           if (catalogs.identityFor(hostId) === identity && catalogs.clientFor(hostId) === client)
             void remoteWorkspace.remotes.connect(hostId).catch(() => {})
@@ -2643,11 +2643,14 @@ function DesktopWorkspace() {
           setDraftTask((current) => current?.id === task.id ? { ...current, workspace } : current)
         },
       } : undefined,
-      saveTier: async (next) => {
+      saveModelOptions: async (next) => {
         const selected = selectedTaskRef.current
         if (!selected || !sameSessionRuntimeOptions(selected, task))
           throw new Error('Task settings changed. Try again.')
-        await changeModelSettings(client, next, { service_tier: next.service_tier })
+        await changeModelSettings(client, next, {
+          service_tier: next.service_tier,
+          reasoning_effort: next.reasoning_effort,
+        })
       },
       current: () => navigationVersion.current === navigation && connectedClientRef.current === client &&
         selectedTaskRef.current?.id === task.id && !selectedTerminalRef.current,
@@ -8008,6 +8011,9 @@ function DesktopWorkspace() {
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}
+            target={compactTarget()}
+            terminalFocused={() => !!focusedTerminalId}
+            liveStatus={activeLive?.session.status}
             disabled={
               draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
             }

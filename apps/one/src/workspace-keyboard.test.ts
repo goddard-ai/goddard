@@ -5,8 +5,8 @@ import {
   workspaceBaseMemory,
 } from './workspace-base-memory'
 import {
-  openWorkspaceOptions,
-  stepWorkspace,
+  openChoices,
+  stepChoice,
   workspaceOptions,
   workspaceKeys,
   workspaceHold,
@@ -20,19 +20,19 @@ test('holding Cmd-Option advances immediately, wraps through the current checkou
   )
   expect(rows.map((row) => row.kind)).toEqual(['local', 'planned', 'current'])
   expect(rows[2]?.label).toBe('Keep current worktree — release')
-  const first = openWorkspaceOptions(rows, true)
+  const first = openChoices(rows, true)
   expect(first.index).toBe(0)
-  expect(stepWorkspace(first, 1).index).toBe(1)
-  expect(stepWorkspace(first, -1).index).toBe(2)
+  expect(stepChoice(first, 1).index).toBe(1)
+  expect(stepChoice(first, -1).index).toBe(2)
   expect(workspaceHold({ metaKey: true, altKey: true })).toBe(true)
   expect(workspaceHold({ metaKey: false, altKey: true })).toBe(false)
   expect(workspaceHold({ metaKey: true, altKey: false })).toBe(false)
 })
 test('a palette invocation starts on the selected option without arming release', () => {
   const rows = workspaceOptions('en', { kind: 'newWorktree', baseBranch: 'dev' }, true)
-  expect(openWorkspaceOptions(rows, false)).toMatchObject({ index: 1, armed: false })
-  expect(openWorkspaceOptions(rows, true).index).toBe(0)
-  expect(openWorkspaceOptions(workspaceOptions('ja', { kind: 'local' }, true), true).index).toBe(1)
+  expect(openChoices(rows, false)).toMatchObject({ index: 1, armed: false })
+  expect(openChoices(rows, true).index).toBe(0)
+  expect(openChoices(workspaceOptions('ja', { kind: 'local' }, true), true).index).toBe(1)
   expect(workspaceOptions('zh-CN', undefined, false).map((row) => row.kind)).toEqual(['local'])
   expect(
     workspaceOptions('en', { kind: 'worktree', name: 'x', path: '/x' }, false).map(

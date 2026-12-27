@@ -61,18 +61,26 @@ function suffixEffort(suffix: string, model: ProviderModel) {
   return model.reasoning_efforts.find((item) => parts.includes(item.id))
 }
 
-export function sidebarModelDetail(
+export function modelAndEffort(
   task: Pick<AgentSession, 'provider' | 'model' | 'reasoning_effort'>,
   models: readonly ProviderModel[],
 ) {
   const packed = task.model ? sidebarCatalogModel(models, task.model, task.provider) : undefined
   const model = task.model ? packed?.model : (models.find((item) => item.is_default) ?? models[0])
-  const label = model?.name ?? task.model ?? providers[task.provider].name
   const explicitEffort =
     task.reasoning_effort &&
     model?.reasoning_efforts.find((item) => item.id === task.reasoning_effort)
   const effort =
     explicitEffort || (model && packed?.suffix ? suffixEffort(packed.suffix, model) : undefined)
+  return { model, effort }
+}
+
+export function sidebarModelDetail(
+  task: Pick<AgentSession, 'provider' | 'model' | 'reasoning_effort'>,
+  models: readonly ProviderModel[],
+) {
+  const { model, effort } = modelAndEffort(task, models)
+  const label = model?.name ?? task.model ?? providers[task.provider].name
   return {
     label: effort ? `${label} · ${effort.label}` : label,
     icon: providers[task.provider].icon,

@@ -29,9 +29,9 @@ export async function toggleFast(
   )
   if (!fast) return false
   const tier = task.service_tier === fast.id ? 'default' : fast.id
-  if (!target.saveTier) throw new Error('Model settings are unavailable.')
+  if (!target.saveModelOptions) throw new Error('Model settings are unavailable.')
   if (target.draft) {
-    await target.saveTier({ ...task, service_tier: tier })
+    await target.saveModelOptions({ ...task, service_tier: tier })
   } else {
     const result = await client.request({ type: 'hydrateSession', sessionId: task.id })
     check()
@@ -44,7 +44,7 @@ export async function toggleFast(
       !sameSessionRuntimeOptions(task, session)
     )
       throw new Error('Task settings changed. Reload the task before changing Fast mode.')
-    await target.saveTier({ ...session, service_tier: tier })
+    await target.saveModelOptions({ ...session, service_tier: tier })
   }
   if (target.current())
     target.notify(tier === 'default' ? 'Fast mode disabled' : 'Fast mode enabled')

@@ -1,3 +1,4 @@
+import { ModelOptions } from './model-options'
 import type { WorkItem } from './background-work'
 import { TaskEnvironment } from './task-environment'
 import { TaskChangeButton } from './task-change-button'
@@ -769,6 +770,17 @@ export function RemoteTranscript({
         />
         {taskLinkError && <div role="alert">{taskLinkError}</div>}
         {annotationError && <div role="alert">{annotationError}</div>}
+        {client && compact && compact.client === client && compact.task.id === sessionId && (
+          <ModelOptions
+            key={key + ':effort'}
+            client={client}
+            task={compact.task}
+            target={compact}
+            disabled={!!(findOpen || input || permission || daemonRequest)}
+            liveStatus={activeLive?.session.status}
+            terminalFocused={() => !!terminal.terminalFocused.current}
+          />
+        )}
         <TaskComposer
           promptHandle={promptHandle}
           onSubmittedPrompt={onSubmittedPrompt}

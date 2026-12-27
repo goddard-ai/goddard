@@ -18,7 +18,7 @@ export type CompactTarget = {
   current: () => boolean
   observe: (task: AgentSession) => Promise<void>
   goalChanged?: (session: AgentSession) => void
-  saveTier?: (next: AgentSession) => Promise<void>
+  saveModelOptions?: (next: AgentSession) => Promise<void>
   notify: (message: string) => void
 }
 export function reservedCompact(task: AgentSession) {

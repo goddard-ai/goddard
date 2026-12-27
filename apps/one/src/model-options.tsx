@@ -1,6 +1,11 @@
-import { providerModels, selectedModel } from './model-settings'
+import { DesktopLanguage } from './desktop-language'
+import { KeyboardChoicePicker } from './workspace-keyboard-picker'
+import { effortOptions } from './workspace-keyboard'
+import { sidebarProviderModels } from './sidebar-model-detail'
+import type { CompactTarget } from './compact-context'
+import { chooseEffort, effortLocked, providerModels, selectedModel } from './model-settings'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
-import { useEffect, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import styles from './model-options.style'
 
 type Patch = Pick<AgentSession, 'model' | 'reasoning_effort' | 'service_tier' | 'context_window'>
@@ -9,47 +14,96 @@ export function ModelOptions({
   client,
   task,
   disabled,
+  target,
+  liveStatus,
+  terminalFocused,
   onChange,
 }: {
   client: WakuClient
   task: AgentSession
   disabled: boolean
-  onChange: (patch: Partial<Patch>) => Promise<void>
+  target?: CompactTarget | null
+  liveStatus?: AgentSession['status']
+  terminalFocused?: () => boolean
+  onChange?: (patch: Partial<Patch>) => Promise<void>
 }) {
-  const [models, setModels] = useState<ProviderModel[]>([])
+  const locale = useContext(DesktopLanguage)
+  const [catalog, setCatalog] = useState<{
+    client: WakuClient
+    provider: AgentSession['provider']
+    models: ProviderModel[]
+  }>()
+  const models =
+    catalog?.client === client && catalog.provider === task.provider ? catalog.models : []
+  const keyboardOnly = !onChange
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   useEffect(() => {
     let active = true
-    setModels([])
+    setCatalog(undefined)
     setError(null)
-    void providerModels(client, task.provider)
+    const lookup = keyboardOnly
+      ? sidebarProviderModels(client, task.provider, () => active)
+      : providerModels(client, task.provider)
+    void lookup
       .then((models) => {
-        if (active) setModels(models)
+        if (active) setCatalog({ client, provider: task.provider, models })
       })
       .catch((cause) => {
-        if (active) setError(cause instanceof Error ? cause.message : 'Could not load models.')
+        if (active && !keyboardOnly)
+          setError(cause instanceof Error ? cause.message : 'Could not load models.')
       })
     return () => {
       active = false
     }
-  }, [client, task.provider])
+  }, [client, task.provider, keyboardOnly])
 
   const model = selectedModel(models, task)
-  async function update(patch: Partial<Patch>) {
+  async function update(patch: Partial<Patch>, keyboard = false) {
     if (saving) return
     setSaving(true)
     setError(null)
     try {
-      await onChange(patch)
+      if (keyboard && target) await chooseEffort(target, patch.reasoning_effort ?? null)
+      else await onChange?.(patch)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not change model settings.')
     } finally {
       setSaving(false)
     }
   }
+  const efforts = effortOptions(locale, task, models)
+  const locked = effortLocked(task.status) || (liveStatus !== undefined && effortLocked(liveStatus))
+  const picker = efforts.length > 0 && target !== null && (
+    <KeyboardChoicePicker
+      key={JSON.stringify([
+        task.id,
+        task.provider,
+        task.model,
+        task.reasoning_effort,
+        task.service_tier,
+        locked,
+      ])}
+      mode="effort"
+      rows={efforts}
+      blocked={disabled || saving || !client.connected}
+      disabled={locked}
+      terminalFocused={terminalFocused}
+      choose={(row) => {
+        if (row.kind === 'effort') void update({ reasoning_effort: row.value }, true)
+      }}
+    />
+  )
+  if (keyboardOnly)
+    return (
+      <>
+        {picker}
+        {error && <div role="alert">{error}</div>}
+      </>
+    )
   return (
     <div className={styles.root}>
+      {picker}
       <label>
         Model{' '}
         <select

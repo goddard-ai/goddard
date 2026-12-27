@@ -223,8 +223,11 @@ export function RemoteDraftComposer({
           <ModelOptions
             client={client}
             task={draft}
-            disabled={busy}
-            onChange={async (patch) => setDraft((previous) => ({ ...previous, ...patch }))}
+            disabled={busy || moving || !!pending}
+            onChange={async (patch) => {
+              if (current() && !operation.current && !submissionBusy.current)
+                setDraft((previous) => previous.id === draft.id ? { ...previous, ...patch } : previous)
+            }}
           />
         )}
         <Composer
