@@ -11,17 +11,18 @@ import (
 )
 
 type Network struct {
-	store    *Store
-	ctx      context.Context
-	cancel   context.CancelFunc
-	binary   string
-	loopback bool
-	portFor  func(string) uint16
-	start    sync.Mutex
-	ep       *endpoint
-	mu       sync.Mutex
-	pending  map[string]chan any
-	sending  map[string]bool
+	ListSessions func(string) []SessionSummary
+	store        *Store
+	ctx          context.Context
+	cancel       context.CancelFunc
+	binary       string
+	loopback     bool
+	portFor      func(string) uint16
+	start        sync.Mutex
+	ep           *endpoint
+	mu           sync.Mutex
+	pending      map[string]chan any
+	sending      map[string]bool
 }
 
 func NewNetwork(ctx context.Context, store *Store, binary string) *Network {
@@ -92,8 +93,19 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 	if string(msg.Body) == `"Ping"` {
 		return "Ack"
 	}
-	var requestBody struct{ FriendRequest *struct{ Name string } }
-	if json.Unmarshal(msg.Body, &requestBody) != nil || requestBody.FriendRequest == nil {
+	var requestBody struct {
+		FriendRequest *struct{ Name string }
+		SessionList   *struct {
+			Origin string `json:"origin_url"`
+		}
+	}
+	if json.Unmarshal(msg.Body, &requestBody) != nil {
+		return nil
+	}
+	if requestBody.SessionList != nil {
+		return n.sessionList(msg.Peer, requestBody.SessionList.Origin)
+	}
+	if requestBody.FriendRequest == nil {
 		return nil
 	}
 	peer, name := msg.Peer, requestBody.FriendRequest.Name

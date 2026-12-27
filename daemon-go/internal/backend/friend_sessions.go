@@ -1,0 +1,46 @@
+package backend
+
+import (
+	"encoding/json"
+
+	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
+	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+)
+
+func FriendSessionSource(live *storage.LiveSessions) func(string) []friends.SessionSummary {
+	return func(path string) []friends.SessionSummary {
+		projects, entries := live.CatalogSnapshot()
+		var project string
+		for _, p := range projects {
+			if p.Path == path {
+				project = p.ID
+				break
+			}
+		}
+		if project == "" {
+			return nil
+		}
+		var list []friends.SessionSummary
+		for _, entry := range entries {
+			fields := entry.Projection
+			var id string
+			if json.Unmarshal(fields["project_id"], &id) != nil || id != project {
+				continue
+			}
+			if raw := fields["archived_at"]; raw != nil && string(raw) != "null" {
+				continue
+			}
+			if raw := fields["side_chat_of"]; raw != nil && string(raw) != "null" {
+				continue
+			}
+			var summary friends.SessionSummary
+			if json.Unmarshal(fields["id"], &summary.ID) != nil || json.Unmarshal(fields["title"], &summary.Title) != nil || json.Unmarshal(fields["created_at"], &summary.CreatedAt) != nil || json.Unmarshal(fields["status"], &summary.Status) != nil {
+				continue
+			}
+			_ = json.Unmarshal(fields["auto_title"], &summary.AutoTitle)
+			_ = json.Unmarshal(fields["last_reply_at"], &summary.LastReplyAt)
+			list = append(list, summary)
+		}
+		return list
+	}
+}

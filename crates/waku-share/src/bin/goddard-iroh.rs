@@ -71,9 +71,17 @@ async fn read(recv: &mut iroh::endpoint::RecvStream, max: usize) -> Result<Frien
     Ok(serde_json::from_slice(&buf)?)
 }
 
+fn reply_limit(request: &FriendsMessage) -> usize {
+    match request {
+        FriendsMessage::SessionList { .. } => 4 * 1024 * 1024,
+        _ => REPLY_LIMIT,
+    }
+}
+
 async fn incoming(conn: iroh::endpoint::Connection, events: mpsc::Sender<Event>) -> Result<()> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let body = read(&mut recv, REQUEST_LIMIT).await?;
+    let limit = reply_limit(&body);
     let (reply, rx) = oneshot::channel();
     events
         .send(Event::Request {
@@ -84,7 +92,7 @@ async fn incoming(conn: iroh::endpoint::Connection, events: mpsc::Sender<Event>)
         .await
         .map_err(|_| anyhow::anyhow!("parent closed"))?;
     if let Some(body) = rx.await? {
-        write(&mut send, &body, REPLY_LIMIT).await?;
+        write(&mut send, &body, limit).await?;
     } else {
         send.finish()?;
     }
@@ -105,7 +113,7 @@ async fn outgoing(
     let conn = endpoint.connect(addr, ALPN_FRIENDS).await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     write(&mut send, &body, REQUEST_LIMIT).await?;
-    let result = read(&mut recv, REPLY_LIMIT).await;
+    let result = read(&mut recv, reply_limit(&body)).await;
     conn.close(0u32.into(), b"done");
     result
 }

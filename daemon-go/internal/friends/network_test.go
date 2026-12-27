@@ -20,6 +20,13 @@ func TestIrohFriendRequests(t *testing.T) {
 	makePeer := func(name string) (*Network, string) {
 		store := &Store{Dir: t.TempDir(), DefaultName: name}
 		n := NewNetwork(ctx, store, binary)
+		n.ListSessions = func(path string) []SessionSummary {
+			if path != "/shared" {
+				t.Error("unexpected repo path")
+				return nil
+			}
+			return []SessionSummary{{ID: "00000000-0000-4000-8000-000000000001", Title: strings.Repeat("x", 70000), Status: "idle", CreatedAt: 123}}
+		}
 		n.loopback = true
 		n.portFor = func(id string) uint16 { return ports[id] }
 		t.Cleanup(n.Close)
@@ -95,11 +102,32 @@ func TestIrohFriendRequests(t *testing.T) {
 		t.Fatal("missing presence")
 	}
 
+	origin := "https://host/owner/repo.git"
+	if _, err := a.Sessions(ctx, bob, origin); err == nil || err.Error() != "session sharing is off for that project" {
+		t.Fatal("unexpected session grant", err)
+	}
+	shares, err := json.Marshal(row{"outgoing": []row{{"peer": alice, "share_sessions": true, "origin_url": "git@host:Owner/Repo", "repo_path": "/shared"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(b.store.Dir+"/share.json", shares, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.Sessions(ctx, bob, "https://host/owner/private"); err == nil {
+		t.Fatal("wrong origin granted")
+	}
+	sessions, err := a.Sessions(ctx, bob, origin)
+	if err != nil || len(sessions) != 1 || len(sessions[0].Title) != 70000 || sessions[0].CreatedAt != 123 {
+		t.Fatal("session list", err)
+	}
 	if err := b.store.Remove(alice); err != nil {
 		t.Fatal(err)
 	}
 	if err := b.store.Remove(alice); err == nil {
 		t.Fatal("removed absent friend")
+	}
+	if _, err := a.Sessions(ctx, bob, origin); err == nil {
+		t.Fatal("removed friend could still list sessions")
 	}
 	// Removal requires a fresh decision. Killing the transport while a decision
 	// is outstanding must leave neither peer with a pending request.

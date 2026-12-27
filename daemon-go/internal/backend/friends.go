@@ -30,7 +30,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -50,6 +50,23 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "getFriendSessions":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		fields, err := exactObject(request.Command, "type", "nodeId", "originUrl")
+		if err != nil {
+			return nil, err
+		}
+		var peer, origin string
+		if requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "originUrl", &origin) != nil {
+			return nil, errors.New("invalid friend session request")
+		}
+		sessions, err := b.Network.Sessions(ctx, peer, origin)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friendSessions", "sessions": sessions}})
 	case "setFriendNickname":
 		fields, err := exactObject(request.Command, "type", "nodeId", "nickname")
 		if err != nil {
