@@ -212,3 +212,14 @@ export function createSuggestedPrompts() {
   return { state, restore, save }
 }
 export const suggestedPrompts = createSuggestedPrompts()
+
+export type PromptId = Id
+export function isPromptId(value: string): value is PromptId {
+  return Object.hasOwn(defaults, value)
+}
+export function submittedPrompt(locale: DesktopLocale, text: string) {
+  const submitted = fold(text)
+  return ids.find(
+    (id) => fold(promptText(locale, id, suggestedPrompts.state.overrides).prompt) === submitted,
+  )
+}

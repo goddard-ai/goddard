@@ -1,16 +1,11 @@
+import { actionJournal } from './action-journal'
 import type { AgentSession, NotificationThread, PullRequestSummary, WakuClient } from '@waku/client'
 import { routingReady } from './auto-route'
 import { cachedTaskPullRequests } from './sidebar-pull-request'
 import { pullRequestNotificationKey } from './github-notification-key'
 import { automaticAllowed, suggestions } from './suggestion-settings'
 import { suggestedPrompts } from './suggested-prompts'
-import {
-  lastTaskAction,
-  nextPrompt,
-  predictionQueue,
-  recentActions,
-  type DispatchAutomatic,
-} from './next-action'
+import { nextPrompt, predictionQueue, recentActions, type DispatchAutomatic } from './next-action'
 import { checkoutSignals } from './git-suggestions'
 
 export function inboxCandidate(thread: NotificationThread) {
@@ -139,7 +134,8 @@ export function inboxActions(
     const summary = owned(client, task, thread)
     if (!summary || !initial) return
     const version = generation
-    const last = lastTaskAction(client, task.id)
+    const journal = actionJournal(client)
+    const last = journal.latest(task.id)
     const threshold = suggestions.state.automatic[candidate]
     const template = suggestedPrompts.state.overrides[candidate]
     const valid = () => {
@@ -148,7 +144,7 @@ export function inboxActions(
         !current() ||
         !client.connected ||
         !suggestions.state.enabled ||
-        lastTaskAction(client, task.id) !== last
+        journal.latest(task.id) !== last
       )
         return false
       if (initialCheckout && checkoutSignals(client)[task.id] !== initialCheckout) return false
@@ -176,6 +172,7 @@ export function inboxActions(
       )
       if (!valid() || reply.type !== 'evaluation') return
       const answer = reply.evaluation.answers.suggestion
+      const predictionId = journal.predict(task.id, answer, { notification: thread.id })
       if (
         answer?.type !== 'choice' ||
         nextPrompt(
@@ -191,7 +188,7 @@ export function inboxActions(
         automaticAllowed(suggestions.state, candidate, probability) &&
         threshold === suggestions.state.automatic[candidate] &&
         template === suggestedPrompts.state.overrides[candidate] &&
-        Math.floor(last / 1000) <= thread.updatedAt
+        (last?.at ?? 0) <= thread.updatedAt
       const recheck = allow()
       if (recheck) {
         // The sidebar can be minutes old. Reconfirm ownership before automatic sends.
@@ -236,11 +233,15 @@ export function inboxActions(
         started: true,
         pick: candidate,
         notification: event,
+        predictionId,
         cwd: initial.cwd,
         branch: initial.branch,
       }
-      if (recheck && allow() && dispatch(candidate, turn) && queue[task.id]?.notification === event)
-        delete queue[task.id]
+      journal.attach(predictionId, queue[task.id]!)
+      if (recheck && allow() && dispatch(candidate, turn)) {
+        journal.adopt(predictionId)
+        if (queue[task.id]?.notification === event) delete queue[task.id]
+      }
     } catch {
       // Inbox follow-ups are optional. Preserve the ordinary composer on failure.
     } finally {

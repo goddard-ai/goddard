@@ -251,6 +251,7 @@ import { currentCombo, recentModels } from './favorite-cycle'
 import { sidebarProviderModels } from './sidebar-model-detail'
 import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteSlot } from './model-favorites'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
+import { restoreActionJournal } from './action-journal.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { notificationOverrides, saveNotificationEdit, type NotificationEdit } from './notification-settings'
 import { createTaskNotifications } from './task-notifications.macos'
@@ -1179,6 +1180,7 @@ function DesktopWorkspace() {
   )
 
   useEffect(() => {
+    restoreActionJournal()
     const preferences = readMacDesktopPreferences()
     suggestedPrompts.restore(desktopPreferencesOwner, preferences.prompts, browserComposerPreferenceStorage())
     suggestions.restore(desktopPreferencesOwner, preferences.suggestions, browserComposerPreferenceStorage())

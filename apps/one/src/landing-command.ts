@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { invalidateCheckout } from './workspace-invalidation'
 import { offerLandedPush } from './landing-follow-up'
 import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
@@ -277,12 +278,14 @@ export async function landTask(
         return true
       }
       id = admitted.id
+      if (submitted === id) recordOperation(client, task, 'land')
       if (submitted === id && 'landed' in outcome) offerLandedPush(client, owner, outcome.landed.base)
       if (submitted === id && 'alreadyLanded' in outcome && current()) alreadyLanded?.()
       if (submitted === id && 'conflict' in outcome) stopped?.({ jobId: id })
     } else {
       show(label)
       outcome = await legacyLand(client, owner, base, storage, stopped)
+      recordOperation(client, task, 'land')
       if ('landed' in outcome) offerLandedPush(client, owner, outcome.landed.base)
       if ('alreadyLanded' in outcome && current()) alreadyLanded?.()
     }

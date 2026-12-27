@@ -1,3 +1,4 @@
+import { actionJournal } from './action-journal'
 import {
   activitiesForBlock,
   isContextCompaction,
@@ -11,7 +12,7 @@ import { hasOpenPullRequest } from './sidebar-pull-request'
 import { routingReady } from './auto-route'
 import { turnEvaluation } from './turn-evaluation'
 import { automaticAllowed, suggestions } from './suggestion-settings'
-import { promptText, suggestedPrompts } from './suggested-prompts'
+import { type PromptId, promptText, suggestedPrompts } from './suggested-prompts'
 import { proxy } from 'onyxia/valtio'
 
 const candidates = [
@@ -190,7 +191,7 @@ export async function predictPrompt(
     ...turnEvaluation(task, turnId),
     contextUsage: task.context_usage ?? null,
     worktree: !!tree,
-    recentActions: [...(recent.get(client) ?? [])],
+    recentActions: recentActions(client),
     ...(ahead === undefined ? {} : { unlandedCommits: ahead }),
   }
   const result = await client.request(
@@ -199,6 +200,11 @@ export async function predictPrompt(
   )
   if (!valid() || result.type !== 'evaluation') return
   const answer = result.evaluation.answers.nextAction
+  const type = result.evaluation.answers.taskType
+  const predictionId = actionJournal(client).predict(taskId, answer, {
+    turn: turnId,
+    taskType: type?.type === 'choice' ? type.choice : null,
+  })
   const pick = nextPrompt(
     answer,
     questions.nextAction.criteria,
@@ -206,7 +212,13 @@ export async function predictPrompt(
     suggestions.state.disabled,
   )
   if (pick && answer?.type === 'choice')
-    return { pick, probability: answer.probabilities[pick] ?? 0, owner }
+    return {
+      pick,
+      predictionId,
+      completedAt: task.turns.at(-1)?.completed_at,
+      probability: answer.probabilities[pick] ?? 0,
+      owner,
+    }
 }
 
 function taskOwner(task: AgentSession) {
@@ -228,6 +240,7 @@ type Ticket = {
   pick?: PickId
   cwd?: string
   branch?: string | null
+  predictionId?: string
   notification?: string
 }
 const owners = new WeakMap<WakuClient, typeof empty>()
@@ -241,29 +254,15 @@ export function predictionQueue(client: WakuClient | null) {
   }
   return queue
 }
-const recent = new WeakMap<WakuClient, string[]>()
-const lastAction = new WeakMap<WakuClient, Map<string, number>>()
 export function recentActions(client: WakuClient) {
-  return [...(recent.get(client) ?? [])]
+  return actionJournal(client).recent()
 }
-export function lastTaskAction(client: WakuClient, id: string) {
-  return lastAction.get(client)?.get(id) ?? 0
-}
-export function recordPrompt(client: WakuClient, taskId: string, id?: PickId) {
+export function recordPrompt(client: WakuClient, taskId: string, id?: PromptId) {
   delete predictionQueue(client)[taskId]
-  if (!suggestions.state.enabled) return
-  let times = lastAction.get(client)
-  if (!times) lastAction.set(client, (times = new Map()))
-  times.set(taskId, Date.now())
-  const actions = recent.get(client) ?? []
-  actions.push(id ?? 'new-prompt')
-  if (actions.length > 200) actions.shift()
-  recent.set(client, actions)
+  actionJournal(client).record(taskId, id ?? 'new-prompt')
 }
 export function forgetPredictions(client: WakuClient | null) {
   if (!client) return
-  recent.delete(client)
-  lastAction.delete(client)
   const queue = predictionQueue(client)
   for (const id of Object.keys(queue)) delete queue[id]
 }
@@ -289,7 +288,9 @@ export async function claimPrediction(
   const checkout = checkoutSignals(client)[id]
   const thresholds = { ...suggestions.state.automatic }
   const templates = { ...suggestedPrompts.state.overrides }
-  const current = () => queue[id] === ticket
+  const journal = actionJournal(client)
+  const last = journal.latest(id)
+  const current = () => queue[id] === ticket && last === journal.latest(id)
   try {
     const prediction = await predictPrompt(client, id, ticket.turn, current)
     if (!prediction || !current()) return
@@ -304,10 +305,13 @@ export async function claimPrediction(
       }
     }
     ticket.pick = pick
+    ticket.predictionId = prediction.predictionId
+    journal.attach(prediction.predictionId, ticket)
     // Only this evaluation can trigger an automatic dispatch. Never replay it
     // on remount, when editing a threshold, or after another action intervenes.
     if (
       !dispatch ||
+      (last && prediction.completedAt != null && last.at > prediction.completedAt) ||
       pick === 'commit' ||
       thresholds[pick] !== suggestions.state.automatic[pick] ||
       !automaticAllowed(suggestions.state, pick, probability)
@@ -337,7 +341,10 @@ export async function claimPrediction(
       (!checkout || checkoutSignals(client)[id] !== checkout)
     )
       return
-    if (dispatch(pick, ticket.turn) && current()) delete queue[id]
+    if (ticket.pick === pick && dispatch(pick, ticket.turn)) {
+      journal.adopt(ticket.predictionId)
+      if (current()) delete queue[id]
+    }
   } catch {
     // Prediction failure never blocks manual input.
   }

@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import type { DesktopLocale } from './desktop-language'
 import { inspectBranches } from './branch-choice'
 import { invalidateCheckout } from './workspace-invalidation'
@@ -179,6 +180,7 @@ export function paletteGit(
       if (action === 'push-base') {
         if (!task) return
         const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected, locale)
+        if (message) recordOperation(client, task, 'sync-base')
         if (message && current()) {
           notify(message)
           refresh(false)
@@ -241,6 +243,7 @@ export function paletteGit(
           if (recovery) return
           result = await runPaletteGit(client, cwd, base, action, localStorage, key,
             visit.current, autoResolve ? cwd : undefined, expectedBranch)
+          recordOperation(client, task, action === 'push' ? 'push' : 'sync')
           if (result === null && autoResolve && visit.current()) {
             stopped = pickerConflict({ client, daemon, cwd, current, remoteOwner }, cwd, localStorage)
             if (stopped) return
@@ -282,6 +285,7 @@ export function paletteGit(
         key,
         visit.current,
       )
+      recordOperation(client, task, 'rebase')
       if (result === null && (autoWorktree || autoResolve) && visit.current()) {
         const record = localStorage.getItem(key)
         const details = syncDetails(record)

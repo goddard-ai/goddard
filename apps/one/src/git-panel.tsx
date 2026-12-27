@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { abortLabel, conflictSummary, retryBaseDraft } from './git-conflict-text'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { useGitShortcuts, useGitModalKeys } from './use-git-shortcuts'
@@ -492,6 +493,7 @@ function ReadyGitPanel({
         visit.current,
         () => !visit.interrupted() && ownsCheckout(),
       )
+      if (kind === 'sync') recordOperation(client, task, 'sync')
       setNotice(result)
       if (result === null && kind === 'sync' && autoResolve && visit.current())
         stopped = pickerConflict({ client, daemon, cwd, current: activeCheckout,
@@ -573,6 +575,7 @@ function ReadyGitPanel({
     const visit = watchGitCheckout(client, mutationCurrent)
     try {
       await pushReviewedBranch(client, cwd, base, baseline, visit.current)
+      recordOperation(client, task, 'push')
       setNotice(desktopText(locale, 'commit.pushed'))
     } catch (cause) {
       reportGitIssue(
@@ -727,6 +730,7 @@ function ReadyGitPanel({
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
+      recordOperation(client, task, 'commit')
       if (lastReview.current === patch) lastReview.current = null
       setMessage('')
       if (!clearCommitIntent(localStorage, commitKey, receipt))

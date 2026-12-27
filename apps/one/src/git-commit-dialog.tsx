@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { useGitShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
@@ -147,6 +148,8 @@ export function GitCommitDialog({
           input.current?.focus()
         }
       } else {
+        if (action !== 'generate')
+          recordOperation(context.client, context.task, action === 'commit' ? 'commit' : 'push')
         if (context.current()) {
           context.notify(result.notice)
           context.refresh(false)

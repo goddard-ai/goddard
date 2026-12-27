@@ -1,3 +1,4 @@
+import { actionJournal } from './action-journal'
 import { proxy } from 'onyxia/valtio'
 import type { AgentSession, PullRequestSummary, WakuClient } from '@waku/client'
 
@@ -370,6 +371,7 @@ export async function readSidebarPullRequest(
       previous?.entry.attributed?.delete(task.id)
       entry.attributed ??= new Set()
       entry.attributed.add(task.id)
+      if (badge.state === 'open' || badge.state === 'draft') actionJournal(client).observeOpenPR(task.id)
       map.set(task.id, { key, entry, scope: scope(task), badge, cwd, branch: current })
       pullRequestRevision(client).value++
     }

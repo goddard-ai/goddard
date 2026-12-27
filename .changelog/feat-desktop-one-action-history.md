@@ -1,0 +1,1 @@
+- In One, Jev remembers recent actions across restarts and tracks which suggestions are accepted and fulfilled.

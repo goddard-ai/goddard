@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { clearLandingFollowUp } from './landing-follow-up'
 import { stopAttachedRuntime } from './stop-recovering-task'
 import { insideWorkspace } from './archive-cleanup'
@@ -80,6 +81,7 @@ async function saveArchive(
   const saved = response.result.session
   if (saved.id !== task.id || (saved.archived_at ?? null) !== archivedAt)
     throw new Error('The daemon returned a different archive state.')
+  recordOperation(context.client, task, archivedAt === null ? 'unarchive' : 'archive')
   clearLandingFollowUp(context.client, task.id)
   return saved
 }

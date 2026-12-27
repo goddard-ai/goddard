@@ -1,9 +1,10 @@
+import { actionJournal } from './action-journal'
 import { InboxActions, useGithubInbox } from './github-inbox'
 import { checkoutSignals, suggestedGitAction } from './git-suggestions'
 import { pullRequestRevision } from './sidebar-pull-request'
 import { pendingGitOperation, watchGitOperation } from './git-operation'
 import { type AutomaticPick, type DispatchAutomatic, canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
-import { promptText, shortLabel, suggestedPrompts } from './suggested-prompts'
+import { promptText, shortLabel, submittedPrompt, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
@@ -609,7 +610,7 @@ function EditableComposer({
           )
         : undefined
       const submissionId = await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
-      if (!task.incognito) recordPrompt(client, task.id, canned)
+      if (!task.incognito) recordPrompt(client, task.id, canned ?? submittedPrompt(locale, text))
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
       if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
@@ -808,9 +809,13 @@ function EditableComposer({
         suggestions.state.disabled.includes(gitOffer.action)) return
       const latest = predictions[task.id]
       if (gitOffer.action !== 'sync' && (latest?.pick !== gitOffer.action || latest.turn !== ticket?.turn)) return
-      if (dispatchGit?.(gitOffer) && gitOffer.action !== 'sync') delete predictions[task.id]
+      if (dispatchGit?.(gitOffer) && gitOffer.action !== 'sync') {
+        actionJournal(gitOffer.client).adopt(latest?.predictionId)
+        delete predictions[task.id]
+      }
     }
     else if (!canned && client && landOffer?.()) {
+      if (ticket?.pick === 'land') actionJournal(client).adopt(ticket.predictionId)
       delete predictions[task.id]
       onLand(task, client)
     }
@@ -819,6 +824,7 @@ function EditableComposer({
       if (promptId === 'open-pr' && !canSuggestPR(client, task.id)) return
       const latest = promptText(locale, promptId, suggestedPrompts.state.overrides)
       if (latest.label !== canned.label || latest.prompt !== canned.prompt) return
+      actionJournal(client).adopt(ticket?.predictionId)
       delete predictions[task.id]
       store.edit(draftTarget, canned.prompt)
       void submit(false, promptId)

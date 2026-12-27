@@ -335,3 +335,15 @@ test('Land needs a worktree with unlanded commits and the selected completed tur
     expect(calls).toEqual(ahead ? ['land:t'] : [])
   }
 })
+
+test('a later operation prevents automatic dispatch even for a witnessed completion', async () => {
+  const { client, task } = fixture('run-tests', 0.95)
+  suggestions.state.automatic = { 'run-tests': 95 }
+  task.turns[0]!.completed_at = 1
+  recordPrompt(client, task.id)
+  witnessTurn(client, task, true)
+  let sent = false
+  await claimPrediction(client, task.id, () => (sent = true))
+  expect(sent).toBe(false)
+  expect(predictionQueue(client)[task.id]?.pick).toBe('run-tests')
+})
