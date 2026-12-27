@@ -15,6 +15,7 @@ import (
 // FixtureProviderProbeBackend exposes cached and version probes and the live
 // model discovery paths implemented by the experimental daemon.
 type FixtureProviderProbeBackend struct {
+	Hub          *transport.Hub
 	Sessions     *storage.LiveSessions
 	ReadSettings func() ([]byte, error)
 	Config       providers.FastProbeConfig
@@ -31,9 +32,12 @@ func (b *FixtureProviderProbeBackend) Handle(ctx context.Context, request transp
 	if json.Unmarshal(header["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
-	if (kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
+	if (kind == "refreshSessionHistory" || kind == "listProviderSessions" || kind == "loadProviderSession") && b.ReadSettings != nil {
 		if agent != "" {
 			return nil, errors.New("native session import requires user authority")
+		}
+		if kind == "refreshSessionHistory" {
+			return b.refreshHistory(ctx, request)
 		}
 		return b.providerSessions(ctx, kind, request.Command)
 	}

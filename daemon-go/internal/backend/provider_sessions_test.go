@@ -171,7 +171,7 @@ func TestNativeReplayAndCatalogVisibility(t *testing.T) {
 		t.Fatal(err)
 	}
 	h = reply.Payload.History
-	if len(h.Turns) != 3 || h.Turns[0].ID != "00000000-0000-4000-8000-000000000001" || len(h.Messages) != 4 || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[0].ID || h.Turns[2].End != nil {
+	if len(h.Turns) != 3 || h.Turns[0].ID != "00000000-0000-4000-8000-000000000001" || len(h.Messages) != 6 || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[0].ID || h.Turns[2].End != nil {
 		t.Fatal("Codex turn identity or completion mismatch")
 	}
 
@@ -469,9 +469,11 @@ for line in sys.stdin:
         row={"id":"thread","cwd":"/","preview":"one two three four five six seven eight","createdAt":21,"updatedAt":23,"recencyAt":22}
         result={"data":[dict(row,ephemeral=True),dict(row,parentThreadId="parent"),dict(row,cwd="relative"),row]}
     elif method=="thread/read":
-        assert params=={"threadId":"thread","includeTurns":True}
+        assert params["threadId"] in ["thread","long"] and params["includeTurns"] is True
         items=[{"type":"userMessage","content":[{"type":"text","text":"one"},{"type":"image"},{"type":"text","text":"two"}]},{"type":"reasoning","text":"private"},{"type":"agentMessage","text":"reply"}]
-        result={"thread":{"turns":[{"id":"00000000-0000-4000-8000-000000000001","startedAt":10,"completedAt":12,"items":items},{"id":"other","status":"failed","startedAt":14},{"status":"inProgress","startedAt":15,"items":items}]}}
+        result={"thread":{"turns":[{"id":"00000000-0000-4000-8000-000000000001","startedAt":10,"completedAt":12,"items":items},{"id":"other","status":"failed","startedAt":14,"items":items},{"status":"inProgress","startedAt":15,"items":items}]}}
+        if params["threadId"]=="long":
+            result={"thread":{"turns":[{"startedAt":i,"items":items} for i in range(105)]}}
     elif method=="session/list":
         first=not params.get("cursor")
         summary={"sessionId":"native","cwd":"/","updatedAt":"2024-01-02T03:04:05Z","_meta":{"cognition.ai/createdAt":"2024-01-01T01:02:03Z"}}

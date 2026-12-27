@@ -76,7 +76,7 @@ type codexNativeTurn struct {
 	}
 }
 
-func (b *FixtureProviderProbeBackend) loadCodexSession(ctx context.Context, binary, thread string) (nativeHistory, error) {
+func (b *FixtureProviderProbeBackend) loadCodexSession(ctx context.Context, binary, thread string, visible int) (nativeHistory, error) {
 	h := nativeHistory{Messages: []nativeMessage{}, Turns: []nativeTurn{}}
 	if strings.TrimSpace(thread) == "" {
 		return h, nil
@@ -110,7 +110,7 @@ func (b *FixtureProviderProbeBackend) loadCodexSession(ctx context.Context, bina
 			}
 		}
 		h.Turns = append(h.Turns, t)
-		if i < len(result.Thread.Turns)-100 {
+		if visible > 0 && i < len(result.Thread.Turns)-visible {
 			continue
 		}
 		for _, item := range row.Items {

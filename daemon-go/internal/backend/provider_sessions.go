@@ -163,7 +163,7 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		case "amp":
 			history, err = b.loadAmpSession(ctx, binary, directory, *nativeID)
 		case "codex":
-			history, err = b.loadCodexSession(ctx, binary, *nativeID)
+			history, err = b.loadCodexSession(ctx, binary, *nativeID, 100)
 		case "copilot":
 			history, err = loadCopilotSession(ctx, *nativeID)
 		case "claude":

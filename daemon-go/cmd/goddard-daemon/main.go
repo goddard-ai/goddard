@@ -210,7 +210,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return fmt.Errorf("load paired clients: %w", err)
 	}
 	probe := &backend.FixtureProviderProbeBackend{
-		Sessions: state.Live, ReadSettings: readSettings,
+		Sessions: state.Live, ReadSettings: readSettings, Hub: hub,
 		Config: providers.FastProbeConfig{
 			Environment: providers.CurrentSearchEnvironment(),
 			CacheDir:    filepath.Join(root, "model-cache"), Translate: localization.Translate,
