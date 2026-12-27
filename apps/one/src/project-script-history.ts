@@ -1,3 +1,4 @@
+import { projectVisitOrder } from './task-switch'
 import type { AgentSession } from '@waku/client'
 import type { FinderProject } from './finder-project-switcher'
 import type { ProjectScript } from './project-scripts'
@@ -66,9 +67,7 @@ export function orderScriptProjects(
   sessions: readonly AgentSession[],
   recent: string[],
 ) {
-  const byTask = new Map(sessions.map((task) => [task.id, task.project_id]))
-  const order = new Set([selected, ...recent.map((id) => byTask.get(id))])
-  const rank = new Map(Array.from(order, (id, i) => [id, i]))
+  const rank = projectVisitOrder(selected, sessions, recent)
   return projects
     .filter((p) => p.owner.kind === 'local')
     .sort(

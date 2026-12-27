@@ -111,3 +111,15 @@ export function confirmTask(
   if (!pointer && current !== cursor.original) return
   return tasks.find((task) => task.id === cursor.ids[cursor.index] && switchable(task, dormant))?.id
 }
+
+export function projectVisitOrder(
+  selected: string | undefined,
+  sessions: readonly AgentSession[],
+  recent: string[],
+) {
+  const byTask = new Map(sessions.map((task) => [task.id, task.project_id]))
+  const order = new Set(
+    [selected, ...recent.map((id) => byTask.get(id))].filter((id): id is string => !!id),
+  )
+  return new Map(Array.from(order, (id, i) => [id, i]))
+}

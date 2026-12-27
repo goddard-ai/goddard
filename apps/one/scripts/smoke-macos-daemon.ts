@@ -26,6 +26,7 @@ import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
+import { removeCatalogProject } from '../src/project-removal'
 import { addProject, pickProjectFolder } from '../src/projects'
 import { composerDraftTarget, loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
@@ -2198,6 +2199,31 @@ async function checkTerminalExit(
   }
 }
 
+async function checkProjectRemoval(client: WakuClient, repository: string) {
+  const project = await addProject(client, repository)
+  const linked = join(data, 'script-worktree')
+  const other = await addProject(client, linked)
+  const { task } = prepareNewTask(newTask(project.id), 'Project removal fixture')
+  task.workspace = { kind: 'worktree', path: linked, branch: 'script-fixture', name: 'script-fixture', baseBranch: 'main' }
+  const before = await client.request({ type: 'loadTaskState' })
+  if (before.type !== 'taskState') throw new Error('Missing project removal catalog.')
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task],
+    liveSessionIds: [...before.sessions.map(row => row.id), task.id], sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not seed project removal.')
+  const { ids } = await removeCatalogProject({
+    client, projectId: project.id, cwd: project.path, current: () => client.connected,
+  }, () => {})
+  const after = await client.request({ type: 'loadTaskState' })
+  if (!ids.has(task.id) || after.type !== 'taskState' ||
+      after.projects.some(row => row.id === project.id) ||
+      !after.projects.some(row => row.id === other.id) ||
+      after.sessions.some(row => row.id === task.id) ||
+      !existsSync(join(repository, 'Makefile')) || !existsSync(join(linked, 'Makefile')))
+    throw new Error('Project removal did not preserve the neighboring project and both checkouts.')
+}
+
 async function checkProjectScriptTerminal(client: WakuClient, repository: string) {
   const linked = join(data, 'script-worktree')
   const makefile = 'smoke:\n\t@pwd -P > script-cwd\n'
@@ -2426,9 +2452,10 @@ async function runSmoke() {
     await checkTerminal(client)
     await checkTerminalExit(client)
     await checkProjectScriptTerminal(client, repository)
+    await checkProjectRemoval(client, repository)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed terminal resize, reconnect, checkout, close and final output checks.')
+    console.log('Bundled daemon passed terminal resize, reconnect, checkout, close, final output, project scripts and catalog removal checks.')
     return
   }
   if (gitOnly) {

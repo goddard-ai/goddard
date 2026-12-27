@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import {
+  forgetProjectDrafts,
+  mergeLegacyDrafts,
   projectDrafts,
   restoreProjectDraft,
   restoreRecentPrompt,
@@ -337,4 +339,17 @@ test('an edited recall does not block workspace undo of an older parked draft', 
   expect(await undoSavedDraft(storage, key, store, target, false)?.done).toBe(true)
   expect(readSaved(storage, key)).toEqual([parked])
   expect(store.drafts.task!.draft.text).toBe('new typing')
+})
+
+test('project removal consumes imported drafts only for the chosen owner and project', async () => {
+  const { storage } = await fixture()
+  const legacy = { id: 'legacy', created_at: 1, legacy: true, draft: { text: 'saved' } }
+  const other = savedDraftKey('remote', 'project', 'task')
+  const sibling = savedDraftKey('local', 'project-2', 'task')
+  for (const slot of [key, other, sibling]) storage.setItem(slot, JSON.stringify([legacy]))
+  forgetProjectDrafts(storage, 'local', 'project')
+  expect(mergeLegacyDrafts(storage, key, [legacy])).toBe(0)
+  expect(readSaved(storage, key)).toEqual([])
+  expect(readSaved(storage, other)).toEqual([legacy])
+  expect(readSaved(storage, sibling)).toEqual([legacy])
 })

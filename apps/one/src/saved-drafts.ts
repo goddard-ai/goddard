@@ -389,3 +389,8 @@ export function filterSaved(
   const needle = query.trim().toLowerCase()
   return rows.filter((row) => matchesSaved(row, hidden, needle, context?.(row)))
 }
+
+export function forgetProjectDrafts(storage: Storage, owner: string, projectId: string) {
+  const entries = projectDrafts(storage, savedDraftKey(owner, projectId, ''))
+  for (const { key, saved } of entries) changeSaved(storage, key, saved, { type: 'delete' })
+}

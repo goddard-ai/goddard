@@ -1,0 +1,1 @@
+- Remove a project and its task history from the One desktop command palette while keeping the project folder and worktrees on disk.

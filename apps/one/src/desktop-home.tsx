@@ -14,7 +14,9 @@ import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
 import { retargetDraft, transferProjectDraft, withDraftProjectSwitch, type ProjectDraftStore } from './project-draft'
-import { peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
+import { removeCatalogProject, withoutRemovedProject, type RemovalTarget } from './project-removal'
+import { forgetProjectDrafts } from './saved-drafts'
+import { forgetRemoteProjectDrafts, peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
 import { TaskLoadingMark } from './task-loading-mark'
 import { NewTaskGreeting, OpenProjectGreeting } from './new-task-greeting'
 import { DraftSyncNotice } from './draft-sync-notice'
@@ -205,7 +207,7 @@ import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosur
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories, pickProjectFolder, type ProjectPickerMode } from './projects'
-import { recentTasks } from './task-switch'
+import { recentTasks, projectVisitOrder } from './task-switch'
 import { orderScriptProjects, readScriptHistory, rememberScript } from './project-script-history'
 import { ProjectScriptPicker } from './project-script-picker'
 import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
@@ -4725,18 +4727,92 @@ function DesktopWorkspace() {
     setTerminalFocusRequest((current) => current + 1)
   }
 
+  const removingProjects = useRef(new Set<string>())
+  async function removeProject(target: RemovalTarget) {
+    const { remote, client } = target
+    const source = connectedTaskCatalogs().find((row) =>
+      row.hostId === remote?.hostId && row.client === client)
+    const owner = remote ? JSON.stringify(['remote', remote.hostId]) : daemonIdentity
+    const key = JSON.stringify([owner, target.projectId])
+    if (removingProjects.current.has(key)) return
+    if (!source?.current() || !target.current()) {
+      pushNotice('The project or its connection changed. Choose the project again.')
+      return
+    }
+    removingProjects.current.add(key)
+    const store = remote ? remoteDraftStore(remote.identity) : drafts$
+    try {
+      const { projectId, ids } = await removeCatalogProject(target, (tasks) => {
+        if (!source.current()) throw new Error('The project connection changed.')
+        const forks = remoteWorkspace?.catalogs.forks
+        for (const id of tasks) {
+          if (remote ? forks?.state.pending[forks.key(remote.identity, id)] : forkingTasks.current.has(id))
+            throw new Error(desktopText(desktopPreferences.locale, 'session.response_fork_in_progress'))
+        }
+      })
+      // The project may already have left the live catalog when the ack arrives.
+      // Only the original connection can retire its client-side drafts and selection.
+      if (!source.current()) return
+      if (remote && remoteWorkspace) {
+        const selection = remoteWorkspace.catalogs.selection
+        if (selection.state.hostId === remote.hostId &&
+          (selection.state.draftProjectId === projectId || ids.has(selection.state.sessionId ?? '')))
+          selection.clear()
+        forgetRemoteProjectDrafts(remote.identity, projectId)
+      } else {
+        for (const draft of Object.values(localCatalog.current.draftTasks)) {
+          if (draft.project_id === projectId) ids.add(draft.id)
+        }
+        setTaskState(state => state && withoutRemovedProject(state, projectId))
+        setDraftTasks(rows => Object.fromEntries(Object.entries(rows).filter(([, task]) =>
+          task.project_id !== projectId)))
+        setSelectedTask(id => id && ids.has(id) ? null : id)
+        setFocusedProjectId(id => id === projectId ? null : id)
+        for (const id of ids) {
+          inputDrafts.current.delete(id)
+          preparedDrafts.current.delete(id)
+        }
+      }
+      for (const id of Object.keys(store.drafts)) {
+        if (!ids.has(id) && id !== 'new:' + projectId && !id.startsWith('new-private:' + projectId + ':')) continue
+        const slot = store.drafts[id]!
+        store.clearSubmitted({ id, incognito: slot.incognito,
+          draftProjectId: ids.has(id) ? undefined : projectId }, slot.version)
+      }
+      try {
+        forgetProjectDrafts(localStorage, owner, projectId)
+      } catch {
+        pushNotice('The project was removed, but some saved drafts could not be cleared.')
+      }
+    } catch (cause) {
+      if (source.current()) pushNotice(cause instanceof Error ? cause.message : 'Could not remove the project.')
+    } finally {
+      removingProjects.current.delete(key)
+      if (source.current()) {
+        if (remote && remoteWorkspace)
+          void remoteWorkspace.remotes.connect(remote.hostId).catch(() => pushNotice('Could not refresh remote projects.'))
+        else refreshWorkspace.current?.()
+      }
+    }
+  }
+
+  function recentTaskIds() {
+    try {
+      return selectionScope ? recentTasks(localStorage, selectionScope,
+        daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined) : []
+    } catch {
+      return []
+    }
+  }
+
   function openProjectScripts() {
     if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected || !allOrdinaryProjects.length) {
       pushNotice(desktopText(desktopPreferences.locale, 'command_palette.run_script_remote'))
       return
     }
     const focus = document.activeElement as HTMLElement | null
-    let recent: string[] = []
-    try {
-      if (selectionScope) recent = recentTasks(localStorage, selectionScope, readMacDesktopState)
-    } catch {}
     setScriptPicker({
-      recent,
+      recent: recentTaskIds(),
       client: connectedClient,
       visit: navigationVersion.current,
       focus: focus?.closest('[role="dialog"]') ? null : focus,
@@ -8702,7 +8778,7 @@ function DesktopWorkspace() {
               ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
               : viewedTask?.project_id,
             projects: syncProjects(
-              allOrdinaryProjects,
+              allOrdinaryProjects.filter((project) => project.kind !== 'friends'),
               daemonIdentity,
               connectedClient,
               (id, path) => connectedClientRef.current === connectedClient &&
@@ -8807,6 +8883,8 @@ function DesktopWorkspace() {
             ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
           onOpenProject={connectedClient?.connected ? () => openProjectPicker() : undefined}
           scriptPickerOpen={!!scriptPicker}
+          projectOrder={(selected) => projectVisitOrder(selected, switchTasks, recentTaskIds())}
+          onRemoveProject={(project) => void removeProject(project)}
           onRunProjectScript={openProjectScripts}
           onResumeProvider={connectedTaskCatalogs().length ? openProviderResume : undefined}
           onReclaim={connectedTaskCatalogs().some((source) => {

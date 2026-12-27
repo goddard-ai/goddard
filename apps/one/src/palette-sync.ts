@@ -31,6 +31,7 @@ export type SyncProject = SyncScope & {
   projectId: string
   selected?: boolean
   recent?: number
+  createdAt?: number
   id: string
   name: string
   host?: string
@@ -49,7 +50,7 @@ export function syncProjects(
 ) {
   const result: SyncProject[] = []
   if (client?.connected)
-    for (const { id, path, name } of projects) {
+    for (const { id, path, name, created_at } of projects) {
       result.push({
         daemon,
         client,
@@ -57,6 +58,7 @@ export function syncProjects(
         projectId: id,
         id: JSON.stringify([daemon, id]),
         name: projectName(id) ?? name,
+        createdAt: created_at,
         current: () => client.connected && currentLocal(id, path),
       })
     }
@@ -85,6 +87,7 @@ export function syncProjects(
         projectId: JSON.stringify([hostId, id]),
         id: daemon,
         name: projectName(id, hostId) ?? project.name,
+        createdAt: 'created_at' in project ? project.created_at : undefined,
         host: host.name,
         current: () =>
           remote.connected &&

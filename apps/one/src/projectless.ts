@@ -46,8 +46,28 @@ export async function createProjectlessProject(client: WakuClient): Promise<Proj
 
 export function isProjectlessPath(path: string, root: string | null | undefined) {
   if (!root) return false
-  const normalize = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '')
-  const parent = normalize(root)
+  // Match waku-protocol's projectless::is_projectless_path, including workspaces
+  // saved before the projects/ layout and the .waku to .goddard rename.
+  const normalize = (value: string) =>
+    value
+      .replace(/\\/g, '/')
+      .replace(/\/+/g, '/')
+      .replace(/\/\.(?=\/|$)/g, '')
+      .replace(/\/$/, '')
+  const workspaces = normalize(root)
   const child = normalize(path)
-  return child === parent || child.startsWith(`${parent}/`)
+  const under = (directory: string) => child === directory || child.startsWith(directory + '/')
+  const legacy = (directory: string) =>
+    child === directory ||
+    (child.startsWith(directory + '/') &&
+      /^\d{4}-\d{2}-\d{2}(?:\/|$)/.test(child.slice(directory.length + 1)))
+  if (under(workspaces)) return true
+  const parent = workspaces.lastIndexOf('/')
+  if (parent === -1) return false
+  const currentHome = workspaces.slice(0, parent)
+  if (legacy(currentHome)) return true
+  const home = currentHome.lastIndexOf('/')
+  if (home === -1) return false
+  const previousHome = currentHome.slice(0, home) + '/.waku'
+  return under(previousHome + '/projects') || legacy(previousHome)
 }

@@ -21,3 +21,11 @@ export function saveRemoteDraftState(identity: object, projectId: string, draft:
 export function peekRemoteDraftState(identity: object, projectId: string) {
   return hosts.get(identity)?.get(projectId)
 }
+
+export function forgetRemoteProjectDrafts(identity: object, projectId: string) {
+  const drafts = hosts.get(identity)
+  if (!drafts) return
+  for (const [key, draft] of drafts) {
+    if (draft.project_id === projectId) drafts.delete(key)
+  }
+}

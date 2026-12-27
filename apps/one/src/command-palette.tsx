@@ -1,3 +1,5 @@
+import { abbreviateHomePath } from './home-path'
+import type { SyncProject } from './palette-sync'
 import { WorktreeBrowser, type WorktreeNavigation } from './worktree-browser'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import type { ProjectName } from './project-display-names'
@@ -71,6 +73,8 @@ export function CommandPalette({
   onToggleSidebar,
   rightPanel,
   onOpenProject,
+  onRemoveProject,
+  projectOrder,
   onRunProjectScript,
   scriptPickerOpen,
   onResumeProvider,
@@ -117,6 +121,8 @@ export function CommandPalette({
   onToggleSidebar: () => void
   rightPanel?: { open: boolean; toggle: () => void }
   onOpenProject?: () => void
+  onRemoveProject(project: SyncProject): void
+  projectOrder(selected?: string): Map<string, number>
   onRunProjectScript?: () => void
   scriptPickerOpen: boolean
   onResumeProvider?: () => void
@@ -160,7 +166,9 @@ export function CommandPalette({
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
   const locale = useContext(DesktopLanguage)
-  const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base' | 'recent-prompts'>('main')
+  // Keep the exact host and checkout that were shown when entering the removal list.
+  const [removals, setRemovals] = useState<SyncProject[]>([])
+  const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
     choices?: Awaited<ReturnType<PaletteGit['load']>>
@@ -319,6 +327,20 @@ export function CommandPalette({
           },
         }] : []
       })
+    }
+    if (mode === 'remove') {
+      for (const project of removals) {
+        const detail = [
+          abbreviateHomePath(project.cwd, project.remote ? null : sync.home),
+          project.host,
+          project.selected && desktopText(locale, 'command_palette.current'),
+        ].filter(Boolean).join(' · ')
+        add(project.id, project.name, detail, project.recent ?? 0, () => {
+          onClose()
+          onRemoveProject(project)
+        }, [project.name, project.cwd, project.host, 'project remove delete'].join(' '))
+      }
+      return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency)
     }
     if (mode === 'unarchive') {
       return unarchiveResults(query, titleTasks, allProjects, remoteTasks, projectName).map((row) => ({
@@ -538,6 +560,21 @@ export function CommandPalette({
           onClose()
           onOpenProject()
         }, 'add project directory folder')
+      if (sync.projects.length)
+        add('remove-project', desktopText(locale, 'command_palette.remove_project'), undefined, 0, () => {
+          const order = projectOrder(sync.selectedProject)
+          const choices = [...sync.projects].sort((a, b) =>
+            (order.get(a.projectId) ?? order.size) - (order.get(b.projectId) ?? order.size) ||
+              (b.createdAt ?? 0) - (a.createdAt ?? 0),
+          ).map((project, index) => ({
+            ...project, selected: project.projectId === sync.selectedProject, recent: -index,
+          }))
+          setRemovals(choices)
+          setMode('remove')
+          setQuery('')
+          setSelected(0)
+          setSelectedId(choices.find((row) => row.selected)?.id ?? null)
+        }, 'remove delete project workspace repository repo folder')
       if (onRunProjectScript)
         add('run-project-script', desktopText(locale, 'command_palette.run_script'), '⌘R', 0, () => {
           setSelectedId('run-project-script')
@@ -887,6 +924,9 @@ export function CommandPalette({
     onToggleSidebar,
     rightPanel,
     onOpenProject,
+    onRemoveProject,
+    projectOrder,
+    removals,
     onRunProjectScript,
     onResumeProvider,
     onReclaim,
@@ -904,7 +944,9 @@ export function CommandPalette({
     onGoToInbox,
   ])
   const prompt =
-    mode === 'base'
+    mode === 'remove'
+      ? desktopText(locale, 'command_palette.remove_project_placeholder')
+      : mode === 'base'
       ? git?.base
         ? 'Rebase off ' + git.base + ' onto'
         : 'Rebase onto'
@@ -985,7 +1027,7 @@ export function CommandPalette({
           } else if (typeof action === 'number') {
             setSelected(action)
             setSelectedId(results[action]?.id ?? null)
-          } else if (action === 'confirm') results[index]?.run()
+          } else if (action === 'confirm' && !(mode === 'remove' && event.repeat)) results[index]?.run()
         }}
       >
         <Input
@@ -995,7 +1037,7 @@ export function CommandPalette({
           aria-label={prompt}
           aria-controls="command-results"
           aria-activedescendant={highlighted ? 'command-result-' + index : undefined}
-          placeholder={prompt + '…'}
+          placeholder={mode === 'remove' ? prompt : prompt + '…'}
           value={query}
           onValueChange={(value) => {
             setQuery(value)
@@ -1027,7 +1069,15 @@ export function CommandPalette({
               }}
               onClick={entry.run}
             >
-              <span>{entry.label}</span>
+              {mode === 'remove' || entry.id === 'remove-project' ? (
+                <span className={styles.removal}>
+                  <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 6h18M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M5 6l1 14a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1l1-14M10 10v7m4-7v7" />
+                  </svg>
+                  {entry.label}
+                </span>
+              ) : <span>{entry.label}</span>}
               {entry.detail && <span className={styles.detail}>{entry.detail}</span>}
             </button>
           ))}

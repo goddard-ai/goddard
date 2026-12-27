@@ -19,6 +19,16 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "command_palette.remove_project": {
+    "en": "Remove project…",
+    "ja": "プロジェクトを削除…",
+    "zh-CN": "移除项目…"
+  },
+  "command_palette.remove_project_placeholder": {
+    "en": "Select a project to remove…",
+    "ja": "削除するプロジェクトを選択…",
+    "zh-CN": "选择要移除的项目…"
+  },
   "command_palette.run_script": {
     "en": "Run project script…",
     "ja": "プロジェクトスクリプトを実行…",
@@ -648,6 +658,11 @@
     "en": "Goddard daemon is disconnected",
     "ja": "Goddard デーモンに接続されていません",
     "zh-CN": "Goddard 守护进程未连接"
+  },
+  "session.response_fork_in_progress": {
+    "en": "Wait for the task fork to finish before removing its source task",
+    "ja": "フォーク元のタスクを削除する前に、タスクのフォークが完了するまでお待ちください",
+    "zh-CN": "请等待任务派生完成后再移除原任务"
   },
   "right_panel.terminal": {
     "en": "Terminal",

@@ -35,6 +35,7 @@ export default {
     fontSize: 'calc(14px * var(--ui-font-scale, 1))',
   }),
   list: css({ overflow: 'auto', display: 'flex', flexDirection: 'column', padding: '6px' }),
+  removal: css({ display: 'flex', alignItems: 'center', gap: '8px' }),
   row: css({
     display: 'flex',
     flexDirection: 'column',

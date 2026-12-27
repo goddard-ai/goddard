@@ -1,6 +1,9 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'command_palette.remove_project',
+  'command_palette.remove_project_placeholder',
+  'session.response_fork_in_progress',
   'command_palette.run_script',
   'command_palette.custom_script',
   'command_palette.custom_script_placeholder',
