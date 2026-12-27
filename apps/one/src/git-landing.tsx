@@ -1,3 +1,10 @@
+import { AlertDialog } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { GitActionIcon } from './git-action-icon'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { landingConfirmation, landingProgress } from './git-landing-labels'
+import styles from './git-landing.style'
+import panel from './git-panel.style'
 import { offerLandedPush } from './landing-follow-up'
 import { AutoResolveLanding, CommitReminder, LandingTasks } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
@@ -12,7 +19,7 @@ import {
   ownsLandingConflict,
   verifyLandingCheckout,
 } from './git-landing-recovery'
-import { landingStore, type WakuClient } from '@waku/client'
+import { landingStore, type LandTarget, type WakuClient } from '@waku/client'
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 
 type Props = {
@@ -24,7 +31,7 @@ type Props = {
   daemon: string
   remoteScope?: string
   base: string | null
-  target: string | null
+  target: (LandTarget & { head?: string | null }) | null
   current: () => boolean
   disabled: boolean
   onChanged: () => void
@@ -62,13 +69,21 @@ export function GitLanding(props: Props) {
   return <QueuedLanding {...props} />
 }
 
+const LandButton = createButton(() => styles.land)
+
 function LandingPrompt({
-  target, disabled, onConfirm,
+  target,
+  disabled,
+  onConfirm,
+  progress,
 }: {
-  target: string
+  target: LandTarget
+  progress: string | null
   disabled: boolean
   onConfirm: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const { label, title, description } = landingConfirmation(locale, target)
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const card = useRef<HTMLDivElement>(null)
@@ -87,20 +102,45 @@ function LandingPrompt({
   const keys = useGitModalKeys(open, dismiss, confirm)
   return (
     <>
-      <button ref={trigger} type="button" disabled={disabled} onClick={() => setOpen(true)}>
-        Land onto {target}
-      </button>
-      {open && (
-        <div ref={card} tabIndex={-1} role="dialog" aria-label="Land changes" {...keys}>
-          <p>Land this worktree’s commits onto {target}?</p>
-          <button type="button" disabled={disabled} onClick={confirm}>
-            Land changes
-          </button>
-          <button type="button" onClick={dismiss}>
-            Cancel
-          </button>
-        </div>
-      )}
+      <LandButton
+        ref={trigger}
+        type="button"
+        disabled={disabled}
+        aria-busy={!!progress}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        {progress ? (
+          <GitActionIcon name="loading" size={12} />
+        ) : (
+          <img className={styles.merge} alt="" src="/git-merge.svg" />
+        )}
+        {progress ?? label}
+      </LandButton>
+      <AlertDialog.Root
+        open={open}
+        onOpenChange={(next) => {
+          if (!next) dismiss()
+        }}
+      >
+        <AlertDialog.Viewport>
+          <AlertDialog.Backdrop />
+          <AlertDialog.Popup ref={card} tabIndex={0} className={panel.confirmCard} {...keys}>
+            <AlertDialog.Title className={panel.confirmTitle}>{title}</AlertDialog.Title>
+            <AlertDialog.Description className={panel.confirmText}>
+              {description}
+            </AlertDialog.Description>
+            <div className={panel.confirmActions}>
+              <AlertDialog.Close className={panel.cancel}>
+                {desktopText(locale, 'common.cancel')}
+              </AlertDialog.Close>
+              <button type="button" className={panel.confirm} disabled={disabled} onClick={confirm}>
+                {label}
+              </button>
+            </div>
+          </AlertDialog.Popup>
+        </AlertDialog.Viewport>
+      </AlertDialog.Root>
     </>
   )
 }
@@ -128,6 +168,7 @@ function QueuedLanding({
   const landingTasks = useContext(LandingTasks)
   const automatic = useContext(AutoResolveLanding)
   const remind = useContext(CommitReminder)
+  const locale = useContext(DesktopLanguage)
   const store = landingStore(client)
   const subscribe = useCallback(
     (listener: () => void) => store.subscribe(taskId, cwd, listener),
@@ -171,6 +212,7 @@ function QueuedLanding({
     view.phase === 'canceling' ||
     view.job?.state === 'queued' ||
     view.job?.state === 'running'
+  const progress = landingProgress(locale, view)
   const outcome = view.job?.result?.type === 'land' ? view.job.result.outcome : null
   function receipts() {
     let storage: Storage | null = null
@@ -359,12 +401,13 @@ function QueuedLanding({
     ) : null
   if (onDismiss) return dialog
   return (
-    <section>
+    <section className={styles.section}>
       {dialog}
-      {target && (
+      {target && showDialog && !conflict && (
         <LandingPrompt
-          key={JSON.stringify([daemon, taskId, cwd, base, target, historyGeneration, incognito])}
+          key={JSON.stringify([daemon, taskId, cwd, base, target.branch, target.ahead, target.head, historyGeneration, incognito])}
           target={target}
+          progress={progress}
           disabled={disabled || !!busy || recovering || conflict ||
             view.phase === 'unavailable' || !client.landingQueueAvailable}
           onConfirm={() => {
@@ -383,35 +426,33 @@ function QueuedLanding({
         <p role="alert">
           {view.error}{' '}
           <button type="button" onClick={() => store.retryStatus(taskId, cwd)}>
-            Check status
+            {desktopText(locale, 'git_panel.land_refresh_status')}
           </button>
         </p>
       )}
-      {view.phase === 'submitting' && <p role="status">Starting landing…</p>}
+      {(!target || !showDialog || conflict) && progress && <p role="status">{progress}</p>}
       {view.job?.state === 'queued' && (
         <p role="status">
-          Queued for landing {view.job.position ? `(${view.job.position})` : ''}{' '}
           <button
             type="button"
-            disabled={view.phase === 'canceling'}
+            disabled={view.phase !== 'known'}
             onClick={() => void store.cancel(taskId, cwd)}
           >
-            Cancel landing
+            {desktopText(locale, 'git_panel.land_cancel_queued')}
           </button>
         </p>
       )}
-      {view.job?.state === 'running' && <p role="status">Landing changes…</p>}
-      {view.job?.state === 'canceled' && <p role="status">Landing canceled.</p>}
+      {view.job?.state === 'canceled' && <p role="status">{desktopText(locale, 'git_panel.land_canceled')}</p>}
       {view.job?.result?.type === 'failed' && <p role="alert">{view.job.result.message}</p>}
-      {outcome && 'landed' in outcome && <p role="status">Landed onto {outcome.landed.base}.</p>}
+      {outcome && 'landed' in outcome && <p role="status">{desktopText(locale, 'git_panel.landed', {base: outcome.landed.base})}</p>}
       {outcome && 'alreadyLanded' in outcome && (
-        <p role="status">Already landed onto {outcome.alreadyLanded.base}.</p>
+        <p role="status">{desktopText(locale, 'git_panel.already_landed', {base: outcome.alreadyLanded.base})}</p>
       )}
       {conflict && outcome && 'conflict' in outcome && (
         <div role="alert">
           <p>
-            Landing onto {outcome.conflict.base} stopped on conflicts. Resolve the{' '}
-            {outcome.conflict.in_progress} before landing again. {outcome.conflict.files.join(', ')}
+            {desktopText(locale, 'git_panel.land_conflict_description', { base: outcome.conflict.base })}{' '}
+            {outcome.conflict.in_progress} · {outcome.conflict.files.join(', ')}
           </p>
           <button
             type="button"
@@ -490,6 +531,7 @@ function LegacyLanding({
       setError('Could not update landing state.')
     }
   }
+  const locale = useContext(DesktopLanguage)
   const stopped = legacyConflict(state, taskId)
   const description = stopped
     ? `Landing onto ${stopped.base} stopped on conflicts. Resolve the ${stopped.in_progress} and finish landing. ${stopped.files.join(', ')}`
@@ -644,17 +686,18 @@ function LegacyLanding({
   ) : null
   if (onDismiss) return dialog
   return (
-    <section>
+    <section className={styles.section}>
       {dialog}
-      {target && (
+      {target && showDialog && !stopped && (
         <LandingPrompt
-          key={JSON.stringify([daemon, taskId, cwd, base, target, historyGeneration, incognito])}
+          key={JSON.stringify([daemon, taskId, cwd, base, target.branch, target.ahead, target.head, historyGeneration, incognito])}
           target={target}
+          progress={pending ? desktopText(locale, 'git_panel.landing') : null}
           disabled={disabled || pending || !!state}
           onConfirm={() => void land()}
         />
       )}
-      {pending && <p role="status">Landing operation in progress…</p>}
+      {(!target || !showDialog || stopped) && pending && <p role="status">{desktopText(locale, 'git_panel.landing')}</p>}
       {state && !pending && (
         <div role="alert">
           <p>

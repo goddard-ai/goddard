@@ -1,0 +1,1 @@
+- Show the base branch, commit count, and rebase and fast-forward effects before landing a worktree in One. The Land button now shows queue progress.

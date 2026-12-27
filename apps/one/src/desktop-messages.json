@@ -544,6 +544,51 @@
     "ja": "エディタでファイルを開く",
     "zh-CN": "在编辑器中打开文件"
   },
+  "git_panel.land_onto": {
+    "en": "Land onto %{base}",
+    "ja": "%{base} に取り込む",
+    "zh-CN": "合入 %{base}"
+  },
+  "git_panel.landing": {
+    "en": "Landing…",
+    "ja": "取り込み中…",
+    "zh-CN": "正在合入…"
+  },
+  "git_panel.landing_onto": {
+    "en": "Landing onto %{base}…",
+    "ja": "%{base} に取り込み中…",
+    "zh-CN": "正在合入 %{base}…"
+  },
+  "git_panel.landed": {
+    "en": "Landed on %{base}",
+    "ja": "%{base} に取り込みました",
+    "zh-CN": "已合入 %{base}"
+  },
+  "git_panel.already_landed": {
+    "en": "%{base} already contains every commit here",
+    "ja": "%{base} にはすでにすべてのコミットが含まれています",
+    "zh-CN": "%{base} 已包含此处的所有提交"
+  },
+  "git_panel.land_conflict_description": {
+    "en": "Landing onto %{base} stopped midway — the conflicts are still in the working tree.",
+    "ja": "%{base} への取り込みが途中で停止しました — 競合は作業ツリーに残っています。",
+    "zh-CN": "合入 %{base} 中途停止——冲突仍留在工作区中。"
+  },
+  "git_panel.land_confirm_title": {
+    "en": "Land onto base?",
+    "ja": "ベースに取り込みますか？",
+    "zh-CN": "合入基准分支？"
+  },
+  "git_panel.land_confirm_description": {
+    "en": "Rebase this checkout onto %{base} and fast-forward %{base} to the result — %{count} commits land on the branch.",
+    "ja": "このチェックアウトを %{base} にリベースし、%{base} を結果に fast-forward します — %{count} 件のコミットがブランチに取り込まれます。",
+    "zh-CN": "将此检出变基到 %{base} 并将 %{base} 快进到结果 — %{count} 个提交将落到该分支上。"
+  },
+  "git_panel.land_confirm_description_one": {
+    "en": "Rebase this checkout onto %{base} and fast-forward %{base} to the result — 1 commit lands on the branch.",
+    "ja": "このチェックアウトを %{base} にリベースし、%{base} を結果に fast-forward します — 1 件のコミットがブランチに取り込まれます。",
+    "zh-CN": "将此检出变基到 %{base} 并将 %{base} 快进到结果 — 1 个提交将落到该分支上。"
+  },
   "git_panel.open_changes": {
     "en": "Open changes",
     "ja": "変更を開く",
@@ -613,5 +658,45 @@
     "en": "Show in File Manager",
     "ja": "ファイルマネージャーで表示",
     "zh-CN": "在文件管理器中显示"
+  },
+  "git_panel.land_requesting": {
+    "en": "Requesting landing…",
+    "ja": "取り込みを申請中…",
+    "zh-CN": "正在请求合入…"
+  },
+  "git_panel.land_queued_next": {
+    "en": "Queued · next",
+    "ja": "待機中 · 次の順番",
+    "zh-CN": "排队中 · 下一项"
+  },
+  "git_panel.land_queued_position": {
+    "en": "Queued · #%{position}",
+    "ja": "待機中 · #%{position}",
+    "zh-CN": "排队中 · 第 %{position} 位"
+  },
+  "git_panel.land_cancel_queued": {
+    "en": "Cancel queued landing",
+    "ja": "待機中の取り込みをキャンセル",
+    "zh-CN": "取消排队中的合入"
+  },
+  "git_panel.land_canceling": {
+    "en": "Canceling queued landing…",
+    "ja": "待機中の取り込みをキャンセルしています…",
+    "zh-CN": "正在取消排队中的合入…"
+  },
+  "git_panel.land_canceled": {
+    "en": "Landing canceled",
+    "ja": "取り込みをキャンセルしました",
+    "zh-CN": "已取消合入"
+  },
+  "git_panel.land_status_unavailable": {
+    "en": "Landing status unavailable",
+    "ja": "取り込みの状態を取得できません",
+    "zh-CN": "无法获取合入状态"
+  },
+  "git_panel.land_refresh_status": {
+    "en": "Refresh status",
+    "ja": "状態を更新",
+    "zh-CN": "刷新状态"
   }
 }

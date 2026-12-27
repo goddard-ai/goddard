@@ -974,7 +974,10 @@ function ReadyGitPanel({
       daemon={daemon}
       remoteScope={remoteRecoveryScope}
       base={base}
-      target={snapshot?.land_target?.branch ?? null}
+      target={snapshot?.land_target ? {
+        ...snapshot.land_target,
+        head: snapshot.head ?? baseline?.historyHead,
+      } : null}
       disabled={
         pending ||
         (!recoveryOnly && loading) ||
@@ -1214,8 +1217,8 @@ function ReadyGitPanel({
               </button>
             </div>
           )}
-          {snapshot && (
-            <div className={styles.commitArea}>
+          <div className={styles.commitArea}>
+            {snapshot && <>
               <TextArea
                 className={styles.message}
                 aria-label={desktopText(locale, 'commit.message')}
@@ -1245,8 +1248,9 @@ function ReadyGitPanel({
                   </span>
                 )}
               </PrimaryButton>
-            </div>
-          )}
+            </>}
+            {landing}
+          </div>
           <AlertDialog.Root
             open={!!confirmAll}
             onOpenChange={(open) => {
@@ -1281,7 +1285,6 @@ function ReadyGitPanel({
               </AlertDialog.Popup>
             </AlertDialog.Viewport>
           </AlertDialog.Root>
-          {landing}
           {uncertain && (
             <div role="alert">
               {commitBranchWarning(commitIntent, snapshot?.branch)}{' '}
