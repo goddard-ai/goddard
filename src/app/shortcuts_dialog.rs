@@ -273,9 +273,9 @@ fn shortcut_rows() -> Vec<(&'static str, Vec<ShortcutRow>)> {
                     Some("Workspace"),
                 ),
                 bound(
-                    tr!("shortcuts.maximize_side_chat"),
-                    crate::ToggleSideChatMaximize,
-                    Some("RightPanel > SideChat"),
+                    tr!("shortcuts.maximize_right_panel"),
+                    crate::ToggleRightPanelMaximize,
+                    Some("RightPanel && !Terminal"),
                 ),
                 bound(
                     tr!("shortcuts.copy_selection"),

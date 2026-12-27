@@ -1833,7 +1833,7 @@ push_base.sync_and_retry: 同步并重试推送
 push_base.retry_push: 重试推送
 push_base.copy_error: 复制错误信息
 push_base.synced: "%{base} 已与其上游同步"
-shortcuts.maximize_side_chat: 最大化或还原侧聊
+shortcuts.maximize_right_panel: 最大化或还原右侧面板
 shortcuts.push_base: 推送基分支
 duration.second: "%{count} 秒"
 duration.seconds: "%{count} 秒"

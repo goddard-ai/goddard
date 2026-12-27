@@ -1,0 +1,1 @@
+- Press Cmd+Shift+Enter to maximize or restore any focused right-panel tab or floating terminal. The shortcut no longer pushes Git changes.

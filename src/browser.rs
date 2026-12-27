@@ -277,6 +277,7 @@ mod host {
             native.reserve_action::<super::FocusBrowserAddress>();
             native.reserve_action::<super::BrowserReload>();
             native.reserve_action::<super::BrowserHardReload>();
+            native.reserve_action::<crate::ToggleRightPanelMaximize>();
             Ok(Self {
                 native,
                 webview,

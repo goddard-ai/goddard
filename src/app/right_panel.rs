@@ -7578,6 +7578,9 @@ impl Waku {
             .flex_col()
             .min_w_0()
             .key_context("RightPanel")
+            .on_action(cx.listener(|this, _: &crate::ToggleRightPanelMaximize, _, cx| {
+                this.toggle_panel_fullscreen(cx);
+            }))
             .on_action(cx.listener(|this, _: &ToggleTerminalMaximize, _, cx| {
                 this.toggle_panel_fullscreen(cx);
             }))
@@ -7898,10 +7901,6 @@ impl Waku {
         let lane_focus = self.transcript_control_focus(format!("side-chat-{session_id}"), cx);
         let lane_focus_click = lane_focus.clone();
         let panel = div()
-            .key_context("SideChat")
-            .on_action(cx.listener(|this, _: &crate::ToggleSideChatMaximize, _, cx| {
-                this.toggle_panel_fullscreen(cx);
-            }))
             .flex_1()
             .min_h_0()
             .flex()

@@ -544,17 +544,22 @@ mod tests {
 
         let chord = [gpui::Keystroke::parse_native("secondary-shift-enter").unwrap()];
         let terminal = Some(&crate::ToggleTerminalMaximize as &dyn gpui::Action);
-        let side_chat = Some(&crate::ToggleSideChatMaximize as &dyn gpui::Action);
+        let panel = Some(&crate::ToggleRightPanelMaximize as &dyn gpui::Action);
         for (context, expected) in [
             ("Workspace StandaloneTerminal Terminal", terminal),
             ("Workspace RightPanel Terminal", terminal),
             ("Workspace PanelFullscreen RightPanel Terminal", terminal),
-            ("Workspace RightPanel SideChat TextInput", side_chat),
+            ("Workspace RightPanel TextInput", panel),
+            ("Workspace PanelFullscreen RightPanel Transcript", panel),
+            ("Workspace RightPanel", panel),
+            ("Workspace RightPanel FileEditorPane TextInput", panel),
+            ("Workspace RightPanel ReviewDiff", panel),
             (
-                "Workspace PanelFullscreen RightPanel SideChat Transcript",
-                side_chat,
+                "Workspace RightPanel Browser BrowserAddress TextInput",
+                panel,
             ),
-            ("Workspace RightPanel FileEditorPane TextInput", None),
+            ("Workspace RightPanel WireframePreview", panel),
+            ("Workspace FileEditorPane TextInput", None),
             ("Workspace ComposerExists TextInput", None),
             ("Workspace", None),
         ] {

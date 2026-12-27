@@ -1,1 +1,0 @@
-- Press Cmd+Shift+Enter to maximize or restore a focused side chat or terminal. The shortcut no longer pushes Git changes.
