@@ -7,12 +7,30 @@ import {
   restoreHistoryFocus,
 } from './git-history-search'
 import type { UpstreamStatus, WakuClient } from '@waku/client'
-import { useContext, useLayoutEffect, useEffect, useRef, useState, type RefObject } from 'react'
+import {
+  useMemo,
+  useContext,
+  useLayoutEffect,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import { useCommitOverview } from './git-commit-overview'
 import { GitHistoryRow, type CommitLane } from './git-history-row'
 import type { CommitRequest } from './git-commit-overview-state'
 import { desktopText, DesktopLanguage } from './desktop-language'
 import { GitActionIcon } from './git-action-icon'
+import { VirtualList } from 'one/ui'
+import {
+  finishHistoryPage,
+  nearHistoryEnd,
+  nextHistoryPage,
+  pageSize,
+  readHistoryPage,
+  refreshHistory,
+  retryHistory,
+} from './git-history-pages'
 import { createButton } from 'onyxia/pandacss'
 import styles from './git-history.style'
 
@@ -82,7 +100,7 @@ type WorkspaceResult = Extract<
   { type: 'workspace' }
 >['result']
 type Commit = Extract<WorkspaceResult, { type: 'commits' }>['entries'][number]
-const pageSize = 100
+const commitKey = (commit: Commit) => commit.sha
 
 export function GitHistory({
   client,
@@ -119,17 +137,24 @@ export function GitHistory({
     }
   }
   const historyKey = JSON.stringify([historySource, historyGeneration.current.value])
-  const [historyPage, setHistoryPage] = useState({ key: '', page: 1 })
-  const [historyRetry, setHistoryRetry] = useState(0)
-  const pages = historyPage.key === historyKey ? historyPage.page : 1
-  const [history, setHistory] = useState<{
-    key: string
-    entries: Commit[]
-    hasMore: boolean
-    loading: boolean
-    error: string | null
-  } | null>(null)
-  const currentHistory = history?.key === historyKey ? history : null
+  const historyScopeKey = JSON.stringify([cwd, searchBase, baseBranch])
+  const [history, setHistory] = useState(() => ({
+    client,
+    scope: historyScopeKey,
+    revision,
+    pages: refreshHistory(),
+  }))
+  const sameCheckout = history.client === client && history.scope === historyScopeKey
+  if (!sameCheckout || revision !== history.revision) {
+    setHistory({
+      client,
+      scope: historyScopeKey,
+      revision,
+      pages: refreshHistory(sameCheckout ? history.pages.entries : []),
+    })
+  }
+  const currentHistory = history.pages
+  const pendingPage = currentHistory.pending
   const [upstreamExpanded, setUpstreamExpanded] = useState(false)
   const upstreamKey = JSON.stringify([cwd, revision, upstream?.name])
   const [upstreamRetry, setUpstreamRetry] = useState(0)
@@ -256,63 +281,32 @@ export function GitHistory({
     [client, cwd, searchBase, baseBranch, dispatch],
   )
   useEffect(() => {
+    if (!pendingPage) return
     let active = true
-    setHistory((previous) => ({
-      key: historyKey,
-      entries: pages > 1 && previous?.key === historyKey ? previous.entries : [],
-      hasMore: false,
-      loading: true,
-      error: null,
-    }))
-    void client
-      .request({
-        type: 'workspace',
-        operation: searchBase
-          ? {
-              type: 'listBaseCommits',
-              cwd,
-              base: baseBranch,
-              skip: (pages - 1) * pageSize,
-              limit: pageSize,
-            }
-          : { type: 'listCommits', cwd, skip: (pages - 1) * pageSize, limit: pageSize },
-      })
-      .then((response) => {
-        if (!active) return
-        if (response.type !== 'workspace' || response.result.type !== 'commits')
-          throw new Error('Could not load Git history.')
-        const entries = response.result.entries
-        setHistory((previous) => ({
-          key: historyKey,
-          entries:
-            pages > 1 && previous?.key === historyKey
-              ? [
-                  ...previous.entries,
-                  ...entries.filter(
-                    (entry) => !previous.entries.some((item) => item.sha === entry.sha),
-                  ),
-                ]
-              : entries,
-          hasMore: entries.length === pageSize,
-          loading: false,
-          error: null,
-        }))
-      })
-      .catch((cause) => {
-        if (active) {
-          setHistory((previous) => ({
-            key: historyKey,
-            entries: previous?.key === historyKey ? previous.entries : [],
-            hasMore: false,
-            loading: false,
-            error: cause instanceof Error ? cause.message : 'Could not load Git history.',
-          }))
-        }
-      })
+    const finish = (result: Commit[] | Error) => {
+      if (!active) return
+      setHistory((previous) => ({
+        ...previous,
+        pages: finishHistoryPage(previous.pages, pendingPage, result),
+      }))
+    }
+    void readHistoryPage(client, cwd, searchBase, baseBranch, pendingPage)
+      .then(finish)
+      .catch((cause) =>
+        finish(cause instanceof Error ? cause : new Error('Could not load Git history.')),
+      )
     return () => {
       active = false
     }
-  }, [client, historyKey, pages, historyRetry])
+  }, [client, cwd, searchBase, baseBranch, pendingPage])
+
+  function loadMore() {
+    if (activeSearch || pendingPage || !currentHistory.hasMore || currentHistory.failed) return
+    setHistory((previous) => {
+      if (previous.pages !== currentHistory) return previous
+      return { ...previous, pages: nextHistoryPage(previous.pages) }
+    })
+  }
 
   useEffect(() => {
     if (!upstreamExpanded || !upstream) return
@@ -373,7 +367,10 @@ export function GitHistory({
       setPage({ key: searchKey, offset, retry: searchRequest.retry + 1, delay: 0 })
   }
 
-  const mergeBaseIndex = currentHistory?.entries.findIndex((entry) => entry.sha === mergeBase) ?? -1
+  const mergeBaseIndex = useMemo(
+    () => (mergeBase ? currentHistory.entries.findIndex((entry) => entry.sha === mergeBase) : -1),
+    [currentHistory.entries, mergeBase],
+  )
   function laneFor(index: number): CommitLane {
     if (searchBase) return index === 0 ? 'baseHead' : 'base'
     if (mergeBaseIndex === 0 && index === 0) return 'baseHead'
@@ -382,8 +379,64 @@ export function GitHistory({
     return index === 0 ? 'head' : 'worktree'
   }
 
+  const upstreamHeader = upstream && (
+    <div>
+      <Upstream
+        type="button"
+        aria-expanded={upstreamExpanded}
+        onClick={() => setUpstreamExpanded((value) => !value)}
+      >
+        <svg
+          width="10"
+          height="10"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          aria-hidden="true"
+        >
+          <path d={upstreamExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
+        </svg>
+        <span className={styles.upstreamName}>{upstream.name}</span>
+        <BranchCounts upstream={upstream} />
+      </Upstream>
+      {upstreamExpanded && (
+        <div>
+          {currentUpstream?.entries.map((entry) => (
+            <GitHistoryRow
+              key={entry.sha}
+              commit={entry}
+              selected={selectedCommit?.sha === entry.sha}
+              onOpen={(row) => toggleCommit(entry, row)}
+            />
+          ))}
+          {(!currentUpstream || currentUpstream.loading) && <LoadingHistory />}
+          {currentUpstream?.error && (
+            <p role="alert">
+              {currentUpstream.error}{' '}
+              <button type="button" onClick={() => setUpstreamRetry((value) => value + 1)}>
+                {desktopText(locale, 'common.retry')}
+              </button>
+            </p>
+          )}
+          {currentUpstream &&
+            !currentUpstream.loading &&
+            !currentUpstream.error &&
+            !currentUpstream.entries.length && (
+              <div className={styles.empty} data-upstream="">
+                {desktopText(locale, 'git_panel.up_to_date')}
+              </div>
+            )}
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <section
+      className={styles.history}
       onKeyDown={(event) => {
         if (
           event.defaultPrevented ||
@@ -492,121 +545,94 @@ export function GitHistory({
           </div>
         </>
       )}
-      {!activeSearch && upstream && (
-        <div>
-          <Upstream
-            type="button"
-            aria-expanded={upstreamExpanded}
-            onClick={() => setUpstreamExpanded((value) => !value)}
-          >
-            <svg
-              width="10"
-              height="10"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d={upstreamExpanded ? 'm6 9 6 6 6-6' : 'm9 6 6 6-6 6'} />
-            </svg>
-            <span className={styles.upstreamName}>{upstream.name}</span>
-            <BranchCounts upstream={upstream} />
-          </Upstream>
-          {upstreamExpanded && (
-            <div>
-              {currentUpstream?.entries.map((entry) => (
-                <GitHistoryRow
-                  key={entry.sha}
-                  commit={entry}
-                  selected={selectedCommit?.sha === entry.sha}
-                  onOpen={(row) => toggleCommit(entry, row)}
-                />
-              ))}
-              {(!currentUpstream || currentUpstream.loading) && <LoadingHistory />}
-              {currentUpstream?.error && (
-                <p role="alert">
-                  {currentUpstream.error}{' '}
-                  <button type="button" onClick={() => setUpstreamRetry((value) => value + 1)}>
-                    {desktopText(locale, 'common.retry')}
-                  </button>
-                </p>
-              )}
-              {currentUpstream &&
-                !currentUpstream.loading &&
-                !currentUpstream.error &&
-                !currentUpstream.entries.length && (
-                  <div className={styles.empty} data-upstream="">
-                    {desktopText(locale, 'git_panel.up_to_date')}
-                  </div>
-                )}
+      {activeSearch && (
+        <div className={styles.searchResults}>
+          {currentSearch?.entries.map((commit) => (
+            <GitHistoryRow
+              key={commit.sha}
+              commit={commit}
+              highlighted={selectedResult === commit}
+              selected={selectedResult === commit}
+              onOpen={(row) => toggleCommit(commit, row)}
+            />
+          ))}
+          {(!currentSearch || currentSearch.loading) && (
+            <div className={styles.status} role="status">
+              {desktopText(locale, 'git_panel.searching_commits')}
             </div>
           )}
+          {currentSearch?.failed && (
+            <div className={styles.status} role="alert">
+              {desktopText(locale, 'git_panel.search_failed')}
+            </div>
+          )}
+          {currentSearch &&
+            !currentSearch.loading &&
+            !currentSearch.failed &&
+            !currentSearch.entries.length && (
+              <div className={styles.status} role="status">
+                {desktopText(locale, 'git_panel.no_matching_commits')}
+              </div>
+            )}
+          {currentSearch &&
+            !currentSearch.loading &&
+            (currentSearch.failed || currentSearch.next !== null) && (
+              <More type="button" onClick={requestSearchPage}>
+                {desktopText(
+                  locale,
+                  currentSearch.failed ? 'common.retry' : 'git_panel.search_more',
+                )}
+              </More>
+            )}
         </div>
       )}
-      {!activeSearch && currentHistory?.error && (
-        <p role="alert">
-          {currentHistory.error}{' '}
-          <button type="button" onClick={() => setHistoryRetry((value) => value + 1)}>
-            {desktopText(locale, 'common.retry')}
-          </button>
-        </p>
-      )}
-      {(activeSearch ? (currentSearch?.entries ?? []) : (currentHistory?.entries ?? [])).map(
-        (commit, index) => (
-          <GitHistoryRow
-            key={commit.sha}
-            commit={commit}
-            lane={activeSearch ? undefined : laneFor(index)}
-            highlighted={activeSearch && selectedResult === commit}
-            selected={activeSearch ? selectedResult === commit : selectedCommit?.sha === commit.sha}
-            unpushed={!activeSearch && !searchBase && index < (upstream?.ahead ?? 0)}
-            onOpen={(row) => toggleCommit(commit, row)}
-          />
-        ),
-      )}
-      {activeSearch && (!currentSearch || currentSearch.loading) && (
-        <div className={styles.status} role="status">
-          {desktopText(locale, 'git_panel.searching_commits')}
-        </div>
-      )}
-      {activeSearch && currentSearch?.failed && (
-        <div className={styles.status} role="alert">
-          {desktopText(locale, 'git_panel.search_failed')}
-        </div>
-      )}
-      {activeSearch &&
-        currentSearch &&
-        !currentSearch.loading &&
-        !currentSearch.failed &&
-        !currentSearch.entries.length && (
-          <div className={styles.status} role="status">
-            {desktopText(locale, 'git_panel.no_matching_commits')}
-          </div>
-        )}
-      {activeSearch &&
-        currentSearch &&
-        !currentSearch.loading &&
-        (currentSearch.failed || currentSearch.next !== null) && (
-          <More type="button" onClick={requestSearchPage}>
-            {desktopText(locale, currentSearch.failed ? 'common.retry' : 'git_panel.search_more')}
-          </More>
-        )}
-      {!activeSearch && (!currentHistory || currentHistory.loading) && <LoadingHistory />}
-      {!activeSearch &&
-        currentHistory &&
-        !currentHistory.loading &&
-        !currentHistory.error &&
-        !currentHistory.entries.length && (
-          <div className={styles.empty}>{desktopText(locale, 'git_panel.no_commits')}</div>
-        )}
-      {!activeSearch && currentHistory?.hasMore && !currentHistory.loading && (
-        <More type="button" onClick={() => setHistoryPage({ key: historyKey, page: pages + 1 })}>
-          {desktopText(locale, 'sidebar.show_more')}
-        </More>
-      )}
+      <div className={activeSearch ? styles.hidden : styles.log}>
+        <VirtualList
+          key={historyScopeKey}
+          items={currentHistory.entries}
+          itemKey={commitKey}
+          estimatedRowHeight={26}
+          style={styles.virtualList}
+          header={upstreamHeader}
+          onScroll={({ content, viewport, offset }) => {
+            if (nearHistoryEnd(content.height, viewport.height, offset.y)) loadMore()
+          }}
+          onRange={({ end }) => {
+            if (end >= currentHistory.entries.length) loadMore()
+          }}
+          footer={
+            pendingPage ? (
+              <LoadingHistory />
+            ) : currentHistory.failed ? (
+              <div role="alert">
+                {currentHistory.failed.message}
+                <More
+                  type="button"
+                  onClick={() =>
+                    setHistory((previous) => ({
+                      ...previous,
+                      pages: retryHistory(previous.pages),
+                    }))
+                  }
+                >
+                  {desktopText(locale, 'common.retry')}
+                </More>
+              </div>
+            ) : !currentHistory.entries.length ? (
+              <div className={styles.empty}>{desktopText(locale, 'git_panel.no_commits')}</div>
+            ) : null
+          }
+          renderItem={(commit, index) => (
+            <GitHistoryRow
+              commit={commit}
+              lane={laneFor(index)}
+              selected={selectedCommit?.sha === commit.sha}
+              unpushed={!searchBase && index < (upstream?.ahead ?? 0)}
+              onOpen={(row) => toggleCommit(commit, row)}
+            />
+          )}
+        />
+      </div>
     </section>
   )
 }

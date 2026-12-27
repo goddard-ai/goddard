@@ -19,11 +19,6 @@
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
   },
-  "sidebar.show_more": {
-    "en": "Show more",
-    "ja": "もっと見る",
-    "zh-CN": "显示更多"
-  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",

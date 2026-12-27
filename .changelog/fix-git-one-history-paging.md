@@ -1,0 +1,1 @@
+- Resize One’s Git changes pane independently of history and keep your place as older commits load or the checkout refreshes.

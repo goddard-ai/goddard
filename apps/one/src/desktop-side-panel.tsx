@@ -15,6 +15,8 @@ export const DesktopSidePanelLayout = createContext<{
   terminalWidth: number
   setRemoteDockVisible: (visible: boolean) => void
   width: number | null
+  gitTopHeight: number
+  setGitTopHeight: (height: number) => void
   gitWidth: number | null
   setGitWidth: (width: number) => void
   maximum: number

@@ -48,6 +48,7 @@ import type { TurnReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
 import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
+import { readGitTop, writeGitTop } from './git-panel-height'
 import { filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
 import { TreeResize } from './tree-resize'
 import {
@@ -1613,6 +1614,7 @@ function DesktopWorkspace() {
   const workspaceElement = useRef<HTMLElement | null>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
   const [desktopFilesWidth, setDesktopFilesWidth] = useState<number | null>(null)
+  const [gitTopHeight, setGitTopHeight] = useState(280)
   const [desktopGitWidth, setDesktopGitWidth] = useState<number | null>(null)
   const [sidebarLayout, setSidebarLayout] = useState<DesktopSidebarLayout | null>(null)
   const sidebarVisible = sidebarLayout?.visible ?? true
@@ -1638,6 +1640,7 @@ function DesktopWorkspace() {
     const legacy = () => legacyState
     setSidebarLayout(readDesktopSidebarLayout(localStorage, selectionScope, legacy))
     setDesktopFilesWidth(readDesktopPanelWidth(localStorage, selectionScope, 'files', legacy))
+    setGitTopHeight(readGitTop(localStorage, selectionScope, legacyState))
     setDesktopGitWidth(readDesktopPanelWidth(localStorage, selectionScope, 'git', legacy))
   }, [selectionScope])
   useEffect(() => {
@@ -6134,6 +6137,16 @@ function DesktopWorkspace() {
       <DesktopSidePanelLayout.Provider value={{
         browserVisible,
         width: desktopFilesWidth,
+        gitTopHeight,
+        setGitTopHeight: (height) => {
+          setGitTopHeight(height)
+          if (!selectionScope) return
+          try {
+            writeGitTop(localStorage, selectionScope, height)
+          } catch {
+            setWorkspaceError('Could not save the Git panel height.')
+          }
+        },
         gitWidth: desktopGitWidth,
         setGitWidth: setDesktopGitWidth,
         maximum: sideWidthLimit,

@@ -23,6 +23,7 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { commitBranchWarning } from '../src/git-commit-journal'
+import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
@@ -164,6 +165,50 @@ function fixtureStorage(): Storage {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
+}
+
+async function checkPagedHistory(client: WakuClient) {
+  const cwd = join(data, 'paged-history')
+  await initRepository(cwd)
+  const stream = Array.from({ length: 205 }, (_, index) => {
+    const message = 'History ' + index
+    return [
+      'commit refs/heads/main',
+      'committer Smoke <smoke@example.invalid> ' + (1700000000 + index) + ' +0000',
+      'data ' + message.length,
+      message,
+      '',
+    ].join('\n')
+  }).join('\n')
+  const imported = Bun.spawnSync(['git', 'fast-import', '--quiet'], {
+    cwd, env: fixtureEnvironment, stdin: Buffer.from(stream),
+  })
+  if (imported.exitCode !== 0) throw new Error('Could not create paged history fixture')
+  git(cwd, 'branch', 'fixture-base', 'HEAD~103')
+
+  async function fetchPage(history: HistoryPages, base: string | null = null) {
+    if (!history.pending) throw new Error('History stopped before the expected page')
+    const commits = await readHistoryPage(client, cwd, base !== null, base, history.pending)
+    return finishHistoryPage(history, history.pending, commits)
+  }
+  function checkWindow(history: HistoryPages, ref: string, count: number) {
+    const expected = git(cwd, 'rev-list', '--max-count=' + count, ref).trim()
+    if (history.entries.length !== count || history.entries.map((entry) => entry.sha).join('\n') !== expected)
+      throw new Error('Unexpected commit order or count in paged Git history')
+  }
+
+  const first = await fetchPage(refreshHistory())
+  const second = await fetchPage(nextHistoryPage(first))
+  checkWindow(second, 'HEAD', 200)
+  git(cwd, 'commit', '--allow-empty', '-m', 'Refresh history')
+  const refreshed = await fetchPage(refreshHistory(second.entries))
+  checkWindow(refreshed, 'HEAD', 200)
+  const last = await fetchPage(nextHistoryPage(refreshed))
+  checkWindow(last, 'HEAD', 206)
+  const base = await fetchPage(refreshHistory(), 'fixture-base')
+  const lastBase = await fetchPage(nextHistoryPage(base), 'fixture-base')
+  checkWindow(lastBase, 'fixture-base', 102)
+  if (last.hasMore || lastBase.hasMore) throw new Error('Short Git history page did not stop paging')
 }
 
 async function checkFirstCommit(client: WakuClient) {
@@ -1962,13 +2007,14 @@ async function runSmoke() {
   if (gitOnly) {
     const daemon = makeDaemon()
     const client = await connect(daemon)
+    await checkPagedHistory(client)
     await checkFirstCommit(client)
     await checkWorktreeCommit(client, repository)
     await checkLandingFollowUp(client, project)
     await checkArchiveRestoration(client, project, data)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
+    console.log('Bundled daemon passed paged HEAD and base history, first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
   if (!promptOnly) {
@@ -2260,6 +2306,7 @@ async function runSmoke() {
       })
     console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project drafts, approvals, required input and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }
+  await checkPagedHistory(second)
   await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)
   const checkLandingHistory = await checkBaseChange(

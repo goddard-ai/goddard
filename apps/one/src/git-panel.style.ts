@@ -94,6 +94,18 @@ export default {
   }),
   cancel: css({ background: 'var(--selected)', color: 'var(--text-secondary)' }),
   confirm: css({ background: 'var(--hairline)', color: 'var(--text)', fontWeight: 500 }),
+  splitPanel: css({
+    width: '320px',
+    flexShrink: 0,
+    minHeight: 0,
+    display: 'flex',
+    flexDirection: 'column',
+    borderLeft: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12px',
+    overflowY: 'auto',
+  }),
   panel: css({
     width: '320px',
     flexShrink: 0,

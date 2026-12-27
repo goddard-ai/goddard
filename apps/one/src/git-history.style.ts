@@ -1,6 +1,11 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  history: css({ flex: 1, minHeight: '140px', display: 'flex', flexDirection: 'column' }),
+  log: css({ flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column' }),
+  virtualList: { flex: 1, minHeight: 0 } as const,
+  hidden: css({ display: 'none' }),
+  searchResults: css({ flex: 1, minHeight: 0, overflowY: 'auto' }),
   branch: css({
     height: '24px',
     paddingX: '10px',

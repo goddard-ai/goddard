@@ -3,7 +3,6 @@
 const keys = [
   'common.retry',
   'activity.loading',
-  'sidebar.show_more',
   'sync.behind_one',
   'sync.behind_many',
   'sync.ahead_one',
