@@ -272,6 +272,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		Shell: shell, Fallback: pairing,
 	}
 	settings.PlanProviders = probe
+	workspaceFiles.CommandProbe = probe
 	runtimeCtx, stopRuntime := context.WithCancel(ctx)
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{

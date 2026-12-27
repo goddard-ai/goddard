@@ -23,6 +23,7 @@ const maxWorkspaceBinaryBytes int64 = 32 * 1024 * 1024
 // Like the Rust daemon, the root is client-selected and symlinks are followed;
 // these operations are not a sandbox and must remain unavailable to agents.
 type WorkspaceFileBackend struct {
+	CommandProbe           *FixtureProviderProbeBackend
 	Fallback               transport.RequestBackend
 	DB                     *sql.DB
 	Sessions               *storage.LiveSessions
@@ -94,6 +95,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 		}()
 	}
 	switch action {
+	case "discoverSlashCommands":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.discoverSlashCommands(ctx, fields["operation"])
 	case "recoverTaskWorkspace":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

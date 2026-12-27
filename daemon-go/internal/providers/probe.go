@@ -27,6 +27,12 @@ func ProviderCommands() []string {
 	return []string{"agy", "amp", "claude", "codex", "copilot", "cursor-agent", "dsh", "devin", "droid", "fx", "opencode", "goose", "grok", "kimi", "muse", "omp", "pi"}
 }
 
+// CanonicalProvider validates a protocol provider name and resolves legacy aliases.
+func CanonicalProvider(provider string) (string, bool) {
+	canonical, _, ok := providerCommand(provider)
+	return canonical, ok
+}
+
 func providerCommand(provider string) (string, string, bool) {
 	switch provider {
 	case "openCode2":

@@ -165,3 +165,59 @@ func TestOpenCodeRegistrationChannelFallbackAndNoRedirect(t *testing.T) {
 		t.Fatal("catalog followed a service redirect")
 	}
 }
+
+func TestOpenCodeSlashServiceLaunch(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	dir := filepath.Join(state, "opencode")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/info":
+			_, _ = w.Write([]byte(`{"pid":1234,"version":"test"}`))
+		case "/api/command":
+			_, _ = w.Write([]byte(`{"data":[{"name":"remote"}]}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	registration, _ := json.Marshal(map[string]any{"id": "fixture", "url": server.URL, "pid": 1234, "version": "test", "password": "fixture-only"})
+	if err := os.WriteFile(filepath.Join(dir, "candidate"), registration, 0600); err != nil {
+		t.Fatal(err)
+	}
+	binary := filepath.Join(state, "fixture-bin")
+	script := `#!/bin/sh
+if [ "$1" = "--version" ]; then echo "$FIXTURE_VERSION";exit;fi
+[ "$*" = "serve --service" ] || exit 1
+cd "$XDG_STATE_HOME/opencode" || exit 1
+echo launch >> calls
+mv candidate service.json
+`
+	if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b := &FixtureProviderProbeBackend{Config: providers.FastProbeConfig{Environment: providers.CurrentSearchEnvironment()}}
+	t.Setenv("FIXTURE_VERSION", "1.18.32")
+	if got := b.slashCatalog(t.Context(), "openCode", state, &binary); len(got) != 0 {
+		t.Fatal(got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "calls")); !os.IsNotExist(err) {
+		t.Fatal("launched legacy server")
+	}
+	t.Setenv("FIXTURE_VERSION", "opencode v2.0.22")
+	replies := make(chan []slashCommand, 2)
+	for range 2 {
+		go func() { replies <- b.slashCatalog(t.Context(), "openCode", state, &binary) }()
+	}
+	for range 2 {
+		if got := <-replies; len(got) != 1 || got[0].Name != "remote" {
+			t.Fatal(got)
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "calls")); err != nil || string(data) != "launch\n" {
+		t.Fatal(string(data), err)
+	}
+}
