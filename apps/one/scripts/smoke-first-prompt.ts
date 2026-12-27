@@ -1,0 +1,110 @@
+import { equal, ok, rejects } from 'node:assert/strict'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import type { WakuClient } from '@waku/client'
+import { createComposerDraftStore } from '../src/composer-draft-store'
+import { composerDraftTarget } from '../src/composer-drafts'
+import { activateNewTask, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
+import { addProject } from '../src/projects'
+import { createQueueSaveJournal } from '../src/queue-save-journal'
+import { PromptDeliveryUncertainError, sendPrompt } from '../src/send-prompt'
+
+export async function checkFirstPrompt(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  storage: Storage,
+  workspace: 'local' | 'newWorktree',
+) {
+  const binary = join(directory, 'codex')
+  const fixture = new URL('../../../crates/waku-runtime-codex/tests/app_server_fixture.py', import.meta.url)
+  await writeFile(binary, await readFile(fixture), { mode: 0o700 })
+  const current = await client.request({ type: 'getSettings' })
+  ok(current.type === 'settings')
+  const configured = await client.request({
+    type: 'updateSettings',
+    settings: {
+      ...current.settings,
+      composer_drafts_experiment_enabled: true,
+      provider_binary_overrides: { codex: binary },
+    },
+  })
+  equal(configured.type, 'ack')
+  const project = await addProject(client, repository)
+  const draft = newTask(project.id)
+  if (workspace === 'newWorktree') draft.workspace = { kind: 'newWorktree', baseBranch: 'main' }
+  // The synthetic peer emits a turn start and completion for this input.
+  const prepared = prepareNewTask(draft, 'abandon')
+  const { task, messageId, turnId } = prepared
+  const target = composerDraftTarget(task, project.id)
+  const journal = () => createQueueSaveJournal('local', storage)
+  const drafts = createComposerDraftStore(client, journal())
+  await drafts.load()
+  drafts.edit(target, prepared.text)
+  await drafts.save(target)
+  await activateNewTask(client, prepared)
+  const initial = await client.request({ type: 'hydrateSession', sessionId: task.id })
+  ok(initial.type === 'session' && initial.session)
+  const expected = { taskId: task.id, turnId }
+  equal(firstPromptStarted(initial.session, project.id, expected, messageId), false)
+  let lost = false
+  const interrupted = {
+    async request(...args: Parameters<WakuClient['request']>) {
+      const [command] = args
+      if (command.type === 'start') equal(command.options.binary, binary)
+      const response = await client.request(...args)
+      if (command.type === 'promptWithConfiguration' && response.type === 'ack') {
+        lost = true
+        throw new Error('Simulated lost acknowledgement')
+      }
+      return response
+    },
+  } as WakuClient
+  await rejects(sendPrompt(
+    interrupted, task, prepared.text, async () => {}, undefined, prepared, [], false,
+    undefined, undefined, undefined, (ids) => drafts.recordFirstPrompt(project.id, ids),
+  ), PromptDeliveryUncertainError)
+  ok(lost)
+  const deadline = Date.now() + 10000
+  while (true) {
+    const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(reply.type === 'session' && reply.session)
+    if (firstPromptStarted(reply.session, project.id, expected, messageId) &&
+        reply.session.turns[0]?.status === 'completed') break
+    if (Date.now() > deadline)
+      throw new Error('Provider did not complete the synthetic first turn: ' + reply.session.turns[0]?.status)
+    await Bun.sleep(50)
+  }
+  return async (reader: WakuClient) => {
+    const restored = createComposerDraftStore(reader, journal())
+    await restored.load()
+    const pending = restored.uncertain[target.id]
+    ok(pending?.firstTurn)
+    equal(pending.messageId, messageId)
+    const reply = await reader.request({ type: 'hydrateSession', sessionId: pending.firstTurn.taskId })
+    ok(reply.type === 'session' && reply.session)
+    ok(firstPromptStarted(reply.session, project.id, pending.firstTurn, pending.messageId))
+    equal(reply.session.turns.length, 1)
+    equal(reply.session.messages.filter((message) => message.role === 'user').length, 1)
+    restored.edit(target, 'Newer draft')
+    await restored.resolveUncertain(target, messageId)
+    equal(journal().read().size, 0)
+    const reloaded = createComposerDraftStore(reader, journal())
+    await reloaded.load()
+    equal(reloaded.drafts[target.id]?.draft.text, 'Newer draft')
+    let cwd = repository
+    if (workspace === 'newWorktree') {
+      const checkout = reply.session.workspace
+      ok(checkout?.kind === 'worktree')
+      equal(checkout.path, prepared.materializedWorktree?.workspace.path)
+      cwd = checkout.path
+    }
+    const requests = (await readFile(join(cwd, 'received.jsonl'), 'utf8')).trim().split('\n')
+    // The daemon can also start a structured title request using the same text.
+    const starts = requests.map((line) => JSON.parse(line)).filter((row) =>
+      row.method === 'turn/start' && !row.params.outputSchema?.properties?.title,
+    )
+    equal(starts.length, 1)
+    equal(starts[0].params.input[0].text, prepared.text)
+  }
+}

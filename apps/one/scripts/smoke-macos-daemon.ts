@@ -1,3 +1,4 @@
+import { checkFirstPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
@@ -59,7 +60,8 @@ import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcrip
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
 const gitOnly = process.argv[2] === '--git-only'
-const bundle = process.argv[gitOnly ? 3 : 2] ?? fileURLToPath(
+const promptOnly = process.argv[2] === '--prompt-only'
+const bundle = process.argv[gitOnly || promptOnly ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -1921,6 +1923,26 @@ async function runSmoke() {
     console.log('Bundled daemon passed first commits, missing history, isolated worktree review, commit, rejected push recovery, sync, landing, base push and archive restoration checks.')
     return
   }
+  for (const workspace of ['local', 'newWorktree'] as const) {
+    const promptData = join(data, 'first-prompt-' + workspace)
+    await mkdir(promptData)
+    const promptRepository = join(promptData, 'project')
+    await createRepository(promptRepository)
+    const promptDaemon = makeDaemon(promptData)
+    const promptClient = await connect(promptDaemon)
+    const verifyPrompt = await checkFirstPrompt(
+      promptClient, promptData, promptRepository, fixtureStorage(), workspace,
+    )
+    promptClient.disconnect()
+    await promptDaemon.stop()
+    const recoveredDaemon = makeDaemon(promptData)
+    const recoveredClient = await connect(recoveredDaemon)
+    await verifyPrompt(recoveredClient)
+    recoveredClient.disconnect()
+    await recoveredDaemon.stop()
+    console.log(`Bundled daemon verified ${workspace} first prompt recovery across restart with a lost reply.`)
+  }
+  if (promptOnly) return
   const rollbackApp = process.env.GODDARD_ONE_SMOKE_ROLLBACK_APP
   const previousExecutable = rollbackApp && join(resolve(rollbackApp), 'Contents/MacOS/Goddard')
   const legacy = previousExecutable

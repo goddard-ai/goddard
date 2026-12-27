@@ -5,13 +5,13 @@ export type QueueSaveEntry = {
 }
 
 /** Keep only identities locally; the prompt itself remains in the daemon and composer. */
-export function createQueueSaveJournal(daemon: string) {
+export function createQueueSaveJournal(daemon: string, backing?: Storage) {
   const key = `goddard.one.queue-save.v1:${JSON.stringify(daemon)}`
   // Keep new-task records out of the strict v1 queue format for rollback.
   const firstKey = `goddard.one.first-turn.v1:${JSON.stringify(daemon)}`
   const attempts = new Map<string, string>()
   function read(storageKey: string): Map<string, QueueSaveEntry> {
-    const storage = globalThis.localStorage
+    const storage = backing ?? globalThis.localStorage
     if (!storage) throw new Error('Message recovery storage is unavailable.')
     const raw = storage.getItem(storageKey)
     if (raw === null) return new Map()
@@ -66,7 +66,8 @@ export function createQueueSaveJournal(daemon: string) {
     return entries
   }
   function write(storageKey: string, entries: Map<string, QueueSaveEntry>) {
-    globalThis.localStorage.setItem(storageKey, JSON.stringify(Object.fromEntries(entries)))
+    const storage = backing ?? globalThis.localStorage
+    storage.setItem(storageKey, JSON.stringify(Object.fromEntries(entries)))
   }
   return {
     read() {
