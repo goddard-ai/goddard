@@ -1,3 +1,6 @@
+import { parseSessionMessageSearch } from '@waku/client/session-search'
+import { projectDisplayNames } from '../src/project-display-names'
+import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from '../src/palette-message-search'
 import { relocateProject } from '../src/project-location'
 import { readDraftSync, draftSyncScript } from '../src/draft-sync'
 import { refreshUpstream } from '../src/upstream-refresh'
@@ -234,7 +237,7 @@ async function checkProjectRelocation(client: WakuClient) {
     throw new Error('Project relocation lost the task, Git link or working edits.')
   const standalone = join(data, 'standalone')
   const sibling = join(data, 'standalone-sibling')
-  const destination = join(data, 'standalone-renamed')
+  const destination = join(data, 'renamed')
   await createRepository(standalone)
   git(standalone, 'worktree', 'add', '-b', 'independent', sibling)
   const extra = await addProject(client, standalone)
@@ -242,6 +245,19 @@ async function checkProjectRelocation(client: WakuClient) {
   await relocateProject(client, extra, destination, files, () => client.connected)
   if (git(sibling, 'branch', '--show-current').trim() !== 'independent')
     throw new Error('A sibling worktree without a task lost its Git link.')
+  const catalog = await client.request({ type: 'loadTaskState' })
+  if (catalog.type !== 'taskState') throw new Error('Missing relocated projects.')
+  const name = projectDisplayNames([catalog], 'en')
+  const query = 'project:location-after/renamed "Keep this transcript"'
+  const parsed = parseSessionMessageSearch(query)
+  const ids = paletteProjectIds(parsed.projects, catalog.projects, new Map(), name)
+  if (ids.size !== 1 || !ids.has(project.id)) throw new Error('Ambiguous renamed project in the palette.')
+  const jobs = paletteSearchJobs(client, catalog.sessions.filter(row => ids.has(row.project_id)), new Map(), new Set())
+  const matches: string[] = []
+  const failed = await searchPaletteMessages(jobs, query, parsed, batch => matches.push(...batch.map(row => row.session_id)))
+  if (failed || matches.length !== 1 || matches[0] !== task.id)
+    throw new Error('Qualified project search lost the relocated transcript.')
+  console.log('Bundled daemon found the relocated transcript by its qualified project name.')
   console.log('Bundled daemon preserved linked worktrees across a lost repair reply, parent move and repository renames.')
 }
 

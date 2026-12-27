@@ -1,0 +1,1 @@
+- Distinguish same-named projects by their parent folders when navigating, moving tasks or locating missing folders in One.

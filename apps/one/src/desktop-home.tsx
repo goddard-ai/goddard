@@ -80,7 +80,7 @@ import {
   desktopLinks,
   waitForLinkedTask,
 } from './desktop-deep-link'
-import type { ComposerDraft, CustomCommand } from '@waku/client'
+import type { ComposerDraft, CustomCommand, Project } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
@@ -1827,12 +1827,6 @@ function DesktopWorkspace() {
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, draftTask?.project_id, selectedTaskId, remoteSelected])
 
   const projects = taskState?.projects ?? []
-  const projectLocations = useProjectLocations(
-    daemonConfig.kind === 'unconfigured' && taskState ? connectedClient : null,
-    desktopPreferences.locale,
-    () => refreshWorkspace.current?.(),
-    (message, locate) => setTaskToast(({ version }) => ({ message, version: version + 1, archive: false, locate })),
-  )
   const projectsRef = useRef(projects)
   projectsRef.current = projects
   useEffect(() => {
@@ -1864,6 +1858,14 @@ function DesktopWorkspace() {
   ], desktopPreferences.locale), [
     projects, taskState?.projectlessRoot, remoteWorkspace, remoteProjectCatalogs, desktopPreferences.locale,
   ])
+  const localProjectLabel = (project: Project) => projectName(project.id) ?? project.name
+  const projectLocations = useProjectLocations(
+    daemonConfig.kind === 'unconfigured' && taskState ? connectedClient : null,
+    desktopPreferences.locale,
+    localProjectLabel,
+    () => refreshWorkspace.current?.(),
+    (message, locate) => setTaskToast(({ version }) => ({ message, version: version + 1, archive: false, locate })),
+  )
   const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
   const ordinaryProjectsRef = useRef(allOrdinaryProjects)
   ordinaryProjectsRef.current = allOrdinaryProjects
@@ -1883,14 +1885,20 @@ function DesktopWorkspace() {
       )
       .map((project) => ({
         id: project.id,
-        name: project.name,
+        name: projectName(project.id) ?? project.name,
         path: project.path,
         owner: { kind: 'local' },
         createdAt: project.created_at,
         recent: recent.get(project.id) ?? 0,
       }))
-    return [...local, ...remoteFinderProjects].sort((a, b) => b.recent - a.recent)
-  }, [taskState, remoteFinderProjects])
+    const remote = remoteFinderProjects.map((project) => ({
+      ...project,
+      name: project.owner.kind === 'remote'
+        ? projectName(project.id, project.owner.hostId) ?? project.name
+        : project.name,
+    }))
+    return [...local, ...remote].sort((a, b) => b.recent - a.recent)
+  }, [taskState, remoteFinderProjects, projectName])
   useEffect(() => {
     if (finderProjectPickerOpen !== 'task' || !connectedClient) return
     let active = true
@@ -1918,13 +1926,13 @@ function DesktopWorkspace() {
     return [
       { id: 'projectless', name: 'No project', path: '', owner: { kind: 'local' }, recent: 0, taskTarget: 'projectless' },
       ...finderProjects,
-      ...temporary.map((project): FinderProject => ({ ...project, owner: { kind: 'local' }, recent: 0 })),
+      ...temporary.map((project): FinderProject => ({ ...project, name: projectName(project.id) ?? project.name, owner: { kind: 'local' }, recent: 0 })),
       ...discovered.filter((path) => !knownPaths.has(path)).map((path): FinderProject => ({
         id: path, name: path.split(/[\\/]/).filter(Boolean).at(-1) ?? path, path,
         owner: { kind: 'local' }, recent: 0, taskTarget: 'directory',
       })),
     ]
-  }, [finderProjectPickerOpen, finderProjects, connectedClient, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
+  }, [finderProjectPickerOpen, finderProjects, projectName, connectedClient, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
   const ordinaryProjects = focusedProject
     ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
     : allOrdinaryProjects
@@ -2047,9 +2055,9 @@ function DesktopWorkspace() {
   const switchTargets = useRef<typeof switchRemotes.targets>(new Map())
   const remoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
-      ? remoteProjectGroups(remoteRows, remoteWorkspace.catalogs.hosts, sidebarOrdering)
+      ? remoteProjectGroups(remoteRows, remoteWorkspace.catalogs.hosts, sidebarOrdering, projectName)
       : [],
-    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering],
+    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName],
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
@@ -2113,6 +2121,7 @@ function DesktopWorkspace() {
         key={task.id}
         catalogs={remoteWorkspace.catalogs}
         row={row}
+        projectLabel={projectName(row.target.projectId, row.target.hostId)}
         now={sidebarNow}
         days={desktopPreferences.dormantAfterDays}
         onArchive={archive.working ? undefined : archiveRemoteTask}
@@ -3302,6 +3311,7 @@ function DesktopWorkspace() {
     if (connectedClient && taskState) sources.push({
       client: connectedClient,
       projects: taskState.projects,
+      projectName,
       sessions: taskState.sessions,
       projectlessRoot: taskState.projectlessRoot,
       current: () => connectedClientRef.current === connectedClient && connectedClient.connected,
@@ -3316,6 +3326,7 @@ function DesktopWorkspace() {
         client,
         host: { id, identity, name: host.name },
         projects: host.catalog.projects,
+        projectName,
         sessions: host.catalog.sessions,
         projectlessRoot: host.catalog.projectlessRoot,
         current: () => remotes.identityFor(id) === identity && remotes.clientFor(id) === client && client.connected,
@@ -4272,9 +4283,9 @@ function DesktopWorkspace() {
     const batchSelected = batch.ids.has(task.id)
     const targets = batchSelected ? batchTasks : [task]
     const root = task.spawn_group_root ?? task.id
-    const project = projects.find((item) => item.id === task.project_id)
+    const project = projectsById.get(task.project_id)
     const detail = sidebarTaskDetail(task, project ? {
-      name: project.name,
+      name: localProjectLabel(project),
       projectless: isProjectlessPath(project.path, taskState?.projectlessRoot),
       branch,
     } : null, grouped)
@@ -6444,7 +6455,7 @@ function DesktopWorkspace() {
                       <circle cx="12" cy="12" r="6" />
                       <circle cx="12" cy="12" r="2" />
                     </svg>
-                    Focus {project.name}
+                    Focus {localProjectLabel(project)}
                   </ContextMenu.Item>
                 ))}
               </ContextMenu.Popup>
@@ -6470,7 +6481,7 @@ function DesktopWorkspace() {
               type="button"
               className={styles.focusedProject}
               onClick={() => setFocusedProjectId(null)}
-              aria-label={`Unfocus ${focusedProject.name}`}
+              aria-label={`Unfocus ${localProjectLabel(focusedProject)}`}
             >
               <svg
                 width="16"
@@ -6485,7 +6496,7 @@ function DesktopWorkspace() {
                 <circle cx="12" cy="12" r="6" />
                 <circle cx="12" cy="12" r="2" />
               </svg>
-              <span>{focusedProject.name}</span>
+              <span>{localProjectLabel(focusedProject)}</span>
               <svg
                 width="16"
                 height="16"
@@ -6578,18 +6589,19 @@ function DesktopWorkspace() {
           )}
           {sidebarGrouping === 'project' &&
             ordinaryProjects.map((project) => {
+              const label = localProjectLabel(project)
               const group = projectRows(project.id, tasksByProject.get(project.id) ?? [])
               return (
                 <SidebarOptionGroup id={`project:${project.id}`} scope={connectedClient} key={project.id}>
                   <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
-                    {renderGroupToggle(`project:${project.id}`, project.name, false)}
+                    {renderGroupToggle(`project:${project.id}`, label, false)}
                     {projectLocations.missing.get(project.id) === project.path && (
-                      <MissingProjectFolder name={project.name} locate={() => void projectLocations.locate(project)} />
+                      <MissingProjectFolder name={label} locate={() => void projectLocations.locate(project)} />
                     )}
                     <button
                       type="button"
                       className={styles.newTaskButton}
-                      aria-label={`New task in ${project.name}`}
+                      aria-label={`New task in ${label}`}
                       onClick={() => startDraft(project.id)}
                     >
                       <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
@@ -6792,13 +6804,13 @@ function DesktopWorkspace() {
         add: () => openProjectPicker(),
         openDraft: (task, store, option, current) =>
           withDraftProjectSwitch(store, task, () => switchDraftProject(task, store, option, current)),
-        moved: (task, { source: { host }, project }) => {
+        moved: (task, { source: { host }, project, label }) => {
           if (host && remoteWorkspace) {
             void remoteWorkspace.catalogs.selection.select({
               hostId: host.id, identity: host.identity, projectId: project.id, sessionId: task.id,
             }).catch(() => {})
           }
-          setTaskToast(({ version }) => ({ message: 'Moved to ' + project.name, version: version + 1, archive: false }))
+          setTaskToast(({ version }) => ({ message: 'Moved to ' + label, version: version + 1, archive: false }))
         },
       }}>
       <PlanApprovalContext.Provider value={approval}>
@@ -7792,7 +7804,7 @@ function DesktopWorkspace() {
               return true
             } : undefined}
             draftDirectory={{
-              name: projects.find((project) => project.id === selectedTask.project_id)?.name ?? 'No project',
+              name: projectName(selectedTask.project_id) ?? 'No project',
               sessions: taskState?.sessions ?? [],
               canStart: projects.some((project) => project.id === selectedTask.project_id),
               open: async (id) => {
@@ -8226,9 +8238,13 @@ function DesktopWorkspace() {
         }}
         dormant={isDormant}
         project={task => {
-          if (switchRemotes.targets.has(task.id)) return switchRemotes.names.get(task.project_id)
+          const target = switchRemotes.targets.get(task.id)
+          if (target) {
+            const name = switchRemotes.names.get(task.project_id)
+            return name == null ? undefined : projectName(target.projectId, target.hostId) ?? name
+          }
           const project = projectsById.get(task.project_id)
-          return project && !isProjectlessPath(project.path, taskState?.projectlessRoot) ? project.name : undefined
+          return project && !isProjectlessPath(project.path, taskState?.projectlessRoot) ? localProjectLabel(project) : undefined
         }}
         unread={task => {
           const target = switchRemotes.targets.get(task.id)
@@ -8672,7 +8688,8 @@ function DesktopWorkspace() {
           tasks={taskState?.sessions ?? []}
           projects={allOrdinaryProjects}
           allProjects={projects}
-          remoteTasks={remotePaletteTasks(remoteWorkspace?.catalogs, remoteDates.targets)}
+          projectName={projectName}
+          remoteTasks={remotePaletteTasks(remoteWorkspace?.catalogs, remoteDates.targets, projectName)}
           onSelectRemote={selectRemoteTask}
           sidebarTaskIds={new Set(visibleSidebarIds(true))}
           client={connectedClient}

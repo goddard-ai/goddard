@@ -123,6 +123,15 @@ function applySessionSearchFilter(
   }
 }
 
+/** Replace display names resolved by a merged catalog with the IDs for one
+ * daemon. Keep raw phrase boundaries and literal, empty project tokens. */
+export function scopeSessionSearchProjects(query: string, ids: ReadonlySet<string>): string {
+  const tokens = sessionSearchTokens(query).filter((raw) =>
+    !/^project:/i.test(raw) || !unquote(raw.slice('project:'.length)),
+  )
+  return [...Array.from(ids, (id) => 'project:' + id), ...tokens].join(' ')
+}
+
 export function parseSessionMessageSearch(query: string): SessionMessageSearchQuery {
   const parsed: SessionMessageSearchQuery = {
     text: '',

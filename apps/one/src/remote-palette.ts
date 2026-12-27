@@ -1,3 +1,4 @@
+import type { ProjectName } from './project-display-names'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
@@ -7,6 +8,7 @@ export type RemotePaletteTask = {
   client: WakuClient | null
   task: AgentSession
   target: RemoteTaskTarget
+  projectLabel?: string
   project?: string
   projectPath?: string
   detail: string
@@ -17,6 +19,7 @@ export type RemotePaletteTask = {
 export function remotePaletteTasks(
   catalogs: WorkspaceCatalogs | undefined,
   targets: ReadonlyMap<string, Row>,
+  projectName?: ProjectName,
 ) {
   const result = new Map<string, RemotePaletteTask>()
   if (!catalogs) return result
@@ -33,6 +36,7 @@ export function remotePaletteTasks(
     const scopedProject = JSON.stringify([hostId, projectId])
     const metadata = projects.get(scopedProject)
     const project = metadata?.name
+    const projectLabel = projectName?.(projectId, hostId) ?? project
     result.set(id, {
       task: { ...row.task, id, project_id: scopedProject } as AgentSession,
       client: row.status ? null : catalogs.clientFor(hostId),
@@ -44,8 +48,9 @@ export function remotePaletteTasks(
               archive: { at: row.task.archived_at, revision: row.task.metadata_revision ?? 0 },
             },
       project,
+      projectLabel,
       projectPath: metadata?.path,
-      detail: [project, row.hostName, row.status].filter(Boolean).join(' · '),
+      detail: [projectLabel, row.hostName, row.status].filter(Boolean).join(' · '),
     })
   }
   return result

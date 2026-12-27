@@ -1,3 +1,4 @@
+import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
 import { recentPromptLabel } from './recent-prompts'
 import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
@@ -14,11 +15,11 @@ import {
 import { GitCommitDialog } from './git-commit-dialog'
 import type { PaletteGit } from './palette-git'
 import { unarchiveResults } from './palette-unarchive'
-import { paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
+import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
 import type { AgentSession, ComposerDraft, CustomCommand, Project, SlashCommand, SessionMessageMatch, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
-import { parseSessionMessageSearch, resolveNamedSearchProject } from '@waku/client/session-search'
+import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { Input } from 'one/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
@@ -47,6 +48,7 @@ export function CommandPalette({
   onSelectRemote,
   projects,
   allProjects,
+  projectName,
   sidebarTaskIds,
   client,
   focusedProject,
@@ -90,6 +92,7 @@ export function CommandPalette({
   git?: PaletteGit | null
   projects: readonly Project[]
   allProjects: readonly Project[]
+  projectName: ProjectName
   sidebarTaskIds: ReadonlySet<string>
   client: WakuClient | null
   focusedProject: string | null
@@ -188,19 +191,7 @@ export function CommandPalette({
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
   const parsed = useMemo(() => parseSessionMessageSearch(query), [query])
-  const projectIds = new Set(
-    parsed.projects
-      .map((value) => resolveNamedSearchProject(allProjects, value))
-      .filter((id): id is string => id != null),
-  )
-  for (const { task, project, target } of remoteTasks.values()) {
-    if (
-      parsed.projects.some(
-        (value) => value === target.projectId || value.toLowerCase() === project?.toLowerCase(),
-      )
-    )
-      projectIds.add(task.project_id)
-  }
+  const projectIds = paletteProjectIds(parsed.projects, allProjects, remoteTasks, projectName)
   const taskAllowed = (task: AgentSession) =>
     sidebarTaskVisible({ ...task, archived_at: null }) &&
     (parsed.scope === 'any' ||
@@ -322,7 +313,7 @@ export function CommandPalette({
       })
     }
     if (mode === 'unarchive') {
-      return unarchiveResults(query, titleTasks, allProjects, remoteTasks).map((row) => ({
+      return unarchiveResults(query, titleTasks, allProjects, remoteTasks, projectName).map((row) => ({
         ...row,
         run: () => {
           if (row.remote) onSelectRemote(row.remote.target)
@@ -342,7 +333,7 @@ export function CommandPalette({
         )
     } else if (mode === 'focus') {
       for (const project of projects)
-        add(project.id, project.name, project.path, 0, () => {
+        add(project.id, projectName(project.id) ?? project.name, project.path, 0, () => {
           onFocusProject(project.id)
           onClose()
         })
@@ -784,7 +775,7 @@ export function CommandPalette({
           entries.push({
             id: `task:${task.id}`,
             label: title,
-            detail: [task.archived_at != null ? 'Archived' : null, remote?.detail ?? project?.name]
+            detail: [task.archived_at != null ? 'Archived' : null, remote?.detail ?? projectName(task.project_id) ?? project?.name]
               .filter(Boolean)
               .join(' · '),
             rank,
@@ -861,6 +852,7 @@ export function CommandPalette({
     onSelectRemote,
     projects,
     allProjects,
+    projectName,
     sidebarTaskIds,
     hasTitleMatches,
     normalizedNeedle,

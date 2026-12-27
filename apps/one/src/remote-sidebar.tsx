@@ -157,6 +157,7 @@ export function RemoteDateRow({
   now,
   days,
   row,
+  projectLabel,
   onSelect,
   onArchive,
   onSweep,
@@ -170,6 +171,7 @@ export function RemoteDateRow({
   now: number
   days: number | null
   row: Row
+  projectLabel?: string
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
   onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
@@ -187,6 +189,7 @@ export function RemoteDateRow({
       now={now}
       days={days}
       {...row}
+      projectLabel={projectLabel}
       name={row.hostName}
       selected={selected}
       onArchive={onArchive}
@@ -209,6 +212,7 @@ function RemoteTaskRow({
   task,
   target,
   status,
+  projectLabel,
   name,
   selected,
   onSelect,
@@ -226,6 +230,7 @@ function RemoteTaskRow({
   now: number
   days: number | null
   name: string
+  projectLabel?: string
   selected: { hostId: string | null; sessionId: string | null }
   onArchive?: (task: AgentSession, target: Row['target']) => void
   onSweep?: (task: AgentSession, target: Row['target']) => void
@@ -252,7 +257,7 @@ function RemoteTaskRow({
     task as AgentSession,
     project
       ? {
-          name: project.name,
+          name: projectLabel ?? project.name,
           branch,
           projectless,
         }

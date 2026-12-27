@@ -25,7 +25,7 @@ export function draftProjectChoices(
 ) {
   const all = options.map((option) => ({
     key: option.key,
-    label: option.project.name,
+    label: option.label,
     option,
     path: displayPath(option.project.path),
     createdAt: option.project.created_at,

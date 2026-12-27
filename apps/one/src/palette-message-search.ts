@@ -1,9 +1,44 @@
-import type { AgentSession, SessionMessageMatch, WakuClient } from '@waku/client'
-import type { SessionMessageSearchQuery } from '@waku/client/session-search'
+import type { ProjectName } from './project-display-names'
+import type { AgentSession, Project, SessionMessageMatch, WakuClient } from '@waku/client'
+import {
+  resolveNamedSearchProject,
+  scopeSessionSearchProjects,
+  type SessionMessageSearchQuery,
+} from '@waku/client/session-search'
 import type { RemotePaletteTask } from './remote-palette'
 
 const connections = new WeakMap<WakuClient, number>()
 let sequence = 0
+
+export function paletteProjectIds(
+  filters: readonly string[],
+  projects: readonly Project[],
+  remoteTasks: ReadonlyMap<string, RemotePaletteTask>,
+  projectName: ProjectName,
+) {
+  if (!filters.length) return new Set<string>()
+  const projectIds = new Set(
+    filters
+      .map(
+        (value) =>
+          resolveNamedSearchProject(projects, value) ??
+          projects.find((item) => projectName(item.id)?.toLowerCase() === value.toLowerCase())?.id,
+      )
+      .filter((id): id is string => id != null),
+  )
+  for (const { task, project, projectLabel, target } of remoteTasks.values()) {
+    if (
+      filters.some(
+        (value) =>
+          value === target.projectId ||
+          value.toLowerCase() === project?.toLowerCase() ||
+          value.toLowerCase() === projectLabel?.toLowerCase(),
+      )
+    )
+      projectIds.add(task.project_id)
+  }
+  return projectIds
+}
 
 export function paletteSearchJobs(
   local: WakuClient | null,
@@ -11,7 +46,10 @@ export function paletteSearchJobs(
   remote: ReadonlyMap<string, RemotePaletteTask>,
   visible: ReadonlySet<string>,
 ) {
-  const groups = new Map<string, { client: WakuClient; ids: Map<string, string> }>()
+  const groups = new Map<
+    string,
+    { client: WakuClient; ids: Map<string, string>; projects: Set<string> }
+  >()
   let offline = false
   for (const task of tasks) {
     const row = remote.get(task.id)
@@ -24,13 +62,17 @@ export function paletteSearchJobs(
     const key = JSON.stringify([connections.get(client), row?.target.hostId, visible.has(task.id)])
     let group = groups.get(key)
     if (!group) {
-      group = { client, ids: new Map() }
+      group = { client, ids: new Map(), projects: new Set() }
       groups.set(key, group)
     }
+    group.projects.add(row?.target.projectId ?? task.project_id)
     group.ids.set(row?.target.sessionId ?? task.id, task.id)
   }
   // Keep debouncing stable across renders but invalidate replies on client replacement.
-  const key = JSON.stringify([offline, ...Array.from(groups, ([id, job]) => [id, ...job.ids])])
+  const key = JSON.stringify([
+    offline,
+    ...Array.from(groups, ([id, job]) => [id, [...job.projects], ...job.ids]),
+  ])
   return { key, offline, groups }
 }
 
@@ -42,11 +84,11 @@ export async function searchPaletteMessages(
 ) {
   let failed = jobs.offline
   await Promise.all(
-    Array.from(jobs.groups.values(), async ({ client, ids }) => {
+    Array.from(jobs.groups.values(), async ({ client, ids, projects }) => {
       try {
         const response = await client.request({
           type: 'searchSessionMessages',
-          query,
+          query: parsed.projects.length ? scopeSessionSearchProjects(query, projects) : query,
           limit: Math.min(parsed.limit ?? 40, 200),
           scope: parsed.scope ?? 'active',
           sessionIds: [...ids.keys()],

@@ -2,6 +2,8 @@ import { desktopText, type DesktopLocale } from './desktop-language'
 import { isWindowsWorkspacePath } from './file-finder-search'
 import { isProjectlessPath } from './projectless'
 
+export type ProjectName = (id: string, hostId?: string) => string | undefined
+
 export type ProjectCatalog = {
   hostId?: string
   projects: readonly { id: string; name: string; path: string }[]

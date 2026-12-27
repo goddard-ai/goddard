@@ -1,3 +1,4 @@
+import type { ProjectName } from './project-display-names'
 import type { AgentSession, Project, WakuClient, WorkspaceMove } from '@waku/client'
 import { retireWorkspace } from './workspace-use'
 import { invalidateTaskWorkspace } from './workspace-invalidation'
@@ -11,6 +12,7 @@ export type ProjectSource = {
   client: WakuClient
   host?: { id: string; identity: object; name: string }
   projects: readonly MenuProject[]
+  projectName?: ProjectName
   sessions: readonly Pick<AgentSession, 'project_id' | 'created_at'>[]
   projectlessRoot?: string | null
   current: () => boolean
@@ -19,6 +21,7 @@ export type ProjectSource = {
 export type ProjectOption = {
   source: ProjectSource
   project: MenuProject
+  label: string
   recent: number
   key: string
 }
@@ -44,6 +47,7 @@ export function projectOptions(
         continue
       rows.push({
         project,
+        label: source.projectName?.(project.id, source.host?.id) ?? project.name,
         source,
         recent: last.get(project.id) ?? project.created_at,
         key: JSON.stringify([source.host?.id ?? null, project.id]),
@@ -57,14 +61,14 @@ export function projectOptions(
       Number(b.project.starred) - Number(a.project.starred) ||
       Number(selected(b)) - Number(selected(a)) ||
       b.recent - a.recent ||
-      a.project.name.toLowerCase().localeCompare(b.project.name.toLowerCase()),
+      a.label.toLowerCase().localeCompare(b.label.toLowerCase()),
   )
 }
 export function filterProjects(rows: ProjectOption[], search: string) {
   const tokens = search.trim().toLowerCase().split(/\s+/)
-  return rows.filter(({ project }) => {
+  return rows.filter(({ project, label }) => {
     const haystack = (
-      project.name +
+      label +
       ' ' +
       project.path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, '~')
     ).toLowerCase()
@@ -197,7 +201,7 @@ export async function switchTaskProject(
           id: crypto.randomUUID(),
           role: 'system',
           turn_id: running ? turn.id : null,
-          content: 'Moved to ' + project.name,
+          content: 'Moved to ' + option.label,
           notice: { type: 'status', kind: 'projectSwitched' },
           created_at: now,
           streaming: false,

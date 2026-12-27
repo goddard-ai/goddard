@@ -28,12 +28,15 @@ test('palette results distinguish matching remote titles and route by original h
     identityFor: (host: string) => identities.get(host),
   } as unknown as WorkspaceCatalogs
   const { targets } = remoteDateGroups(rows, Date.now(), 4, null, false)
-  const palette = remotePaletteTasks(catalogs, targets)
+  const palette = remotePaletteTasks(catalogs, targets, (id, host) =>
+    id === 'p' && host === 'west' ? 'team/Repo' : undefined,
+  )
   expect(palette.size).toBe(2)
   expect(palette.has(task.id)).toBe(false)
   const [east, west] = [...palette.values()]
   expect(east!.detail).toBe('Repo · east')
-  expect(west!.detail).toBe('Repo · west · Offline')
+  expect(west!.detail).toBe('team/Repo · west · Offline')
+  expect(west!.project).toBe('Repo')
   expect(east!.task.project_id).not.toBe(west!.task.project_id)
   expect(west!.target).toBe(rows[1]!.target)
   expect(west!.target.sessionId).toBe(task.id)

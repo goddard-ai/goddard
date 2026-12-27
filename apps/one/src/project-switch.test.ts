@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
+import { projectDisplayNames } from './project-display-names'
 import { newTask } from './new-task'
 import {
   projectOptions,
@@ -85,6 +86,31 @@ test('picker promotes starred, current and recent projects and scopes started ta
   expect(
     new Set(projectOptions([remote, source], client, 'one', true).map((row) => row.key)).size,
   ).toBe(5)
+})
+
+test('the project picker distinguishes identical names without rewriting the target', async () => {
+  const { source, client, task, calls } = fixture()
+  const remote = {
+    ...source,
+    client: fixture().client,
+    host: { id: 'ssh', identity: {}, name: 'server' },
+    projects: [{ ...project('two'), path: '/srv/server/two' }],
+  }
+  source.projectName = remote.projectName = projectDisplayNames(
+    [source, { hostId: 'ssh', projects: remote.projects }],
+    'en',
+  )
+  const rows = projectOptions([source, remote], client, task.project_id, true)
+  expect(filterProjects(rows, 'server/two').map((row) => row.source)).toEqual([remote])
+  const local = filterProjects(rows, 'me/two')[0]!
+  expect(local.project.name).toBe('two')
+  await switchTaskProject(client, task, local, false, yes)
+  expect(calls.at(-3).sessions[0]).toMatchObject({
+    project_id: 'two',
+    messages: [{ content: 'Moved to me/two' }],
+  })
+  await starProject(local)
+  expect(calls.at(-2).projects[0]).toMatchObject({ name: 'two', starred: true })
 })
 
 test('starring refreshes the project and refuses a replaced host', async () => {

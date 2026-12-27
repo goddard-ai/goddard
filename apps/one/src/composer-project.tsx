@@ -287,7 +287,7 @@ export function ComposerProject({
                         onClick={() => pick(row)}
                       >
                         <PickerIcon icon={row.source.host ? 'server' : 'folder'} />
-                        <span className={styles.name}>{row.project.name}</span>
+                        <span className={styles.name}>{row.label}</span>
                         {row.source.host && (
                           <span className={styles.hint}>{row.source.host.name}</span>
                         )}
@@ -295,7 +295,7 @@ export function ComposerProject({
                       </Row>
                       <Star
                         type="button"
-                        aria-label={(row.project.starred ? 'Unstar ' : 'Star ') + row.project.name}
+                        aria-label={(row.project.starred ? 'Unstar ' : 'Star ') + row.label}
                         aria-pressed={!!row.project.starred}
                         onClick={() =>
                           run(async () => {
@@ -356,7 +356,7 @@ export function ComposerProject({
             <AlertDialog.Popup className={dialog.dialog}>
               <div className={dialog.header}>
                 <AlertDialog.Title className={dialog.title}>
-                  Move this task to {confirm.project.name}?
+                  Move this task to {confirm.label}?
                 </AlertDialog.Title>
                 <AlertDialog.Description className={dialog.description}>
                   The agent will be told its working directory changed to a different repository.

@@ -1,3 +1,4 @@
+import type { ProjectName } from './project-display-names'
 import { isProjectlessPath } from './projectless'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 
@@ -7,11 +8,15 @@ export function remoteProjectGroups(
   tasks: Row[],
   hosts: WorkspaceCatalogs['hosts'],
   ordering: 'last_updated' | 'last_created',
+  projectName?: ProjectName,
 ) {
   const projects = new Map<string, string>()
   for (const [hostId, host] of Object.entries(hosts))
     for (const project of host.catalog?.projects ?? [])
-      projects.set(JSON.stringify([hostId, project.id]), project.name)
+      projects.set(
+        JSON.stringify([hostId, project.id]),
+        projectName?.(project.id, hostId) ?? project.name,
+      )
   const groups = new Map<
     string,
     {
@@ -61,7 +66,7 @@ export function remoteProjectGroups(
         continue
       groups.set(key, {
         key,
-        name: project.name + ' · ' + host.name,
+        name: (projectName?.(project.id, hostId) ?? project.name) + ' · ' + host.name,
         hostId,
         projectId: project.id,
         rows: [],

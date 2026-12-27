@@ -1,3 +1,4 @@
+import type { ProjectName } from './project-display-names'
 import type { AgentSession, Project } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -9,6 +10,7 @@ export function unarchiveResults(
   tasks: readonly AgentSession[],
   projects: readonly Project[],
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>,
+  projectName?: ProjectName,
 ) {
   const byId = new Map(projects.map((project) => [project.id, project]))
   const results = []
@@ -29,12 +31,14 @@ export function unarchiveResults(
     const workspace = task.workspace
     const checkout = workspace?.kind === 'worktree' ? workspace : null
     const name = workspace?.kind === 'newWorktree' ? workspace.baseBranch : checkout?.name
-    const detail = [remote?.detail ?? project?.name, name && '#' + name].filter(Boolean).join(' · ')
+    const folder =
+      remote?.projectLabel ?? remote?.project ?? projectName?.(task.project_id) ?? project?.name
+    const detail = [remote?.detail ?? folder, name && '#' + name].filter(Boolean).join(' · ')
     const rank = fuzzyScore(
       query,
       [
         label,
-        remote?.project ?? project?.name,
+        folder,
         remote?.projectPath ?? project?.path,
         checkout?.path,
         name,

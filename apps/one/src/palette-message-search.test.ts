@@ -57,3 +57,36 @@ test('palette routes visible and hidden tasks by host and rejects out-of-scope h
   remote.get('east')!.client = client('replacement')
   expect(paletteSearchJobs(local, tasks, remote, visible).key).not.toBe(jobs.key)
 })
+
+test('qualified project filters reach each daemon with its original project IDs and quoted phrases', async () => {
+  const queries: string[] = []
+  const client = {
+    connected: true,
+    async request(command: { query: string }) {
+      queries.push(command.query)
+      return { type: 'sessionMessageMatches', matches: [] }
+    },
+  } as unknown as WakuClient
+  const local = { id: 'local', project_id: 'local-id' } as AgentSession
+  const task = { id: 'scoped', project_id: 'scoped-id' } as AgentSession
+  const remote = new Map([
+    [
+      task.id,
+      {
+        client,
+        task,
+        detail: 'Team B/App',
+        target: { hostId: 'ssh', identity: {}, projectId: 'remote-id', sessionId: 'task' },
+      },
+    ],
+  ])
+  const jobs = paletteSearchJobs(client, [local, task], remote, new Set())
+  const query = 'project:"Team A/App" PROJECT:"Team B/App" status:idle "retry now" project:'
+  await searchPaletteMessages(jobs, query, parseSessionMessageSearch(query), () => {})
+  expect(queries.sort()).toEqual([
+    'project:local-id status:idle "retry now" project:',
+    'project:remote-id status:idle "retry now" project:',
+  ])
+  const moved = { ...local, project_id: 'another' }
+  expect(paletteSearchJobs(client, [moved, task], remote, new Set()).key).not.toBe(jobs.key)
+})

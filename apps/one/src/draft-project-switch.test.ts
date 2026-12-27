@@ -15,6 +15,7 @@ import {
 function option(key: string, created_at: number, name = key): ProjectOption {
   return {
     key,
+    label: name,
     project: {
       id: name,
       name,
