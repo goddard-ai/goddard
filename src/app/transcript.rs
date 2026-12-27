@@ -1107,50 +1107,11 @@ impl Waku {
     /// its newly visible content is inserted.
     pub(super) fn pin_transcript_for_disclosure(&self) {
         self.sync_transcript_rows();
-        let transcript_rows = self.active_transcript_rows();
-        let count = transcript_rows.item_count();
-        let scroll_top = transcript_rows.logical_scroll_top();
-
-        if scroll_top.item_ix >= count && count > 0 {
-            let viewport_height = transcript_rows.viewport_bounds().size.height;
-            let actual_max = transcript_rows.max_offset_for_scrollbar().y;
-            if actual_max > px(0.5) {
-                // GPUI represents the exact bottom as an implicit tail anchor.
-                // Resolve the corresponding item just above the bottom, then
-                // restore the final half pixel with scroll_to so the same
-                // position remains explicit while rows below it grow.
-                transcript_rows
-                    .set_offset_from_scrollbar(point(Pixels::ZERO, -(actual_max - px(0.5))));
-                let mut explicit_bottom = transcript_rows.logical_scroll_top();
-                explicit_bottom.offset_in_item += px(0.5);
-                transcript_rows.scroll_to(explicit_bottom);
-            } else if viewport_height > Pixels::ZERO {
-                // A short bottom-aligned transcript has leading empty space.
-                // A negative item offset preserves that space so expanding a
-                // row still grows downward from its current screen position.
-                // `scroll_px_offset_for_scrollbar` is zero for a short list in
-                // Zed's GPUI, so derive the actual content height from its
-                // rendered row bounds instead of treating the list as empty.
-                //
-                // Only when those bounds actually exist. Rows that have not
-                // been measured yet report `None`, and treating that as a
-                // zero-height document asks for a leading space of the whole
-                // viewport — which pushes every row off screen and leaves the
-                // transcript blank until the reader scrolls it back.
-                let measured_content_height = transcript_rows
-                    .bounds_for_item(0)
-                    .zip(transcript_rows.bounds_for_item(count - 1))
-                    .map(|(first, last)| (last.bottom() - first.top()).max(Pixels::ZERO));
-                if let Some(leading_space) =
-                    disclosure_leading_space(viewport_height, measured_content_height)
-                {
-                    transcript_rows.scroll_to(ListOffset {
-                        item_ix: 0,
-                        offset_in_item: -leading_space,
-                    });
-                }
-            }
-        }
+        pin_disclosure_rows(
+            self.active_transcript_rows(),
+            self.transcript_anchor_end_space.get()
+                + px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE),
+        );
 
         self.transcript_anchor_following.set(false);
         self.transcript_is_scrolled.set(true);
@@ -2383,18 +2344,86 @@ pub(super) fn remeasure_chat_splice_neighbors(rows: &ListState, start: usize, in
     }
 }
 
-/// Leading space above a short, bottom-aligned transcript, or `None` when the
-/// content height is unknown.
-///
-/// `None` matters more than the arithmetic: rows that have not been measured
-/// yet report no bounds, and treating that as a zero-height document asks for a
-/// leading space of the entire viewport — which pushes every row off screen and
-/// leaves the transcript blank until the reader scrolls it back.
-pub(super) fn disclosure_leading_space(
-    viewport_height: Pixels,
-    content_height: Option<Pixels>,
-) -> Option<Pixels> {
-    content_height.map(|height| (viewport_height - height).max(Pixels::ZERO))
+fn pin_disclosure_rows(rows: &ListState, bottom_padding: Pixels) {
+    let count = rows.item_count();
+    let visible_height = rows.viewport_bounds().size.height - bottom_padding;
+    if count == 0 || rows.logical_scroll_top().item_ix < count || visible_height <= Pixels::ZERO {
+        return;
+    }
+
+    // The implicit tail is just past the last row. GPUI's scrollbar maximum
+    // excludes bottom padding, so walk back from the tail by the visible rows' space.
+    if rows.max_offset_for_scrollbar().y > Pixels::ZERO {
+        rows.scroll_by(-visible_height);
+        return;
+    }
+
+    // Short lists need a negative offset to preserve their leading space.
+    // At the implicit tail every row precedes the anchor, so bounds_for_item
+    // returns None even for measured rows.
+    let height = rows
+        .measured_heights(0..count)
+        .into_iter()
+        .sum::<Option<Pixels>>();
+    if let Some(height) = height {
+        rows.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: height - visible_height,
+        });
+    }
+}
+
+#[cfg(test)]
+#[gpui::test]
+fn disclosure_keeps_the_activity_header_at_the_same_height(cx: &mut gpui::TestAppContext) {
+    struct Transcript(ListState, Pixels);
+
+    impl Render for Transcript {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let last = self.0.item_count() - 1;
+            let activity_height = self.1;
+            gpui::list(self.0.clone(), move |index, _, _| {
+                let height = if index == last {
+                    activity_height
+                } else {
+                    px(30.)
+                };
+                gpui::div().w_full().h(height).into_any_element()
+            })
+            .size_full()
+            .pb(px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE))
+        }
+    }
+
+    let cx = cx.add_empty_window();
+    let padding = px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
+    for count in [2, 6, 20] {
+        let rows = ListState::new(count, ListAlignment::Bottom, px(2048.0));
+        let mut draw = |activity_height| {
+            cx.draw(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(300.), px(200.)),
+                |_, cx| {
+                    cx.new(|_| Transcript(rows.clone(), activity_height))
+                        .into_any_element()
+                },
+            );
+        };
+        draw(px(30.));
+        if count == 2 {
+            rows.remeasure_items(0..count);
+            pin_disclosure_rows(&rows, padding);
+            assert_eq!(rows.logical_scroll_top().item_ix, count);
+            draw(px(30.));
+        }
+        pin_disclosure_rows(&rows, padding);
+        rows.remeasure_items(count - 1..count);
+        draw(px(400.));
+        assert_eq!(
+            rows.bounds_for_item(count - 1).unwrap().top(),
+            px(200.) - padding - px(30.)
+        );
+    }
 }
 
 pub(super) fn transcript_anchor_end_space(

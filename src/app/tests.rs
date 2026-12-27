@@ -37,7 +37,7 @@ use super::{
     active_navigation_turn_index, activity_group_is_live, activity_header_title,
     append_text_delta_to_session, assistant_response_footer, assistant_response_footer_index,
     assistant_response_footer_time, boss_trigger_burst_label, boss_trigger_entry_label,
-    boss_trigger_entry_tooltip, boss_trigger_group, compact_driver_error, disclosure_leading_space,
+    boss_trigger_entry_tooltip, boss_trigger_group, compact_driver_error,
     fenced_code, fitted_file_tree_width, fitted_panel_widths, folded_transcript_row_kinds,
     folded_transcript_rows_with_visibility, format_worked_duration, format_working_elapsed,
     maintain_transcript_anchor, message_opens_turn,
@@ -5301,30 +5301,6 @@ fn multiple_blocks_at_one_boundary_preserve_event_order() {
 /// ever disagree — or the cache is left empty — every row silently falls back
 /// to `Message(n)` and all reasoning and tool activity vanish from the
 /// transcript. That is exactly the bug this guards.
-/// Expanding a disclosure pins a short transcript to the bottom of its
-/// viewport. Doing that needs the document's real height — treating an
-/// unmeasured list as zero-height asks for a leading space of the entire
-/// viewport, which pushes every row off screen and leaves the transcript blank
-/// until the reader scrolls it back.
-#[test]
-fn a_disclosure_never_forces_a_scroll_it_cannot_measure() {
-    // Unmeasured: no scroll at all.
-    assert_eq!(disclosure_leading_space(px(718.0), None), None);
-
-    // Short content sits at the bottom, with the remainder as leading space.
-    assert_eq!(
-        disclosure_leading_space(px(718.0), Some(px(200.0))),
-        Some(px(518.0))
-    );
-
-    // Content taller than the viewport needs no leading space, and never a
-    // negative one.
-    assert_eq!(
-        disclosure_leading_space(px(718.0), Some(px(5_000.0))),
-        Some(Pixels::ZERO)
-    );
-}
-
 /// Expanding a disclosure re-measures exactly one row by splicing it in place.
 /// That splice went dead while the row-kind cache was empty, so this pins the
 /// behaviour it depends on: replacing one row with one row must not disturb the
