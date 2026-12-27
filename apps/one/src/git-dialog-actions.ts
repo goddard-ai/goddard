@@ -1,3 +1,4 @@
+import { invalidateTaskWorkspace } from './workspace-invalidation'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -232,10 +233,10 @@ export async function runCommitAction(
     return true
   })
   const { current } = visit
+  const action = commitAction(requested, message)
   try {
     const key = 'goddard.one.pending-commit:' + checkout
     if (!current()) throw new Error('Check the checkout and pending Git operations.')
-    const action = commitAction(requested, message)
     if (action === 'push') {
       await pushReviewedBranch(client, cwd, base, review, current)
       return { notice: desktopText(locale, 'commit.pushed') }
@@ -284,6 +285,7 @@ export async function runCommitAction(
     return { notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed') }
   } finally {
     visit.stop()
+    if (task && action !== 'generate') invalidateTaskWorkspace(client, task.id)
   }
 }
 

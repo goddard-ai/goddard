@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
@@ -780,4 +781,20 @@ test('a receipt arriving during the last push inspection prevents publication', 
     expect(f.calls.some(op => op.type === 'push')).toBe(false)
     expect(f.values.get(key)).toBe('another attempt')
   }
+})
+
+test('dialog refreshes task views after push, commit and a lost reply but skips generation', async () => {
+  const f = fixture()
+  f.context.task.id = 'task'
+  let refreshes = 0
+  subscribeWorkspaceInvalidation(f.context.client, 'task', () => refreshes++)
+  await f.run('both', ' ')
+  expect(refreshes).toBe(0)
+  await f.run('push')
+  expect(refreshes).toBe(1)
+  await f.run('both')
+  expect(refreshes).toBe(2)
+  f.state.lost = true
+  await expect(f.run('commit')).rejects.toThrow('Disconnected')
+  expect(refreshes).toBe(3)
 })

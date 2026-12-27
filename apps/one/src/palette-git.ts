@@ -1,3 +1,4 @@
+import { invalidateTaskWorkspace } from './workspace-invalidation'
 import type { LandingFollowUp } from './landing-follow-up'
 import type { LandingOwner } from './auto-resolve-landing'
 import type { AutomaticConflict } from './auto-resolve-sync'
@@ -8,7 +9,7 @@ import type { GitRecoveryPanel } from './task-panel'
 import { observedLanding } from '@waku/client'
 import { checkLandingQueue, pendingLandingConflict } from './git-landing-recovery'
 import { landTask } from './landing-command'
-import { readCommitHead } from './git-commit-journal'
+import { readCommitHead, readPendingCommit } from './git-commit-journal'
 import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { eligibleWorktree, baseChoices } from './git-base'
@@ -163,7 +164,9 @@ export function paletteGit(
     if (!finish) return notify('Another Git operation needs attention.')
     let reminder: LandingOwner | undefined
     let stopped: AutomaticConflict | null = null
-    const visit = watchGitCheckout(client, () => current() && ready())
+    const visit = watchGitCheckout(client, () =>
+      current() && ready() && readPendingCommit(commitKey) === null,
+    )
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
     if (typeof action !== 'string') notify('Rebasing onto ' + action.destination + '…')
@@ -298,12 +301,20 @@ export function paletteGit(
       if (error instanceof BasePushFailure && failed && visit.current()) return failed(error)
       if (current()) {
         notify(error instanceof Error ? error.message : 'Could not complete the Git operation.')
-        refresh(action === 'land' || localStorage.getItem(key) !== null)
+        let needsReview = true
+        try {
+          needsReview = action === 'land' || localStorage.getItem(commitKey) !== null ||
+            localStorage.getItem(key) !== null
+        } catch {
+          // Unavailable recovery storage cannot establish a clean checkout.
+        }
+        refresh(needsReview)
       }
     } finally {
       visit.stop()
       finish()
       panel?.changing(false)
+      if (task && action !== 'resolved') invalidateTaskWorkspace(client, task.id)
       if (reminder) remind?.(reminder)
       if (stopped) {
         if ('landingTaskId' in stopped) autoWorktree?.(stopped)

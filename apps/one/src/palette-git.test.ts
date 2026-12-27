@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { ambientGitCheckout, paletteGit, paletteGitEntries, runPaletteGit } from './palette-git'
@@ -5,7 +6,7 @@ import { pendingGitOperation } from './git-operation'
 import { resolveSyncInChat, syncDetails } from './git-sync'
 
 function fixture() {
-  const state = { head: 'abc', current: true, raw: null as null | string, reject: false, inspect: () => {} }
+  const state = { head: 'abc', current: true, raw: null as null | string, reject: false, afterPush: () => {}, inspect: () => {} }
   const calls: any[] = []
   const client = {
     connected: true,
@@ -28,6 +29,7 @@ function fixture() {
         case 'listCommits':
           return reply({ type: 'commits', entries: [{ sha: state.head }] })
         case 'push':
+          state.afterPush()
           return reply({ type: 'ack' })
         case 'pullUpstream':
           if (state.reject) throw new Error('Not strictly behind')
@@ -55,7 +57,7 @@ function fixture() {
     removeItem: () => {
       state.raw = null
     },
-  } as Storage
+  } as unknown as Storage
   const run = (action: Parameters<typeof runPaletteGit>[3]) =>
     runPaletteGit(client, '/remote/task', 'main', action, storage, 'key', () => state.current)
   return { run, calls, state, client, storage }
@@ -237,7 +239,7 @@ test('a new palette rebase conflict releases its lock before automatic resolutio
     null, client, 'local', '/repo', () => true, () => {}, () => {}, () => {}, undefined,
     (conflict) => {
       expect(pendingGitOperation(conflict.checkout)).toBeUndefined()
-      expect(conflict.canMerge).toBeTrue()
+      expect('canMerge' in conflict && conflict.canMerge).toBeTrue()
       opened.push(conflict.target.cwd)
     },
   )
@@ -250,6 +252,58 @@ test('a new palette rebase conflict releases its lock before automatic resolutio
     expect(calls.filter((op) => op.type === 'pullUpstream')).toHaveLength(1)
   } finally {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})
+
+test('palette rechecks commit recovery before pushing and refreshes the original task after navigation', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const { state, calls, client } = fixture()
+  const records = new Map<string, string>()
+  const key = 'goddard.one.pending-commit:["east","/remote/task"]'
+  let unreadable = false
+  const storage = {
+    getItem: (k: string) => {
+      if (unreadable) throw new Error('Storage unavailable')
+      return records.get(k) ?? null
+    },
+    setItem: (k: string, value: string) => records.set(k, value),
+    removeItem: (k: string) => records.delete(k),
+  }
+  const task = {
+    id: 'task', status: 'idle', detail_loaded: false,
+    workspace: { kind: 'worktree', path: '/remote/task', baseBranch: 'main' },
+  } as AgentSession
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    const palette = () => paletteGit(
+      task, client, 'east', '/remote', () => state.current, () => {}, () => {}, () => {},
+    )!
+    let inspections = 0
+    state.inspect = () => {
+      if (++inspections === 2) records.set(key, 'other commit')
+    }
+    await palette().run('push')
+    expect(records.get(key)).toBe('other commit')
+    expect(calls.some(op => op.type === 'push')).toBeFalse()
+
+    records.clear()
+    state.inspect = () => { unreadable = true }
+    await palette().run('push')
+    expect(unreadable).toBeTrue()
+    expect(calls.some(op => op.type === 'push')).toBeFalse()
+    unreadable = false
+    state.inspect = () => {}
+
+    const refreshed: string[] = []
+    for (const id of ['task', 'other'])
+      subscribeWorkspaceInvalidation(client, id, () => refreshed.push(id))
+    state.afterPush = () => { state.current = false }
+    await palette().run('push')
+    expect(calls.filter(op => op.type === 'push')).toHaveLength(1)
+    expect(refreshed).toEqual(['task'])
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
 })

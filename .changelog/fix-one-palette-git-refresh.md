@@ -1,0 +1,1 @@
+- One refreshes the original task’s workspace after Git commands and stops a palette push if another commit needs review.
