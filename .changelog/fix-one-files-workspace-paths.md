@@ -1,0 +1,1 @@
+- In the One desktop app, opening a workspace file from the tree or a transcript link uses the same editor draft as the file finder, including in nested Git projects.

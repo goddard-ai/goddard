@@ -1,6 +1,24 @@
 import type { WakuClient, WorkingTreeEntry } from '@waku/client'
-import { isWindowsWorkspacePath } from './file-finder-search'
-import type { GitFileTarget } from './git-file-content'
+import { fileFinderTarget, isWindowsWorkspacePath } from './file-finder-search'
+import { validGitPath } from './git-reveal'
+import { wireframePath } from './wireframe-requests'
+import { gitRoot, type GitFileTarget } from './git-file-content'
+
+// The tree and transcript speak workspace-relative paths. Match the finder
+// and Git's repository-relative identity before choosing a tab or draft.
+export async function workspaceEditorTarget(
+  client: WakuClient,
+  cwd: string,
+  target: GitFileTarget,
+): Promise<GitFileTarget> {
+  if (target.source !== 'worktree' || target.root !== cwd || !validGitPath(target.path))
+    return target
+  const repository = await gitRoot(client, cwd).catch(() => null)
+  // Wireframe feedback is routed by the task-relative path.
+  if (!repository || (repository !== cwd && wireframePath(target.path))) return target
+  const { root, ...file } = target
+  return { ...file, ...fileFinderTarget(root, repository, target.path) }
+}
 
 export async function readWorkspaceTree(
   client: WakuClient,

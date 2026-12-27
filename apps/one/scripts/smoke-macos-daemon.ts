@@ -47,6 +47,7 @@ import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
 import { githubFileUrl } from '../src/git-file-link'
 import { readFileImage } from '../src/file-image'
+import { workspaceEditorTarget } from '../src/workspace-tree-data'
 import { createFileEditors } from '../src/git-file-editors'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
@@ -338,6 +339,15 @@ async function checkGithubFileLinks(client: WakuClient) {
   git(repo, 'update-ref', 'refs/remotes/origin/topic/files', 'HEAD')
   git(repo, 'branch', '--set-upstream-to=origin/topic/files', 'main')
   const expected = 'https://github.com/example/fixture/blob/topic/files/nested/file%20%231%25.txt'
+  const canonical = await realpath(nested)
+  const local = await workspaceEditorTarget(client, canonical, { path, root: canonical, source: 'worktree' })
+  if (local.root || local.path !== 'nested/' + path)
+    throw new Error('The nested workspace did not resolve to the Git editor path.')
+  if (nested !== canonical) {
+    const alias = await workspaceEditorTarget(client, nested, { path, root: nested, source: 'worktree' })
+    if (alias.root !== nested || alias.path !== path)
+      throw new Error('An unverified workspace alias was joined to a different root.')
+  }
   const finder = await githubFileUrl(client, nested, { path, root: nested, source: 'worktree' })
   const gitFile = await githubFileUrl(client, nested, { path: 'nested/' + path, source: 'worktree' })
   if (finder !== expected || gitFile !== expected)

@@ -60,7 +60,7 @@ import { gitRevealPath } from './git-reveal'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { WorkspaceTree } from './workspace-tree'
 import { workspaceTreeState } from './workspace-tree-state'
-import { fileTreeParents } from './workspace-tree-data'
+import { fileTreeParents, workspaceEditorTarget } from './workspace-tree-data'
 import { gitRoot, type GitFileTarget } from './git-file-content'
 import { invalidateTaskWorkspace, subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { WorkspaceReview } from './workspace-review'
@@ -338,7 +338,23 @@ function ReadyGitPanel({
   const fileTab = initialFiles ? surfaces?.tabs.find(tab => tab.id === surfaces.active) : undefined
   const [localTarget, setFileTarget] = useState<GitFileTarget | null>(null)
   const fileTarget = fileTab ? panelFile(fileTab, fileOwner) : localTarget
+  const fileRequest = useRef(0)
+  function resolveFile(target: GitFileTarget, open: (resolved: GitFileTarget) => void) {
+    const request = ++fileRequest.current
+    if (target.source !== 'worktree' || target.root !== cwd) {
+      open(target)
+      return
+    }
+    const visit = watchGitCheckout(client, () => request === fileRequest.current && activeCheckout())
+    void workspaceEditorTarget(client, cwd, target)
+      .then((resolved) => {
+        if (visit.current()) open(resolved)
+        else if (mounted.current && fileRequest.current === request) onFileOpenConsumed?.()
+      })
+      .finally(visit.stop)
+  }
   function selectFile(target: GitFileTarget) {
+    fileRequest.current++
     if (fileTab && surfaces) {
       const scope = { daemon: editorOwner ?? daemon, cwd, taskId: task.id, privateTask: !!task.incognito }
       const dirty = !!fileTarget && fileEditors.pending(editorKey(scope, fileTarget))
@@ -361,6 +377,7 @@ function ReadyGitPanel({
     if (!turnReview || turnReview.client !== client || turnReview.cwd !== cwd ||
         turnReview.source.lastTurn.session_id !== task.id || !activeCheckout()) return
     revealRequest.current++
+    fileRequest.current++
     setFiles(null)
     setFileTarget(null)
     setReviewOpen({ target: null, turn: turnReview })
@@ -373,15 +390,18 @@ function ReadyGitPanel({
       return
     }
     revealRequest.current++
-    if (!initialFiles) setFiles(null)
-    if (openFile.target.source === 'worktree')
-      workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
-    setReviewOpen(null)
-    if (initialFiles && !fileTab && surfaces)
-      surfaces.openDocument(fileOwner, openFile.target, !!openFile.finder)
-    else selectFile(openFile.target)
-    onFileOpenConsumed?.()
-  }, [openFile?.id])
+    resolveFile(openFile.target, target => {
+      if (!initialFiles) setFiles(null)
+      if (target.source === 'worktree')
+        workspaceTreeState(treeOwner, task.id, cwd).setVisible(false)
+      setReviewOpen(null)
+      if (initialFiles && !fileTab && surfaces)
+        surfaces.openDocument(fileOwner, target, !!openFile.finder)
+      else selectFile(target)
+      onFileOpenConsumed?.()
+    })
+    return () => { fileRequest.current++ }
+  }, [openFile?.id, client, cwd, fileOwner])
   const [notice, setNotice] = useState<string | null>(null)
   const showingChanges = useRef(false)
   useLayoutEffect(() => {
@@ -1051,7 +1071,7 @@ function ReadyGitPanel({
           key={JSON.stringify([treeOwner, task.id, files.root])}
           client={client}
           root={files.root}
-          repository={files.root}
+          repository={initialFiles ? null : files.root}
           target={files.target}
           tree={workspaceTreeState(treeOwner, task.id, files.root)}
           persistence={{ scope: treeScope, task: task.id, privateTask: !!task.incognito }}
@@ -1061,8 +1081,11 @@ function ReadyGitPanel({
           standalone
           revealSelection={files.reveal}
           onOpen={(target) => {
-            setFiles({ root: files.root, target })
-            selectFile(target)
+            resolveFile(target, (resolved) => {
+              setFiles({ root: files.root, target })
+              selectFile(resolved)
+              if (openFile) onFileOpenConsumed?.()
+            })
           }}
         />
       </DesktopSidePanel>
