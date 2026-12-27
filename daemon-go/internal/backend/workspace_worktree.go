@@ -69,8 +69,7 @@ func worktreeMutation(ctx context.Context, cwd string, args ...string) (workspac
 	defer cancel()
 	return mutateWorkspaceGit(timeout, cwd, args...)
 }
-func worktreeAdd(ctx context.Context, repository, path, base string) (bool, error) {
-	args := []string{"worktree", "add", "--detach", path, base}
+func worktreeWithLFS(ctx context.Context, repository string, args ...string) (bool, error) {
 	result, err := worktreeMutation(ctx, repository, args...)
 	if err != nil {
 		return false, err
@@ -163,6 +162,10 @@ func createWorkspaceWorktree(ctx context.Context, project string, name, base *st
 	if err != nil {
 		return nil, fmt.Errorf("base ref `%s` is unavailable: %w", selected, err)
 	}
+	return addNamedWorktree(ctx, repository, relative, name, selected, "")
+}
+func addNamedWorktree(ctx context.Context, repository, relative string, name *string, selected, carry string) (*createdWorktree, error) {
+	var err error
 	repoName := filepath.Base(repository)
 	parent := filepath.Dir(repository)
 	if repoName == "." || repoName == string(filepath.Separator) || parent == repository {
@@ -208,13 +211,20 @@ func createWorkspaceWorktree(ctx context.Context, project string, name, base *st
 			}
 			return nil, err
 		}
-		skipped, err := worktreeAdd(ctx, repository, target, selected)
+		skipped, err := worktreeWithLFS(ctx, repository, "worktree", "add", "--detach", "--", target, selected)
 		if err != nil {
 			// Only remove empty directories created by this attempt. A failed filter
 			// may have produced user-visible files that must not be discarded.
 			_ = os.Remove(target)
 			_ = os.Remove(claim)
 			return nil, err
+		}
+		if carry != "" {
+			fallback, err := carryWorktreeState(ctx, target, carry)
+			if err != nil {
+				return nil, err
+			}
+			skipped = skipped || fallback
 		}
 		projectPath := filepath.Join(target, relative)
 		info, err := os.Stat(projectPath)

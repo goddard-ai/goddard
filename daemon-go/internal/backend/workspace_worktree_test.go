@@ -342,6 +342,7 @@ if [ "$1" = "-C" ]; then
  exit 0
 fi
 if [ "$1" = "worktree" ] && [ "$2" = "add" ]; then
+ if [ "$4" = "--" ]; then shift; fi
  mkdir -p "$4"
  printf 'preserve' > "$4/sentinel"
  echo 'injected checkout failure' >&2
@@ -362,5 +363,98 @@ exit 1
 	data, err := os.ReadFile(sentinel)
 	if err != nil || string(data) != "preserve" {
 		t.Fatalf("failed creation discarded files: %q %v", data, err)
+	}
+}
+
+func TestWorktreeLifecycleMatchesRust(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_AUTHOR_DATE", "2001-01-01T00:00:00Z")
+	t.Setenv("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+	goClient, rustClient := worktreeOracleClients(t)
+	var results []string
+	for i, client := range []*websocket.Conn{goClient, rustClient} {
+		root := canonicalBranchPath(t.TempDir())
+		repo := setupWorktreeRepo(t, root)
+		project := filepath.Join(repo, "packages", "app")
+		n := 0
+		call := func(ok bool, op map[string]any) map[string]any {
+			t.Helper()
+			outcome := worktreeRequest(t, client, 890+n, op)
+			if (outcome["status"] == "ok") != ok {
+				t.Fatal(op, outcome)
+			}
+			data, err := json.Marshal(outcome)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := strings.ReplaceAll(string(data), root, "ROOT")
+			if i == 0 {
+				results = append(results, got)
+			} else if got != results[n] {
+				t.Errorf("%v Go %s Rust %s", op, results[n], got)
+			}
+			n++
+			if !ok {
+				return nil
+			}
+			return outcome["payload"].(map[string]any)["result"].(map[string]any)
+		}
+		write := func(name, text string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(project, name), []byte(text), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		write("file.txt", "staged")
+		worktreeTestGit(t, project, "add", "file.txt")
+		write("file.txt", "working")
+		write("new.txt", "untracked")
+		write(".gitignore", "excluded\n")
+		write("excluded", "local")
+		call(false, map[string]any{"type": "resetWorktree", "path": project, "base_ref": "main"})
+		const ref = "refs/goddard/test-worktree"
+		call(true, map[string]any{"type": "captureRef", "cwd": repo, "git_ref": ref})
+		created := call(true, map[string]any{"type": "createWorktreeFromCheckout", "project_path": project, "name": "carry"})
+		path := created["worktree"].(map[string]any)["path"].(string)
+		check := func() {
+			t.Helper()
+			if got := worktreeTestGit(t, repo, "show", ":packages/app/file.txt"); got != "staged" {
+				t.Fatal(got)
+			}
+			if got := worktreeTestGit(t, path, "diff", "--cached", "--name-only"); got != "" {
+				t.Fatal(got)
+			}
+			for name, want := range map[string]string{"file.txt": "working", "new.txt": "untracked"} {
+				data, err := os.ReadFile(filepath.Join(path, name))
+				if err != nil || string(data) != want {
+					t.Fatal(name, string(data), err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(path, "excluded")); !os.IsNotExist(err) {
+				t.Fatal("ignored file copied")
+			}
+		}
+		check()
+		ensure := map[string]any{"type": "ensureWorktree", "path": path, "project_path": project, "branch": "missing", "base_ref": ref}
+		call(true, ensure)
+		call(false, map[string]any{"type": "removeWorktree", "path": path})
+		remove := map[string]any{"type": "removeWorktree", "path": path, "force": true}
+		call(true, remove)
+		call(true, ensure)
+		check()
+		call(true, remove)
+		worktreeTestGit(t, repo, "branch", "restore")
+		ensure["branch"] = "restore"
+		call(true, ensure)
+		check()
+		call(true, map[string]any{"type": "resetWorktree", "path": path, "base_ref": "main"})
+		if got := worktreeTestGit(t, path, "rev-parse", "HEAD"); got != worktreeTestGit(t, repo, "rev-parse", "main") {
+			t.Fatal(got)
+		}
+		if got := worktreeTestGit(t, repo, "rev-parse", "restore"); got != worktreeTestGit(t, repo, "rev-parse", "feature") {
+			t.Fatal("reset moved named branch")
+		}
+		call(true, remove)
 	}
 }
