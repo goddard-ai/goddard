@@ -8,6 +8,7 @@ import {
   checkPickerConflict,
   pickerConflictTarget,
   replaceSyncRecord,
+  resolveSyncInChat,
   runGitSync,
   syncDetails,
   syncResolutionPrompt,
@@ -269,21 +270,35 @@ export async function syncCheckout(
   }
 }
 
+export type SyncResolution = PickerConflict | {
+  scope: SyncScope
+  checkout: string
+  target: { cwd: string }
+  record: string
+  baseTaskId: string
+  destination: string
+  acceptBase: (base: string) => void
+}
+
 export async function preparePickerResolution(
-  recovery: PickerConflict,
+  recovery: SyncResolution,
   storage: Storage,
-  open: (prompt: string, current: () => boolean) => Promise<void>,
+  open: (prompt: string, current: () => boolean, recheck: () => Promise<void>) => Promise<void>,
 ) {
   const { scope, checkout, target, record } = recovery
   const key = 'goddard.one.pending-sync:' + checkout
   const current = () => scope.client.connected && scope.current() &&
     ownsCheckout(scope, checkout, storage) &&
-    storage.getItem(key) === record &&
     storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
     storage.getItem('goddard.one.legacy-landing:' + checkout) === null
   const prompt = syncResolutionPrompt(record)
+  const details = syncDetails(record)
+  const matches = 'baseTaskId' in recovery
+    ? details?.baseTaskId === recovery.baseTaskId && details.destination === recovery.destination &&
+      !details.resolvingBase && scope.cwd === target.cwd
+    : !!pickerConflictTarget(record)
   if (checkout !== JSON.stringify([scope.daemon, target.cwd]) ||
-      !current() || !prompt || !pickerConflictTarget(record))
+      !current() || storage.getItem(key) !== record || !prompt || !matches)
     throw new Error('The selected sync conflict changed.')
   const finish = beginGitOperation(checkout)
   if (!finish) throw new Error('Another Git operation is still running.')
@@ -291,9 +306,22 @@ export async function preparePickerResolution(
   const panel = gitPanelFor(checkout)
   try {
     panel?.changing(true)
-    await checkPickerConflict(scope.client, target.cwd, record)
-    if (!visit.current()) throw new Error('The selected sync conflict changed.')
-    await open(prompt, visit.current)
+    if ('baseTaskId' in recovery) {
+      await resolveSyncInChat(scope.client, target.cwd, storage, key, record, (destination) => {
+        if (destination) recovery.acceptBase(destination)
+        return visit.current()
+      }, async (text, destination, active, recheck) => {
+        await open(text, active, recheck)
+        // A rebase onto the current base has no metadata save to settle the journal.
+        if (!destination) replaceSyncRecord(storage, key, record, null)
+      })
+      return
+    }
+    const active = () => visit.current() && storage.getItem(key) === record
+    const recheck = () => checkPickerConflict(scope.client, target.cwd, record)
+    await recheck()
+    if (!active()) throw new Error('The selected sync conflict changed.')
+    await open(prompt, active, recheck)
     // Opening the new chat intentionally ends the original selection.
     replaceSyncRecord(storage, key, record, null)
   } finally {

@@ -1,4 +1,4 @@
-import { pickerConflict, type PickerConflict } from './palette-sync'
+import { pickerConflict, type SyncResolution } from './palette-sync'
 import { BasePushFailure } from './landed-push-action'
 import { pushWorkspaceBranch } from './workspace-push'
 import type { GitRecoveryPanel } from './task-panel'
@@ -47,17 +47,31 @@ export function paletteTaskCheckout(
   ])
 }
 
+// A linked-task metadata update can arrive while the remaining tasks are
+// still being saved. Only the destination of this exact rebase may differ.
+export function capturePaletteCheckout(task: AgentSession | null, path: string | null) {
+  const checkout = paletteTaskCheckout(task, path)
+  const original = task?.workspace?.kind === 'worktree' ? task.workspace.baseBranch : undefined
+  return (live: AgentSession | undefined, project: string | null, destination?: string) => {
+    if (!checkout || !live) return false
+    const workspace = live.workspace
+    if (destination && workspace?.kind === 'worktree' && workspace.baseBranch === destination)
+      return checkout === paletteTaskCheckout({ ...live, workspace: { ...workspace, baseBranch: original } }, project)
+    return checkout === paletteTaskCheckout(live, project)
+  }
+}
+
 export function paletteGit(
   task: AgentSession | null,
   client: WakuClient | null,
   daemon: string,
   projectPath: string | null,
-  current: () => boolean,
+  current: (expectedBase?: string) => boolean,
   notify: (message: string) => void,
   refresh: (openGit: boolean, recovery?: GitRecoveryPanel) => void,
   restoreFocus: () => void,
   remoteOwner?: string | null,
-  autoResolve?: (conflict: PickerConflict) => void,
+  autoResolve?: (conflict: SyncResolution) => void,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -141,7 +155,7 @@ export function paletteGit(
     }
     const finish = available() && beginGitOperation(checkout)
     if (!finish) return notify('Another Git operation needs attention.')
-    let stopped: PickerConflict | null = null
+    let stopped: SyncResolution | null = null
     const visit = watchGitCheckout(client, () => current() && ready())
     const panel = gitPanelFor(checkout)
     panel?.changing(true)
@@ -238,6 +252,20 @@ export function paletteGit(
         key,
         visit.current,
       )
+      if (result === null && autoResolve && visit.current()) {
+        const record = localStorage.getItem(key)
+        const details = syncDetails(record)
+        if (record && details?.baseTaskId === task.id && details.destination === destination &&
+            details.conflict && !details.resolvingBase) {
+          let expectedBase: string | undefined
+          stopped = {
+            scope: { client, daemon, cwd, remoteOwner, current: () => current(expectedBase) },
+            checkout, record, target: { cwd }, baseTaskId: task.id, destination,
+            acceptBase: (next) => { if (next === destination) expectedBase = next },
+          }
+          return
+        }
+      }
       if (current()) {
         if (result) notify(result)
         else notify('Conflict rebasing onto ' + destination)

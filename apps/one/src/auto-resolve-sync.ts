@@ -1,7 +1,6 @@
 import type { AgentSession, Project, readComposerPreferences } from '@waku/client'
-import { checkPickerConflict } from './git-sync'
 import { activateNewTask, newTask, prepareNewTask } from './new-task'
-import { preparePickerResolution, type PickerConflict } from './palette-sync'
+import { preparePickerResolution, type SyncResolution } from './palette-sync'
 import { addProject } from './projects'
 import { sendRemotePrompt } from './send-prompt'
 
@@ -13,7 +12,7 @@ export function automaticResolution(enabled: boolean, source: 'new' | 'saved') {
 }
 
 export async function startSyncResolution(
-  recovery: PickerConflict,
+  recovery: SyncResolution,
   storage: Storage,
   preferences: ReturnType<typeof readComposerPreferences>,
   saved: (resolution: ResolutionTask) => void,
@@ -21,9 +20,8 @@ export async function startSyncResolution(
   const {
     scope: { client },
     target: { cwd },
-    record,
   } = recovery
-  await preparePickerResolution(recovery, storage, async (prompt, current) => {
+  await preparePickerResolution(recovery, storage, async (prompt, current, recheck) => {
     function check() {
       if (!current()) throw new Error('The selected sync checkout changed.')
     }
@@ -52,7 +50,7 @@ export async function startSyncResolution(
       prompt,
       async () => {
         check()
-        await checkPickerConflict(client, cwd, record)
+        await recheck()
         check()
       },
       [],

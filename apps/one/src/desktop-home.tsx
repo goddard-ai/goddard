@@ -55,7 +55,7 @@ import {
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
-import { syncProjects, type PickerConflict } from './palette-sync'
+import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
@@ -211,7 +211,7 @@ import { remoteDateGroups } from './remote-date-groups'
 import { RemoteDateRow, RemoteProjectSidebar, useRemoteRows } from './remote-sidebar'
 import type { CompactTarget } from './compact-context'
 import { dispatchComposerLand } from './landing-submission'
-import { ambientGitCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { ambientGitCheckout, capturePaletteCheckout, paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
@@ -2525,7 +2525,7 @@ function DesktopWorkspace() {
   }
 
   const autoResolveSync = desktopPreferences.autoResolveInChat
-    ? (conflict: PickerConflict) => void recoverSyncConflict(conflict, 'new')
+    ? (conflict: SyncResolution) => void recoverSyncConflict(conflict, 'new')
     : undefined
 
   function paletteGitCommands(fromComposer = false) {
@@ -2547,13 +2547,13 @@ function DesktopWorkspace() {
     if (!remoteSelected) {
       const initialTask = viewedTask && { id: viewedTask.id, incognito: Boolean(viewedTask.incognito) }
       const projectPath = allOrdinaryProjects.find((project) => project.id === viewedTask?.project_id)?.path ?? null
-      const checkout = paletteTaskCheckout(viewedTask, projectPath)
+      const matches = capturePaletteCheckout(viewedTask, projectPath)
       return paletteGit(viewedTask, connectedClient, daemonIdentity,
         projectPath,
-        () => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
-          sameGitTaskPrivacy(initialTask, selectedTaskRef.current) && checkout !== null &&
-          checkout === paletteTaskCheckout(selectedTaskRef.current,
-            ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null),
+        (destination) => navigation === navigationVersion.current && connectedClientRef.current === connectedClient &&
+          sameGitTaskPrivacy(initialTask, selectedTaskRef.current) &&
+          matches(selectedTaskRef.current,
+            ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null, destination),
         notify, (openGit, recovery) => {
           refreshWorkspace.current?.()
           if (openGit) openGitResult(recovery)
@@ -2573,18 +2573,18 @@ function DesktopWorkspace() {
     const visiting = catalogs.selection.captureVisit(hostId, sessionId, client)
     const initialTask = { id: sessionId, incognito: Boolean(remoteRow.task.incognito) }
     const projectPath = catalogs.hosts[hostId]?.catalog?.projects.find((project) => project.id === projectId)?.path ?? null
-    const checkout = paletteTaskCheckout(remoteRow.task as AgentSession, projectPath)
+    const matches = capturePaletteCheckout(remoteRow.task as AgentSession, projectPath)
     return paletteGit(remoteRow.task as AgentSession, client, JSON.stringify(['remote', hostId, projectId]),
       projectPath,
-      () => {
+      (destination) => {
         const catalog = catalogs.hosts[hostId]?.catalog
         const task = catalog && 'type' in catalog
           ? catalog.sessions.find((session) => session.id === sessionId && session.project_id === projectId)
           : undefined
         return visiting() && catalogs.identityFor(hostId) === identity && paletteRemoteOwner.current() &&
-          sameGitTaskPrivacy(initialTask, task) && checkout !== null &&
-          checkout === paletteTaskCheckout(task as AgentSession | undefined,
-            catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
+          sameGitTaskPrivacy(initialTask, task) &&
+          matches(task as AgentSession | undefined,
+            catalog?.projects.find((project) => project.id === projectId)?.path ?? null, destination)
       },
       notify, (openGit, recovery) => {
         if (openGit) openGitResult(recovery)
@@ -4511,10 +4511,14 @@ function DesktopWorkspace() {
     setFinderProjectPickerOpen(purpose)
   }
 
-  async function recoverSyncConflict(conflict: PickerConflict, source: 'new' | 'saved') {
+  async function recoverSyncConflict(conflict: SyncResolution, source: 'new' | 'saved') {
+    function manual() {
+      if ('baseTaskId' in conflict) openGitResult('sync')
+      else setSyncConflict(conflict)
+    }
     setTaskToast(({ version }) => ({ message: '', version, archive: false }))
     if (!automaticResolution(desktopPreferences.autoResolveInChat, source)) {
-      setSyncConflict(conflict)
+      manual()
       return
     }
     const { scope } = conflict
@@ -4527,7 +4531,7 @@ function DesktopWorkspace() {
     )
     const identity = remote && hostId && remote.catalogs.identityFor(hostId)
     if (!local && (!hostId || !identity)) {
-      setSyncConflict(conflict)
+      manual()
       return
     }
     const owner = local ? desktopPreferencesOwner : JSON.stringify(['remote', hostId])
@@ -4542,7 +4546,7 @@ function DesktopWorkspace() {
     } catch (cause) {
       if (!current()) return
       pushNotice(cause instanceof Error ? cause.message : 'Could not start the conflict resolution task.')
-      if (!started.resolution) setSyncConflict(conflict)
+      if (!started.resolution) manual()
     }
     if (!started.resolution || !current()) return
     const { project, task } = started.resolution

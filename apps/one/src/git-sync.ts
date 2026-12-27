@@ -182,7 +182,12 @@ export async function resolveSyncInChat(
   key: string,
   record: string,
   current: (destination?: string) => boolean,
-  prepareDraft: (prompt: string, destination?: string) => Promise<void>,
+  prepareDraft: (
+    prompt: string,
+    destination: string | undefined,
+    current: () => boolean,
+    recheck: () => Promise<void>,
+  ) => Promise<void>,
 ) {
   const prompt = syncResolutionPrompt(record)
   if (!prompt) throw new Error('The pending conflict changed.')
@@ -190,17 +195,20 @@ export async function resolveSyncInChat(
   const target = sync && 'destination' in sync.target ? sync.target : null
   let raw = record
   let saving = !!sync?.resolvingBase
+  const active = () => client.connected && current(saving ? target?.destination : undefined) &&
+    storage.getItem(key) === raw
   function requireCurrent() {
-    if (!client.connected || !current(saving ? target?.destination : undefined) ||
-        storage.getItem(key) !== raw)
+    if (!active())
       throw new Error('The selected checkout or pending sync changed.')
   }
-  requireCurrent()
-  if (sync) {
-    await checkStoppedCheckout(client, cwd, sync)
+  async function recheck() {
+    requireCurrent()
+    if (sync) await checkStoppedCheckout(client, cwd, sync)
     requireCurrent()
   }
-  if (!target || target.destination === target.original) return prepareDraft(prompt)
+  await recheck()
+  if (!target || target.destination === target.original)
+    return prepareDraft(prompt, undefined, active, recheck)
   if (!target.destination || target.destination === target.branch)
     throw new Error('The checkout no longer matches the stopped base change.')
 
@@ -214,7 +222,7 @@ export async function resolveSyncInChat(
     }
   })
   requireCurrent()
-  await prepareDraft(prompt, target.destination)
+  await prepareDraft(prompt, target.destination, active, recheck)
   replaceSyncRecord(storage, key, raw, null)
 }
 

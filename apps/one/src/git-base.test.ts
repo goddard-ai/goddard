@@ -1,5 +1,8 @@
 import { test, expect } from 'bun:test'
-import type { WakuClient } from '@waku/client'
+import { paletteGit } from './palette-git'
+import { pendingGitOperation } from './git-operation'
+import { preparePickerResolution, type SyncResolution } from './palette-sync'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { baseChoices, hasTaskStarted } from './git-base'
 import { resolveSyncInChat, runGitSync, syncDetails } from './git-sync'
 
@@ -38,6 +41,7 @@ function fixture(destination = 'dev') {
   }
   const client = {
     connected: true,
+    subscribeConnectionState() { return () => {} },
     async request({ type, intent, operation }: any) {
       if (type === 'loadTaskState') return { type: 'taskState', sessions }
       if (type === 'applySidebarIntent') {
@@ -264,4 +268,45 @@ test('a different checkout cannot inherit a stopped base change or its draft', a
   await expect(f.resolve(async () => { throw new Error('unexpected draft') })).rejects.toThrow('checkout')
   expect(f.edits).toHaveLength(0)
   expect(syncDetails(f.record())?.canMerge).toBe(true)
+})
+
+
+test('palette base conflict hands the checkout lock to resolution once, after the rebase', async () => {
+  const f = fixture()
+  f.state.conflict = true
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => data.get(key) ?? null,
+    setItem: (key: string, value: string) => data.set(key, value),
+    removeItem: (key: string) => data.delete(key),
+  } as Storage
+  const stopped: SyncResolution[] = []
+  try {
+    Object.defineProperty(globalThis, 'localStorage', { value: storage, configurable: true })
+    const palette = () => paletteGit(
+      f.task as unknown as AgentSession, f.client, 'local', '/project', () => true,
+      () => {}, () => {}, () => {}, undefined, (conflict) => {
+        expect(pendingGitOperation(conflict.checkout)).toBeUndefined()
+        stopped.push(conflict)
+      },
+    )
+    await palette()!.choose('topic', 'dev')
+    expect(stopped).toHaveLength(1)
+    expect(stopped[0]).toMatchObject({ baseTaskId: 'a', destination: 'dev', target: { cwd: '/wt' } })
+    await palette()!.choose('topic', 'dev')
+    expect(stopped).toHaveLength(1)
+    await preparePickerResolution(stopped[0]!, storage, async (prompt, current, recheck) => {
+      expect(pendingGitOperation(stopped[0]!.checkout)).toBeDefined()
+      expect(current()).toBeTrue()
+      expect(f.edits.map((intent) => intent.edit.id)).toEqual(['a', 'b'])
+      expect(prompt).toContain('onto `dev`')
+      await recheck()
+    })
+    expect(f.operations).toHaveLength(1)
+    expect(data.size).toBe(0)
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
 })
