@@ -25,7 +25,7 @@ export async function preparePagedDiffFile(
   active: () => boolean,
 ) {
   const path = reviewPath(file.patch)
-  const lines = await parseGitReviewDiff(file.patch, active, path)
+  const lines = await parseGitReviewDiff(file.patch, active, path, file.language)
   if (!lines) return null
   const rows = await collapseReviewContext(lines, complete, active)
   if (!rows || !active()) return null
@@ -81,7 +81,7 @@ export async function prepareDiffFiles(
     }
     remaining-- // File header
     const path = reviewPath(file.patch)
-    const lines = await parseGitReviewDiff(file.patch, active, path)
+    const lines = await parseGitReviewDiff(file.patch, active, path, file.language)
     if (!lines) return null
     const rows = await collapseReviewContext(lines, complete, active)
     if (!rows) return null

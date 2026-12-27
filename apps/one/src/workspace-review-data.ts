@@ -1,3 +1,4 @@
+import { reviewLanguages } from './git-attributes'
 import type { AgentSession, ReviewDiffData, ReviewDiffSource, WakuClient } from '@waku/client'
 
 export type WorkspaceReviewSource = Exclude<ReviewDiffSource, 'commit'>
@@ -14,7 +15,7 @@ export type ReviewChange = {
   additions: number | null
   deletions: number | null
 }
-export type ReviewFile = { label: string; patch: string; change?: ReviewChange }
+export type ReviewFile = { language?: string; label: string; patch: string; change?: ReviewChange }
 export type ReviewTarget = { source: 'staged' | 'unstaged'; path: string }
 
 export function reviewTarget(path: string, staged: boolean): ReviewTarget {
@@ -275,6 +276,35 @@ export async function splitReviewPatch(
       patch: section,
       change,
     })
+  }
+  return files
+}
+
+/** Resolve language overrides once for the patch, retaining them on files
+ * that will only be parsed later when the user opens a paged diff. */
+export async function workspaceReviewFiles(
+  client: WakuClient,
+  cwd: string,
+  patch: string,
+  active: () => boolean,
+  selectedPath?: string,
+) {
+  const files = await splitReviewPatch(patch, active)
+  if (!files || !active()) return null
+  const paths = files.map(
+    (file) => reviewPath(file.patch) ?? (files.length === 1 ? selectedPath : undefined),
+  )
+  const languages = await reviewLanguages(
+    client,
+    cwd,
+    paths.filter((path): path is string => !!path),
+    active,
+  )
+  if (!active()) return null
+  for (const [index, file] of files.entries()) {
+    const path = paths[index]
+    const language = path && languages.get(path)
+    if (language !== undefined) file.language = language
   }
   return files
 }

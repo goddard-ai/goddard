@@ -1,3 +1,4 @@
+import { reviewLanguages } from './git-attributes'
 import { diffText } from './diff-code-row'
 import type { WakuClient } from '@waku/client'
 import { VirtualList } from 'one/ui'
@@ -105,7 +106,9 @@ export function GitFileHover({
           path,
           source: staged ? 'staged' : 'unstaged',
         }))
-        const lines = await parseGitReviewDiff(data.patch, () => current, path)
+        const languages = await reviewLanguages(client, cwd, [path], () => current)
+        if (!current) return
+        const lines = await parseGitReviewDiff(data.patch, () => current, path, languages.get(path))
         if (!current || !lines) return
         if (!lines.length && data.patch) {
           setResult({ client, cwd, path, staged, revision, loadDiff, rows: [], error: null, raw: data.patch })

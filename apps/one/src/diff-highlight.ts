@@ -162,8 +162,8 @@ function codeScanner(tag: string) {
 
 // Context is painted from the new side, but must advance both scanners.
 // Skip pathological lines rather than allocating an unbounded number of spans.
-export function diffHighlighter(path?: string | null) {
-  const tag = path && languageTag(path)
+export function diffHighlighter(path?: string | null, language?: string) {
+  const tag = language ?? (path && languageTag(path))
   if (!tag) return
   const before = scanner(tag)
   if (!before) return

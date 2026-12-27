@@ -14,7 +14,7 @@ import {
   readLatestReviewTurn,
   readSelectedFileReview,
   sameReviewSource,
-  splitReviewPatch,
+  workspaceReviewFiles,
   type LastTurnReviewSource,
   type ReviewFile,
   type ReviewTarget,
@@ -122,7 +122,7 @@ export function WorkspaceReview({
     void (async () => {
       try {
         const response = await readWorkspaceReview(client, cwd, source)
-        const files = await splitReviewPatch(response.patch, () => active)
+        const files = await workspaceReviewFiles(client, cwd, response.patch, () => active)
         if (active && files) {
           setData((previous) => ({
             client,
@@ -133,7 +133,8 @@ export function WorkspaceReview({
               previous.cwd === cwd &&
               sameReviewSource(previous.source, source) &&
               !previous.reviewed.file &&
-              previous.reviewed.data.patch === response.patch
+              previous.reviewed.data.patch === response.patch &&
+              previous.files.every((file, index) => file.language === files[index]?.language)
                 ? previous.files
                 : files,
             reviewed: { data: response },
@@ -146,7 +147,9 @@ export function WorkspaceReview({
         if (routeTarget && source === routeTarget.source) {
           try {
             const data = await readSelectedFileReview(client, cwd, routeTarget)
-            const sections = await splitReviewPatch(data.patch, () => active)
+            const sections = await workspaceReviewFiles(
+              client, cwd, data.patch, () => active, routeTarget.path,
+            )
             if (!active || !sections) return
             if (active)
               setData({

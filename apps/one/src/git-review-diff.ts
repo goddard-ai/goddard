@@ -6,8 +6,9 @@ export async function parseGitReviewDiff(
   patch: string,
   active: () => boolean,
   path?: string | null,
+  language?: string,
 ): Promise<DiffLine[] | null> {
-  const highlight = diffHighlighter(path)
+  const highlight = diffHighlighter(path, language)
   const lines: DiffLine[] = []
   let oldLine = 0
   let newLine = 0

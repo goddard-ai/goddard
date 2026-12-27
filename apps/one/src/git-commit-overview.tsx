@@ -13,7 +13,7 @@ import {
 } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { commitView, commitBody, type CommitView } from './git-commit-overview-state'
-import { readCommitReview, splitReviewPatch } from './workspace-review-data'
+import { readCommitReview, workspaceReviewFiles } from './workspace-review-data'
 import { CommitFiles } from './git-commit-files'
 import { prepareDiffFiles } from './git-diff-stack'
 import styles from './git-commit-overview.style'
@@ -80,7 +80,7 @@ export function CommitOverviewProvider({ children }: { children: ReactNode }) {
       try {
         const data = await readCommitReview(request.client, request.cwd, request.commit.sha)
         if (!active) return
-        const patches = await splitReviewPatch(data.patch, () => active)
+        const patches = await workspaceReviewFiles(request.client, request.cwd, data.patch, () => active)
         if (!active || !patches) return
         const files = await prepareDiffFiles(patches, data.completeContext, () => active)
         if (active && files)
