@@ -185,6 +185,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return workspaceHistoryOperation(ctx, action, fields["operation"])
+	case "generateCommitMessage", "generateSessionTitle", "generateTerminalCommand":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceGenerate(ctx, action, fields["operation"])
 	case "commit", "push", "basePushState", "pushBase", "syncBase", "fetchUpstream", "pullUpstream":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

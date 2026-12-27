@@ -12,11 +12,12 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
 )
 
+var providerDisplayNames = map[string]string{"antigravity": "Antigravity CLI", "amp": "Amp", "claude": "Claude Code", "codex": "Codex CLI", "copilot": "GitHub Copilot", "cursor": "Cursor CLI", "deepSeek": "DeepSeek Harness", "devin": "Devin CLI", "droid": "Droid", "fx": "Fx", "openCode": "OpenCode", "goose": "Goose", "grok": "Grok Build", "kimi": "Kimi Code", "muse": "Muse Code", "ohMyPi": "Oh My Pi", "pi": "Pi"}
+
 func fixtureSwitchNotice(from, to string, restarted bool) string {
-	names := map[string]string{"antigravity": "Antigravity CLI", "amp": "Amp", "claude": "Claude Code", "codex": "Codex CLI", "copilot": "GitHub Copilot", "cursor": "Cursor CLI", "deepSeek": "DeepSeek Harness", "devin": "Devin CLI", "droid": "Droid", "fx": "Fx", "openCode": "OpenCode", "goose": "Goose", "grok": "Grok Build", "kimi": "Kimi Code", "muse": "Muse Code", "ohMyPi": "Oh My Pi", "pi": "Pi"}
-	result := "Switched provider — " + names[from] + " → " + names[to]
+	result := "Switched provider — " + providerDisplayNames[from] + " → " + providerDisplayNames[to]
 	if restarted {
-		result += "; the earlier " + names[to] + " session could not be resumed, so a new one was seeded with the full history"
+		result += "; the earlier " + providerDisplayNames[to] + " session could not be resumed, so a new one was seeded with the full history"
 	}
 	return result
 }
