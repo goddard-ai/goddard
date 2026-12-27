@@ -95,6 +95,9 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		return DispatchResult{Outcome: raw, Respond: !notification}, nil
 	}
 	exposure := kind == "setDaemonExposure"
+	// A request ID may recur after credential rotation. Keep secrets out of
+	// the shared replay cache and always read the current value.
+	cacheable := !notification && !exposure && kind != "getInferenceCredential"
 	if exposure && !admission.Primary {
 		raw := json.RawMessage(`{"status":"error","error":{"message":"daemon exposure requires the primary authentication token"}}`)
 		return DispatchResult{Outcome: raw, Respond: !notification}, nil
@@ -119,7 +122,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 			}
 		}
 		defer func() { d.finishAgentAskDispatch(request.RequestID, pending, result, dispatchErr) }()
-	} else if !notification && !exposure {
+	} else if cacheable {
 		if cached, ok := d.Cache.Lookup(request.RequestID); ok {
 			return DispatchResult{Outcome: cached, Respond: true}, nil
 		}
@@ -154,7 +157,7 @@ func (d *Dispatcher) Dispatch(ctx context.Context, request Request, admission Ad
 		}
 		return DispatchResult{}, errors.New("backend returned an invalid response outcome")
 	}
-	if !notification && !exposure && kind != "agentAsk" {
+	if cacheable && kind != "agentAsk" {
 		if err := d.Cache.Store(request.RequestID, outcome); err != nil {
 			if starts {
 				d.Hub.EndRuntime(request.SessionID, &request.RuntimeID)

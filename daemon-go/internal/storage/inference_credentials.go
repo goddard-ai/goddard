@@ -138,3 +138,22 @@ func AbsorbInferenceCredentials(ctx context.Context, inference map[string]*Infer
 	}
 	return changed, nil
 }
+
+// ReadInferenceCredential resolves only known provider keys, never a caller-
+// supplied store path. An absent or blank credential is null on the wire.
+func ReadInferenceCredential(ctx context.Context, secrets InferenceCredentialStore, provider string) (*string, error) {
+	for _, entry := range inferenceProviders {
+		if entry.wire != provider {
+			continue
+		}
+		if secrets == nil {
+			return nil, nil
+		}
+		value, ok := secrets.Read(ctx, entry.key)
+		if !ok || strings.TrimSpace(value) == "" {
+			return nil, nil
+		}
+		return &value, nil
+	}
+	return nil, errors.New("invalid inference provider")
+}

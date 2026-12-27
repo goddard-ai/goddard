@@ -14,6 +14,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	InferenceSecrets        storage.InferenceCredentialStore
 	Read                    func() ([]byte, error)
 	Write                   func(current, proposed []byte) (json.RawMessage, error)
 	Hub                     *transport.Hub
@@ -35,6 +36,24 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	var kind string
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "getInferenceCredential" {
+		if agent != "" {
+			return nil, errors.New("inference credentials require user authority")
+		}
+		fields, err := exactObject(request.Command, "type", "provider")
+		if err != nil {
+			return nil, err
+		}
+		var provider string
+		if json.Unmarshal(fields["provider"], &provider) != nil {
+			return nil, errors.New("invalid inference provider")
+		}
+		credential, err := storage.ReadInferenceCredential(ctx, b.InferenceSecrets, provider)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "inferenceCredential", "credential": credential}})
 	}
 	if kind == "recordRouteClass" || kind == "recordRouteOverride" {
 		if agent != "" {

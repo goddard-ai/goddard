@@ -179,8 +179,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	}
 	var validateMCP storage.CandidateMCPSettingsValidator
 	settingsPath := filepath.Join(home, ".goddard", "settings.json")
+	secretStore := storage.NewSecretStore(state.Owner.Root())
 	settings := &backend.CandidateSettingsBackend{
-		Read: readSettings, Hub: hub, Fallback: drafts,
+		InferenceSecrets: secretStore,
+		Read:             readSettings, Hub: hub, Fallback: drafts,
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
 		CustomCommands: &backend.CustomCommandBackend{
 			Owner: storage.CandidateCustomCommands{Path: settingsPath, Read: readSettings},
@@ -268,7 +270,6 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 		var integrationAddress, integrationToken string
 		if strings.Contains(capabilities.AdapterVersions["codex"], "+http-mcp.1") {
-			secretStore := storage.NewSecretStore(state.Owner.Root())
 			credentials := &integrations.CredentialManager{Store: secretStore}
 			settings.ConnectIntegration = func(ctx context.Context, current []byte, id, variant, key string, providers json.RawMessage) (json.RawMessage, error) {
 				selected, err := integrations.CatalogVariantID(id, variant)
