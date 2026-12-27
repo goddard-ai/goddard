@@ -2470,7 +2470,7 @@ function DesktopWorkspace() {
     const composer = (remoteSelected ? remotePrompt : localPrompt).current
     if (!target.current() || composer?.taskId !== target.task.id || composer.client !== target.client)
       return
-    if (!composer.insert(text)) setWorkspaceError('The selected draft is not editable.')
+    if (!composer.insert(text, target.current)) setWorkspaceError('The selected draft is not editable.')
   }
 
   function compactTarget(): CompactTarget | null {

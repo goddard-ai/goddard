@@ -5,6 +5,25 @@ export type ComposerSelection = {
   direction?: string
 }
 
+// A palette action can arrive before the field has rendered the latest
+// draft. Never splice or restore text from the previous field value.
+export function composerSelection(
+  value: string,
+  field: Pick<
+    HTMLTextAreaElement,
+    'value' | 'selectionStart' | 'selectionEnd' | 'selectionDirection'
+  >,
+): ComposerSelection {
+  if (field.value !== value) return { value, start: value.length, end: value.length }
+  const start = field.selectionStart ?? value.length
+  return {
+    value,
+    start,
+    end: field.selectionEnd ?? start,
+    direction: field.selectionDirection ?? undefined,
+  }
+}
+
 type Edit = { before: ComposerSelection; after: ComposerSelection }
 type Version = number | undefined
 

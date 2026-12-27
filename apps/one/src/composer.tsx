@@ -34,7 +34,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
-import { createComposerEditHistory, type ComposerSelection } from './composer-edit-history'
+import { composerSelection, createComposerEditHistory, type ComposerSelection } from './composer-edit-history'
 import { composerListEdit, composerListKey } from './composer-list'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
@@ -60,7 +60,7 @@ export type ComposerPromptHandle = {
   empty(): boolean
   read(): string
   restore(draft: ComposerDraft): boolean
-  insert(text: string): boolean
+  insert(text: string, current: () => boolean): boolean
   stopFromTerminal(): void
 }
 
@@ -260,20 +260,15 @@ function EditableComposer({
           return false
         }
       },
-      insert(text) {
+      insert(text, current) {
         const field = input.current as HTMLTextAreaElement | null
         if (!editable || !field) return false
         const value = store.drafts[draftTarget.id]?.draft.text ?? ''
-        const start = field.value === value ? (field.selectionStart ?? value.length) : value.length
-        const end = field.value === value ? (field.selectionEnd ?? start) : start
-        const next = value.slice(0, start) + text + value.slice(end)
-        store.edit(draftTarget, next)
-        void store.save(draftTarget).catch(() => {})
-        field.focus()
-        setTimeout(() => {
-          if (input.current === field && field.value === next)
-            field.setSelectionRange(start + text.length, start + text.length)
-        }, 0)
+        const { start, end } = composerSelection(value, field)
+        applyTextEdit(field, {
+          value: value.slice(0, start) + text + value.slice(end),
+          cursor: start + text.length,
+        }, current)
         return true
       },
     }
@@ -306,13 +301,18 @@ function EditableComposer({
         return
       const land = replacement.text.trim() === '/land'
       const shrink = replacement.text.trim() === '/compact' && hasCompactPath([command])
-      store.edit(draftTarget, land || shrink ? '' : replacement.text)
-      void store.save(draftTarget).catch(() => {})
       const goal =
         replacement.text.trim() === '/goal' &&
         (command.scope === 'Builtin' || command.scope === 'Waku')
       const fast =
         replacement.text.trim() === '/fast' && task.provider === 'codex' && fastCommand(command)
+      if (!goal && !fast && !land && !shrink) {
+        acceptCompletion(replacement, compact.current)
+        return
+      }
+      // Undo may restore text, but must never replay an immediate command.
+      store.edit(draftTarget, land || shrink ? '' : replacement.text)
+      void store.save(draftTarget).catch(() => {})
       if (goal || fast) {
         const version = store.drafts[draftTarget.id]?.version
         if (!store.beginSend(task.id)) return
@@ -339,12 +339,6 @@ function EditableComposer({
           if (compact.current())
             setSendError(cause instanceof Error ? cause.message : 'Could not compact context.')
         })
-      } else {
-        setTimeout(() => {
-          const field = input.current as HTMLTextAreaElement | null
-          if (field && field.value === replacement.text)
-            field.setSelectionRange(replacement.cursor, replacement.cursor)
-        }, 0)
       }
     },
   )
@@ -353,18 +347,12 @@ function EditableComposer({
     editable && !uncertain && !sending && !picking && client?.connected &&
     fileContext?.client === client && fileContext.task.id === task.id ? fileContext : null
   function acceptMention(replacement: { text: string; cursor: number }) {
-    if (!slot || store.drafts[draftTarget.id]?.version !== slot.version || !fileContext?.current()) return
-    const current = fileContext.current
-    store.edit(draftTarget, replacement.text)
-    const version = store.drafts[draftTarget.id]?.version
-    void store.save(draftTarget).catch(() => {})
-    setTimeout(() => {
-      const field = input.current as HTMLTextAreaElement | null
-      if (current() && store.drafts[draftTarget.id]?.version === version && field && field.value === replacement.text) {
-        field.focus()
-        field.setSelectionRange(replacement.cursor, replacement.cursor)
-      }
-    }, 0)
+    if (fileContext) acceptCompletion(replacement, fileContext.current)
+  }
+  function acceptCompletion(replacement: { text: string; cursor: number }, current: () => boolean) {
+    const field = input.current as HTMLTextAreaElement | null
+    if (!field || !slot || store.drafts[draftTarget.id]?.version !== slot.version || !current()) return
+    applyTextEdit(field, { value: replacement.text, cursor: replacement.cursor }, current)
   }
   const filePicker = useFileMentionPicker(
     mentionContext, input, slot?.draft.text ?? '', acceptMention,
@@ -623,34 +611,45 @@ function EditableComposer({
       store.endSend(task.id)
     }
   }
-  function editText(text: string) {
+  function editText(text: string, saveNow = false) {
     store.edit(draftTarget, text)
     if (timer.current !== undefined) clearTimeout(timer.current)
-    timer.current = setTimeout(() => {
+    const save = () => {
       timer.current = undefined
       void store.save(draftTarget).catch(() => {})
-    }, 500)
+    }
+    if (saveNow) save()
+    else timer.current = setTimeout(save, 500)
   }
-  function writeSelection(field: HTMLTextAreaElement, edit: ComposerSelection) {
-    editText(edit.value)
+  function writeSelection(
+    field: HTMLTextAreaElement,
+    edit: ComposerSelection,
+    completionCurrent?: () => boolean,
+  ) {
+    editText(edit.value, !!completionCurrent)
     const version = store.drafts[draftTarget.id]!.version
     const current = attachmentVisit.capture()
     setTimeout(() => {
-      if (current() && input.current === field && field.value === edit.value &&
-          store.drafts[draftTarget.id]?.version === version)
-        field.setSelectionRange(edit.start, edit.end, edit.direction)
+      if (!current() || input.current !== field || field.value !== edit.value ||
+          store.drafts[draftTarget.id]?.version !== version) return
+      if (completionCurrent) {
+        if (!completionCurrent()) return
+        field.focus()
+      }
+      field.setSelectionRange(edit.start, edit.end, edit.direction)
     }, 0)
     return version
   }
-  function applyTextEdit(field: HTMLTextAreaElement, edit: { value: string; cursor: number }) {
-    const current = store.drafts[draftTarget.id]?.version
-    const start = field.selectionStart ?? field.value.length
-    const before = {
-      value: field.value, start, end: field.selectionEnd ?? start,
-      direction: field.selectionDirection ?? undefined,
-    }
+  function applyTextEdit(
+    field: HTMLTextAreaElement,
+    edit: { value: string; cursor: number },
+    completionCurrent?: () => boolean,
+  ) {
+    const slot = store.drafts[draftTarget.id]
+    const current = slot?.version
+    const before = composerSelection(slot?.draft.text ?? '', field)
     const after = { value: edit.value, start: edit.cursor, end: edit.cursor }
-    const next = writeSelection(field, after)
+    const next = writeSelection(field, after, completionCurrent)
     editHistory.record(current, next, before, after)
   }
   function attachPasted(
