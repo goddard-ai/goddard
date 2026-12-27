@@ -2,6 +2,8 @@ import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-
 import { trackStandaloneTerminals } from './remote-terminals'
 import { terminalFileRoot } from './terminal-file-finder'
 import { currentDestination, reusableChat } from './draft-project-switch'
+import { useRemoteTaskSwitch } from './use-remote-task-switch'
+import { currentSwitchTarget } from './remote-task-switch'
 import { TaskSwitcher } from './task-switcher'
 import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
@@ -1965,7 +1967,13 @@ function DesktopWorkspace() {
     ),
   }))
 
-  const remoteRows = useRemoteRows(!focusedProject ? remoteWorkspace?.catalogs : undefined)
+  const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
+  const remoteRows = useMemo(() => focusedProject ? [] : allRemoteRows, [focusedProject, allRemoteRows])
+  const switchRemotes = useRemoteTaskSwitch(remoteWorkspace, allRemoteRows)
+  const switchTasks = useMemo(() => [
+    ...(taskState?.sessions ?? []), ...switchRemotes.tasks,
+  ], [taskState?.sessions, switchRemotes.tasks])
+  const switchTargets = useRef<typeof switchRemotes.targets>(new Map())
   const remoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
       ? remoteProjectGroups(remoteRows, remoteWorkspace.catalogs.hosts, sidebarOrdering)
@@ -7952,17 +7960,29 @@ function DesktopWorkspace() {
       <TaskSwitcher
         scope={desktopSelectionReady && connectedClient && taskState ? selectionScope : null}
         location={JSON.stringify([selectedTerminalId, remoteSelected, selectedTaskId])}
-        current={remoteSelected || selectedTerminalId ? null : viewedTask?.id ?? null}
-        tasks={taskState?.sessions ?? []}
+        current={selectedTerminalId ? null : remoteSelected
+          ? switchRemotes.selectionKeys.get(remoteSelected) ?? null : viewedTask?.id ?? null}
+        tasks={switchTasks}
         legacy={daemonConfig.kind === 'unconfigured' ? readMacDesktopState : undefined}
         blocked={!!(imageViewerOpen || terminalToClose || projectPickerOpen)}
         dormant={isDormant}
         project={task => {
+          if (switchRemotes.targets.has(task.id)) return switchRemotes.names.get(task.project_id)
           const project = projectsById.get(task.project_id)
           return project && !isProjectlessPath(project.path, taskState?.projectlessRoot) ? project.name : undefined
         }}
-        unread={task => hasUnseenReply(task, unseen$.watermarks)}
-        open={() => {
+        unread={task => {
+          const target = switchRemotes.targets.get(task.id)
+          if (!target) return hasUnseenReply(task, unseen$.watermarks)
+          const replies = remoteWorkspace?.catalogs.repliesFor(target.identity)
+          return !!replies && hasUnseenReply({ ...task, id: target.sessionId }, replies.watermarks)
+        }}
+        open={ids => {
+          switchTargets.current.clear()
+          for (const id of ids) {
+            const target = switchRemotes.targets.get(id)
+            if (target) switchTargets.current.set(id, target)
+          }
           draftSwitcher.cancel()
           setCommandPaletteOpen(false)
           setFinderProjectPickerOpen(false)
@@ -7971,6 +7991,17 @@ function DesktopWorkspace() {
         }}
         select={id => {
           if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
+          const original = switchTargets.current.get(id)
+          const latest = switchRemotes.targets.get(id)
+          if (original || latest) {
+            const target = original && currentSwitchTarget(original, latest, remoteWorkspace?.catalogs)
+            if (!target) return
+            setFocusedProjectId(null)
+            setDaemonSettings(null)
+            setCustomCommandsPage(null)
+            selectRemoteTask(target)
+            return
+          }
           navigationVersion.current++
           setDaemonSettings(null)
           setCustomCommandsPage(null)

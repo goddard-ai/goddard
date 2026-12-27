@@ -27,7 +27,7 @@ export function recentTasks(
 }
 
 export function saveRecentTasks(
-  storage: Pick<Storage, 'setItem'>,
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
   scope: string,
   recent: string[],
   tasks: readonly AgentSession[],
@@ -37,7 +37,23 @@ export function saveRecentTasks(
       .filter((task) => !task.boss_managed && desktopTaskCanRestore(task))
       .map((task) => task.id),
   )
-  storage.setItem(key(scope), JSON.stringify(recent.filter((id) => allowed.has(id))))
+  // Remote catalogs can arrive after the first local selection. Carry forward
+  // only previously persisted remote entries, never a private in-memory visit.
+  const known = new Set(tasks.map((task) => task.id))
+  let previous: Set<string>
+  try {
+    previous = new Set(recentTasks(storage, scope))
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    // An unreadable list was already reported at restore. Let the next visit repair it.
+    previous = new Set()
+  }
+  const saved = recent.filter(
+    (id) =>
+      allowed.has(id) ||
+      (id.startsWith('["remote-terminal-v1:') && !known.has(id) && previous.has(id)),
+  )
+  storage.setItem(key(scope), JSON.stringify(saved))
 }
 
 export type TaskCursor = { ids: string[]; index: number; original: string | null }

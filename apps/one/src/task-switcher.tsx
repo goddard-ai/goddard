@@ -27,7 +27,7 @@ type Props = {
   dormant: (task: AgentSession) => boolean
   project: (task: AgentSession) => string | undefined
   unread: (task: AgentSession) => boolean
-  open: () => void
+  open: (ids: string[]) => void
   select: (id: string) => void
   error: (message: string) => void
 }
@@ -104,7 +104,7 @@ export function TaskSwitcher({
         const initial = taskCursor(tasks, dormant, history.current, current, e.shiftKey)
         if (!initial) return
         const previous = document.activeElement as HTMLElement | null
-        open()
+        open(initial.ids)
         active.visit = ref({ ...initial, scope, location, previous })
       } else if (e.key === 'Escape') finish(false)
       else if (e.key === 'Enter') finish(true)
