@@ -13,6 +13,7 @@ import {
 
 export function useTaskArchive(
   client: WakuClient | null,
+  daemon: string,
   clientId: string,
   generation: () => number,
   queue: ArchiveContext['queue'],
@@ -65,6 +66,7 @@ export function useTaskArchive(
     const failures: string[] = []
     const context = {
       client,
+      daemon,
       clientId,
       generation,
       current: () => owner.current === batch,

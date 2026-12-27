@@ -241,6 +241,7 @@ export function createRemoteArchives(
       if (!current()) throw new Error('The remote connection changed.')
       let committedOnly = false
       const context = {
+        daemon: JSON.stringify(['remote', hostId, projectId]),
         client,
         clientId,
         generation: () => ++generation,

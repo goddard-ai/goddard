@@ -410,7 +410,9 @@ test('remote restore checks the latest task before repairing its checkout and cl
         if (command.operation?.type === 'ensureWorktree')
           return { type: 'workspace', result: { type: 'worktreeEnsured', created: false } }
         if (command.type === 'applySidebarIntent')
-          return { type: 'sidebarIntent', result: { type: 'task' } }
+          return { type: 'sidebarIntent', result: {
+            type: 'task', session: { ...catalog().sessions[0], dormant_at: null },
+          } }
         throw new Error('unexpected request')
       },
     } as unknown as WakuClient,

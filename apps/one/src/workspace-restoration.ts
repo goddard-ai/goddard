@@ -1,8 +1,10 @@
-import { withWorkspaceUse } from './workspace-use'
+import { beginGitOperation } from './git-operation'
+import { invalidateCheckout } from './workspace-invalidation'
 import type { AgentSession, ResponsePayload, WakuClient } from '@waku/client'
 import { isProjectlessPath } from './projectless'
 
 export type WorkspaceContext = {
+  daemon?: string
   client: WakuClient
   current: () => boolean
   clientId: string
@@ -15,14 +17,11 @@ export function requireConnection(context: WorkspaceContext) {
 }
 
 /** The workspace belongs to the daemon host, which may have a different filesystem. */
-export function restoreTaskWorkspace(...args: Parameters<typeof restore>) {
-  return withWorkspaceUse(args[1].id, () => restore(...args))
-}
-
-async function restore(
+export async function restoreTaskWorkspace(
   context: WorkspaceContext,
   task: AgentSession,
   catalog: Extract<ResponsePayload, { type: 'taskState' }>,
+  activate: (restored: AgentSession) => Promise<AgentSession>,
 ): Promise<AgentSession> {
   requireConnection(context)
   const { client } = context
@@ -44,13 +43,32 @@ async function restore(
         throw new Error('Could not restore the archived chat workspace.')
       requireConnection(context)
     }
-    return task
+    return activate(task)
   }
   if (workspace.adoptedBy) throw new Error('This worktree belongs to another task.')
+  const checkout = JSON.stringify([context.daemon ?? 'local', workspace.path])
+  const release = beginGitOperation(checkout)
+  if (!release) throw new Error('Another Git operation is still running.')
+  try {
+    return await restoreWorktree(context, task, workspace, project.path, activate)
+  } finally {
+    release()
+    invalidateCheckout(client, workspace.path, task.id)
+  }
+}
+
+async function restoreWorktree(
+  context: WorkspaceContext,
+  task: AgentSession,
+  workspace: Extract<AgentSession['workspace'], { kind: 'worktree' }>,
+  projectPath: string,
+  activate: (restored: AgentSession) => Promise<AgentSession>,
+): Promise<AgentSession> {
+  const { client } = context
   const archive = `refs/waku/session-${task.id}-archive`
   const hasArchive = await client.request({
     type: 'workspace',
-    operation: { type: 'hasRef', cwd: project.path, git_ref: archive },
+    operation: { type: 'hasRef', cwd: projectPath, git_ref: archive },
   })
   if (
     hasArchive.type !== 'workspace' ||
@@ -63,7 +81,7 @@ async function restore(
     requireConnection(context)
     const turns = await client.request({
       type: 'workspace',
-      operation: { type: 'sessionTurnRefs', cwd: project.path, session_id: task.id },
+      operation: { type: 'sessionTurnRefs', cwd: projectPath, session_id: task.id },
     })
     if (turns.type !== 'workspace' || turns.result.type !== 'turnRefs')
       throw new Error('Could not check the task checkpoints.')
@@ -78,7 +96,7 @@ async function restore(
     type: 'workspace',
     operation: {
       type: 'ensureWorktree',
-      project_path: project.path,
+      project_path: projectPath,
       path: workspace.path,
       branch: workspace.branch ?? null,
       base_ref: baseRef,
@@ -94,27 +112,30 @@ async function restore(
   )
     throw new Error('Could not restore the task worktree.')
   requireConnection(context)
-  if (!result.result.created) return task
+  if (!result.result.created) return activate(task)
   const branch = result.result.branch ?? null
   const restored =
     (workspace.branch ?? null) === branch
       ? task
       : await saveRestoredBranch(context, task, workspace, branch)
-  // Only a newly created checkout consumed this snapshot. An existing checkout
-  // may still need it, and turn checkpoint refs belong to rewind history.
-  if (baseRef === archive) {
-    requireConnection(context)
+  // Keep the snapshot if restoring placement fails or its reply is lost.
+  // Existing checkouts and turn checkpoint refs never consume an archive.
+  const saved = await activate(restored)
+  if (saved.project_id !== task.project_id || saved.workspace?.kind !== 'worktree' ||
+      saved.workspace.path !== workspace.path || saved.workspace.adoptedBy ||
+      (saved.workspace.branch ?? null) !== branch)
+    throw new Error('The restored workspace changed elsewhere.')
+  if (baseRef === archive && context.current() && client.connected) {
     await client
       .request({
         type: 'workspace',
-        operation: { type: 'deleteRef', cwd: project.path, git_ref: archive },
+        operation: { type: 'deleteRef', cwd: projectPath, git_ref: archive },
       })
       .catch(() => {
-        // Cleanup is best effort once the working tree and branch are durable.
+        // Snapshot cleanup is best effort after activation is confirmed.
       })
-    requireConnection(context)
   }
-  return restored
+  return saved
 }
 
 async function saveRestoredBranch(

@@ -1,3 +1,6 @@
+import { restoreDormantWorkspace } from './restore-dormant-workspace'
+import { beginGitOperation, pendingGitOperation } from './git-operation'
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { undoTaskArchive } from './task-archive'
@@ -21,6 +24,7 @@ function fixture(projectless = false) {
     fail: '',
     current: true,
     rejectEdit: false,
+    onArchive: () => {},
   }
   const calls: string[] = []
   const client = {
@@ -82,7 +86,10 @@ function fixture(projectless = false) {
       expect(command.type).toBe('applySidebarIntent')
       const { edit, expected_revision } = command.intent
       calls.push(edit.edit.type)
+      if (edit.edit.type === 'archive') state.onArchive()
       expect(expected_revision).toBe(state.task.metadata_revision)
+      if (edit.edit.type === 'placement' && state.fail === 'placement')
+        return { type: 'sidebarIntent', result: { type: 'task', session: state.task } }
       if (state.rejectEdit)
         return { type: 'sidebarIntent', result: { type: 'blocked', reason: 'changed elsewhere' } }
       state.task = {
@@ -90,7 +97,9 @@ function fixture(projectless = false) {
         metadata_revision: expected_revision + 1,
         ...(edit.edit.type === 'workspace'
           ? { workspace: edit.edit.workspace }
-          : { archived_at: edit.edit.archived_at }),
+          : edit.edit.type === 'placement'
+            ? { dormant_at: edit.edit.dormant_at }
+            : { archived_at: edit.edit.archived_at }),
       }
       return { type: 'sidebarIntent', result: { type: 'task', session: state.task } }
     },
@@ -118,7 +127,7 @@ test('restored detached branch is persisted before archive state using the new r
   const result = await restore()
   expect(result.workspace).toMatchObject({ branch: null })
   expect(result.metadata_revision).toBe(10)
-  expect(calls).toEqual(['hasRef', 'ensureWorktree', 'workspace', 'deleteRef', 'archive'])
+  expect(calls).toEqual(['hasRef', 'ensureWorktree', 'workspace', 'archive', 'deleteRef'])
 })
 test('without an archive use the highest checkpoint, then the daemon default when none exist', async () => {
   for (const turns of [[1, 7, 4], []]) {
@@ -158,4 +167,50 @@ test('refuse an adopted worktree before requesting any filesystem operation', as
   if (state.task.workspace?.kind === 'worktree') state.task.workspace.adoptedBy = 'other'
   await expect(restore()).rejects.toThrow('another task')
   expect(calls).toEqual([])
+})
+
+test('restore keeps the snapshot until activation succeeds and refreshes the recreated checkout', async () => {
+  const { context, state, restore, calls } = fixture()
+  const checkout = JSON.stringify(['local', '/host/wt'])
+  const seen: string[] = []
+  subscribeWorkspaceInvalidation(context.client, 'shared', () => seen.push('shared'), '/host/wt')
+  subscribeWorkspaceInvalidation(context.client, 'other', () => seen.push('other'), '/host/other')
+  state.onArchive = () => {
+    expect(pendingGitOperation(checkout)).toBeDefined()
+    throw new Error('lost archive reply')
+  }
+  await expect(restore()).rejects.toThrow('lost archive reply')
+  expect(calls).not.toContain('deleteRef')
+  expect(seen).toEqual(['shared'])
+  expect(pendingGitOperation(checkout)).toBeUndefined()
+})
+
+test('a competing Git operation blocks restore on its own daemon only', async () => {
+  const { context, restore, calls } = fixture()
+  const daemon = JSON.stringify(['remote', 'host', 'p'])
+  context.daemon = daemon
+  const release = beginGitOperation(JSON.stringify([daemon, '/host/wt']))!
+  try {
+    await expect(restore()).rejects.toThrow('Git operation')
+    expect(calls).toEqual([])
+    context.daemon = 'local'
+    expect((await restore()).archived_at).toBeNull()
+  } finally {
+    release()
+  }
+})
+
+test('waking a swept checkout consumes its snapshot only after confirmed placement', async () => {
+  for (const confirmed of [false, true]) {
+    const { context, state, calls } = fixture()
+    state.task = { ...state.task, archived_at: null, dormant_at: 12, updated_at: 12 }
+    if (!confirmed) state.fail = 'placement'
+    const wake = restoreDormantWorkspace(context, state.task, null)
+    if (confirmed) await wake
+    else await expect(wake).rejects.toThrow('restored task placement')
+    expect(calls).toEqual([
+      'hasRef', 'ensureWorktree', 'workspace', 'placement', ...(confirmed ? ['deleteRef'] : []),
+    ])
+    expect(pendingGitOperation('["local","/host/wt"]')).toBeUndefined()
+  }
 })

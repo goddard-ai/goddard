@@ -1,0 +1,1 @@
+- One keeps the worktree snapshot until unarchive or wake is confirmed and prevents Git operations from racing the restore.

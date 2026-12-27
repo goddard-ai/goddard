@@ -34,7 +34,11 @@ async function restore(
     !sidebarTaskDormant(latest, Math.floor(Date.now() / 1000), days)
   )
     throw new Error('The task changed elsewhere. Refresh before restoring it.')
-  const current = await restoreTaskWorkspace(context, latest, fresh)
+  await restoreTaskWorkspace(context, latest, fresh, current => activate(context, current, days))
+}
+
+async function activate(context: WorkspaceContext, current: AgentSession, days: number | null) {
+  const { client } = context
   requireConnection(context)
   const placement = {
     type: 'placement' as const,
@@ -50,10 +54,10 @@ async function restore(
       generation: context.generation(),
       operation_id: crypto.randomUUID(),
       expected_revision: current.metadata_revision ?? 0,
-      expected: { type: 'task', id: task.id, edit: placement },
+      expected: { type: 'task', id: current.id, edit: placement },
       edit: {
         type: 'task',
-        id: task.id,
+        id: current.id,
         edit: {
           ...placement,
           dormant_at: null,
@@ -68,4 +72,9 @@ async function restore(
         ? response.result.reason
         : 'Could not restore the task.',
     )
+  const saved = response.result.session
+  if (!saved || saved.id !== current.id || saved.project_id !== current.project_id ||
+      saved.archived_at != null || saved.dormant_at != null)
+    throw new Error('The daemon did not confirm the restored task placement.')
+  return saved
 }

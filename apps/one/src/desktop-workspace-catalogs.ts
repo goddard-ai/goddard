@@ -114,6 +114,7 @@ export function createDesktopWorkspaceCatalogs(
         await undoTaskArchive(
           {
             client,
+            daemon: JSON.stringify(['remote', target.hostId, target.projectId]),
             clientId: sidebarClientId,
             generation: () => ++generation,
             current,
@@ -210,6 +211,7 @@ export function createDesktopWorkspaceCatalogs(
           await restoreDormantWorkspace(
             {
               client: row.client,
+              daemon: JSON.stringify(['remote', target.hostId, target.projectId]),
               clientId: sidebarClientId,
               generation: () => ++generation,
               current: () => currentTask(target)?.client === row.client,

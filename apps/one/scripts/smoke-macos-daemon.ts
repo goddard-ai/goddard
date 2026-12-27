@@ -987,8 +987,8 @@ async function checkLandingFollowUp(client: WakuClient, project: Project) {
 }
 
 async function checkArchiveRestoration(client: WakuClient, project: Project, directory: string) {
-  for (const clean of [false, true]) {
-    const name = clean ? 'clean-archive' : 'snapshot-archive'
+  for (const name of ['snapshot-archive', 'clean-archive', 'lost-archive-reply']) {
+    const clean = name === 'clean-archive'
     const path = join(await realpath(directory), name)
     git(project.path, 'worktree', 'add', '-b', name, path, 'main')
     const tracked = join(path, 'staged.txt')
@@ -1047,8 +1047,32 @@ async function checkArchiveRestoration(client: WakuClient, project: Project, dir
     }
     const removed = await cleanupArchivedWorkspace(client, receipt, guard)
     if (!removed || existsSync(path)) throw new Error('The fixture checkout was not archived.')
-    const restored = await undoTaskArchive(context, receipt)
-    if (restored.archived_at != null || existsSync(untracked) !== !clean ||
+    const archive = 'refs/waku/session-' + task.id + '-archive'
+    const lost = name === 'lost-archive-reply'
+    if (lost) {
+      const droppingClient = {
+        get connected() { return client.connected },
+        async request(...args: Parameters<WakuClient['request']>) {
+          const response = await client.request(...args)
+          const [command] = args
+          if (command.type === 'applySidebarIntent' && command.intent.edit.type === 'task' &&
+              command.intent.edit.edit.type === 'archive')
+            throw new Error('Lost unarchive acknowledgement')
+          return response
+        },
+      } as WakuClient
+      await rejects(undoTaskArchive({ ...context, client: droppingClient }, receipt), /Lost unarchive/)
+    } else {
+      await undoTaskArchive(context, receipt)
+    }
+    const refreshed = await client.request({ type: 'loadTaskState' })
+    const restored = refreshed.type === 'taskState' && refreshed.sessions.find(row => row.id === task.id)
+    const ref = await client.request({
+      type: 'workspace', operation: { type: 'hasRef', cwd: project.path, git_ref: archive },
+    })
+    if (ref.type !== 'workspace' || ref.result.type !== 'bool' || ref.result.value !== lost)
+      throw new Error('Archive snapshot retention did not match the unarchive acknowledgement.')
+    if (!restored || restored.archived_at != null || existsSync(untracked) !== !clean ||
         await readFile(tracked, 'utf8') !== (clean ? 'committed work\n' : 'edited work\n') ||
         (!clean && await readFile(untracked, 'utf8') !== 'untracked work\n'))
       throw new Error('Unarchiving did not restore the selected version of the worktree.')

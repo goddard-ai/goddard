@@ -3404,6 +3404,7 @@ function DesktopWorkspace() {
       await restoreDormantWorkspace(
         {
           client,
+          daemon: daemonIdentity,
           clientId: sidebarClientId.current,
           generation: () => ++sidebarGeneration.current,
           current: () => connectedClientRef.current === client,
@@ -3437,6 +3438,7 @@ function DesktopWorkspace() {
         const restored = await undoTaskArchive(
           {
             client,
+            daemon: daemonIdentity,
             clientId: sidebarClientId.current,
             generation: () => ++sidebarGeneration.current,
             current: () => connectedClientRef.current === client,
@@ -3920,6 +3922,7 @@ function DesktopWorkspace() {
   )
   const archive = useTaskArchive(
     connectedClient,
+    daemonIdentity,
     sidebarClientId.current,
     () => ++sidebarGeneration.current,
     () => followUps$,

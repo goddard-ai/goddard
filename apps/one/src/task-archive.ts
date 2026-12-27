@@ -305,6 +305,5 @@ async function restoreArchive(context: WorkspaceContext, receipt: AgentSession) 
   const { task, catalog } = await freshTask(context, receipt)
   if (task.boss_managed || task.friend_peer_id || task.side_chat_of)
     throw new Error('This task cannot be restored here.')
-  const restored = await restoreTaskWorkspace(context, task, catalog)
-  return saveArchive(context, restored, null)
+  return restoreTaskWorkspace(context, task, catalog, restored => saveArchive(context, restored, null))
 }
