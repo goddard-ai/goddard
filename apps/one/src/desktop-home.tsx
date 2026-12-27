@@ -3312,7 +3312,7 @@ function DesktopWorkspace() {
   const switcherKey = selectedTerminalId ? null : switcherProject
     ? JSON.stringify([switcherProject.hostId, switcherProject.projectId])
     : !remoteSelected && selectedTask ? JSON.stringify([null, selectedTask.project_id]) : null
-  const draftSwitcher = useDraftProjectSwitcher(switcherKey, () => {
+  const draftSwitcher = useDraftProjectSwitcher(switcherKey, desktopPreferences.locale, () => {
     if (!connectedClient?.connected) return
     if (incognitoDisclosureAcknowledged()) void startProjectless(true, undefined, true)
     else setProjectIncognitoDisclosure({

@@ -1,8 +1,9 @@
+import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import type { FinderProject } from './finder-project-switcher'
 import { proxy, ref, useSnapshot } from 'onyxia/valtio'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { TemporaryChatIcon } from './incognito-chip'
 import { PickerIcon } from './picker-icon'
 import {
@@ -38,7 +39,11 @@ function switcherState() {
   return proxy<{ current: Visit | null }>({ current: null })
 }
 
-export function useDraftProjectSwitcher(selectedKey: string | null, temporary: () => void) {
+export function useDraftProjectSwitcher(
+  selectedKey: string | null,
+  locale: DesktopLocale,
+  temporary: () => void,
+) {
   const binding = useRef<DraftShortcut | null>(null)
   const history = useRef<string[]>([])
   const [active] = useState(switcherState)
@@ -58,7 +63,7 @@ export function useDraftProjectSwitcher(selectedKey: string | null, temporary: (
     const key = options.find(
       (row) => row.source.client === draft.client && row.project.id === draft.projectId,
     )?.key
-    const choices = draftProjectChoices(options, history.current, key ?? '')
+    const choices = draftProjectChoices(options, history.current, key ?? '', locale)
     update({
       draft,
       choices,
@@ -184,6 +189,7 @@ export function DestinationSwitcher({
   onClose: () => void
   onSelect: (project: FinderProject) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [view, setView] = useState(() => {
     const choices = destinationChoices(projects, history, purpose)
     return { choices, cursor: projectCursor(choices) }
@@ -206,8 +212,8 @@ export function DestinationSwitcher({
     <SwitcherList
       label={
         purpose === 'terminal'
-          ? 'Search projects to open a terminal in…'
-          : 'Choose a project to search…'
+          ? desktopText(locale, 'project_switcher.terminal_placeholder')
+          : desktopText(locale, 'file_finder.project_placeholder')
       }
       cursor={view.cursor}
       finish={finish}
@@ -249,7 +255,7 @@ function DraftProjectSwitcher({
 }
 
 function SwitcherList({
-  label = 'Search directories to create a new task in…',
+  label: customLabel,
   error,
   connecting = false,
   cursor,
@@ -265,6 +271,8 @@ function SwitcherList({
   finish: (row?: SwitchRow) => void
   highlight: (index: number) => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const label = customLabel ?? desktopText(locale, 'command_palette.new_task_in_placeholder')
   const input = useRef<HTMLInputElement>(null)
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
   const { rows, index, cycling, query } = cursor
@@ -293,12 +301,25 @@ function SwitcherList({
           placeholder={label}
           aria-label={label}
         />
-        <div className={styles.switchList} role="listbox" aria-label="Projects">
-          {!rows.length && <div className={styles.heading}>No matching tasks or commands</div>}
+        <div
+          className={styles.switchList}
+          role="listbox"
+          aria-label={desktopText(locale, 'command_palette.projects')}
+        >
+          {!rows.length && (
+            <div className={styles.heading}>
+              {desktopText(locale, 'command_palette.no_results')}
+            </div>
+          )}
           {rows.map((row, i) => (
             <div key={row.key}>
               {i === first && (
-                <div className={styles.heading}>{query.trim() ? 'Project' : 'Recently used'}</div>
+                <div className={styles.heading}>
+                  {desktopText(
+                    locale,
+                    query.trim() ? 'command_palette.project' : 'project_switcher.recently_used',
+                  )}
+                </div>
               )}
               <Row
                 type="button"
@@ -323,7 +344,7 @@ function SwitcherList({
           ))}
           {connecting && (
             <div role="status" className={styles.heading}>
-              Connecting…
+              {desktopText(locale, 'daemon.phase_connecting')}…
             </div>
           )}
           {error && (

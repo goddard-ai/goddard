@@ -2353,6 +2353,8 @@ session.new_incognito_task:
   en: New temporary chat
 session.incognito:
   en: Temporary
+session.incognito_disable:
+  en: Disable temporary chat
 session.incognito_hint:
   en: This is a temporary chat; it does not add security or privacy. If you have Project Memory enabled (still experimental), this chat will not read from or update it.
 session.incognito_disclosure_title:
@@ -2782,6 +2784,8 @@ project.no_project_name:
   en: No project
 project.new_chat:
   en: New chat
+project.browse_folders:
+  en: Browse folders…
 project.temporary_chat:
   en: Temporary chat
 project.chat:

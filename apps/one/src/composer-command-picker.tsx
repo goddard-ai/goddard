@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { SlashCommand, WakuClient } from '@waku/client'
 import { discoverTaskCommands } from './command-submission'
 import { commandKey, commandMatches, commandTrigger, insertCommand } from './composer-commands'
@@ -38,6 +39,7 @@ export function useCommandPicker(
   text: string,
   accept: (command: SlashCommand, replacement: { text: string; cursor: number }) => void,
 ) {
+  const locale = useContext(DesktopLanguage)
   const [focused, setFocused] = useState(false)
   const [selection, setSelection] = useState<{ text: string; cursor: number } | null>(null)
   const [highlight, setHighlight] = useState(0)
@@ -169,7 +171,11 @@ export function useCommandPicker(
             </svg>
             <span className={styles.name}>/{commandName(command.name, trigger.query)}</span>
             {command.argument_hint && <span className={styles.hint}>{command.argument_hint}</span>}
-            <span className={styles.description}>{command.description}</span>
+            <span className={styles.description}>
+              {command.scope === 'Waku' && command.name === 'incognito'
+                ? desktopText(locale, 'commands.incognito_description')
+                : command.description}
+            </span>
             <span className={styles.scope}>{labels[command.scope]}</span>
           </button>
         ))}

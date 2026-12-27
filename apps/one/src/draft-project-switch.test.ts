@@ -163,3 +163,19 @@ test('selection rejects changed paths, replaced host identities and local aliase
   expect(currentDestination(remote, [local])).toBe(false)
   expect(currentDestination(local, [{ ...local, taskTarget: 'directory' }])).toBe(false)
 })
+
+test('project picker searches translated actions and retains the same keyboard targets', () => {
+  for (const [locale, chat, temporary] of [
+    ['en', 'New chat', 'Temporary chat'],
+    ['ja', '新しいチャット', '一時チャット'],
+    ['zh-CN', '新建聊天', '临时聊天'],
+  ] as const) {
+    const choices = draftProjectChoices([option('repo', 1)], [], 'repo', locale)
+    const cursor = projectCursor(choices)
+    expect(cursor.rows[cursor.index]?.key).toBe('repo')
+    for (const [label, key] of [[chat, 'chat'], [temporary, 'temporary']] as const) {
+      const result = filterCursor(choices, cursor, label)
+      expect(result.rows[result.index]).toMatchObject({ key, label })
+    }
+  }
+})

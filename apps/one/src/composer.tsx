@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
 import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
 import { LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
@@ -190,6 +191,7 @@ function EditableComposer({
     client: WakuClient
     store: Store
   } | null>(null)
+  const locale = useContext(DesktopLanguage)
   const [temporarySend, setTemporarySend] = useState<{
     taskId: string
     privateTask: boolean
@@ -522,7 +524,7 @@ function EditableComposer({
     const temporary = parseIncognitoCommand(text)
     if (temporary) {
       if (!draftProjectId || !onSetIncognito) {
-        setSendError('Temporary chat applies only to a new task.')
+        setSendError(desktopText(locale, draftProjectId ? 'commands.incognito_no_draft' : 'commands.incognito_too_late'))
         return
       }
       if (!task.incognito && !incognitoDisclosureAcknowledged())

@@ -1,0 +1,1 @@
+- Match the desktop temporary chat labels, disclosure and project picker search in English, Japanese and Simplified Chinese.

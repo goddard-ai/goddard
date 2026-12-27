@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import type { FinderProject } from './finder-project-switcher'
 import type { ProjectOption } from './project-switch'
@@ -9,11 +10,6 @@ export type SwitchRow = {
   option?: ProjectOption
   destination?: FinderProject
 }
-const actions: SwitchRow[] = [
-  { key: 'chat', label: 'New chat' },
-  { key: 'temporary', label: 'Temporary chat' },
-]
-
 export function recentProjectKeys(history: readonly string[], key: string) {
   return [key, ...history.filter((id) => id !== key)]
 }
@@ -22,7 +18,12 @@ export function draftProjectChoices(
   options: ProjectOption[],
   history: readonly string[],
   current: string,
+  locale: DesktopLocale = 'en',
 ) {
+  const actions: SwitchRow[] = [
+    { key: 'chat', label: desktopText(locale, 'project.new_chat') },
+    { key: 'temporary', label: desktopText(locale, 'project.temporary_chat') },
+  ]
   const all = options.map((option) => ({
     key: option.key,
     label: option.label,

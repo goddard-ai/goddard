@@ -57,7 +57,7 @@ test('a reserved incognito command cannot start a regular remote task', async ()
         claimed = true
       },
     ),
-  ).rejects.toThrow('Temporary chat is not available')
+  ).rejects.toThrow('Use /incognito in a new task')
   expect(claimed).toBe(false)
   expect(calls).toEqual(['loadTaskState'])
 })

@@ -1,8 +1,9 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { DestinationSwitcher } from './draft-project-switcher'
 import type { Project } from '@waku/client'
 import type { DaemonOwner } from './daemon-routing'
 import { Input } from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { fileFinderSelection } from './file-finder-navigation'
 import { rankFinderProjects } from './file-finder-search'
 import styles from './finder-project-switcher.style'
@@ -48,17 +49,18 @@ function SearchPicker({
   onClose,
   onSelect,
   onBrowse,
-  browseLabel = 'Browse folders…',
+  browseLabel,
 }: PickerProps) {
+  const locale = useContext(DesktopLanguage)
   const label =
     title ??
     (purpose === 'incognito'
-      ? 'New incognito task in'
+      ? desktopText(locale, 'command_palette.new_incognito_task_in')
       : purpose === 'task'
-        ? 'New task in'
+        ? desktopText(locale, 'command_palette.new_task_in')
         : purpose === 'terminal'
-          ? 'Search projects to open a terminal in'
-          : 'Choose a project to search')
+          ? desktopText(locale, 'project_switcher.terminal_placeholder')
+          : desktopText(locale, 'file_finder.project_placeholder'))
   const [query, setQuery] = useState('')
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const rows = useRef<Array<HTMLButtonElement | null>>([])
@@ -121,16 +123,25 @@ function SearchPicker({
           autoFocus
           className={styles.input}
           aria-label={label}
-          placeholder={label + '…'}
+          placeholder={title ? title + '…' : label}
           value={query}
           onValueChange={(value) => {
             setQuery(value)
             setSelectedKey(null)
           }}
         />
-        <div role="listbox" aria-label="Projects" className={styles.list}>
+        <div
+          role="listbox"
+          aria-label={desktopText(locale, 'command_palette.projects')}
+          className={styles.list}
+        >
           {results.length > 0 && (
-            <div className={styles.heading}>{query.trim() ? 'Project' : 'Recently used'}</div>
+            <div className={styles.heading}>
+              {desktopText(
+                locale,
+                query.trim() ? 'command_palette.project' : 'project_switcher.recently_used',
+              )}
+            </div>
           )}
           {results.map((project, position) => (
             <button
@@ -150,10 +161,14 @@ function SearchPicker({
               <span className={styles.path}>{project.path}</span>
             </button>
           ))}
-          {!results.length && <div className={styles.heading}>No results</div>}
+          {!results.length && (
+            <div className={styles.heading}>
+              {desktopText(locale, 'command_palette.no_results')}
+            </div>
+          )}
           {connecting && (
             <div role="status" className={styles.heading}>
-              Connecting…
+              {desktopText(locale, 'daemon.phase_connecting')}…
             </div>
           )}
           {error && (
@@ -164,7 +179,7 @@ function SearchPicker({
         </div>
         {onBrowse && (
           <button type="button" className={styles.row} onClick={onBrowse}>
-            {browseLabel}
+            {browseLabel ?? desktopText(locale, 'project.browse_folders')}
           </button>
         )}
       </section>

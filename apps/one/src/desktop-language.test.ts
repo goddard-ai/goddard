@@ -80,3 +80,21 @@ test('new task greetings keep the selectable project in each language’s word o
   expect(greeting('zh-CN')).toBe('想在\u00a0Atlas 中构建什么？')
   expect(desktopText('en', 'onboarding.what_should_we_build')).toBe('What should we build?')
 })
+
+test('temporary chat disclosure and task creation use the desktop locale', () => {
+  expect(desktopText('en', 'command_palette.new_incognito_task')).toBe('New temporary chat')
+  expect(desktopText('ja', 'session.incognito_disclosure_title')).toBe('一時チャットを開始しますか？')
+  expect(desktopText('zh-CN', 'session.incognito_disclosure_continue')).toBe('继续使用临时聊天')
+  for (const locale of ['ja', 'zh-CN'] as const) {
+    for (const key of [
+      'session.incognito_disclosure_description',
+      'session.incognito_disclosure_memory',
+      'session.incognito_disable',
+      'commands.incognito_too_late',
+      'commands.incognito_description',
+      'project.browse_folders',
+    ] as const) {
+      expect(desktopText(locale, key)).not.toBe(desktopText('en', key))
+    }
+  }
+})

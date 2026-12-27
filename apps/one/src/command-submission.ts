@@ -57,7 +57,7 @@ export function isIncognitoSubmission(text: string) {
 
 export function commandPresentation(text: string, annotations?: AnnotationSubmission) {
   if (isIncognitoSubmission(text))
-    throw new Error('Temporary chat is not available in this app yet. Your draft was kept.')
+    throw new Error('Use /incognito in a new task before sending. Your draft was kept.')
   if (annotations) return annotations
   const typed = text.trim()
   return typed.startsWith('/') || typed.includes('[skill ')

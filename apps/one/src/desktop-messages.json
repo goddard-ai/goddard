@@ -19,6 +19,46 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "command_palette.new_task": {
+    "en": "New task",
+    "ja": "新規タスク",
+    "zh-CN": "新建任务"
+  },
+  "command_palette.new_task_in": {
+    "en": "New task in…",
+    "ja": "フォルダを指定して新しいタスク…",
+    "zh-CN": "在…中新建任务"
+  },
+  "command_palette.new_task_in_placeholder": {
+    "en": "Search directories to create a new task in…",
+    "ja": "タスクを作成するディレクトリを検索…",
+    "zh-CN": "搜索要在其中创建新任务的目录…"
+  },
+  "command_palette.project": {
+    "en": "Project",
+    "ja": "プロジェクト",
+    "zh-CN": "项目"
+  },
+  "command_palette.new_task_in_same_worktree": {
+    "en": "New task in same worktree",
+    "ja": "同じワークツリーで新しいタスク",
+    "zh-CN": "在同一工作树中新建任务"
+  },
+  "command_palette.new_incognito_task": {
+    "en": "New temporary chat",
+    "ja": "新しい一時チャット",
+    "zh-CN": "新建临时聊天"
+  },
+  "command_palette.new_incognito_task_in": {
+    "en": "New temporary chat in…",
+    "ja": "フォルダを指定して新しい一時チャット…",
+    "zh-CN": "在指定目录中新建临时聊天…"
+  },
+  "command_palette.new_incognito_task_in_same_worktree": {
+    "en": "New temporary chat in same worktree",
+    "ja": "同じワークツリーで新しい一時チャット",
+    "zh-CN": "在同一工作树中新建临时聊天"
+  },
   "command_palette.remove_project": {
     "en": "Remove project…",
     "ja": "プロジェクトを削除…",
@@ -53,6 +93,11 @@
     "en": "Project scripts need a local daemon",
     "ja": "プロジェクトスクリプトにはローカルデーモンが必要です",
     "zh-CN": "项目脚本需要本地守护进程"
+  },
+  "command_palette.projects": {
+    "en": "Projects",
+    "ja": "プロジェクト",
+    "zh-CN": "项目"
   },
   "command_palette.run_script_project_placeholder": {
     "en": "Select a project…",
@@ -133,6 +178,21 @@
     "en": "Loading files…",
     "ja": "ファイルを読み込み中…",
     "zh-CN": "正在加载文件…"
+  },
+  "project_switcher.recently_used": {
+    "en": "Recently used",
+    "ja": "最近使用したプロジェクト",
+    "zh-CN": "最近使用的项目"
+  },
+  "file_finder.project_placeholder": {
+    "en": "Choose a project to search…",
+    "ja": "ファイルを検索するプロジェクトを選択…",
+    "zh-CN": "选择要搜索的项目…"
+  },
+  "project_switcher.terminal_placeholder": {
+    "en": "Search projects to open a terminal in…",
+    "ja": "ターミナルを開くプロジェクトを検索…",
+    "zh-CN": "搜索要在其中打开终端的项目…"
   },
   "settings.general": {
     "en": "General",
@@ -259,6 +319,41 @@
     "ja": "再試行",
     "zh-CN": "重试"
   },
+  "session.incognito": {
+    "en": "Temporary",
+    "ja": "一時",
+    "zh-CN": "临时"
+  },
+  "session.incognito_disable": {
+    "en": "Disable temporary chat",
+    "ja": "一時チャットをオフにする",
+    "zh-CN": "关闭临时聊天模式"
+  },
+  "session.incognito_hint": {
+    "en": "This is a temporary chat; it does not add security or privacy. If you have Project Memory enabled (still experimental), this chat will not read from or update it.",
+    "ja": "これは一時チャットです。セキュリティやプライバシーを高めるものではありません。プロジェクトメモリを有効にしている場合（まだ実験的機能です）、このチャットはその内容を読み取らず、更新もしません。",
+    "zh-CN": "这是一次临时聊天；它不会提升安全性或隐私保护。如果你启用了项目记忆（仍处于实验阶段），此聊天不会读取或更新它。"
+  },
+  "session.incognito_disclosure_title": {
+    "en": "Start a temporary chat?",
+    "ja": "一時チャットを開始しますか？",
+    "zh-CN": "开始临时聊天？"
+  },
+  "session.incognito_disclosure_description": {
+    "en": "A temporary chat does not add security or privacy. It keeps the conversation in memory only.",
+    "ja": "一時チャットはセキュリティやプライバシーを高めるものではなく、会話をメモリ上だけに保持します。",
+    "zh-CN": "临时聊天不会提升安全性或隐私保护；对话内容仅保留在内存中。"
+  },
+  "session.incognito_disclosure_memory": {
+    "en": "If you have Project Memory enabled (still experimental), this chat will not read from or update it.",
+    "ja": "プロジェクトメモリを有効にしている場合（まだ実験的機能です）、このチャットはその内容を読み取らず、更新もしません。",
+    "zh-CN": "如果你启用了项目记忆（仍处于实验阶段），此聊天不会读取或更新它。"
+  },
+  "session.incognito_disclosure_continue": {
+    "en": "Continue to temporary chat",
+    "ja": "一時チャットを続ける",
+    "zh-CN": "继续使用临时聊天"
+  },
   "session.archive": {
     "en": "Archive",
     "ja": "アーカイブ",
@@ -318,6 +413,21 @@
     "en": "No project",
     "ja": "プロジェクトなし",
     "zh-CN": "无项目"
+  },
+  "project.new_chat": {
+    "en": "New chat",
+    "ja": "新しいチャット",
+    "zh-CN": "新建聊天"
+  },
+  "project.browse_folders": {
+    "en": "Browse folders…",
+    "ja": "フォルダを参照…",
+    "zh-CN": "浏览文件夹…"
+  },
+  "project.temporary_chat": {
+    "en": "Temporary chat",
+    "ja": "一時チャット",
+    "zh-CN": "临时聊天"
   },
   "project.your_project": {
     "en": "your project",
@@ -553,6 +663,21 @@
     "en": "Always allow",
     "ja": "常に許可",
     "zh-CN": "始终允许"
+  },
+  "commands.incognito_description": {
+    "en": "Start a temporary chat — in memory only, outside project memory",
+    "ja": "一時チャットを開始 — メモリ上のみで、プロジェクトメモリの対象外",
+    "zh-CN": "开始临时聊天 — 仅存在于内存中，不读写项目记忆"
+  },
+  "commands.incognito_no_draft": {
+    "en": "Temporary chat applies to a new task — no draft is selected",
+    "ja": "一時チャットは新しいタスクに適用します — 下書きが選択されていません",
+    "zh-CN": "临时聊天适用于新任务 — 未选择草稿"
+  },
+  "commands.incognito_too_late": {
+    "en": "Temporary chat is set at task creation — this task has already started",
+    "ja": "一時チャットはタスク作成時に設定します — このタスクは開始済みです",
+    "zh-CN": "临时聊天需在任务创建时设置 — 此任务已开始"
   },
   "user_input.other_placeholder": {
     "en": "Type another answer",

@@ -506,40 +506,40 @@ export function CommandPalette({
           },
           'change base branch rebase onto worktree git history',
         )
-      add('new-task', 'New task', undefined, 0, () => {
+      add('new-task', desktopText(locale, 'command_palette.new_task'), undefined, 0, () => {
         onClose()
         onNewTask()
       })
       if (onNewIncognitoTask)
-        add('new-incognito-task', 'New incognito task', undefined, 0, () => {
+        add('new-incognito-task', desktopText(locale, 'command_palette.new_incognito_task'), undefined, 0, () => {
           onClose()
           onNewIncognitoTask()
-        }, 'temporary chat private off the record')
+        }, 'incognito temporary chat private off the record')
       if (onNewTaskIn)
-        add('new-task-in', 'New task in…', '⇧⌘N', 0, () => {
+        add('new-task-in', desktopText(locale, 'command_palette.new_task_in'), '⇧⌘N', 0, () => {
           onClose()
           onNewTaskIn()
         }, 'project folder directory')
       if (onNewIncognitoTaskIn)
-        add('new-incognito-task-in', 'New incognito task in…', undefined, 0, () => {
+        add('new-incognito-task-in', desktopText(locale, 'command_palette.new_incognito_task_in'), undefined, 0, () => {
           onClose()
           onNewIncognitoTaskIn()
-        }, 'temporary chat project folder directory')
+        }, 'incognito temporary chat project folder directory')
       add('search-worktrees', desktopText(locale, 'command_palette.search_worktrees'), undefined, 0, () => {
         setSelectedId('search-worktrees')
         setBrowseWorktrees(true)
       }, 'search find browse worktrees branches checkout task')
       if (sameWorktree) {
-        add('new-task-in-same-worktree', 'New task in same worktree', '#' + sameWorktree.name, 0, () => {
+        add('new-task-in-same-worktree', desktopText(locale, 'command_palette.new_task_in_same_worktree'), '#' + sameWorktree.name, 0, () => {
           onClose()
           sameWorktree.open()
         }, 'session chat current shared checkout branch')
         const openIncognito = sameWorktree.openIncognito
         if (openIncognito)
-          add('new-incognito-task-in-same-worktree', 'New incognito task in same worktree', '#' + sameWorktree.name, 0, () => {
+          add('new-incognito-task-in-same-worktree', desktopText(locale, 'command_palette.new_incognito_task_in_same_worktree'), '#' + sameWorktree.name, 0, () => {
             onClose()
             openIncognito()
-          }, 'temporary session chat private ephemeral shared checkout branch')
+          }, 'incognito temporary session chat private ephemeral shared checkout branch')
       }
       if (onMoveToWorktree)
         add('move-to-worktree', 'Move to worktree', undefined, 0, () => {

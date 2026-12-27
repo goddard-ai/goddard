@@ -12,9 +12,9 @@ import {
 test('the reserved incognito command cannot be forwarded as an ordinary or annotated prompt', () => {
   for (const text of ['/incognito', '  /incognito private text  ', '/incognito\nmessage']) {
     expect(isIncognitoSubmission(text)).toBe(true)
-    expect(() => commandPresentation(text)).toThrow('Temporary chat is not available')
+    expect(() => commandPresentation(text)).toThrow('Use /incognito in a new task')
     expect(() => commandPresentation(text, prepareAnnotationSubmission([], text))).toThrow(
-      'Temporary chat is not available',
+      'Use /incognito in a new task',
     )
   }
   for (const text of ['/incognito-extra', '/Incognito', 'please use /incognito'])
