@@ -300,6 +300,14 @@ impl DriverHandle {
         self.inner.agent_surface_delivery()
     }
 
+    pub fn supports_attachment_steer(&self, attachments: &[MessageAttachment]) -> bool {
+        self.inner.supports_attachment_steer(attachments)
+    }
+
+    pub fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        self.inner.steer_with_attachments(prompt, attachments);
+    }
+
     pub fn steer(&self, prompt: String) {
         self.inner.steer(prompt);
     }
@@ -521,6 +529,14 @@ pub trait DriverControl: Send + Sync {
     /// the outcome asynchronously through `DriverEvent::SteerAccepted` or
     /// `DriverEvent::SteerRejected`.
     fn steer(&self, _prompt: String) {}
+    /// Opt in only when the whole submission can follow the live steer.
+    fn supports_attachment_steer(&self, _attachments: &[MessageAttachment]) -> bool {
+        false
+    }
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        debug_assert!(attachments.is_empty());
+        self.steer(prompt);
+    }
     fn cancel(&self);
     /// Signal teardown before detached dropping, so a replacement can wait
     /// for the old provider process instead of racing its writer.

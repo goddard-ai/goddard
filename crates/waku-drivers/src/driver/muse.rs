@@ -47,7 +47,10 @@ enum DriverCommand {
         text: String,
         attachments: Vec<MessageAttachment>,
     },
-    Steer(String),
+    Steer {
+        text: String,
+        attachments: Vec<MessageAttachment>,
+    },
     Cancel,
     Respond {
         request_id: String,
@@ -418,10 +421,6 @@ fn reasoning_effort(effort: Option<&str>) -> Option<&str> {
     }
 }
 
-fn text_parts(text: &str) -> Value {
-    json!([{ "type": "text", "text": text }])
-}
-
 /// Largest file inlined into an `image` part. The schema sets no bound, but
 /// base64 inflates the payload on a line the host must read whole; anything
 /// bigger keeps only its `@mention` path text like every other attachment.
@@ -441,11 +440,11 @@ fn input_parts(text: &str, attachments: &[MessageAttachment]) -> Value {
     Value::Array(parts)
 }
 
-fn image_part(attachment: &MessageAttachment) -> Option<Value> {
+fn image_media_type(attachment: &MessageAttachment) -> Option<&'static str> {
     if !attachment.is_image {
         return None;
     }
-    let media_type = match attachment
+    Some(match attachment
         .path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -457,7 +456,11 @@ fn image_part(attachment: &MessageAttachment) -> Option<Value> {
         Some("gif") => "image/gif",
         Some("webp") => "image/webp",
         _ => return None,
-    };
+    })
+}
+
+fn image_part(attachment: &MessageAttachment) -> Option<Value> {
+    let media_type = image_media_type(attachment)?;
     let bytes = std::fs::read(&attachment.path).ok()?;
     if bytes.is_empty() || bytes.len() > MAX_IMAGE_PART_BYTES {
         return None;
@@ -531,7 +534,7 @@ fn handle_command(worker: &Worker, message: DriverCommand, state: &mut WorkerSta
                 }
             }
         }
-        DriverCommand::Steer(text) => {
+        DriverCommand::Steer { text, attachments } => {
             let Some(turn_id) = state.active_turn.clone() else {
                 let _ = worker.events.send(DriverEvent::steer_rejected_keyed(
                     text,
@@ -539,11 +542,24 @@ fn handle_command(worker: &Worker, message: DriverCommand, state: &mut WorkerSta
                 ));
                 return true;
             };
+            let input = input_parts(&text, &attachments);
+            // A missing or oversized image must leave the entire follow-up
+            // available for redelivery instead of acknowledging just its text.
+            if input.as_array().map(Vec::len) != Some(attachments.len() + 1) {
+                let _ = worker.events.send(DriverEvent::SteerRejected {
+                    submission_id: None,
+                    message: text,
+                    reason: "Muse Code could not include every image in the steer".into(),
+                    reason_i18n: None,
+                    hidden: false,
+                });
+                return true;
+            }
             let mut params = json!({
                 "commandId": worker.service.mint_command_id(),
                 "sessionId": state.session_id,
                 "expectedTurnId": turn_id,
-                "input": text_parts(&text),
+                "input": input,
             });
             if let Some(effort) = reasoning_effort(state.reasoning_effort.as_deref()) {
                 params["reasoningEffort"] = json!(effort);
@@ -1764,7 +1780,18 @@ impl DriverControl for MuseDriver {
     }
 
     fn steer(&self, prompt: String) {
-        let _ = self.commands.send(DriverCommand::Steer(prompt));
+        self.steer_with_attachments(prompt, Vec::new());
+    }
+
+    fn supports_attachment_steer(&self, attachments: &[MessageAttachment]) -> bool {
+        attachments.iter().all(|file| image_media_type(file).is_some())
+    }
+
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        let _ = self.commands.send(DriverCommand::Steer {
+            text: prompt,
+            attachments,
+        });
     }
 
     fn cancel(&self) {

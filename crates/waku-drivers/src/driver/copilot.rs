@@ -63,7 +63,10 @@ enum CommandMessage {
         text: String,
         attachments: Vec<MessageAttachment>,
     },
-    Steer(String),
+    Steer {
+        text: String,
+        attachments: Vec<MessageAttachment>,
+    },
     Cancel,
     /// Model, reasoning effort, and context tier ride one `session.set_model`
     /// call; the mode half lives in the handler's shared state.
@@ -430,7 +433,7 @@ async fn run_inner(launch: CopilotRun) -> anyhow::Result<()> {
                             )));
                         }
                     }
-                    CommandMessage::Steer(text) => {
+                    CommandMessage::Steer { text, attachments } => {
                         // Immediate delivery is the SDK's steering lane: the
                         // CLI folds the message into the in-flight run at the
                         // next model call — its `user.message` echo reports
@@ -444,8 +447,11 @@ async fn run_inner(launch: CopilotRun) -> anyhow::Result<()> {
                             ));
                             continue;
                         }
-                        let message =
+                        let mut message =
                             MessageOptions::new(text.clone()).with_mode(DeliveryMode::Immediate);
+                        if !attachments.is_empty() {
+                            message = message.with_attachments(copilot_attachments(attachments));
+                        }
                         match session.send(message).await {
                             Ok(_) => {
                                 let _ = events.send(DriverEvent::SteerAccepted {
@@ -1202,7 +1208,18 @@ impl DriverControl for CopilotDriver {
     }
 
     fn steer(&self, prompt: String) {
-        let _ = self.commands.send(CommandMessage::Steer(prompt));
+        self.steer_with_attachments(prompt, Vec::new());
+    }
+
+    fn supports_attachment_steer(&self, attachments: &[MessageAttachment]) -> bool {
+        attachments.iter().all(|file| file.session_id.is_none())
+    }
+
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<MessageAttachment>) {
+        let _ = self.commands.send(CommandMessage::Steer {
+            text: prompt,
+            attachments,
+        });
     }
 
     fn cancel(&self) {

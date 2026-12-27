@@ -320,8 +320,7 @@ impl WakuBackend {
         if self.agent.queued_steer_pending(target, message.id) {
             return Ok(true);
         }
-        if !message.attachments.is_empty()
-            || self.agent.user_stopped(target)
+        if self.agent.user_stopped(target)
             || self.boss.employee(target).is_some_and(|employee| employee.workspace_transition)
             || matches!(self.boss.employee_lifecycle(target), Some(
                 waku_protocol::boss::EmployeeLifecycle::Queued
@@ -333,6 +332,9 @@ impl WakuBackend {
         let Some(driver) = self.steerable_driver(target) else {
             return Ok(false);
         };
+        if !message.attachments.is_empty() && !driver.supports_attachment_steer(&message.attachments) {
+            return Ok(false);
+        }
         let _admission = self.idle_shutdown.enter()?;
         self.boss.require_active(target)?;
         let entry = crate::agent::AgentPrompt {
@@ -346,7 +348,7 @@ impl WakuBackend {
             report_trigger: None,
         };
         if self.agent.record_pending_steer(target, entry) {
-            driver.steer(message.content.clone());
+            driver.steer_with_attachments(message.content.clone(), message.attachments.clone());
         }
         Ok(true)
     }
@@ -1869,38 +1871,47 @@ mod tests {
         // A retry while the provider owes an echo must neither steer twice
         // nor leave a second turn waiting behind the first.
         use crate::model::DriverEvent;
-        let mut follow_up = Prompt {
-            id: Uuid::new_v4(),
-            text: "Include the migration guide too".into(),
-            submitted_at: 0,
-            project_id: None,
-            reply_to: Some(id),
-            reply_appearance: Some(id),
-            routing: Routing::Pending,
-        };
-        // Replies to investigations normally go through Jev. Supply its decision
-        // explicitly so this test exercises delivery with evaluation disabled.
-        backend.accept_chat_input(&mut follow_up, None, Vec::new()).unwrap();
-        backend.boss.route_chat_prompt(
-            follow_up.id, Routing::Classified { request_id: id, intent: Intent::FollowUp },
-        ).unwrap();
-        for _ in 0..2 {
-            let routing = backend.submit_chat_prompt(
-                follow_up.clone(), None, Vec::new(), &EventSink::detached(),
-            ).unwrap();
-            assert_eq!(routing, Routing::Classified { request_id: id, intent: Intent::FollowUp });
+        let files = vec![prompt_attachment(&root)];
+        let mut replies = Vec::new();
+        for (text, attachments) in [
+            ("Include the migration guide too", Vec::new()),
+            ("Check the attached screenshot", files.clone()),
+        ] {
+            let mut follow_up = Prompt {
+                id: Uuid::new_v4(),
+                text: text.into(),
+                submitted_at: 0,
+                project_id: None,
+                reply_to: Some(id),
+                reply_appearance: Some(id),
+                routing: Routing::Pending,
+            };
+            // Supply Jev's decision explicitly with evaluation disabled.
+            backend.accept_chat_input(&mut follow_up, None, attachments.clone()).unwrap();
+            let expected = Routing::Classified { request_id: id, intent: Intent::FollowUp };
+            backend.boss.route_chat_prompt(follow_up.id, expected.clone()).unwrap();
+            for _ in 0..2 {
+                let routing = backend.submit_chat_prompt(
+                    follow_up.clone(), None, attachments.clone(), &EventSink::detached(),
+                ).unwrap();
+                assert_eq!(routing, expected);
+            }
+            replies.push((follow_up, attachments));
         }
         let steers = capture.steers.lock().clone();
-        assert_eq!(steers.len(), 1);
-        assert!(steers[0].ends_with(&follow_up.text));
+        assert_eq!(steers.len(), replies.len());
+        assert_eq!(*capture.steer_attachments.lock(), files);
         let (tx, rx) = crossbeam_channel::unbounded();
-        tx.send(DriverEvent::SteerAccepted {
-            submission_id: None,
-            message: steers[0].clone(),
-            sent_by_task: None,
-            hidden: false,
-            report_trigger: None,
-        }).unwrap();
+        for (message, (reply, _)) in steers.into_iter().zip(&replies) {
+            assert!(message.ends_with(&reply.text));
+            tx.send(DriverEvent::SteerAccepted {
+                submission_id: None,
+                message,
+                sent_by_task: None,
+                hidden: false,
+                report_trigger: None,
+            }).unwrap();
+        }
         tx.send(DriverEvent::TurnFinished {
             success: true,
             summary: None,
@@ -1914,8 +1925,14 @@ mod tests {
         let state = backend.boss.document();
         let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
         assert_eq!(request.coordinator_turns[&id], Some(true));
-        assert_eq!(request.coordinator_turns[&follow_up.id], Some(true));
         assert_eq!(capture.prompts.lock().len(), 1);
+        let session = backend.task_store.load_session_detail(coordinator).unwrap().unwrap();
+        for (reply, attachments) in replies {
+            assert_eq!(request.coordinator_turns[&reply.id], Some(true));
+            let accepted = session.messages.iter().find(|row| row.id == reply.id).unwrap();
+            assert_eq!(accepted.attachments, attachments);
+            assert!(!session.queued_messages.iter().any(|row| row.id == reply.id));
+        }
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }

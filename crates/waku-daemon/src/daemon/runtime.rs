@@ -1094,6 +1094,20 @@ impl crate::driver::DriverControl for CoordinatorDriver {
         self.inner.agent_surface_delivery()
     }
 
+    fn supports_attachment_steer(&self, attachments: &[crate::model::MessageAttachment]) -> bool {
+        self.inner.supports_attachment_steer(attachments)
+    }
+
+    fn steer_with_attachments(
+        &self,
+        prompt: String,
+        attachments: Vec<crate::model::MessageAttachment>,
+    ) {
+        if self.active() {
+            self.inner.steer_with_attachments(prompt, attachments);
+        }
+    }
+
     fn steer(&self, prompt: String) {
         if self.active() {
             self.inner.steer(prompt);

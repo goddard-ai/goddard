@@ -1,1 +1,1 @@
-- Text follow-ups in Boss Chat steer the active request immediately when the provider supports steering.
+- Follow-ups in Boss Chat steer the active request immediately, including attachments the provider supports during a turn.

@@ -1760,6 +1760,7 @@ pub(super) struct CaptureDriver {
     pub(super) prompts: Mutex<Vec<String>>,
     pub(super) prompt_attachments: Mutex<Vec<crate::model::MessageAttachment>>,
     pub(super) steers: Mutex<Vec<String>>,
+    pub(super) steer_attachments: Mutex<Vec<crate::model::MessageAttachment>>,
     shutdowns: Mutex<u32>,
     cancels: Mutex<u32>,
     /// Options the driver took via `apply_options` — empty when the
@@ -1786,6 +1787,13 @@ impl crate::driver::DriverControl for CaptureDriver {
     }
     fn agent_surface_delivery(&self) -> crate::driver::AgentSurfaceDelivery {
         self.surface_delivery
+    }
+    fn supports_attachment_steer(&self, _: &[crate::model::MessageAttachment]) -> bool {
+        !self.cannot_steer
+    }
+    fn steer_with_attachments(&self, prompt: String, attachments: Vec<crate::model::MessageAttachment>) {
+        self.steer_attachments.lock().extend(attachments);
+        self.steer(prompt);
     }
     fn steer(&self, prompt: String) {
         self.steers.lock().push(prompt);
