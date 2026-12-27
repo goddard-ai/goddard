@@ -7285,7 +7285,15 @@ impl Waku {
                 return;
             }
             let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
-            self.set_right_panel_visible(false, cx);
+            if panel_had_focus
+                && let Some(index) = self.right_panel_active_surface
+                && let Some(RightPanelSurface::SideChat(id)) = self.right_panel_surfaces.get(index)
+                && self.boss_ui.request_sessions.contains(id)
+            {
+                self.close_right_panel_surface(index, cx);
+            } else {
+                self.set_right_panel_visible(false, cx);
+            }
             if panel_had_focus {
                 let focus = if self.settings_page.is_some() {
                     self.settings_focus.clone()

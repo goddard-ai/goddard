@@ -1,0 +1,1 @@
+- Press Command-W in a focused Boss request side chat to close its tab while the request keeps running.

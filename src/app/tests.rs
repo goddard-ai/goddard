@@ -10803,6 +10803,86 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn close_shortcut_closes_focused_boss_request_tab_while_turn_keeps_running(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use super::super::RightPanelSurface;
+        use waku_protocol::boss_chat::{Request, RequestStatus};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.clone());
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let mut coordinator = AgentSession::new(project.id, ProviderKind::Codex);
+        coordinator.detail_loaded = true;
+        let turn_id = coordinator.begin_turn("Review the release");
+        let coordinator_id = coordinator.id;
+        let mut boss = boss_state(None, Vec::new());
+        boss.chat_requests.push(Request {
+            id: Uuid::new_v4(),
+            project_id: Some(project.id),
+            version: 1,
+            status: RequestStatus::Active,
+            boss_sessions: vec![coordinator_id],
+            coordinator_session: Some(coordinator_id),
+            coordinator_turns: Default::default(),
+            recovery_prompts: Default::default(),
+            resumed_prompts: Default::default(),
+            delegated_prompts: Default::default(),
+            planning_sessions: Vec::new(),
+            unconfirmed_turns: Default::default(),
+            current_employees_from: 0,
+            employees: Vec::new(),
+        });
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone(), coordinator.clone()],
+            boss,
+        );
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        vcx.update(|_, cx| crate::bind_keys(cx));
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| {
+            waku.boss_ui.request_sessions.contains(&coordinator_id)
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(session.id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session, coordinator];
+            waku.sync_right_panel_owner(cx);
+            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
+            waku.open_right_panel_surface(RightPanelSurface::SideChat(coordinator_id), cx);
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.transcript_control_focus(format!("side-chat-{coordinator_id}"), cx);
+            window.focus(&focus, cx);
+            assert!(waku.right_panel_focus.contains_focused(window, cx));
+        });
+
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| {
+            assert!(waku.right_panel_visible);
+            assert_eq!(waku.right_panel_surfaces, vec![RightPanelSurface::Files]);
+            let coordinator = waku
+                .state
+                .sessions
+                .iter()
+                .find(|session| session.id == coordinator_id)
+                .unwrap();
+            assert_eq!(coordinator.turns[0].id, turn_id);
+            assert_eq!(coordinator.turns[0].status, TurnStatus::Running);
+        });
+
+        vcx.simulate_keystrokes("secondary-w");
+        vcx.run_until_parked();
+        read_app(vcx, &view, |waku| assert!(!waku.right_panel_visible));
+    }
+
+    #[gpui::test]
     fn floating_terminal_close_shortcut_keeps_the_other_pane(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
