@@ -164,6 +164,26 @@
     "ja": "ブランチを同期するプロジェクトを選択…",
     "zh-CN": "选择要同步分支的项目…"
   },
+  "command_palette.copy_task_id": {
+    "en": "Copy Task ID",
+    "ja": "タスク ID をコピー",
+    "zh-CN": "复制任务 ID"
+  },
+  "command_palette.copy_agent_cli_thread_id": {
+    "en": "Copy Agent CLI thread ID",
+    "ja": "エージェント CLI スレッド ID をコピー",
+    "zh-CN": "复制智能体 CLI 线程 ID"
+  },
+  "command_palette.task_id_copied": {
+    "en": "Task ID copied",
+    "ja": "タスク ID をコピーしました",
+    "zh-CN": "已复制任务 ID"
+  },
+  "command_palette.agent_cli_thread_id_copied": {
+    "en": "Agent CLI thread ID copied",
+    "ja": "エージェント CLI スレッド ID をコピーしました",
+    "zh-CN": "已复制智能体 CLI 线程 ID"
+  },
   "command_palette.current": {
     "en": "Current",
     "ja": "現在",
@@ -819,10 +839,40 @@
     "ja": "プロジェクトを開くアプリを選択…",
     "zh-CN": "选择打开项目的应用…"
   },
+  "environment.title": {
+    "en": "Environment",
+    "ja": "環境",
+    "zh-CN": "环境"
+  },
+  "environment.summary": {
+    "en": "Environment and background work",
+    "ja": "環境とバックグラウンド作業",
+    "zh-CN": "环境和后台工作"
+  },
   "environment.changes": {
     "en": "Changes",
     "ja": "変更",
     "zh-CN": "更改"
+  },
+  "environment.commit_or_push": {
+    "en": "Commit or push",
+    "ja": "コミットまたはプッシュ",
+    "zh-CN": "提交或推送"
+  },
+  "environment.compare_branch": {
+    "en": "Compare branch",
+    "ja": "ブランチを比較",
+    "zh-CN": "比较分支"
+  },
+  "environment.task_id": {
+    "en": "Task ID",
+    "ja": "タスク ID",
+    "zh-CN": "任务 ID"
+  },
+  "environment.agent_cli_thread_id": {
+    "en": "Agent CLI thread ID",
+    "ja": "エージェント CLI スレッド ID",
+    "zh-CN": "智能体 CLI 线程 ID"
   },
   "commit.message_placeholder": {
     "en": "Commit message (leave blank to generate)…",
@@ -1553,6 +1603,11 @@
     "en": "Show in File Manager",
     "ja": "ファイルマネージャーで表示",
     "zh-CN": "在文件管理器中显示"
+  },
+  "common.copy_named": {
+    "en": "Copy %{name}",
+    "ja": "%{name} をコピー",
+    "zh-CN": "复制%{name}"
   },
   "transcript.landed": {
     "en": "Landed on %{base}",

@@ -1,0 +1,1 @@
+- In the One desktop preview, use task info to commit, compare branches, or copy task and agent CLI IDs. Both IDs are also available from the command palette.

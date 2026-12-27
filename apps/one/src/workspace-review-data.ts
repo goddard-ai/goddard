@@ -15,13 +15,13 @@ export type TaskReviewRequest = TurnReviewRequest | {
   client: WakuClient
   cwd: string
   taskId: string
-  source: 'uncommitted'
+  source: 'uncommitted' | 'branch'
   path?: never
 }
 
 export function matchesTaskReview(request: TaskReviewRequest, client: WakuClient, cwd: string, taskId: string) {
   return request.client === client && request.cwd === cwd &&
-    (request.source === 'uncommitted' ? request.taskId : request.source.lastTurn.session_id) === taskId
+    ('taskId' in request ? request.taskId : request.source.lastTurn.session_id) === taskId
 }
 
 export type ReviewChange = {

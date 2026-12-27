@@ -1,3 +1,4 @@
+import { TaskEnvironment } from './task-environment'
 import { TaskChangeButton } from './task-change-button'
 import home from './desktop-home.style'
 import { remoteTaskVisit } from './remote-palette'
@@ -97,6 +98,7 @@ export function RemoteTranscript({
   onFinderDraft,
   onWorkspaceFileLink,
   pullControl,
+  onEnvironmentCommit,
   onReview,
   positionNamespace,
   capturePasteAdvance,
@@ -123,6 +125,7 @@ export function RemoteTranscript({
   positionNamespace: string | null
   onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
   pullControl?: import('react').ReactNode
+  onEnvironmentCommit(checkout: string, taskId: string): void
   onReview: (request: TaskReviewRequest) => void
   onFinderDraft: (draft: RemoteDraftFinder | null) => void
   capturePasteAdvance?: () => () => void
@@ -428,6 +431,11 @@ export function RemoteTranscript({
             onReview={request => { if (git.current()) onReview(request) }} />
         )}
         {pullControl}
+        <TaskEnvironment key={JSON.stringify([hostId, task.id])} task={activeLive?.session ?? task as AgentSession}
+          git={git && !task.boss_managed ? {
+            client: git.client, daemon: git.target.daemon, cwd: git.target.cwd, current: git.current,
+          } : undefined}
+          onReview={onReview} onCommit={onEnvironmentCommit} />
         {dock && <RemoteTerminalToggle dock={dock} command={terminal.terminalCommand} />}
         {git && <TaskPanelToggles panel={panel} toggle={togglePanel} />}
         {searching && (offline || !client || missing || !data) && (

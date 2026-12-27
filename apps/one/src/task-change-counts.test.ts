@@ -84,6 +84,7 @@ test('header and turn reviews are scoped to the exact daemon, task and checkout'
   const owner = { client, cwd: '/tree', id: 'visit' }
   const requests: TaskReviewRequest[] = [
     { ...owner, taskId: 'task', source: 'uncommitted' },
+    { ...owner, taskId: 'task', source: 'branch' },
     { ...owner, source: { lastTurn: { session_id: 'task', turn_id: 'turn', turn_count: 1 } } },
   ]
   for (const request of requests) {

@@ -2,10 +2,13 @@ import type { AgentSession, ProviderResumeCursor, ProviderSessionSummary, WakuCl
 import { newTask } from './new-task'
 import { newProject } from './projects'
 
-export function providerSessionKey(cursor: ProviderResumeCursor) {
-  const nativeId = 'threadId' in cursor ? cursor.threadId
+export function providerNativeId(cursor: ProviderResumeCursor) {
+  return 'threadId' in cursor ? cursor.threadId
     : 'conversationId' in cursor ? cursor.conversationId : cursor.sessionId
-  return JSON.stringify([cursor.provider, nativeId])
+}
+
+export function providerSessionKey(cursor: ProviderResumeCursor) {
+  return JSON.stringify([cursor.provider, providerNativeId(cursor)])
 }
 
 export async function importProviderSession(

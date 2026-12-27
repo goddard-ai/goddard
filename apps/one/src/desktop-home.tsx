@@ -182,6 +182,10 @@ import { projectDisplayNames, type ProjectCatalog } from './project-display-name
 import { TaskPullRequest } from './task-pull-request'
 import { TaskPullRequestPanel } from './task-pull-request-panel'
 import { taskPullRequestTab } from './task-pull-request-tab'
+import { TaskEnvironment, copyIdentifier } from './task-environment'
+import { taskIdentifiers } from './task-identifiers'
+import { GitCommitDialog } from './git-commit-dialog'
+import type { PaletteGit } from './palette-git'
 import { TaskChangeButton } from './task-change-button'
 import { ProjectOpenIn } from './project-open-in'
 import { projectOpenPath } from './workspace-open-preference'
@@ -374,7 +378,7 @@ function DesktopWorkspace() {
     setFileToOpen(null)
     setRemoteFileRequest(null)
     setReviewRequest(request)
-    if (request.source === 'uncommitted') setTaskPanel('right')
+    if ('taskId' in request) setTaskPanel('right')
     else setTaskPanel(requestedTaskPanel)
   }
   const [fileFinderOpen, setFileFinderOpen] = useState<false | 'workspace' | 'terminal'>(false)
@@ -924,7 +928,7 @@ function DesktopWorkspace() {
 
   const [pushRecovery, setPushRecovery] = useState<PushRecovery | null>(null)
   const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
-  const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
+  const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync' | NonNullable<PaletteGit['commit']>>(false)
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
   const [transcriptFind, setTranscriptFind] = useState<{
@@ -2730,6 +2734,12 @@ function DesktopWorkspace() {
     ? (conflict: SyncResolution) => void recoverSyncConflict(conflict, 'new')
     : undefined
 
+  function openEnvironmentCommit(checkout: string, taskId: string) {
+    const context = paletteGitCommands(true)?.commit
+    if (context && context.checkout === checkout && context.task?.id === taskId && context.current())
+      setCommandPaletteOpen(context)
+    else pushNotice('Commit is unavailable. Check the task checkout and pending Git operations.')
+  }
   function paletteGitCommands(fromComposer = false) {
     const notify = (message: string) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))
@@ -7013,6 +7023,7 @@ function DesktopWorkspace() {
             workspaceTarget={remoteRow && !remoteRow.status ? composerWorkspace(remoteRow.task as AgentSession, false, remoteRow.target) : undefined}
             onReview={openTaskReview}
             pullControl={pullControl}
+            onEnvironmentCommit={openEnvironmentCommit}
             positionNamespace={selectionScope}
             promptHandle={remotePrompt}
             onSubmittedPrompt={recordRemotePrompt}
@@ -7070,6 +7081,15 @@ function DesktopWorkspace() {
           {!remoteSelected && pullControl}
           {openProjectPath && (
             <ProjectOpenIn key={openProjectPath} path={openProjectPath} onError={setWorkspaceError} />
+          )}
+          {!remoteSelected && !selectedTerminalId && !inboxOpen && !projectFile && viewedTask && (
+            <TaskEnvironment key={pageScope} task={activeLive?.session ?? viewedTask}
+              git={gitCwd && connectedClient && !viewedTask.boss_managed ? {
+                client: connectedClient, daemon: daemonIdentity, cwd: gitCwd,
+                current: () => connectedClientRef.current === connectedClient &&
+                  selectedTaskRef.current?.id === viewedTask.id,
+              } : undefined}
+              onReview={openTaskReview} onCommit={openEnvironmentCommit} />
           )}
           {gitCwd &&
             connectedClient &&
@@ -8834,8 +8854,20 @@ function DesktopWorkspace() {
             setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))}
         />
       )}
-      {commandPaletteOpen && (
+      {typeof paletteMode === 'object' ? (
+        <GitCommitDialog context={paletteMode} onClose={() => setCommandPaletteOpen(false)} />
+      ) : commandPaletteOpen && (
         <CommandPalette
+          identifiers={(() => {
+            if (!panelTask || selectedTerminalId || projectFile || inboxOpen || (!remoteSelected && !viewedTask)) return
+            const runtime = remoteSelected ? remoteWorkspace?.catalogs.selection.live : live
+            const current = runtime?.taskId === panelTask.id ? runtime.live?.session : null
+            return taskIdentifiers((current ?? panelTask) as AgentSession)
+          })()}
+          onCopyIdentifier={item => {
+            void copyIdentifier(item.value).then(ok => pushNotice(ok
+              ? desktopText(desktopPreferences.locale, item.copied) : 'Could not copy to clipboard.'))
+          }}
           startSync={paletteMode === 'sync'}
           sync={{
             home: daemonConfig.kind === 'external' ? null : localHomePath.current,

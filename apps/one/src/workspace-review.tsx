@@ -48,7 +48,7 @@ export function WorkspaceReview({
   cwd: string
   taskId: string
   target?: ReviewTarget | null
-  request?: { source: LastTurnReviewSource | 'uncommitted'; path?: string }
+  request?: { source: LastTurnReviewSource | 'uncommitted' | 'branch'; path?: string }
   initialSource?: SavedReviewSource
   onSource?: (source: SavedReviewSource) => void
   onReviewed: (patch: ReviewedPatch) => void

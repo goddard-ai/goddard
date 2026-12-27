@@ -1,3 +1,5 @@
+import type { TaskIdentifier } from './task-identifiers'
+import { GitActionIcon } from './git-action-icon'
 import { abbreviateHomePath } from './home-path'
 import type { SyncProject } from './palette-sync'
 import { WorktreeBrowser, type WorktreeNavigation } from './worktree-browser'
@@ -90,6 +92,8 @@ export function CommandPalette({
   onAddRemoteHost,
   onDaemonSettings,
   onGoToInbox,
+  identifiers,
+  onCopyIdentifier,
 }: {
   startSync: boolean
   sync: SyncPickerContext
@@ -138,6 +142,8 @@ export function CommandPalette({
   onAddRemoteHost?: () => void
   onDaemonSettings?: (page: 'hosts' | 'experiments') => void
   onGoToInbox?: () => void
+  identifiers?: readonly TaskIdentifier[]
+  onCopyIdentifier(item: TaskIdentifier): void
 }) {
   const [openedAt] = useState(() => performance.now())
   const input = useRef<HTMLInputElement>(null)
@@ -665,6 +671,12 @@ export function CommandPalette({
             command.script + ' ' + (command.shell ?? '') + ' custom command terminal shell run script',
           )
         }
+      for (const item of identifiers ?? []) {
+        add('copy-id:' + item.id, desktopText(locale, item.command), undefined, 0, () => {
+          onClose()
+          onCopyIdentifier(item)
+        }, item.keywords)
+      }
       if (onGoToInbox)
         add(
           'go-to-inbox',
@@ -942,6 +954,8 @@ export function CommandPalette({
     onAddRemoteHost,
     onDaemonSettings,
     onGoToInbox,
+    identifiers,
+    onCopyIdentifier,
   ])
   const prompt =
     mode === 'remove'
@@ -1069,7 +1083,9 @@ export function CommandPalette({
               }}
               onClick={entry.run}
             >
-              {mode === 'remove' || entry.id === 'remove-project' ? (
+              {entry.id.startsWith('copy-id:') ? (
+                <span className={styles.removal}><GitActionIcon name="copy" size={14} />{entry.label}</span>
+              ) : mode === 'remove' || entry.id === 'remove-project' ? (
                 <span className={styles.removal}>
                   <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
