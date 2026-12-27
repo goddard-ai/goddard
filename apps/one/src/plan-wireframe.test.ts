@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { readPlanCompanion, watchPlanCompanion, type PlanPreview } from './plan-wireframe'
+import {
+  watchDesktopWireframes,
+  readPlanCompanion,
+  watchPlanCompanion,
+  type PlanPreview,
+} from './plan-wireframe'
 
 const plan = 'plans/sub/ui.md'
 const json = 'plans/sub/ui.wireframe.json'
@@ -110,4 +115,52 @@ test('reconnect and newer revisions supersede stale companion responses', async 
   pending[3]('bad')
   await Bun.sleep(0)
   expect(published).toHaveLength(1)
+})
+
+test('desktop opt-in guards remote reads and disabling retires outstanding results', async () => {
+  const remote = fixture([json])
+  const published: PlanPreview[] = []
+  let setting!: (settings: { wireframes_experiment_enabled: boolean }) => void
+  let finish!: (result: unknown) => void
+  const desktop = {
+    request: () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+    subscribeSettings(listener: typeof setting) {
+      setting = listener
+      return () => {}
+    },
+    subscribeConnectionState(listener: (status: string) => void) {
+      listener('connected')
+      return () => {}
+    },
+  } as unknown as WakuClient
+  const toggle = (enabled: boolean) => setting({ wireframes_experiment_enabled: enabled })
+  const stop = watchDesktopWireframes(desktop, remote.client, plan, (value) =>
+    published.push(value),
+  )
+  toggle(false)
+  finish({ type: 'settings', settings: { wireframes_experiment_enabled: true } })
+  await Bun.sleep(0)
+  expect(remote.calls).toEqual([])
+  toggle(true)
+  await Bun.sleep(0)
+  expect(remote.calls).toEqual(['listFiles plans/sub', 'readFile ' + json])
+  expect(published[0]).toMatchObject({ type: 'json' })
+  let resume!: (content: string) => void
+  remote.state.read = () =>
+    new Promise((resolve) => {
+      resume = resolve
+    })
+  remote.change()
+  await Bun.sleep(0)
+  toggle(false)
+  resume(body)
+  remote.change()
+  await Bun.sleep(0)
+  expect(published).toHaveLength(2)
+  expect(published[1]).toBeNull()
+  expect(remote.calls).toHaveLength(4)
+  stop()
 })

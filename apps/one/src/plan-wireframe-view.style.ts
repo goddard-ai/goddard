@@ -1,0 +1,58 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  header: css({ display: 'flex', flexShrink: 0, alignItems: 'center', gap: '6px', padding: '8px' }),
+  picker: css({
+    display: 'flex',
+    flexShrink: 0,
+    alignItems: 'center',
+    gap: '8px',
+    padding: '8px',
+    color: 'var(--text-secondary)',
+  }),
+  tab: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '5px 10px',
+    borderRadius: '8px',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '1rem',
+    _pressed: { background: 'var(--overlay, var(--selected))' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  step: css({
+    padding: '5px 8px',
+    borderRadius: '8px',
+    fontSize: '1rem',
+    color: 'var(--text)',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  status: css({ padding: '16px', color: 'var(--text-tertiary)' }),
+  error: css({ padding: '16px', color: 'var(--error, var(--diff-remove))' }),
+  viewport: css({
+    flex: 1,
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'auto',
+    padding: '16px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  measure: css({ width: '100%', minWidth: 0 }),
+  screen: css({
+    overflow: 'hidden',
+    boxSizing: 'border-box',
+    borderStyle: 'solid',
+    borderColor: 'var(--hairline)',
+    background: 'var(--canvas)',
+  }),
+  label: css({
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontWeight: 500,
+    overflow: 'hidden',
+  }),
+  text: css({ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }),
+}

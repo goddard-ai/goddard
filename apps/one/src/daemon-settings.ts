@@ -12,6 +12,11 @@ export const switchCards = {
     description: 'Let a session delegate runs to named subagents with per-provider tiers and cost-labeled routing, shown legibly in the transcript. Claude Code, GitHub Copilot, and Pi support the full roster; Codex and OpenCode are advisory-only, and other providers remain disabled. Read-only helpers are enforced only where the provider exposes a tool policy. Applies to sessions started after turning it on.',
     icon: 'M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h2m16 0h2M9 13v2m6-2v2',
   },
+  wireframes_experiment_enabled: {
+    label: 'Wireframes',
+    description: 'Preview low-fidelity screen wireframes from task agents and planning sessions as themed UI in the right panel. Turning this off hides previews without deleting the files.',
+    icon: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM9 3v18',
+  },
   composer_drafts_experiment_enabled: {
     label: 'Composer drafts',
     description: 'Save and restore unfinished composer text and attachments across sessions and devices.',
@@ -20,7 +25,7 @@ export const switchCards = {
 }
 
 export type DaemonSwitch = keyof typeof switchCards
-const sessionFields = ['subagents_enabled', 'composer_drafts_experiment_enabled'] as const
+const sessionFields = ['subagents_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
 
 function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
   const page = 'experiments experimental beta preview unfinished opt in early'

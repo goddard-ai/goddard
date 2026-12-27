@@ -100,7 +100,9 @@ test('search cannot bypass the experiments warning and only explicit acknowledge
   expect(sessionExperiments('composer drafts', true)).toEqual(['composer_drafts_experiment_enabled'])
   expect(sessionExperiments('agents routing', true)).toEqual(['subagents_enabled'])
   expect(sessionExperiments('websocket', true)).toEqual([])
-  expect(sessionExperiments('', true)).toEqual(['subagents_enabled', 'composer_drafts_experiment_enabled'])
+  expect(sessionExperiments('wireframes', false)).toEqual([])
+  expect(sessionExperiments('wireframes', true)).toEqual(['wireframes_experiment_enabled'])
+  expect(sessionExperiments('', true)).toEqual(['subagents_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'])
 })
 
 test('the composer drafts switch preserves unrelated settings and skips redundant writes', async () => {

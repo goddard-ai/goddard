@@ -5000,7 +5000,7 @@ function DesktopWorkspace() {
       if (current()) setWorkspaceError('The plan was finalized, but the Boss chat could not be opened.')
     }
   }
-  const { document: planDocument, displayed, approval } = usePlanApproval(
+  const { document: planDocument, displayed, approval, refresh: planRefresh } = usePlanApproval(
     planningTask ? (remoteSelected ? remoteFinderClient ?? null : connectedClient) : null,
     planningTask?.id ?? null,
     planPath,
@@ -7114,7 +7114,9 @@ function DesktopWorkspace() {
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
       {planVisible && activeTab.kind === 'plan' && activeTab.path === planPath && (
-        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed} annotations={planAnnotations}
+        <PlanPanel key={activeTab.id + ':' + planRefresh}
+          source={{ desktop: connectedClient, owner: approval.client, session: approval.session }}
+          document={planDocument} displayed={displayed} annotations={planAnnotations}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
       {planVisible && activeTab.kind === 'planFile' && activeTab.plan === planPath && approval.client && (

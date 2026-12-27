@@ -16,6 +16,7 @@ import {
   type PlanDocument,
 } from './plan-document'
 import styles from './plan-panel.style'
+import { usePlanWireframe, type PlanSource } from './plan-wireframe-view'
 import { planLink, planLanding, type PlanLocation } from './plan-links'
 
 export function usePlanDocument(
@@ -85,16 +86,21 @@ type Navigation = {
 export function PlanPanel({
   document,
   displayed,
+  source,
   ...navigation
 }: Navigation & {
+  source: PlanSource
   document: PlanDocument | null
   annotations?: PlanAnnotations
   displayed: { current: PlanDocument | null }
 }) {
+  const companion = usePlanWireframe(source, navigation.path)
+  const showingDocument = !companion?.body
   useEffect(() => {
-    displayed.current = document
-  }, [document, displayed])
-  return <PlanReader {...navigation} document={document} pinned />
+    // A plan revised behind a wireframe has not been shown for approval.
+    if (showingDocument) displayed.current = document
+  }, [document, displayed, showingDocument])
+  return <PlanReader {...navigation} document={document} companion={companion} pinned />
 }
 
 export function LinkedPlanPanel({ client, ...navigation }: Navigation & { client: WakuClient }) {
@@ -119,10 +125,12 @@ function PlanReader({
   openTask,
   document,
   pinned,
+  companion,
   annotations,
 }: Navigation & {
   document: LinkedDocument | null
   pinned?: boolean
+  companion?: ReturnType<typeof usePlanWireframe>
   annotations?: PlanAnnotations
 }) {
   const body = useRef<HTMLDivElement | null>(null)
@@ -158,42 +166,44 @@ function PlanReader({
       className={styles.panel}
     >
       <SurfaceStrip />
-      {!document ? (
-        <div role="status" className={styles.status}>
-          Loading…
-        </div>
-      ) : 'error' in document ? (
-        <div role="status" className={styles.status}>
-          <strong>
-            {pinned ? 'The design doc could not be loaded.' : 'The file could not be loaded.'}
-          </strong>
-          <span>{document.error}</span>
-        </div>
-      ) : (
-        <div
-          ref={body}
-          onPointerDown={(event) => {
-            press.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null
-          }}
-          tabIndex={0}
-          aria-label={pinned ? 'Plan document' : path}
-          className={styles.body}
-        >
-          {annotationError && <div role="alert">{annotationError}</div>}
-          {linkError && <div role="status">Could not open the link.</div>}
-          {landing?.before && (
-            <Markdown userSelect="text" source={landing.before} onLinkPress={openLink} />
-          )}
-          {landing ? (
-            <div ref={anchor}>
-              <Markdown userSelect="text" source={landing.after} onLinkPress={openLink} />
-            </div>
-          ) : (
-            <Markdown userSelect="text" source={document.content} onLinkPress={openLink} />
-          )}
-        </div>
-      )}
-      {annotations && text && (
+      {companion?.header}
+      {companion?.body ??
+        (!document ? (
+          <div role="status" className={styles.status}>
+            Loading…
+          </div>
+        ) : 'error' in document ? (
+          <div role="status" className={styles.status}>
+            <strong>
+              {pinned ? 'The design doc could not be loaded.' : 'The file could not be loaded.'}
+            </strong>
+            <span>{document.error}</span>
+          </div>
+        ) : (
+          <div
+            ref={body}
+            onPointerDown={(event) => {
+              press.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null
+            }}
+            tabIndex={0}
+            aria-label={pinned ? 'Plan document' : path}
+            className={styles.body}
+          >
+            {annotationError && <div role="alert">{annotationError}</div>}
+            {linkError && <div role="status">Could not open the link.</div>}
+            {landing?.before && (
+              <Markdown userSelect="text" source={landing.before} onLinkPress={openLink} />
+            )}
+            {landing ? (
+              <div ref={anchor}>
+                <Markdown userSelect="text" source={landing.after} onLinkPress={openLink} />
+              </div>
+            ) : (
+              <Markdown userSelect="text" source={document.content} onLinkPress={openLink} />
+            )}
+          </div>
+        ))}
+      {!companion?.body && annotations && text && (
         <AnnotationOffer
           owner={body}
           focus={annotations.focus}

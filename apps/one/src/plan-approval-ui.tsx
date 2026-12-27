@@ -31,6 +31,7 @@ export function usePlanApproval(
   return {
     document,
     displayed,
+    refresh,
     approval: {
       client,
       session,

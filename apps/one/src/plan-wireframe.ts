@@ -53,3 +53,54 @@ export function watchPlanCompanion(
   }
   return watchBossDocument(client, () => readPlanCompanion(client, plan), publish)
 }
+
+// Resolve the opt-in from the desktop's daemon. A broadcast supersedes an
+// outstanding settings read, and disabling immediately retires the remote watch.
+export function watchDesktopWireframes(
+  desktop: WakuClient,
+  owner: WakuClient,
+  plan: string,
+  publish: (preview: PlanPreview) => void,
+) {
+  let generation = 0
+  let stopped = false
+  let online = false
+  let unsubscribe: (() => void) | undefined
+  function apply(enabled: boolean) {
+    if (stopped || !!unsubscribe === enabled) return
+    if (enabled) unsubscribe = watchPlanCompanion(owner, plan, true, publish)
+    else {
+      unsubscribe?.()
+      unsubscribe = undefined
+      publish(null)
+    }
+  }
+  const settings = desktop.subscribeSettings((value) => {
+    if (!online) return
+    generation++
+    apply(value.wireframes_experiment_enabled === true)
+  })
+  const connection = desktop.subscribeConnectionState((status) => {
+    online = status === 'connected'
+    const request = ++generation
+    if (!online) return apply(false)
+    void desktop.request({ type: 'getSettings' }).then(
+      (result) => {
+        if (request === generation)
+          apply(
+            result.type === 'settings' && result.settings.wireframes_experiment_enabled === true,
+          )
+      },
+      () => {
+        if (request === generation) apply(false)
+      },
+    )
+  })
+  return () => {
+    stopped = true
+    generation++
+    settings()
+    connection()
+    unsubscribe?.()
+  }
+}

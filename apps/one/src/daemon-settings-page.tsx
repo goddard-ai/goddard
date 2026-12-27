@@ -59,6 +59,7 @@ function useDaemonSwitches(client: WakuClient | null) {
     setValues({
       keep_awake: settings.keep_awake,
       subagents_enabled: settings.subagents_enabled,
+      wireframes_experiment_enabled: settings.wireframes_experiment_enabled ?? false,
       composer_drafts_experiment_enabled: settings.composer_drafts_experiment_enabled,
     })
     setFailed(null)
