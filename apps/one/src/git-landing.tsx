@@ -1,3 +1,4 @@
+import { abortLabel, conflictSummary } from './git-conflict-text'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { GitActionIcon } from './git-action-icon'
@@ -346,7 +347,7 @@ function QueuedLanding({
       await checkLandingQueue(client, view.job, cwd)
       if (!stillCurrent()) throw new Error('The selected landing changed.')
       if (kind === 'resolve') {
-        await onResolveConflict(landingResolutionPrompt(outcome.conflict))
+        await onResolveConflict(landingResolutionPrompt(outcome.conflict, locale))
         if (current()) onDismiss?.()
         return
       }
@@ -441,14 +442,14 @@ function QueuedLanding({
         <div role="alert">
           <p>
             {desktopText(locale, 'git_panel.land_conflict_description', { base: outcome.conflict.base })}{' '}
-            {outcome.conflict.in_progress} · {outcome.conflict.files.join(', ')}
+            {conflictSummary(locale, outcome.conflict)}
           </p>
           <button
             type="button"
             disabled={recovering || !owned}
             onClick={() => void recover('resolve')}
           >
-            Resolve in chat
+            {desktopText(locale, 'git_panel.resolve_in_chat')}
           </button>
           {owned && outcome.conflict.in_progress === 'rebase' && (
             <button
@@ -456,11 +457,11 @@ function QueuedLanding({
               disabled={recovering || disabled}
               onClick={() => void recover('merge')}
             >
-              Merge instead
+              {desktopText(locale, 'git_panel.merge_instead')}
             </button>
           )}
           <button type="button" disabled={recovering || !owned} onClick={() => void recover('abort')}>
-            {action === 'abort' ? 'Aborting…' : 'Abort landing'}
+            {action === 'abort' ? desktopText(locale, 'git_panel.aborting') : abortLabel(locale, outcome.conflict.in_progress)}
           </button>
           <button type="button" disabled={recovering} onClick={acknowledgeConflict}>
             I resolved the landing
@@ -636,7 +637,7 @@ function LegacyLanding({
     setError(null)
     try {
       if (localStorage.getItem(key) !== state) throw new Error('The pending landing changed.')
-      await onResolveConflict(stopped ? landingResolutionPrompt(stopped) : description)
+      await onResolveConflict(stopped ? landingResolutionPrompt(stopped, locale) : description)
       if (current()) onDismiss?.()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.')
@@ -692,6 +693,8 @@ function LegacyLanding({
           <p>
             {state.startsWith('pending') || state === 'unknown'
               ? 'The landing outcome is unknown. Check the checkout before continuing.'
+              : stopped
+              ? desktopText(locale, 'git_panel.land_conflict_description', { base: stopped.base }) + ' ' + conflictSummary(locale, stopped)
               : (description ?? 'Check the checkout before continuing.')}
           </p>
           {description && (
@@ -699,16 +702,16 @@ function LegacyLanding({
               type="button"
               onClick={() => void resolve()}
             >
-              Resolve in chat
+              {desktopText(locale, 'git_panel.resolve_in_chat')}
             </button>
           )}
           {stopped?.in_progress === 'rebase' && (
             <button type="button" disabled={disabled} onClick={() => void land(true)}>
-              Merge instead
+              {desktopText(locale, 'git_panel.merge_instead')}
             </button>
           )}
           <button type="button" onClick={() => void abort()}>
-            Abort landing
+            {stopped ? abortLabel(locale, stopped.in_progress) : 'Abort landing'}
           </button>
           <button type="button" onClick={() => clearState()}>
             I checked the checkout

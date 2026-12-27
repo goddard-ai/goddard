@@ -524,10 +524,55 @@
     "ja": "すべての変更をコミット（%{count} ファイル）",
     "zh-CN": "提交所有更改（%{count} 个文件）"
   },
+  "git_panel.rebase_conflict": {
+    "en": "Rebase stopped on conflicts",
+    "ja": "競合のためリベースが停止しました",
+    "zh-CN": "变基因冲突而停止"
+  },
+  "git_panel.merge_conflict": {
+    "en": "Merge stopped on conflicts",
+    "ja": "競合のためマージが停止しました",
+    "zh-CN": "合并因冲突而停止"
+  },
+  "git_panel.conflict_description": {
+    "en": "Pulling stopped midway through — the conflicts are still in the working tree.",
+    "ja": "プルが途中で停止しました — 競合は作業ツリーに残っています。",
+    "zh-CN": "拉取中途停止——冲突仍留在工作区中。"
+  },
+  "git_panel.resolve_in_chat": {
+    "en": "Resolve in chat",
+    "ja": "チャットで解決",
+    "zh-CN": "在对话中解决"
+  },
+  "git_panel.merge_instead": {
+    "en": "Merge instead",
+    "ja": "代わりにマージ",
+    "zh-CN": "改为合并"
+  },
+  "git_panel.abort_rebase": {
+    "en": "Abort rebase",
+    "ja": "リベースを中止",
+    "zh-CN": "中止变基"
+  },
+  "git_panel.abort_merge": {
+    "en": "Abort merge",
+    "ja": "マージを中止",
+    "zh-CN": "中止合并"
+  },
   "git_panel.not_a_repository": {
     "en": "Not a Git repository",
     "ja": "Git リポジトリではありません",
     "zh-CN": "不是 Git 仓库"
+  },
+  "git_panel.resolve_rebase_prompt": {
+    "en": "The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.",
+    "ja": "このリポジトリでの `git pull --rebase` が競合で停止しました。作業ツリーの競合を解決してリベースを続行してください。",
+    "zh-CN": "此仓库中的 `git pull --rebase` 因冲突而停止。请解决工作区中的冲突并继续变基。"
+  },
+  "git_panel.resolve_merge_prompt": {
+    "en": "The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.",
+    "ja": "このリポジトリでの `git pull` マージが競合で停止しました。作業ツリーの競合を解決してマージを完了してください。",
+    "zh-CN": "此仓库中的 `git pull` 合并因冲突而停止。请解决工作区中的冲突并完成合并。"
   },
   "git_panel.view_on_github": {
     "en": "View on GitHub",
@@ -573,6 +618,41 @@
     "en": "Landing onto %{base} stopped midway — the conflicts are still in the working tree.",
     "ja": "%{base} への取り込みが途中で停止しました — 競合は作業ツリーに残っています。",
     "zh-CN": "合入 %{base} 中途停止——冲突仍留在工作区中。"
+  },
+  "git_panel.resolve_land_rebase_prompt": {
+    "en": "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout.",
+    "ja": "このワークツリーの `%{base}` へのリベースが競合で停止しました。作業ツリーの競合を解決し、リベースが完了するまで `git rebase --continue` を実行してください。その後、`%{base}` をこの HEAD に fast-forward して取り込みを完了させてください：`git worktree list` で `%{base}` がチェックアウトされている場所を探し、そこで `git -C <path> merge --ff-only HEAD` を実行します。どこにもチェックアウトされていない場合は `git branch -f %{base} HEAD` を実行してください。その他のチェックアウトでブランチを切り替えないでください。",
+    "zh-CN": "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成，然后将 `%{base}` 快进到当前 HEAD 以完成合入：用 `git worktree list` 找到 `%{base}` 被签出的位置，在该处运行 `git -C <path> merge --ff-only HEAD`；若它未被任何工作区签出，则运行 `git branch -f %{base} HEAD`。不要在另一个检出中切换分支。"
+  },
+  "git_panel.resolve_land_merge_prompt": {
+    "en": "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge. Then land the result by fast-forwarding `%{base}` to this HEAD: use `git worktree list` to find where `%{base}` is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f %{base} HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout.",
+    "ja": "`%{base}` のこのワークツリーへのマージが競合で停止しました。作業ツリーの競合を解決してマージを完了させてください。その後、`%{base}` をこの HEAD に fast-forward して取り込みを完了させてください：`git worktree list` で `%{base}` がチェックアウトされている場所を探し、そこで `git -C <path> merge --ff-only HEAD` を実行します。どこにもチェックアウトされていない場合は `git branch -f %{base} HEAD` を実行してください。その他のチェックアウトでブランチを切り替えないでください。",
+    "zh-CN": "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并，然后将 `%{base}` 快进到当前 HEAD 以完成合入：用 `git worktree list` 找到 `%{base}` 被签出的位置，在该处运行 `git -C <path> merge --ff-only HEAD`；若它未被任何工作区签出，则运行 `git branch -f %{base} HEAD`。不要在另一个检出中切换分支。"
+  },
+  "git_panel.auto_resolving_in_chat": {
+    "en": "Landing onto %{base} stopped on conflicts — resolving in the task's chat",
+    "ja": "%{base} への取り込みが競合で停止しました — タスクのチャットで解決します",
+    "zh-CN": "合入 %{base} 因冲突而停止——正在该任务的聊天中解决"
+  },
+  "git_panel.rebase_onto_conflict_description": {
+    "en": "Rebasing onto %{base} stopped midway — the conflicts are still in the working tree.",
+    "ja": "%{base} へのリベースが途中で停止しました — 競合は作業ツリーに残っています。",
+    "zh-CN": "变基到 %{base} 中途停止 — 冲突仍留在工作区中。"
+  },
+  "git_panel.resolve_rebase_onto_prompt": {
+    "en": "The rebase of this worktree onto `%{base}` stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes.",
+    "ja": "このワークツリーの `%{base}` へのリベースが競合で停止しました。作業ツリーの競合を解決し、リベースが完了するまで `git rebase --continue` を実行してください。",
+    "zh-CN": "此工作区变基到 `%{base}` 时因冲突而停止。请解决工作区中的冲突并运行 `git rebase --continue` 直至变基完成。"
+  },
+  "git_panel.resolve_merge_onto_prompt": {
+    "en": "The merge of `%{base}` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.",
+    "ja": "`%{base}` のこのワークツリーへのマージが競合で停止しました。作業ツリーの競合を解決してマージを完了してください。",
+    "zh-CN": "`%{base}` 合并到此工作区时因冲突而停止。请解决工作区中的冲突并完成合并。"
+  },
+  "git_panel.auto_resolving_rebase_in_chat": {
+    "en": "Rebasing onto %{base} stopped on conflicts — resolving in the task's chat",
+    "ja": "%{base} へのリベースが競合で停止しました — タスクのチャットで解決します",
+    "zh-CN": "变基到 %{base} 因冲突而停止 — 正在该任务的聊天中解决"
   },
   "git_panel.land_confirm_title": {
     "en": "Land onto base?",

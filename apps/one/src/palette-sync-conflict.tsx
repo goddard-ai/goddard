@@ -1,4 +1,5 @@
-import { useRef, useState } from 'react'
+import { DesktopLanguage } from './desktop-language'
+import { useContext, useRef, useState } from 'react'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { GitFileTarget } from './git-file-content'
 import { GitFilePreview } from './git-file-preview'
@@ -23,6 +24,7 @@ export function PickerConflictDialog({
   prepare: (prompt: string, current: () => boolean) => Promise<void>
   notify: (message: string) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const { scope, target, record, conflict, canMerge } = recovery
   const [file, setFile] = useState<GitFileTarget | null>(null)
   const busy = useRef(false)
@@ -39,7 +41,7 @@ export function PickerConflictDialog({
     busy.current = true
     try {
       if (action === 'resolve') {
-        await preparePickerResolution(recovery, localStorage, prepare)
+        await preparePickerResolution(recovery, localStorage, prepare, locale)
         change(null)
         return
       }

@@ -41,6 +41,7 @@ function fixture() {
   }
   const sent: string[] = []
   const queued: string[] = []
+  const queuedPrompts: string[] = []
   const calls: string[] = []
   const client = {
     connected: true,
@@ -120,19 +121,21 @@ function fixture() {
       async enqueue(owner, text) {
         if (state.reminder) expect(text).toBe("Commit your changes if you haven't already")
         else expect(text).toContain('git rebase --continue')
+        queuedPrompts.push(text)
         queued.push(owner.id)
         return 'message'
       },
     }),
     observe: async () => {},
   }
-  const run = () =>
+  const run = (locale?: 'ja' | 'zh-CN') =>
     startSyncResolution(
       recovery,
       storage,
       readComposerPreferences(null, 'east'),
       () => {},
       delivery,
+      locale,
     )
   return {
     run,
@@ -145,6 +148,7 @@ function fixture() {
     sessions,
     sent,
     queued,
+    queuedPrompts,
     state,
     delivery,
     calls,
@@ -295,4 +299,14 @@ test('a task opened directly on the worktree is eligible but the parent project 
   }
   expect(await f.remind()).toBeTrue()
   expect(f.sent).toEqual(['fresh'])
+})
+
+test('automatic landing recovery queues the localized landing instructions on the running owner', async () => {
+  const f = fixture()
+  f.task.status = 'working'
+  await f.run('ja')
+  expect(f.queuedPrompts).toHaveLength(1)
+  expect(f.queuedPrompts[0]).toContain('このワークツリーの `main`')
+  expect(f.queuedPrompts[0]).toContain('git -C <path> merge --ff-only HEAD')
+  expect(f.pending()).toBeFalse()
 })

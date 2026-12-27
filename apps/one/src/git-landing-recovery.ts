@@ -1,18 +1,13 @@
+import type { DesktopLocale } from './desktop-language'
+import { conflictPrompt } from './git-conflict-text'
 import { gitRoot } from './git-file-content'
 import { landingAcknowledgementKey } from './landing-receipt'
 import type { LandingJob, LandingView, LandOutcome, WakuClient } from '@waku/client'
 
 type Conflict = Extract<LandOutcome, { conflict: unknown }>['conflict']
 
-export function landingResolutionPrompt({ base, in_progress }: Conflict) {
-  const branch = '`' + base + '`'
-  const resolution = in_progress === 'rebase'
-    ? 'The rebase of this worktree onto ' + branch + ' stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes.'
-    : 'The merge of ' + branch + ' into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
-  return resolution + ' Then land the result by fast-forwarding ' + branch +
-    ' to this HEAD: use `git worktree list` to find where ' + branch +
-    ' is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f ' +
-    base + ' HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout.'
+export function landingResolutionPrompt({ base, in_progress }: Conflict, locale: DesktopLocale = 'en') {
+  return conflictPrompt(locale, in_progress, { landing: base })
 }
 
 // The daemon queues the canonical Git root, while a saved worktree can use

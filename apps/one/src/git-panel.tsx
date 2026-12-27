@@ -1,3 +1,4 @@
+import { abortLabel, conflictSummary, retryBaseDraft } from './git-conflict-text'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { useGitShortcuts, useGitModalKeys } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
@@ -228,7 +229,7 @@ function ReadyGitPanel({
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
   const ownsSync = conflict?.baseTaskId === undefined || conflict.baseTaskId === task.id
-  const resolutionPrompt = syncResolutionPrompt(syncState)
+  const resolutionPrompt = syncResolutionPrompt(syncState, locale)
   const prepareDraft = useContext(PrepareSyncDraft)
   const autoResolve = useContext(AutoResolveSync)
   async function recoverPicker(kind: 'resolve' | 'merge' | 'abort') {
@@ -242,8 +243,8 @@ function ReadyGitPanel({
         throw new Error('The selected sync conflict changed.')
       setActionError(null)
       if (kind === 'resolve') {
-        await preparePickerResolution(stopped, localStorage, (prompt, current) =>
-          prepareDraft(stopped, prompt, current),
+        await preparePickerResolution(
+          stopped, localStorage, (prompt, current) => prepareDraft(stopped, prompt, current), locale,
         )
       } else {
         const result = await syncCheckout(scope, stopped.target, true, localStorage, {
@@ -470,6 +471,7 @@ function ReadyGitPanel({
           ? !visit.interrupted() && checkoutCurrent(destination)
           : visit.current(),
         onResolveConflict,
+        locale,
       )
       if (conflict?.destination) onWorkspaceChanged()
     } catch (cause) {
@@ -1158,20 +1160,22 @@ function ReadyGitPanel({
                   ? 'Git finished changing the base to ' +
                     conflict.destination +
                     '. Task settings may still need updating.'
+                  : conflict?.conflict
+                  ? conflictSummary(locale, conflict.conflict)
                   : (conflict?.detail ??
                     'Sync may be incomplete. Check the checkout before continuing.')}
               </p>
               {conflict?.resolvingBase && (
-                <p>Resolve in chat again to finish saving the base branch and preparing the draft.</p>
+                <p>{retryBaseDraft[locale]}</p>
               )}
               {resolutionPrompt && (
                 <button type="button" disabled={pending} onClick={() => void resolveInChat()}>
-                  Resolve in chat
+                  {desktopText(locale, 'git_panel.resolve_in_chat')}
                 </button>
               )}
               {conflict?.canMerge && (
                 <button type="button" disabled={pending} onClick={() => void sync('merge')}>
-                  Merge instead
+                  {desktopText(locale, 'git_panel.merge_instead')}
                 </button>
               )}
               {!conflict?.resolvingBase && (conflict?.completed ? (
@@ -1182,7 +1186,7 @@ function ReadyGitPanel({
                 )
               ) : (
                 <button type="button" disabled={pending} onClick={() => void sync('abort')}>
-                  Abort sync
+                  {conflict?.conflict ? abortLabel(locale, conflict.conflict.in_progress) : 'Abort sync'}
                 </button>
               ))}
               <button

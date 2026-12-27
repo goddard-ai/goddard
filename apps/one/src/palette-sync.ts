@@ -1,3 +1,4 @@
+import type { DesktopLocale } from './desktop-language'
 import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@waku/client'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { isProjectlessPath } from './projectless'
@@ -284,6 +285,7 @@ export async function preparePickerResolution(
   recovery: SyncResolution,
   storage: Storage,
   open: (prompt: string, current: () => boolean, recheck: () => Promise<void>) => Promise<void>,
+  locale: DesktopLocale = 'en',
 ) {
   const { scope, checkout, target, record } = recovery
   const key = 'goddard.one.pending-sync:' + checkout
@@ -291,7 +293,7 @@ export async function preparePickerResolution(
     ownsCheckout(scope, checkout, storage) &&
     storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
     storage.getItem('goddard.one.legacy-landing:' + checkout) === null
-  const prompt = syncResolutionPrompt(record)
+  const prompt = syncResolutionPrompt(record, locale)
   const details = syncDetails(record)
   const matches = 'baseTaskId' in recovery
     ? details?.baseTaskId === recovery.baseTaskId && details.destination === recovery.destination &&
@@ -314,7 +316,7 @@ export async function preparePickerResolution(
         await open(text, active, recheck)
         // A rebase onto the current base has no metadata save to settle the journal.
         if (!destination) replaceSyncRecord(storage, key, record, null)
-      })
+      }, locale)
       return
     }
     const active = () => visit.current() && storage.getItem(key) === record

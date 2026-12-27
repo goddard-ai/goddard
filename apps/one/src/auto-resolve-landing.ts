@@ -1,3 +1,4 @@
+import type { DesktopLocale } from './desktop-language'
 import { observedLanding, type AgentSession, type WakuClient } from '@waku/client'
 import { hasTaskStarted } from './git-base'
 import { beginGitOperation, watchGitCheckout } from './git-operation'
@@ -126,6 +127,7 @@ export async function prepareLandingResolution(
   recovery: LandingResolution,
   storage: Storage,
   open: (prompt: string, current: () => boolean, recheck: () => Promise<void>) => Promise<void>,
+  locale: DesktopLocale = 'en',
 ) {
   const { scope, landingTaskId: taskId, attempt } = recovery
   const { client, daemon, cwd, remoteOwner } = scope
@@ -200,7 +202,7 @@ export async function prepareLandingResolution(
   }
   try {
     await recheck()
-    await open(landingResolutionPrompt(conflict), visit.current, recheck)
+    await open(landingResolutionPrompt(conflict, locale), visit.current, recheck)
     if (stopped.kind === 'queued') storage.setItem(stopped.key, 'resolved')
     else if (storage.getItem(stopped.key) === stopped.record) storage.removeItem(stopped.key)
   } finally {

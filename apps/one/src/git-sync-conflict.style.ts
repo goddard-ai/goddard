@@ -18,7 +18,7 @@ export default {
     background: 'transparent',
     textAlign: 'left',
     truncate: true,
-    fontSize: '12px',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
     fontFamily: 'var(--code-font-family, monospace)',
     color: 'var(--text-secondary)',
     _hover: { background: 'var(--selected)' },

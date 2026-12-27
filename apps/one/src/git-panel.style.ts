@@ -72,11 +72,11 @@ export default {
     color: 'var(--text)',
     boxShadow: '0 16px 40px rgba(0,0,0,.22)',
   }),
-  confirmTitle: css({ fontSize: '13px', fontWeight: 500 }),
+  confirmTitle: css({ fontSize: 'calc(13px * var(--ui-font-scale, 1))', fontWeight: 500 }),
   confirmText: css({
     overflowWrap: 'anywhere',
-    fontSize: '12.5px',
-    lineHeight: '17px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    lineHeight: 'calc(17px * var(--ui-font-scale, 1))',
     color: 'var(--text-secondary)',
   }),
   confirmActions: css({
@@ -88,7 +88,7 @@ export default {
       paddingX: '12px',
       borderRadius: '8px',
       border: '1px solid transparent',
-      fontSize: '12.5px',
+      fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
       _hover: { background: 'var(--selected)' },
       _focusVisible: { outline: '2px solid var(--accent)' },
     },

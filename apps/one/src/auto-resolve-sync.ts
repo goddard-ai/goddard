@@ -1,3 +1,4 @@
+import type { DesktopLocale } from './desktop-language'
 import {
   prepareLandingResolution,
   sendToWorktreeOwner,
@@ -24,6 +25,7 @@ export async function startSyncResolution(
   preferences: ReturnType<typeof readComposerPreferences>,
   saved: (resolution: ResolutionTask) => void,
   owner?: OwnerDelivery,
+  locale: DesktopLocale = 'en',
 ) {
   const {
     scope: { client },
@@ -74,6 +76,6 @@ export async function startSyncResolution(
       { ...prepared, expectedProjectPath: cwd },
     )
   }
-  if ('landingTaskId' in recovery) return prepareLandingResolution(recovery, storage, submit)
-  return preparePickerResolution(recovery, storage, submit)
+  if ('landingTaskId' in recovery) return prepareLandingResolution(recovery, storage, submit, locale)
+  return preparePickerResolution(recovery, storage, submit, locale)
 }

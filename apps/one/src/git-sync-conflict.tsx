@@ -1,7 +1,9 @@
+import { abortLabel, conflictDescription, retryBaseDraft } from './git-conflict-text'
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { validGitPath } from './git-reveal'
 import panel from './git-panel.style'
 import styles from './git-sync-conflict.style'
@@ -31,6 +33,8 @@ export function GitSyncConflict({
   onDismiss?: () => void
   onAction: (action: 'abort' | 'merge' | 'resolve') => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const source = landing ? { landing } : destination ? { destination } : undefined
   const [open, setOpen] = useState(true)
   const card = useRef<HTMLDivElement>(null)
   useEffect(() => {
@@ -47,33 +51,35 @@ export function GitSyncConflict({
     onAction(action)
   }
 
-  const keys = useGitModalKeys(JSON.stringify([destination, landing, conflict.in_progress, conflict.files]), dismiss, () => choose('resolve'))
+  const keys = useGitModalKeys(
+    JSON.stringify([destination, landing, conflict.in_progress, conflict.files]),
+    dismiss,
+    () => choose('resolve'),
+  )
   return (
-    <AlertDialog.Root open={open} onOpenChange={(next) => { if (!next) dismiss() }}>
+    <AlertDialog.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (!next) dismiss()
+      }}
+    >
       <AlertDialog.Viewport>
         <AlertDialog.Backdrop />
-        <AlertDialog.Popup
-          ref={card}
-          tabIndex={0}
-          className={panel.confirmCard}
-          {...keys}
-        >
+        <AlertDialog.Popup ref={card} tabIndex={0} className={panel.confirmCard} {...keys}>
           <AlertDialog.Title className={panel.confirmTitle}>
-            {rebase ? 'Rebase stopped on conflicts' : 'Merge stopped on conflicts'}
+            {desktopText(locale, rebase ? 'git_panel.rebase_conflict' : 'git_panel.merge_conflict')}
           </AlertDialog.Title>
           <AlertDialog.Description className={panel.confirmText}>
-            {resolvingBase
-              ? 'Resolve in chat again to finish saving the base branch and preparing the draft.'
-              : landing
-              ? `Landing onto ${landing} stopped midway — the conflicts are still in the working tree.`
-              : destination
-              ? `Rebasing onto ${destination} stopped midway — the conflicts are still in the working tree.`
-              : 'Pulling stopped midway through — the conflicts are still in the working tree.'}
+            {resolvingBase ? retryBaseDraft[locale] : conflictDescription(locale, source)}
           </AlertDialog.Description>
           {conflict.files.length > 0 && (
             <div className={styles.files}>
               {conflict.files.map((path) => (
-                <FileLink key={path} disabled={disabled || !validGitPath(path)} onClick={() => onFile(path)}>
+                <FileLink
+                  key={path}
+                  disabled={disabled || !validGitPath(path)}
+                  onClick={() => onFile(path)}
+                >
                   {path}
                 </FileLink>
               ))}
@@ -82,14 +88,18 @@ export function GitSyncConflict({
           <div className={panel.confirmActions}>
             {!resolvingBase && (
               <Secondary disabled={disabled} onClick={() => choose('abort')}>
-                {rebase ? 'Abort rebase' : 'Abort merge'}
+                {abortLabel(locale, conflict.in_progress)}
               </Secondary>
             )}
             <div className={styles.spacer} />
-            {canMerge && (
-              <Secondary disabled={disabled} onClick={() => choose('merge')}>Merge instead</Secondary>
+            {rebase && !resolvingBase && canMerge && (
+              <Secondary disabled={disabled} onClick={() => choose('merge')}>
+                {desktopText(locale, 'git_panel.merge_instead')}
+              </Secondary>
             )}
-            <Primary disabled={disabled} onClick={() => choose('resolve')}>Resolve in chat</Primary>
+            <Primary disabled={disabled} onClick={() => choose('resolve')}>
+              {desktopText(locale, 'git_panel.resolve_in_chat')}
+            </Primary>
           </div>
         </AlertDialog.Popup>
       </AlertDialog.Viewport>

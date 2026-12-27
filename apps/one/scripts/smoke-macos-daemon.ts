@@ -736,10 +736,10 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     await rejects(preparePickerResolution(pickerMerge, storage, async (prompt) => {
       await saveResolutionDraft(drafts, draft, prompt)
       throw new Error('Navigation interrupted')
-    }), /Navigation interrupted/)
+    }, 'ja'), /Navigation interrupted/)
     const text = drafts.status === 'disabled' ? drafts.drafts[draft.id]?.draft.text
       : (await loadComposerDrafts(client)).new_sessions?.[project.id]?.text
-    if (!text?.startsWith('Worktree notes\n\n') || text.split('complete the merge').length !== 2)
+    if (!text?.startsWith('Worktree notes\n\n') || text.split('マージを完了してください').length !== 2)
       throw new Error('Picker recovery lost notes or duplicated the resolution prompt.')
   }
   drafts.setClient(null)
@@ -1094,12 +1094,12 @@ async function checkBaseChange(
   const recovery = storage.getItem(branch)
   if (!recovery || !syncDetails(recovery)?.resolvingBase || drafts.drafts[owner.id]?.draft.text)
     throw new Error('Partial metadata updates must keep recovery available before drafting.')
-  await resolveSyncInChat(client, worktree, storage, branch, recovery, () => true, prepare)
+  await resolveSyncInChat(client, worktree, storage, branch, recovery, () => true, prepare, 'zh-CN')
   const draft = (await loadComposerDrafts(client)).sessions?.[owner.id]?.text ?? ''
   drafts.setClient(null)
   const handedOff = await client.request({ type: 'loadTaskState' })
   if (
-    storage.getItem(branch) !== null || !draft.includes(conflictBase) ||
+    storage.getItem(branch) !== null || !draft.includes('此工作区变基到 `' + conflictBase + '`') ||
     !draft.includes('git rebase --continue') || handedOff.type !== 'taskState' ||
     !linked.every((row) => handedOff.sessions.some((task) =>
       task.id === row.id && task.workspace?.kind === 'worktree' &&

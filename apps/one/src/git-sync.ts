@@ -1,3 +1,5 @@
+import type { DesktopLocale } from './desktop-language'
+import { conflictPrompt } from './git-conflict-text'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { readCommitHead } from './git-commit-journal'
 import { checkBaseOwner, saveBase, type BaseTarget } from './git-base'
@@ -116,7 +118,7 @@ export async function saveResolutionDraft(
     throw new Error('Could not confirm the resolution draft. Check the draft before retrying.')
 }
 
-export function syncResolutionPrompt(raw: string | null): string | null {
+export function syncResolutionPrompt(raw: string | null, locale: DesktopLocale = 'en'): string | null {
   if (!raw) return null
   const record = decode(raw)
   const kind = record?.conflict?.in_progress ??
@@ -125,15 +127,7 @@ export function syncResolutionPrompt(raw: string | null): string | null {
       : raw.startsWith('Conflict during rebase') ? 'rebase' : null)
   if (!kind) return null
   const target = record?.target
-  if (target && 'destination' in target) {
-    const base = target.destination
-    return kind === 'merge'
-      ? `The merge of \`${base}\` into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.`
-      : `The rebase of this worktree onto \`${base}\` stopped on conflicts. Resolve the conflicts in the working tree and run \`git rebase --continue\` until the rebase completes.`
-  }
-  return kind === 'merge'
-    ? 'The `git pull` merge in this repository stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
-    : 'The `git pull --rebase` in this repository stopped on conflicts. Resolve the conflicts in the working tree and continue the rebase.'
+  return conflictPrompt(locale, kind, target && 'destination' in target ? target : undefined)
 }
 
 export function replaceSyncRecord(
@@ -188,8 +182,9 @@ export async function resolveSyncInChat(
     current: () => boolean,
     recheck: () => Promise<void>,
   ) => Promise<void>,
+  locale: DesktopLocale = 'en',
 ) {
-  const prompt = syncResolutionPrompt(record)
+  const prompt = syncResolutionPrompt(record, locale)
   if (!prompt) throw new Error('The pending conflict changed.')
   const sync = decode(record)
   const target = sync && 'destination' in sync.target ? sync.target : null

@@ -1,0 +1,1 @@
+- Use the desktop language for Git conflict dialogs, recovery actions, and chat instructions for pulls, worktree base changes, and landings in One.

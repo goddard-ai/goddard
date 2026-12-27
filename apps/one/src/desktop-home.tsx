@@ -207,7 +207,7 @@ import { pickMacAttachments } from './attachment-picker.macos'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
-import { DesktopLanguage, type DesktopLocale } from './desktop-language'
+import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
 import { readGitOverrides, saveGitOverride, type GitExperiment } from './git-experiments'
@@ -4913,12 +4913,13 @@ function DesktopWorkspace() {
     const started: { resolution?: ResolutionTask } = {}
     try {
       await startSyncResolution({ ...conflict, scope: { ...scope, current } }, localStorage,
-        preferences, (resolution) => { started.resolution = resolution }, preferOwner ? delivery : undefined)
+        preferences, (resolution) => { started.resolution = resolution }, preferOwner ? delivery : undefined,
+        desktopPreferences.locale)
       if (!started.resolution && current()) {
         if ('baseTaskId' in conflict)
-          pushNotice(`Rebasing onto ${conflict.destination} stopped on conflicts — resolving in the task's chat`)
+          pushNotice(desktopText(desktopPreferences.locale, 'git_panel.auto_resolving_rebase_in_chat', { base: conflict.destination }))
         else if ('landingTaskId' in conflict && conflict.panelBase)
-          pushNotice(`Landing onto ${conflict.panelBase} stopped on conflicts — resolving in the task's chat`)
+          pushNotice(desktopText(desktopPreferences.locale, 'git_panel.auto_resolving_in_chat', { base: conflict.panelBase }))
         if (local) refreshWorkspace.current?.()
         else if (remote && hostId) void remote.remotes.connect(hostId).catch(() => {})
       }

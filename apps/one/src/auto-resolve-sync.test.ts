@@ -145,7 +145,7 @@ function fixture(kind: 'merge' | 'rebase' = 'rebase', remote = false, destinatio
     checkout,
     task: () => resolution?.task,
     pending: () => storage.getItem(key),
-    run: (owner?: OwnerDelivery) =>
+    run: (owner?: OwnerDelivery, locale?: 'ja' | 'zh-CN') =>
       startSyncResolution(
         recovery,
         storage,
@@ -154,6 +154,7 @@ function fixture(kind: 'merge' | 'rebase' = 'rebase', remote = false, destinatio
           resolution = value
         },
         owner,
+        locale,
       ),
   }
 }
@@ -290,4 +291,16 @@ test('a base change queues resolution with the busy owner before considering a n
   expect(queued).toEqual(['a'])
   expect(f.calls).not.toContain('saveTaskState')
   expect(f.pending()).toBeNull()
+})
+
+test('automatic recovery sends the same localized instructions the new task records', async () => {
+  const pull = fixture('merge', true)
+  await pull.run(undefined, 'ja')
+  expect(pull.prompts[0].prompt).toContain('このリポジトリでの `git pull` マージ')
+  expect(pull.prompts[0].prompt).toBe(pull.task()!.messages[0]!.content)
+  const change = fixture('rebase', false, 'dev')
+  await change.run(undefined, 'zh-CN')
+  expect(change.prompts[0].prompt).toContain('此工作区变基到 `dev`')
+  expect(change.prompts[0].prompt).toBe(change.task()!.messages[0]!.content)
+  expect(change.prompts[0].prompt).not.toContain('merge --ff-only')
 })
