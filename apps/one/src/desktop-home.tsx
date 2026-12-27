@@ -238,6 +238,7 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
+import { notificationOverrides, saveNotificationEdit, type NotificationEdit } from './notification-settings'
 import { createTaskNotifications } from './task-notifications.macos'
 import { readWorkspaceOverrides, saveWorkspaceEdit, type WorkspaceEdit } from './workspace-settings'
 import { readGitOverrides, saveGitOverride, type GitPreference } from './git-experiments'
@@ -1116,6 +1117,7 @@ function DesktopWorkspace() {
       preferences.friendsEnabled = friendsEnabled(
         localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,
       )
+      Object.assign(preferences, notificationOverrides(desktopPreferencesOwner, localStorage))
       Object.assign(preferences.workspace, readWorkspaceOverrides(desktopPreferencesOwner, localStorage))
       Object.assign(preferences, readGitOverrides(desktopPreferencesOwner, localStorage))
     } catch {
@@ -6287,6 +6289,16 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function changeNotificationPreference(edit: NotificationEdit) {
+    try {
+      saveNotificationEdit(desktopPreferencesOwner, edit, localStorage)
+    } catch {
+      return false
+    }
+    setDesktopPreferences((current) => ({ ...current, [edit.field]: edit.value }))
+    return true
+  }
+
   function changeWorkspacePreference(edit: WorkspaceEdit) {
     try {
       saveWorkspaceEdit(desktopPreferencesOwner, edit, localStorage)
@@ -8790,6 +8802,8 @@ function DesktopWorkspace() {
             return true
           }}
           workspacePreferences={desktopPreferences.workspace}
+          notificationPreferences={desktopPreferences}
+          changeNotificationPreference={changeNotificationPreference}
           changeWorkspacePreference={changeWorkspacePreference}
           gitPreferences={desktopPreferences}
           changeGitPreference={changeGitPreference}

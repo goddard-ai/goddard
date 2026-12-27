@@ -309,6 +309,11 @@
     "ja": "Git",
     "zh-CN": "Git"
   },
+  "settings.group_notifications": {
+    "en": "Notifications",
+    "ja": "通知",
+    "zh-CN": "通知"
+  },
   "auto_prompts.disable": {
     "en": "Disable",
     "ja": "無効にする",
@@ -453,6 +458,56 @@
     "en": "develop, release/1.2",
     "ja": "develop, release/1.2",
     "zh-CN": "develop, release/1.2"
+  },
+  "settings.completion_sound": {
+    "en": "Play sound on completed turn",
+    "ja": "ターン完了時にサウンドを再生",
+    "zh-CN": "回合完成时播放提示音"
+  },
+  "settings.completion_sound_description": {
+    "en": "Play a sound when a task you're not viewing finishes its turn",
+    "ja": "表示していないタスクがターンを完了したときにサウンドを再生します",
+    "zh-CN": "当你未查看的任务完成回合时播放提示音"
+  },
+  "settings.completion_sound_name": {
+    "en": "Sound",
+    "ja": "サウンド",
+    "zh-CN": "提示音"
+  },
+  "settings.completion_sound_volume": {
+    "en": "Volume",
+    "ja": "音量",
+    "zh-CN": "音量"
+  },
+  "settings.finished_turn_notification": {
+    "en": "Finished turn",
+    "ja": "ターン完了",
+    "zh-CN": "回合完成"
+  },
+  "settings.finished_turn_notification_description": {
+    "en": "Send a system notification when a task finishes its turn while the app is in the background",
+    "ja": "アプリがバックグラウンドにあるとき、タスクがターンを完了したらシステム通知を送信します",
+    "zh-CN": "当应用处于后台时，任务完成回合后发送系统通知"
+  },
+  "settings.waiting_input_notification": {
+    "en": "Waiting for input",
+    "ja": "入力待ち",
+    "zh-CN": "等待输入"
+  },
+  "settings.waiting_input_notification_description": {
+    "en": "Send a system notification when a task in the background is blocked on your approval or a question",
+    "ja": "バックグラウンドのタスクが承認や質問への回答を待って停止したときにシステム通知を送信します",
+    "zh-CN": "当后台任务因等待你的批准或回答而暂停时发送系统通知"
+  },
+  "settings.completion_sound_starred": {
+    "en": "Distinct sound for starred projects",
+    "ja": "スター付きプロジェクト専用サウンド",
+    "zh-CN": "星标项目使用独立提示音"
+  },
+  "settings.completion_sound_starred_description": {
+    "en": "Play a different sound when a task in a starred project finishes its turn",
+    "ja": "スター付きプロジェクトのタスクがターンを完了したときに、別のサウンドを再生します",
+    "zh-CN": "星标项目中的任务完成回合时播放不同的提示音"
   },
   "input.search_branches": {
     "en": "Search branches",

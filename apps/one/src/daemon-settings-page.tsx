@@ -1,3 +1,6 @@
+import { NotificationSettingsGroup } from './notification-settings-group'
+import { notificationCards, type NotificationEdit } from './notification-settings'
+import type { TaskNotificationPreferences } from './task-notification-observer'
 import { workspaceSettings, workspaceModes, syncBranchNames, type WorkspaceEdit } from './workspace-settings'
 import type { WorkspacePreferences } from './workspace-picker'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -218,6 +221,8 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  notificationPreferences,
+  changeNotificationPreference,
   workspacePreferences,
   changeWorkspacePreference,
   gitPreferences,
@@ -238,6 +243,8 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  notificationPreferences: TaskNotificationPreferences
+  changeNotificationPreference(edit: NotificationEdit): boolean
   workspacePreferences: WorkspacePreferences
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
@@ -328,7 +335,8 @@ export function DaemonSettingsPage({
     return edit ? () => applyWorkspace(edit) : undefined
   }
   const gitVisible = !!base || !!sync || generalCards.length > 0
-  const pages = { general: !!mode || gitVisible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -541,6 +549,13 @@ export function DaemonSettingsPage({
                     })}
                   </div>
                 </section>
+              )}
+              {active === 'general' && notifications.length > 0 && (
+                <NotificationSettingsGroup
+                  cards={notifications}
+                  preferences={notificationPreferences}
+                  change={changeNotificationPreference}
+                />
               )}
               {active === 'friends' && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (

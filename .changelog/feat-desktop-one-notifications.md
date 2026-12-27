@@ -1,0 +1,1 @@
+- Configure finished-turn and waiting-for-input notifications, completion sounds, volume, and distinct sounds for starred projects in One's General settings.
