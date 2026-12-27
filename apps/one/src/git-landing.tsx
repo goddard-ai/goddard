@@ -431,17 +431,6 @@ function QueuedLanding({
         </p>
       )}
       {(!target || !showDialog || conflict) && progress && <p role="status">{progress}</p>}
-      {view.job?.state === 'queued' && (
-        <p role="status">
-          <button
-            type="button"
-            disabled={view.phase !== 'known'}
-            onClick={() => void store.cancel(taskId, cwd)}
-          >
-            {desktopText(locale, 'git_panel.land_cancel_queued')}
-          </button>
-        </p>
-      )}
       {view.job?.state === 'canceled' && <p role="status">{desktopText(locale, 'git_panel.land_canceled')}</p>}
       {view.job?.result?.type === 'failed' && <p role="alert">{view.job.result.message}</p>}
       {outcome && 'landed' in outcome && <p role="status">{desktopText(locale, 'git_panel.landed', {base: outcome.landed.base})}</p>}

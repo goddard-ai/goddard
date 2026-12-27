@@ -38,6 +38,7 @@ import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-a
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
 import { pushWorkspaceBranch } from '../src/workspace-push'
+import { gitLandingQueue } from '../src/git-landing-queue-state'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
@@ -1240,13 +1241,21 @@ async function checkLandingReconnect(
   const queuedTask = await hydrate(next, queuedId)
   const pending = landingProgress(next, queuedTask)
   const stopQueued = resumeLandingProgress(next, queuedTask, 'local', storage, () => next.connected)
+  const panel = gitLandingQueue(next, cwd, ownerId, 'en', () => [restored, queuedTask])
+  const stopPanel = panel.start()
   try {
     await waitFor(() => resumed.message?.id === id && resumed.message.content === label,
       'The replacement connection did not observe the running job.')
     if (resumed.cancel) throw new Error('A running landing offered cancellation.')
     await waitFor(() => pending.message?.id === waitingId && !!pending.cancel,
       'The queued landing did not recover its Cancel action.')
-    pending.cancel?.()
+    await waitFor(() => panel.state.total === 2 &&
+      panel.state.rows.some(row => row.id === id && !row.cancelable) &&
+      panel.state.rows.some(row => row.id === waitingId && row.cancelable),
+      'The repository queue did not expose the running and waiting worktrees after reconnect.')
+    await panel.cancel(waitingId)
+    await waitFor(() => panel.state.total === 1 && panel.state.rows[0]?.id === id,
+      'The queue did not retain just the running job after cross-worktree cancellation.')
     await waitFor(() => pending.message?.content === 'Landing canceled' && entries.size === 1,
       'Cancel did not settle only the queued receipt.')
     const canceled = await hydrate(next, queuedId)
@@ -1278,9 +1287,11 @@ async function checkLandingReconnect(
           throw new Error('Landing did not leave exactly one correct notice and marker per linked task.')
       }
     }
+    await waitFor(() => panel.state.total === 0, 'Finished landings stayed in the Git panel.')
     await checkHistory(next)
     return checkHistory
   } finally {
+    stopPanel()
     stopQueued?.()
     stop?.()
     next.disconnect()

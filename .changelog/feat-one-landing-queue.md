@@ -1,0 +1,1 @@
+- See running and waiting landings for the repository in One’s Git panel and cancel queued work from the list.

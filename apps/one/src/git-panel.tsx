@@ -37,6 +37,7 @@ import { matchesCommitScope } from './git-commit-scope'
 import { GitPanelTop } from './git-panel-top'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
+import { GitLandingQueue } from './git-landing-queue'
 import { GitLanding } from './git-landing'
 import {
   clearCommitIntent,
@@ -1217,6 +1218,7 @@ function ReadyGitPanel({
               </button>
             </div>
           )}
+          <GitLandingQueue client={client} cwd={cwd} taskId={task.id} current={activeCheckout} />
           <div className={styles.commitArea}>
             {snapshot && <>
               <TextArea

@@ -698,5 +698,20 @@
     "en": "Refresh status",
     "ja": "状態を更新",
     "zh-CN": "刷新状态"
+  },
+  "git_panel.land_queue": {
+    "en": "Landing queue",
+    "ja": "取り込みキュー",
+    "zh-CN": "合入队列"
+  },
+  "git_panel.land_queue_submit": {
+    "en": "Employee submission",
+    "ja": "従業員の提出",
+    "zh-CN": "员工提交"
+  },
+  "git_panel.land_queue_more": {
+    "en": "%{count} more queued",
+    "ja": "ほかに %{count} 件が待機中",
+    "zh-CN": "另有 %{count} 项排队中"
   }
 }
