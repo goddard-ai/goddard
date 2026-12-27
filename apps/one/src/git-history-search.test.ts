@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { historySearchKey, historySelection } from './git-history-search'
+import {
+  historySearchChange,
+  historySearchKey,
+  historySelection,
+  restoreHistoryFocus,
+} from './git-history-search'
 
 function key(key: string) {
   return { key, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, repeat: false }
@@ -27,4 +32,32 @@ test('Escape clears nonempty input and composition or modified keys pass through
     expect(historySearchKey(key(name), true, 'a', 2, false)).toBeNull()
     expect(historySearchKey({ ...key(name), metaKey: true }, false, 'a', 2, false)).toBeNull()
   }
+})
+
+test('only changes to the trimmed query debounce search for the current scope and revision', () => {
+  const page = historySearchChange('', ' fix ', 'repo:1', false)!
+  expect(page.delay).toBe(180)
+  expect(page.key).toBe(JSON.stringify(['repo:1', 'fix', false]))
+  expect(page.key).not.toBe(historySearchChange('', 'fix', 'repo:1', true)?.key)
+  expect(page.key).not.toBe(historySearchChange('', 'fix', 'repo:2', false)?.key)
+  expect(historySearchChange('fix', ' fix ', 'repo:1', false)).toBeNull()
+  expect(historySearchChange('fix', '', 'repo:1', false)?.delay).toBe(0)
+})
+
+test('closing a diff restores the live query or an attached history row and ignores stale rows', () => {
+  const focused: string[] = []
+  const row = { focus: () => focused.push('row') } as unknown as HTMLElement
+  const panel = { contains: (item: unknown) => item === row, focus: () => focused.push('panel') }
+  const input = {
+    value: 'fix',
+    closest: () => panel,
+    focus: () => focused.push('input'),
+  } as unknown as HTMLInputElement
+  restoreHistoryFocus(input, row)
+  input.value = ' '
+  restoreHistoryFocus(input, row)
+  restoreHistoryFocus(input, {} as HTMLElement)
+  restoreHistoryFocus(input)
+  restoreHistoryFocus(null, row)
+  expect(focused).toEqual(['input', 'row', 'panel', 'panel'])
 })

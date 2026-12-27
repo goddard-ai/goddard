@@ -1,5 +1,5 @@
 import { githubRemoteBase } from './git-commit-links'
-import { historySearchKey, historySelection } from './git-history-search'
+import { historySearchChange, historySearchKey, historySelection, restoreHistoryFocus } from './git-history-search'
 import type { CommitSearchScope, UpstreamStatus, WakuClient } from '@waku/client'
 import { useLayoutEffect, useEffect, useRef, useState, type RefObject } from 'react'
 import { useCommitOverview } from './git-commit-overview'
@@ -75,7 +75,7 @@ export function GitHistory({
   const [query, setQuery] = useState('')
   const [allRefs, setAllRefs] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(0)
-  const [page, setPage] = useState({ key: '', offset: 0, retry: 0 })
+  const [page, setPage] = useState<ReturnType<typeof historySearchChange>>(null)
   const [search, setSearch] = useState<{
     key: string
     entries: Commit[]
@@ -89,7 +89,20 @@ export function GitHistory({
   const selectedResult = currentSearch?.entries[
     Math.min(selectedIndex, currentSearch.entries.length - 1)
   ]
-  const searchRequest = page.key === searchKey ? page : { key: searchKey, offset: 0, retry: 0 }
+  const searchRequest = page?.key === searchKey ? page : { offset: 0, retry: 0, delay: 0 }
+
+  function editSearch(value: string) {
+    setQuery(value)
+    const change = historySearchChange(query, value, historyKey, allRefs)
+    if (!change) return
+    setSearch(null)
+    setPage(change)
+  }
+
+  function clearSearch() {
+    editSearch('')
+    searchRef.current?.focus()
+  }
 
   useEffect(() => {
     if (!activeSearch) return
@@ -146,13 +159,13 @@ export function GitHistory({
               }))
           })
       },
-      offset === 0 && !searchRequest.retry ? 180 : 0,
+      searchRequest.delay,
     )
     return () => {
       active = false
       clearTimeout(timer)
     }
-  }, [client, cwd, searchKey, searchRequest.offset, searchRequest.retry])
+  }, [client, cwd, searchKey, searchRequest.offset, searchRequest.retry, searchRequest.delay])
 
   useEffect(() => {
     setSelectedIndex(0)
@@ -271,10 +284,7 @@ export function GitHistory({
       commit: entry,
       local,
       githubBase: githubRemoteBase(origin),
-      restore: () => {
-        if (activeSearch) searchRef.current?.focus()
-        else row?.focus()
-      },
+      restore: () => restoreHistoryFocus(searchRef.current, row),
     }
     owned.current = request
     dispatch({ type: 'open', request })
@@ -282,7 +292,7 @@ export function GitHistory({
   function requestSearchPage() {
     if (!currentSearch || currentSearch.loading) return
     const offset = currentSearch.error ? searchRequest.offset : currentSearch.next
-    if (offset !== null) setPage({ key: searchKey, offset, retry: searchRequest.retry + 1 })
+    if (offset !== null) setPage({ key: searchKey, offset, retry: searchRequest.retry + 1, delay: 0 })
   }
 
   const mergeBaseIndex = currentHistory?.entries.findIndex((entry) => entry.sha === mergeBase) ?? -1
@@ -295,7 +305,16 @@ export function GitHistory({
   }
 
   return (
-    <section>
+    <section
+      onKeyDown={(event) => {
+        if (event.defaultPrevented || event.key !== 'Escape' ||
+            (event.target as HTMLElement).closest('select, [role="menu"], [role="listbox"]')) return
+        if (historySearchKey(event, event.nativeEvent.isComposing, query, 0, false) !== 'clear') return
+        event.preventDefault()
+        event.stopPropagation()
+        clearSearch()
+      }}
+    >
       <h3>History</h3>
       <div className={styles.searchRow}>
         <div className={styles.searchField}>
@@ -319,10 +338,7 @@ export function GitHistory({
             aria-label="Search commits"
             placeholder="Search commits"
             value={query}
-            onChange={(event) => {
-              setPage({ key: '', offset: 0, retry: 0 })
-              setQuery(event.target.value)
-            }}
+            onChange={(event) => editSearch(event.target.value)}
             onKeyDown={(event) => {
               const entries = currentSearch?.entries ?? []
               const action = historySearchKey(
@@ -335,10 +351,8 @@ export function GitHistory({
               if (action === null) return
               event.preventDefault()
               event.stopPropagation()
-              if (action === 'clear') {
-                setPage({ key: '', offset: 0, retry: 0 })
-                setQuery('')
-              } else if (action === 'retry') requestSearchPage()
+              if (action === 'clear') clearSearch()
+              else if (action === 'retry') requestSearchPage()
               else if (action === 'open') {
                 if (selectedResult) toggleCommit(selectedResult)
               } else setSelectedIndex((index) => historySelection(index, entries.length, action))
@@ -349,11 +363,7 @@ export function GitHistory({
               type="button"
               className={styles.searchClear}
               aria-label="Clear search"
-              onClick={() => {
-                setPage({ key: '', offset: 0, retry: 0 })
-                setQuery('')
-                searchRef.current?.focus()
-              }}
+              onClick={clearSearch}
             >
               <svg
                 width="12"
@@ -375,8 +385,11 @@ export function GitHistory({
           aria-label="Search scope"
           value={allRefs ? 'all' : 'current'}
           onChange={(event) => {
-            setPage({ key: '', offset: 0, retry: 0 })
-            setAllRefs(event.target.value === 'all')
+            const next = event.target.value === 'all'
+            if (next === allRefs) return
+            setPage(null)
+            setSearch(null)
+            setAllRefs(next)
           }}
         >
           <option value="current">{searchBase ? (baseBranch ?? 'Default base') : branch}</option>

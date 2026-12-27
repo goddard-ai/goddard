@@ -22,3 +22,28 @@ export function historySelection(index: number, length: number, delta: 1 | -1) {
   if (!length) return 0
   return (Math.min(index, length - 1) + length + delta) % length
 }
+
+export function historySearchChange(
+  previous: string,
+  next: string,
+  history: string,
+  allRefs: boolean,
+) {
+  if (previous.trim() === next.trim()) return null
+  return {
+    key: JSON.stringify([history, next.trim(), allRefs]),
+    offset: 0,
+    retry: 0,
+    delay: next.trim() ? 180 : 0,
+  }
+}
+
+// History stays mounted while a diff is open. Its query and rows can
+// change before the overview closes, even on the same checkout.
+export function restoreHistoryFocus(input: HTMLInputElement | null, row?: HTMLElement) {
+  if (!input) return
+  if (input.value.trim()) return input.focus()
+  const panel = input.closest('aside')
+  if (row && panel?.contains(row)) row.focus()
+  else panel?.focus()
+}
