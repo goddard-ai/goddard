@@ -140,7 +140,7 @@ func (c ghClient) repo(ctx context.Context) (json.RawMessage, error) {
 }
 
 func workspaceGitHub(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "tag", "run_id", "state", "query", "number", "input", "kind", "body")
+	fields, err := exactObject(raw, "type", "cwd", "tag", "run_id", "state", "query", "number", "input", "kind", "body", "branch", "head_branch")
 	if err != nil {
 		return nil, err
 	}
@@ -150,6 +150,8 @@ func workspaceGitHub(ctx context.Context, action string, raw json.RawMessage) (j
 	}
 	c := newGHClient(cwd)
 	switch action {
+	case "listPullRequests", "listRepoPullRequests", "getPullRequest", "fetchPullRequestHead":
+		return c.pullRequestAction(ctx, action, fields)
 	case "listIssues", "getIssue", "createIssue", "postWorkItemComment":
 		return c.issueAction(ctx, action, fields)
 	case "resolveGitHubRepo":

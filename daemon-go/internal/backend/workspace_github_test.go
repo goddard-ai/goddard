@@ -152,3 +152,62 @@ esac
 		compare("postWorkItemComment", map[string]any{"kind": kind, "number": 8, "body": "reject"}, false)
 	}
 }
+
+func TestWorkspaceGitHubPullsMatchRust(t *testing.T) {
+	dir := fixtureGH(t, `
+case "$1 $2" in
+ "pr list")
+ echo '[{"number":2,"title":"One","url":"u","state":"MERGED","author":{"login":"bob"},"headRefName":"branch","baseRefName":"main","additions":10,"deletions":0,"reviewDecision":"APPROVED","statusCheckRollup":[{"state":"EXPECTED"},{"state":"ERROR"}]},{"number":4,"title":"Legacy","url":"u","state":"UNKNOWN"}]';;
+ "pr view")
+ echo '{"number":3,"title":"Two","url":"url","state":"OPEN","isDraft":true,"reviewDecision":"CHANGES_REQUESTED","statusCheckRollup":[{"status":"IN_PROGRESS","name":"waiting"},{"name":"tests","status":"COMPLETED","conclusion":"SUCCESS","detailsUrl":"https://example.invalid/actions/runs/123/job/42","startedAt":"2026-01-01T00:00:00Z","completedAt":"2026-01-01T00:00:07Z"},{"state":"FAILURE","context":"ci","targetUrl":"u"}],"comments":[{"body":"hi"}],"files":[{"path":"file","additions":3}],"commits":[{"oid":"sha","authors":[{"login":""},{"login":"first"}],"authoredDate":"2026-01-01T00:00:00Z"}]}' ;;
+ "api --paginate")
+ [ "$4" = "repos/{owner}/{repo}/pulls/3/comments" ] || exit 1
+ echo '[[{"line":14,"body":"older"}],[{"user":{"login":"check[bot]"},"path":"file","body":"new","original_start_line":2,"original_line":4,"created_at":"2026-01-02T00:00:00Z"}]]';;
+ *) exit 1;;
+esac
+`)
+	goClient, rustClient := worktreeOracleClients(t)
+	for i, op := range []map[string]any{
+		{"type": "listRepoPullRequests", "state": "all", "query": "feature"},
+		{"type": "listPullRequests", "head_branch": "branch"},
+		{"type": "getPullRequest", "number": 3},
+		{"type": "getPullRequest", "number": 4},
+	} {
+		op["cwd"] = dir
+		got, want := worktreeRequest(t, goClient, 3500+i, op), worktreeRequest(t, rustClient, 3500+i, op)
+		if got["status"] != "ok" || !reflect.DeepEqual(got, want) {
+			t.Fatal(op, got, want)
+		}
+		if i == 2 {
+			detail := got["payload"].(map[string]any)["result"].(map[string]any)["detail"].(map[string]any)
+			if len(detail["reviewComments"].([]any)) != 2 {
+				t.Fatal(detail)
+			}
+		}
+	}
+}
+
+func TestWorkspaceGitHubFetchHead(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	goClient, rustClient := worktreeOracleClients(t)
+	root := t.TempDir()
+	repo := setupWorktreeRepo(t, root)
+	origin := filepath.Join(root, "remote.git")
+	worktreeTestGit(t, root, "init", "--bare", "-b", "main", origin)
+	worktreeTestGit(t, repo, "remote", "add", "origin", origin)
+	worktreeTestGit(t, repo, "push", "origin", "feature:refs/pull/7/head")
+	for i, branch := range []string{"fixture-go", "fixture-rust"} {
+		client := goClient
+		if i == 1 {
+			client = rustClient
+		}
+		got := worktreeRequest(t, client, 3550+i, map[string]any{"type": "fetchPullRequestHead", "cwd": repo, "branch": branch, "number": 7})
+		if got["status"] != "ok" {
+			t.Fatal(got)
+		}
+		if worktreeTestGit(t, repo, "rev-parse", branch) != worktreeTestGit(t, repo, "rev-parse", "HEAD") {
+			t.Fatal("wrong head")
+		}
+	}
+}
