@@ -21,6 +21,7 @@ import (
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/backend"
 	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
+	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/integrations"
 	"github.com/goddard-ai/goddard/daemon-go/internal/localization"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
@@ -210,7 +211,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if daemonName == "" {
 		daemonName = "Goddard"
 	}
-	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, automations)
+	contacts := &backend.FriendsBackend{Store: &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}, Fallback: automations}
+	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, contacts)
 	if err != nil {
 		return fmt.Errorf("load paired clients: %w", err)
 	}

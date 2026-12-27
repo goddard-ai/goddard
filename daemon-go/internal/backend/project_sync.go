@@ -4,23 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
-)
 
-// Match the same repository across HTTPS, SSH and Git's scp-like syntax.
-func normalizeProjectOrigin(origin string) string {
-	s := strings.TrimRight(strings.TrimSpace(origin), "/")
-	for _, prefix := range []string{"https://", "http://", "ssh://", "git://"} {
-		if rest, ok := strings.CutPrefix(s, prefix); ok {
-			s = rest
-			break
-		}
-	}
-	if rest, ok := strings.CutPrefix(s, "git@"); ok {
-		s = strings.Replace(rest, ":", "/", 1)
-	}
-	return strings.ToLower(strings.TrimSuffix(strings.TrimRight(s, "/"), ".git"))
-}
+	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
+)
 
 func projectSyncInfo(ctx context.Context, path string) (string, string, error) {
 	if path == "" {
@@ -54,7 +40,7 @@ func (b *WorkspaceFileBackend) matchingSyncProject(ctx context.Context, origin s
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
-		if err != nil || normalizeProjectOrigin(candidate) != normalizeProjectOrigin(origin) {
+		if err != nil || friends.NormalizeOrigin(candidate) != friends.NormalizeOrigin(origin) {
 			continue
 		}
 		if match != "" {
@@ -111,7 +97,7 @@ func (b *WorkspaceFileBackend) projectSync(ctx context.Context, kind string, com
 	if err != nil {
 		return nil, err
 	}
-	if normalizeProjectOrigin(actual) != normalizeProjectOrigin(origin) || current != branch {
+	if friends.NormalizeOrigin(actual) != friends.NormalizeOrigin(origin) || current != branch {
 		return nil, errors.New("project origin or checked-out branch changed; select the matching branch and retry")
 	}
 	ref := "refs/heads/" + branch

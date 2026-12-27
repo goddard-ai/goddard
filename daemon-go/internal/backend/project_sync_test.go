@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -27,7 +28,7 @@ func TestProjectSyncInfoAgainstRust(t *testing.T) {
 
 func TestProjectSyncCommittedChangesOnly(t *testing.T) {
 	for _, origin := range []string{"git@github.com:Org/Repo.git", "ssh://git@github.com/org/repo.git", "https://GitHub.com/Org/Repo.git/", "http://github.com/org/repo/", "git://github.com/org/repo"} {
-		if normalizeProjectOrigin(origin) != "github.com/org/repo" {
+		if friends.NormalizeOrigin(origin) != "github.com/org/repo" {
 			t.Fatal(origin)
 		}
 	}

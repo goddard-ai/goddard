@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/wireuuid"
@@ -40,6 +41,7 @@ type HubMessage struct {
 	Settings    json.RawMessage
 	Automations json.RawMessage
 	Pairing     json.RawMessage
+	Friends     json.RawMessage
 	Revision    uint64
 	QueueID     string
 }
@@ -81,6 +83,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type  string          `json:"type"`
 			State json.RawMessage `json:"state"`
 		}{m.Type, m.Pairing})
+	case "friendsChanged":
+		return json.Marshal(struct {
+			Type  string          `json:"type"`
+			State json.RawMessage `json:"state"`
+		}{m.Type, m.Friends})
 	case "friendSessionClosed":
 		return json.Marshal(struct {
 			Type      string `json:"type"`
@@ -266,7 +273,14 @@ func (h *Hub) BroadcastAutomationsChanged(state json.RawMessage) {
 
 // BroadcastPairingChanged sends a credential-free pairing snapshot to desktop feeds.
 func (h *Hub) BroadcastPairingChanged(state json.RawMessage) {
-	payload := append(json.RawMessage(nil), state...)
+	h.broadcastDesktop(HubMessage{Type: "pairingChanged", Pairing: slices.Clone(state)})
+}
+
+func (h *Hub) BroadcastFriendsChanged(state json.RawMessage) {
+	h.broadcastDesktop(HubMessage{Type: "friendsChanged", Friends: slices.Clone(state)})
+}
+
+func (h *Hub) broadcastDesktop(message HubMessage) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for id, sub := range h.subscribers {
@@ -274,7 +288,7 @@ func (h *Hub) BroadcastPairingChanged(state json.RawMessage) {
 			continue
 		}
 		select {
-		case sub.messages <- HubMessage{Type: "pairingChanged", Pairing: payload}:
+		case sub.messages <- message:
 		default:
 			h.removeSubscriber(id)
 			close(sub.kicked)
