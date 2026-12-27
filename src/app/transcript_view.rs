@@ -6196,7 +6196,8 @@ impl Waku {
             RequestStatus::Cancelled => tr!("session.stopped"),
         };
         let header = if reader.settled_cards.contains(&prompt.id) {
-            let completion = (request.status == RequestStatus::Completed).then(|| {
+            let expanded = reader.expanded_cards.contains(&prompt.id);
+            let completion = (expanded && request.status == RequestStatus::Completed).then(|| {
                 match request.employees.len() {
                     0 => tr!("boss.chat_completed"),
                     1 => tr!("boss.completed_one_employee"),
@@ -6221,7 +6222,7 @@ impl Waku {
                 theme,
                 cx,
             );
-            if !reader.expanded_cards.contains(&prompt.id) {
+            if !expanded {
                 return Some(div().pt(px(BOSS_CHAT_GROUP_GAP)).child(disclosure).into_any_element());
             }
             disclosure
