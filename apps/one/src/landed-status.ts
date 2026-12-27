@@ -1,3 +1,4 @@
+import { refreshUpstream } from './upstream-refresh'
 import type { WakuClient } from '@waku/client'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 
@@ -7,6 +8,7 @@ type Listener = (value: LandedStatus) => void
 // Multiple visible receipts can refer to the same base. Keep one read and
 // connection subscription alive for exactly as long as a receipt needs them.
 function createStatus(client: WakuClient, cwd: string, base: string) {
+  const autoFetch = new Set<Listener>()
   const listeners = new Set<Listener>()
   let status: LandedStatus = null
   let revision = 0
@@ -23,6 +25,7 @@ function createStatus(client: WakuClient, cwd: string, base: string) {
     queueMicrotask(async () => {
       scheduled = false
       if (!listeners.size || !client.connected || pushing) return
+      if (autoFetch.size) void refreshUpstream(client, cwd, base)
       const request = revision
       let value: LandedStatus = null
       try {
@@ -50,6 +53,7 @@ function createStatus(client: WakuClient, cwd: string, base: string) {
   refresh()
   return {
     listeners,
+    autoFetch,
     refresh,
     setPushing(active: boolean) {
       pushing = active
@@ -75,6 +79,7 @@ export function watchLandedStatus(
   cwd: string,
   base: string,
   listener: Listener,
+  autoFetch = false,
 ) {
   const entries = clients.get(client) ?? new Map<string, ReturnType<typeof createStatus>>()
   clients.set(client, entries)
@@ -82,10 +87,15 @@ export function watchLandedStatus(
   const entry = entries.get(key) ?? createStatus(client, cwd, base)
   entries.set(key, entry)
   entry.listeners.add(listener)
+  if (autoFetch) {
+    entry.autoFetch.add(listener)
+    if (client.connected) void refreshUpstream(client, cwd, base)
+  }
   listener(entry.value)
   const stop = subscribeWorkspaceInvalidation(client, taskId, entry.refresh, cwd)
   return () => {
     stop()
+    entry.autoFetch.delete(listener)
     if (!entry.listeners.delete(listener) || entry.listeners.size) return
     entry.dispose()
     entries.delete(key)

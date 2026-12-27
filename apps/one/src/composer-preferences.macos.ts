@@ -9,6 +9,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
   suggestLand: boolean
+  autoFetchRemotes: boolean
   autoCommitReminderOnLand: boolean
   autoResolveLandConflicts: boolean
   autoResolveInChat: boolean
@@ -51,6 +52,7 @@ export function readMacDesktopPreferences(): {
   const defaults = {
     locale: desktopLocale('system', preferred),
     suggestLand: true,
+    autoFetchRemotes: true,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
     autoResolveInChat: false,
@@ -105,6 +107,7 @@ export function readMacDesktopPreferences(): {
       new_worktree_sync_branches?: unknown
       action_predictions_enabled?: unknown
       disabled_suggested_actions?: unknown
+      auto_fetch_remotes?: unknown
       auto_commit_reminder_on_land?: unknown
       auto_resolve_land_conflicts?: unknown
       auto_resolve_in_chat?: unknown
@@ -161,6 +164,7 @@ export function readMacDesktopPreferences(): {
         : {}
     return {
       suggestLand: landSuggestionsEnabled(value),
+      autoFetchRemotes: value.auto_fetch_remotes !== false,
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,
       autoResolveLandConflicts: value.auto_resolve_land_conflicts === true,
       autoResolveInChat: value.auto_resolve_in_chat === true,

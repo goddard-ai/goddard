@@ -213,7 +213,7 @@ import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
-import { readGitOverrides, saveGitOverride, type GitExperiment } from './git-experiments'
+import { readGitOverrides, saveGitOverride, type GitPreference } from './git-experiments'
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
@@ -405,6 +405,7 @@ function DesktopWorkspace() {
   } | null>(null)
   const [desktopPreferences, setDesktopPreferences] = useState({
     locale: 'en' as DesktopLocale,
+    autoFetchRemotes: false,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
     autoResolveInChat: false,
@@ -6031,7 +6032,7 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
-  function changeGitExperiment(field: GitExperiment, enabled: boolean) {
+  function changeGitPreference(field: GitPreference, enabled: boolean) {
     try {
       saveGitOverride(desktopPreferencesOwner, field, enabled, localStorage)
     } catch {
@@ -6171,7 +6172,7 @@ function DesktopWorkspace() {
       deliverAlert={githubInboxDelivery}
     >
     <LandingFollowUpAction.Provider value={acceptLandingFollowUp}>
-    <LandedActions.Provider value={{ notify: pushNotice, archive: landedArchiveAction() }}>
+    <LandedActions.Provider value={{ autoFetch: desktopPreferences.autoFetchRemotes, notify: pushNotice, archive: landedArchiveAction() }}>
     <ShowPushFailure.Provider value={showPushFailure}>
     <LandingTasks.Provider value={(client) => {
       if (client === connectedClient) return taskState ?? undefined
@@ -8395,7 +8396,7 @@ function DesktopWorkspace() {
             return true
           }}
           gitPreferences={desktopPreferences}
-          changeGitExperimentSetting={changeGitExperiment}
+          changeGitPreference={changeGitPreference}
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}

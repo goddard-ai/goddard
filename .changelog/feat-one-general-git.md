@@ -1,0 +1,1 @@
+- One honors automatic upstream fetching for landed tasks. General settings now include Git sync, conflict handling and commit reminder controls.

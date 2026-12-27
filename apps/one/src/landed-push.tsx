@@ -12,6 +12,7 @@ import { refreshLandedStatus, watchLandedStatus, type LandedStatus } from './lan
 import styles from './landed-push.style'
 
 export const LandedActions = createContext<{
+  autoFetch: boolean
   notify: (message: string) => void
   archive?: { client: WakuClient; taskId: string; run: () => void }
 } | null>(null)
@@ -46,12 +47,12 @@ export function LandedPush({
   latest.current = current
   useEffect(() => {
     mounted.current = true
-    const stop = watchLandedStatus(client, taskId, cwd, base, setUpstream)
+    const stop = watchLandedStatus(client, taskId, cwd, base, setUpstream, actions?.autoFetch)
     return () => {
       mounted.current = false
       stop()
     }
-  }, [client, taskId, cwd, base])
+  }, [client, taskId, cwd, base, actions?.autoFetch])
 
   async function push() {
     if (busy.current || !upstream || upstream.ahead === 0 || !current()) return

@@ -1,3 +1,4 @@
+import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
@@ -704,10 +705,18 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     type: 'workspace',
     operation: { type: 'fetchUpstream', cwd: worktree, base: 'smoke-worktree' },
   })
-  const fetch = await fetchUpstream()
+  let invalidated = false
+  const unwatch = subscribeWorkspaceInvalidation(client, 'upstream-fixture', () => {
+    invalidated = true
+  }, worktree)
+  try {
+    await refreshUpstream(client, worktree, 'smoke-worktree')
+  } finally {
+    unwatch()
+  }
   const fetched = await loadCommitReview(context)
   if (
-    fetch.type !== 'workspace' || fetch.result.type !== 'bool' || !fetch.result.value ||
+    !invalidated ||
     gitPanelPrimary(fetched.reviewed) !== 'sync' ||
     fetched.reviewed.upstream?.behind !== 1 ||
     git(worktree, 'rev-parse', 'origin/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD') ||

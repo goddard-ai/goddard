@@ -1,3 +1,5 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { generalGitCards } from './general-git-settings'
 import { subscribe } from 'onyxia/valtio'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { BuildCard } from './build-card'
@@ -17,7 +19,7 @@ import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage } from './friend-settings-page'
 import { matchesExperiment, daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
-import { gitCardsByField, githubIcon, type GitExperiment, type GitPreferences } from './git-experiments'
+import { gitCardsByField, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
 
@@ -126,7 +128,9 @@ function SettingsSwitch({ switches, field }: {
   )
 }
 
-function SwitchCard({ label, description, icon, enabled, pending, toggle, retry, error }: {
+function SwitchCard({ label, description, icon, enabled, pending, toggle, retry, error, options, narrow }: {
+  narrow?: boolean
+  options?: string[]
   label: string
   description: string
   icon: string
@@ -158,7 +162,13 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
           </button>
         )}
       </div>
-      <button
+      {options ? (
+        <select aria-label={label} value={enabled ? '1' : '0'}
+          className={narrow ? styles.strategy : styles.resolution}
+          onChange={event => { if ((event.target.value === '1') !== enabled) toggle() }}>
+          {options.map((option, index) => <option key={index} value={String(index)}>{option}</option>)}
+        </select>
+      ) : <button
         type="button"
         role="switch"
         aria-label={label}
@@ -168,7 +178,7 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
         onClick={toggle}
       >
         <span className={styles.thumb} />
-      </button>
+      </button>}
     </section>
   )
 }
@@ -179,7 +189,7 @@ export function DaemonSettingsPage({
   friendsEnabled,
   changeFriends,
   gitPreferences,
-  changeGitExperimentSetting,
+  changeGitPreference,
   initialFriends,
   localFiles,
   openFriendChat,
@@ -197,7 +207,7 @@ export function DaemonSettingsPage({
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
   gitPreferences: GitPreferences
-  changeGitExperimentSetting(field: GitExperiment, enabled: boolean): boolean
+  changeGitPreference(field: GitPreference, enabled: boolean): boolean
   initialFriends: boolean
   localFiles: boolean
   openFriendChat(id: string): Promise<boolean>
@@ -211,7 +221,7 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'experiments' | 'daemon' | 'computer' | 'friends'>(
+  const [page, setPage] = useState<'general' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
     initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
@@ -254,7 +264,7 @@ export function DaemonSettingsPage({
   const switches = useDaemonSwitches(client)
   const sessionCards = sessionExperiments(query, acknowledged)
   const gitCards = gitExperiments(query, acknowledged)
-  const [failedGitExperiment, setFailedGitExperiment] = useState<GitExperiment | null>(null)
+  const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
   const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
@@ -266,7 +276,10 @@ export function DaemonSettingsPage({
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerRows = matchingComputerRows(query, !external)
   const computerVisible = !!computer && Object.values(computerRows).some(Boolean)
-  const pages = { daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const locale = useContext(DesktopLanguage)
+  const general = desktopText(locale, 'settings.general')
+  const generalCards = generalGitCards(locale, query)
+  const pages = { general: generalCards.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -304,6 +317,16 @@ export function DaemonSettingsPage({
               value={query}
               onValueChange={setQuery}
             />
+            {pages.general && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'general' ? 'page' : undefined}
+                onClick={() => { setPage('general'); setQuery('') }}>
+                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+                  <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
+                </svg>
+                {general}
+              </button>
+            )}
             {visible && (
               <button
                 type="button"
@@ -367,8 +390,23 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {active === 'general' ? general : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
+              {active === 'general' && (
+                <section className={styles.group}>
+                  <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_git')}</h2>
+                  <div className={styles.cards}>
+                    {generalCards.map(({field, label, description, icon, options}) => {
+                      const enabled = gitPreferences[field]
+                      const toggle = () => setFailedGitPreference(changeGitPreference(field, !enabled) ? null : field)
+                      return <SwitchCard key={field} label={label} description={description}
+                        icon={icon} enabled={enabled} toggle={toggle} options={options} narrow={field === 'syncWithMerge'}
+                        retry={failedGitPreference === field ? toggle : undefined}
+                        error="Could not save this setting. Retry" />
+                    })}
+                  </div>
+                </section>
+              )}
               {active === 'friends' && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
@@ -420,7 +458,7 @@ export function DaemonSettingsPage({
                       <h2 className={styles.groupTitle}>Git &amp; review</h2>
                       <div className={styles.cards}>
                         {gitCards.map((field) => {
-                          const toggle = () => setFailedGitExperiment(changeGitExperimentSetting(field, !gitPreferences[field]) ? null : field)
+                          const toggle = () => setFailedGitPreference(changeGitPreference(field, !gitPreferences[field]) ? null : field)
                           return (
                             <SwitchCard
                               key={field}
@@ -430,7 +468,7 @@ export function DaemonSettingsPage({
                                 : githubIcon}
                               enabled={gitPreferences[field]}
                               toggle={toggle}
-                              retry={failedGitExperiment === field ? toggle : undefined}
+                              retry={failedGitPreference === field ? toggle : undefined}
                               error="Could not save this setting. Retry"
                             />
                           )

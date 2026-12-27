@@ -1,3 +1,4 @@
+import { generalGitCards } from './general-git-settings'
 import { expect, test } from 'bun:test'
 import { gitPanelEnabled, readGitOverrides, saveGitOverride } from './git-experiments'
 import type { WakuClient } from '@waku/client'
@@ -161,4 +162,18 @@ test('Git panel follows the GPUI build default until explicitly changed for the 
   const storage = { getItem: (key: string) => values.get(key) ?? null }
   expect(readGitOverrides('local', storage)).toEqual({ gitPanel: false })
   expect(readGitOverrides('other', storage)).toEqual({})
+})
+
+test('General Git controls preserve GPUI choice order and save only explicit per-owner overrides', () => {
+  const values = new Map<string,string>()
+  const storage = { getItem: (key:string) => values.get(key) ?? null, setItem: (key:string, value:string) => values.set(key,value) }
+  const controls = generalGitCards('en','')
+  expect(controls.map(card=>card.field)).toEqual(['syncWithMerge','autoFetchRemotes','autoResolveInChat','autoResolveLandConflicts','autoCommitReminderOnLand'])
+  expect(controls[0]?.options).toEqual(['Rebase','Merge'])
+  expect(generalGitCards('en','git automatically').map(card=>card.field)).toEqual(['autoFetchRemotes'])
+  expect(generalGitCards('ja','同期方法')[0]?.field).toBe('syncWithMerge')
+  saveGitOverride('desktop','autoFetchRemotes',false,storage)
+  saveGitOverride('desktop','syncWithMerge',true,storage)
+  expect(readGitOverrides('desktop',storage)).toEqual({autoFetchRemotes:false,syncWithMerge:true})
+  expect(readGitOverrides('other',storage)).toEqual({})
 })

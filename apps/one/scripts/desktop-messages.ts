@@ -1,6 +1,23 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'settings.general',
+  'settings.group_git',
+  'settings.sync_strategy',
+  'settings.sync_strategy_description',
+  'settings.sync_strategy_merge',
+  'settings.sync_strategy_rebase',
+  'settings.auto_fetch_remotes',
+  'settings.auto_fetch_remotes_description',
+  'settings.sync_conflict_handling',
+  'settings.sync_conflict_handling_description',
+  'settings.conflict_handling_dialog',
+  'settings.conflict_handling_new_chat',
+  'settings.land_conflict_handling',
+  'settings.land_conflict_handling_description',
+  'settings.conflict_handling_task_chat',
+  'settings.land_commit_reminder',
+  'settings.land_commit_reminder_description',
   'menu.copy',
   'menu.paste',
   'menu.select_all',

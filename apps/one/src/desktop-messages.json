@@ -19,6 +19,91 @@
     "ja": "ファイルを読み込み中…",
     "zh-CN": "正在加载文件…"
   },
+  "settings.general": {
+    "en": "General",
+    "ja": "一般",
+    "zh-CN": "通用"
+  },
+  "settings.group_git": {
+    "en": "Git",
+    "ja": "Git",
+    "zh-CN": "Git"
+  },
+  "settings.sync_strategy": {
+    "en": "Sync strategy",
+    "ja": "同期方法",
+    "zh-CN": "同步方式"
+  },
+  "settings.sync_strategy_description": {
+    "en": "How a checkout synced from the new task area integrates upstream commits",
+    "ja": "新規タスク画面から同期したチェックアウトが上流のコミットを取り込む方法",
+    "zh-CN": "从新任务区域同步的检出如何整合上游提交"
+  },
+  "settings.sync_strategy_rebase": {
+    "en": "Rebase",
+    "ja": "リベース",
+    "zh-CN": "变基"
+  },
+  "settings.sync_strategy_merge": {
+    "en": "Merge",
+    "ja": "マージ",
+    "zh-CN": "合并"
+  },
+  "settings.auto_fetch_remotes": {
+    "en": "Fetch remotes automatically",
+    "ja": "リモートを自動フェッチ",
+    "zh-CN": "自动获取远程更新"
+  },
+  "settings.auto_fetch_remotes_description": {
+    "en": "Check the remote in the background so sync and push suggestions reflect upstream as it is now, not as of the last manual fetch",
+    "ja": "バックグラウンドでリモートを確認し、同期やプッシュの提案が最後の手動フェッチ時点ではなく現在の上流の状態を反映するようにします",
+    "zh-CN": "在后台检查远程，让同步和推送建议反映上游的最新状态，而不是上次手动获取时的状态"
+  },
+  "settings.sync_conflict_handling": {
+    "en": "When a sync hits conflicts",
+    "ja": "同期が競合したとき",
+    "zh-CN": "同步遇到冲突时"
+  },
+  "settings.sync_conflict_handling_description": {
+    "en": "A pull, land, or rebase that stops on conflicts opens the dialog — or a fresh chat on the checkout with the resolution steps already sent",
+    "ja": "プル、取り込み、リベースが競合で停止したとき、ダイアログを開くか、解決手順を送信済みの新しいチャットをチェックアウトで開始します",
+    "zh-CN": "当拉取、合入或变基因冲突停止时，打开冲突对话框，或在检出目录上开启一个已发送解决步骤的新聊天"
+  },
+  "settings.conflict_handling_dialog": {
+    "en": "Show the conflict dialog",
+    "ja": "競合ダイアログを表示",
+    "zh-CN": "显示冲突对话框"
+  },
+  "settings.conflict_handling_new_chat": {
+    "en": "Resolve in a new chat",
+    "ja": "新しいチャットで解決",
+    "zh-CN": "在新聊天中解决"
+  },
+  "settings.land_conflict_handling": {
+    "en": "When a land hits conflicts",
+    "ja": "取り込みが競合したとき",
+    "zh-CN": "合入遇到冲突时"
+  },
+  "settings.land_conflict_handling_description": {
+    "en": "Send the resolution prompt to the chat that owns the checkout, queued behind a running turn — the sync setting applies when no session owns it",
+    "ja": "解決プロンプトをチェックアウトを所有するチャットへ送信し、実行中のターンの後ろにキューします — 所有するセッションがないときは同期の設定が適用されます",
+    "zh-CN": "将解决提示发送到拥有该检出目录的聊天，排在正在进行的回合之后 — 没有会话拥有该检出时按同步设置处理"
+  },
+  "settings.conflict_handling_task_chat": {
+    "en": "Resolve in the task's chat",
+    "ja": "タスクのチャットで解決",
+    "zh-CN": "在该任务的聊天中解决"
+  },
+  "settings.land_commit_reminder": {
+    "en": "Remind the task to commit after an empty land",
+    "ja": "取り込むものがないときタスクにコミットを促す",
+    "zh-CN": "合入为空时提醒任务提交更改"
+  },
+  "settings.land_commit_reminder_description": {
+    "en": "When a land reports the base already contains every commit, send the owning task's chat a commit reminder — unless its last message already names a commit",
+    "ja": "ベースがすべてのコミットをすでに含んでいると取り込みが報告したとき、チェックアウトを所有するタスクのチャットへコミットのリマインダーを送信します — 最後のメッセージがすでにコミットを挙げている場合は送信しません",
+    "zh-CN": "当合入报告基准分支已包含所有提交时，向拥有该检出的任务的聊天发送提交提醒 — 除非其最后一条消息已提及提交"
+  },
   "input.find": {
     "en": "Find",
     "ja": "検索",

@@ -12,6 +12,8 @@ const toggle = {
   _disabled: { opacity: 0.55 },
 } as const
 export default {
+  strategy: css({ ...focus, width: '140px', flexShrink: 0 }),
+  resolution: css({ ...focus, width: '200px', flexShrink: 0 }),
   page: css({
     width: '100vw',
     height: '100vh',
