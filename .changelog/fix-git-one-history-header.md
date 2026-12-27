@@ -1,0 +1,1 @@
+- Show the current branch and upstream counts in One’s commit history and localize Git search, loading, and empty states.

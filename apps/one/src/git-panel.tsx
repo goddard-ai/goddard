@@ -1110,7 +1110,6 @@ function ReadyGitPanel({
         />
       )}
       <div className={overview ? styles.hiddenChanges : undefined}>
-        {loading && <p role="status">Loading changes…</p>}
         {error && <p role="alert">{error}</p>}
         {actionError && <p role="alert">{actionError}</p>}
         {notice && <p role="status">{notice}</p>}
@@ -1297,7 +1296,19 @@ function ReadyGitPanel({
             </button>
           </div>
         )}
-        {!loading && !error && !snapshot && <p>No Git repository found.</p>}
+        {!snapshot && !error && (
+          <div
+            className={styles.repositoryState}
+            role="status"
+            aria-label={loading ? desktopText(locale, 'activity.loading') : undefined}
+          >
+            {loading ? (
+              <GitActionIcon name="loading" size={14} />
+            ) : (
+              desktopText(locale, 'git_panel.not_a_repository')
+            )}
+          </div>
+        )}
         {snapshot &&
           changeSections(snapshot).map(({ label, heading, files, staged }) => (
             <section key={label} aria-label={desktopText(locale, label)}>
@@ -1443,7 +1454,7 @@ function ReadyGitPanel({
         cwd={cwd}
         revision={revision}
         searchRef={historySearch}
-        branch={snapshot?.branch ?? 'Current branch'}
+        branch={snapshot?.branch ?? null}
         upstream={snapshot?.upstream ?? null}
         mergeBase={snapshot?.merge_base ?? null}
         baseBranch={

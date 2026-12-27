@@ -1,3 +1,25 @@
+import type { CommitSearchScope } from '@waku/client'
+import { desktopText, type DesktopLocale } from './desktop-language'
+
+export function historyScope(
+  locale: DesktopLocale,
+  branch: string,
+  searchBase: boolean,
+  baseBranch: string | null,
+  allRefs: boolean,
+) {
+  const current = searchBase
+    ? (baseBranch ?? desktopText(locale, 'git_panel.search_default_base'))
+    : branch
+  const all = desktopText(locale, 'git_panel.search_all_refs')
+  const scope: CommitSearchScope = allRefs
+    ? { type: 'allRefs' }
+    : searchBase
+      ? { type: 'base', branch: baseBranch }
+      : { type: 'head' }
+  return { current, all, scope }
+}
+
 export function historySearchKey(
   event: Pick<KeyboardEvent, 'key' | 'altKey' | 'metaKey' | 'ctrlKey' | 'shiftKey' | 'repeat'>,
   composing: boolean | undefined,

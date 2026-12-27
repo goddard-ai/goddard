@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  historyScope,
   historySearchChange,
   historySearchKey,
   historySelection,
@@ -60,4 +61,30 @@ test('closing a diff restores the live query or an attached history row and igno
   restoreHistoryFocus(input)
   restoreHistoryFocus(null, row)
   expect(focused).toEqual(['input', 'row', 'panel', 'panel'])
+})
+
+test('history scope labels preserve literal branches and map to the same daemon scope across locales', () => {
+  expect(historyScope('ja', 'fix/%{name}', false, 'main', false)).toEqual({
+    current: 'fix/%{name}',
+    all: 'すべてのブランチとタグ',
+    scope: { type: 'head' },
+  })
+  expect(historyScope('zh-CN', 'work', true, null, false)).toEqual({
+    current: '默认基准分支',
+    all: '所有分支和标签',
+    scope: { type: 'base', branch: null },
+  })
+  expect(historyScope('en', 'work', true, 'release/next', false)).toEqual({
+    current: 'release/next',
+    all: 'All branches and tags',
+    scope: { type: 'base', branch: 'release/next' },
+  })
+})
+
+test('all refs takes precedence without losing the base scope label', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    const selected = historyScope(locale, 'work', true, 'release/next', true)
+    expect(selected.scope).toEqual({ type: 'allRefs' })
+    expect(selected.current).toBe('release/next')
+  }
 })

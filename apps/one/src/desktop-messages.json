@@ -4,6 +4,11 @@
     "ja": "あなたの回答",
     "zh-CN": "你的回答"
   },
+  "common.retry": {
+    "en": "Retry",
+    "ja": "再試行",
+    "zh-CN": "重试"
+  },
   "session.archive": {
     "en": "Archive",
     "ja": "アーカイブ",
@@ -13,6 +18,16 @@
     "en": "Archive %{name}?",
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
+  },
+  "sidebar.show_more": {
+    "en": "Show more",
+    "ja": "もっと見る",
+    "zh-CN": "显示更多"
+  },
+  "activity.loading": {
+    "en": "Loading…",
+    "ja": "読み込み中…",
+    "zh-CN": "正在加载…"
   },
   "common.cancel": {
     "en": "Cancel",
@@ -204,6 +219,26 @@
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
   },
+  "sync.behind_one": {
+    "en": "1 commit behind %{upstream}",
+    "ja": "%{upstream} より 1 コミット遅れています",
+    "zh-CN": "落后 %{upstream} 1 个提交"
+  },
+  "sync.behind_many": {
+    "en": "%{count} commits behind %{upstream}",
+    "ja": "%{upstream} より %{count} コミット遅れています",
+    "zh-CN": "落后 %{upstream} %{count} 个提交"
+  },
+  "sync.ahead_one": {
+    "en": "1 commit ahead",
+    "ja": "1 コミット進んでいます",
+    "zh-CN": "领先 1 个提交"
+  },
+  "sync.ahead_many": {
+    "en": "%{count} commits ahead",
+    "ja": "%{count} コミット進んでいます",
+    "zh-CN": "领先 %{count} 个提交"
+  },
   "commit.message_placeholder": {
     "en": "Commit message (leave blank to generate)…",
     "ja": "コミットメッセージ（空欄の場合は自動生成）…",
@@ -349,6 +384,61 @@
     "ja": "ステージ解除",
     "zh-CN": "取消暂存"
   },
+  "git_panel.commits": {
+    "en": "Commits",
+    "ja": "コミット",
+    "zh-CN": "提交记录"
+  },
+  "git_panel.search_commits": {
+    "en": "Search commits",
+    "ja": "コミットを検索",
+    "zh-CN": "搜索提交"
+  },
+  "git_panel.clear_search": {
+    "en": "Clear commit search",
+    "ja": "コミット検索をクリア",
+    "zh-CN": "清除提交搜索"
+  },
+  "git_panel.search_default_base": {
+    "en": "Default base",
+    "ja": "デフォルトのベース",
+    "zh-CN": "默认基准分支"
+  },
+  "git_panel.search_all_refs": {
+    "en": "All branches and tags",
+    "ja": "すべてのブランチとタグ",
+    "zh-CN": "所有分支和标签"
+  },
+  "git_panel.searching_commits": {
+    "en": "Searching commits…",
+    "ja": "コミットを検索中…",
+    "zh-CN": "正在搜索提交…"
+  },
+  "git_panel.search_failed": {
+    "en": "Commit search failed",
+    "ja": "コミットの検索に失敗しました",
+    "zh-CN": "提交搜索失败"
+  },
+  "git_panel.no_matching_commits": {
+    "en": "No matching commits",
+    "ja": "一致するコミットがありません",
+    "zh-CN": "没有匹配的提交"
+  },
+  "git_panel.search_more": {
+    "en": "Load more matches",
+    "ja": "さらに表示",
+    "zh-CN": "加载更多匹配项"
+  },
+  "git_panel.no_commits": {
+    "en": "No commits yet",
+    "ja": "コミットはまだありません",
+    "zh-CN": "暂无提交"
+  },
+  "git_panel.up_to_date": {
+    "en": "Up to date",
+    "ja": "最新です",
+    "zh-CN": "已是最新"
+  },
   "git_panel.nothing_staged": {
     "en": "No staged changes",
     "ja": "ステージ済みの変更がありません",
@@ -368,6 +458,11 @@
     "en": "Commit all changes (%{count} files)",
     "ja": "すべての変更をコミット（%{count} ファイル）",
     "zh-CN": "提交所有更改（%{count} 个文件）"
+  },
+  "git_panel.not_a_repository": {
+    "en": "Not a Git repository",
+    "ja": "Git リポジトリではありません",
+    "zh-CN": "不是 Git 仓库"
   },
   "git_panel.open_file": {
     "en": "Open file in editor",
