@@ -1,4 +1,4 @@
-import { checkComputerUse } from './smoke-computer-use'
+import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
 import { rejects } from 'node:assert/strict'
@@ -1760,6 +1760,7 @@ try {
     await daemonSwitch('subagents_enabled', settingsClient, !original)
     if (await daemonSwitch('subagents_enabled', first) !== !original)
       throw new Error('The subagents setting did not reach the other client.')
+    await checkComputerSettings(settingsClient, first)
     await checkDisabledDraft(first, settingsClient, task)
     if (await daemonSwitch('subagents_enabled', first) !== !original)
       throw new Error('Changing draft persistence overwrote the subagents setting.')

@@ -4,7 +4,9 @@ import { BuildCard } from './build-card'
 import { buildLabel, debugBuildRows } from './daemon-settings'
 import { ListenerSettings } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
-import type { WakuClient } from '@waku/client'
+import { ComputerSettingsPage } from './computer-settings-page'
+import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
+import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
@@ -20,16 +22,19 @@ const appBuild = buildLabel(
 
 const warningKey = 'goddard.one.experiments-warning.v1'
 
-type SwitchValues = Record<DaemonSwitch, boolean>
+type SwitchValues = Record<DaemonSwitch, boolean> & {
+  computer: ReturnType<typeof computerValues>
+  owner: WakuClient | null
+}
 
 function useDaemonSwitches(client: WakuClient | null) {
   const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState<DaemonSwitch | 'load' | null>(null)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | null>(null)
   const generation = useRef(0)
   const broadcasts = useRef(0)
   const busy = useRef(false)
-  async function update(field?: DaemonSwitch) {
+  async function update(field?: DaemonSwitch | ComputerEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
     const revision = broadcasts.current
@@ -38,16 +43,26 @@ function useDaemonSwitches(client: WakuClient | null) {
     setPending(true)
     setFailed(null)
     try {
-      if (field && values) {
+      if (typeof field === 'object') {
+        if (values?.owner !== client) return
+        const settings = await editComputerSettings(client, field, current)
+        if (current()) publish(settings)
+        return generation.current === request
+      } else if (field && values) {
         const enabled = await daemonSwitch(field, client, !values[field], current)
-        if (current()) setValues((previous) => previous && { ...previous, [field]: enabled })
+        if (current()) setValues((previous) => previous && {
+          ...previous,
+          [field]: enabled,
+          ...(field === 'computer_use_experiment_enabled'
+            ? { computer: { ...previous.computer, enabled: false } } : {}),
+        })
       } else {
         const response = await client.request({ type: 'getSettings' })
         if (response.type !== 'settings') throw new Error('Daemon settings unavailable.')
         if (current()) publish(response.settings)
       }
     } catch {
-      if (current()) setFailed(field ?? 'load')
+      if (current()) setFailed(typeof field === 'object' ? 'computer' : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -55,8 +70,11 @@ function useDaemonSwitches(client: WakuClient | null) {
       }
     }
   }
-  function publish(settings: SwitchValues) {
+  function publish(settings: DaemonSettings) {
     setValues({
+      owner: client,
+      computer: computerValues(settings),
+      computer_use_experiment_enabled: settings.computer_use_experiment_enabled === true,
       keep_awake: settings.keep_awake,
       subagents_enabled: settings.subagents_enabled,
       wireframes_experiment_enabled: settings.wireframes_experiment_enabled ?? false,
@@ -79,7 +97,7 @@ function useDaemonSwitches(client: WakuClient | null) {
       generation.current++
     }
   }, [client])
-  return { values, pending, failed, update }
+  return { values: values?.owner === client ? values : null, pending, failed, update }
 }
 
 function SettingsSwitch({ switches, field }: {
@@ -173,7 +191,9 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [experiments, setExperiments] = useState(initialExperiments)
+  const [page, setPage] = useState<'experiments' | 'daemon' | 'computer'>(
+    initialExperiments ? 'experiments' : 'daemon',
+  )
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => {
     try {
@@ -216,7 +236,17 @@ export function DaemonSettingsPage({
   const gitCards = gitExperiments(query, acknowledged)
   const [failedGitExperiment, setFailedGitExperiment] = useState<GitExperiment | null>(null)
   const experimentsVisible = !query.trim() || sessionCards.length > 0 || gitCards.length > 0
-  const showExperimentsPage = experimentsVisible && (experiments || !visible)
+  const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
+  const computerRows = matchingComputerRows(query, !external)
+  const computerVisible = !!computer && Object.values(computerRows).some(Boolean)
+  const showComputerPage = computerVisible && (
+    page === 'computer' || (!visible && !(page === 'experiments' && experimentsVisible))
+  )
+  const showExperimentsPage =
+    !showComputerPage && experimentsVisible && (page === 'experiments' || !visible)
+  useEffect(() => {
+    if (page === 'computer' && !computer) setPage('daemon')
+  }, [page, computer])
   return (
     <AlertDialog.Root
       open
@@ -251,9 +281,9 @@ export function DaemonSettingsPage({
             {visible && (
               <button
                 type="button"
-                aria-current={!showExperimentsPage ? 'page' : undefined}
+                aria-current={!showExperimentsPage && !showComputerPage ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => { setExperiments(false); setQuery('') }}
+                onClick={() => { setPage('daemon'); setQuery('') }}
               >
                 <svg
                   width="16"
@@ -271,12 +301,25 @@ export function DaemonSettingsPage({
                 Daemon
               </button>
             )}
+            {computerVisible && (
+              <button
+                type="button"
+                aria-current={showComputerPage ? 'page' : undefined}
+                className={styles.nav}
+                onClick={() => { setPage('computer'); setQuery('') }}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="none" aria-hidden="true">
+                  <path d="m3 3 7 18 2-8 8-2ZM16 2v6m-3-3h6m-4 10 6 6" />
+                </svg>
+                Computer Use
+              </button>
+            )}
             {experimentsVisible && (
               <button
                 type="button"
                 aria-current={showExperimentsPage ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => { setExperiments(true); setQuery('') }}
+                onClick={() => { setPage('experiments'); setQuery('') }}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d="M4 3h16M6 3v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V3M6 14h12" />
@@ -288,8 +331,20 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
+              {showComputerPage && computer && client && (
+                <ComputerSettingsPage
+                  client={client}
+                  local={!external}
+                  values={computer}
+                  rows={computerRows}
+                  searching={!!query.trim()}
+                  pending={switches.pending}
+                  failed={switches.failed === 'computer'}
+                  update={switches.update}
+                />
+              )}
               {showExperimentsPage && !acknowledged && (
                 <section className={styles.warning}>
                   <h2 className={styles.warningTitle}>
@@ -348,7 +403,7 @@ export function DaemonSettingsPage({
                   )}
                 </>
               )}
-              <div hidden={showExperimentsPage || !visible} className={styles.daemonCards}>
+              <div hidden={showExperimentsPage || showComputerPage || !visible} className={styles.daemonCards}>
                 {listener && (
                   <ListenerSettings
                     rows={rows}
@@ -395,7 +450,7 @@ export function DaemonSettingsPage({
                 )}
                 {builds.length > 0 && <BuildCard rows={builds} />}
               </div>
-              {!visible && !experimentsVisible && <div>No settings match your search.</div>}
+              {!visible && !experimentsVisible && !computerVisible && <div>No settings match your search.</div>}
             </div>
           </div>
         </AlertDialog.Popup>

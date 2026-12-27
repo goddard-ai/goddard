@@ -1,3 +1,4 @@
+import { monitorIcon } from './computer-settings'
 import { gitCardsByField, gitFields } from './git-experiments'
 import type { WakuClient } from '@waku/client'
 
@@ -12,6 +13,11 @@ export const switchCards = {
     description: 'Let a session delegate runs to named subagents with per-provider tiers and cost-labeled routing, shown legibly in the transcript. Claude Code, GitHub Copilot, and Pi support the full roster; Codex and OpenCode are advisory-only, and other providers remain disabled. Read-only helpers are enforced only where the provider exposes a tool policy. Applies to sessions started after turning it on.',
     icon: 'M12 8V4H8M6 8h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2ZM2 14h2m16 0h2M9 13v2m6-2v2',
   },
+  computer_use_experiment_enabled: {
+    label: 'Computer Use',
+    description: 'Reveal the Computer Use settings page and let sessions drive Cua Driver capture and input through the bundled helper. Turning it off also turns Computer Use itself off.',
+    icon: monitorIcon,
+  },
   wireframes_experiment_enabled: {
     label: 'Wireframes',
     description: 'Preview low-fidelity screen wireframes from task agents and planning sessions as themed UI in the right panel. Turning this off hides previews without deleting the files.',
@@ -25,7 +31,7 @@ export const switchCards = {
 }
 
 export type DaemonSwitch = keyof typeof switchCards
-const sessionFields = ['subagents_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
+const sessionFields = ['subagents_enabled', 'computer_use_experiment_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
 
 function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
   const page = 'experiments experimental beta preview unfinished opt in early'
@@ -53,11 +59,19 @@ export async function daemonSwitch(
   // gesture so changes made since opening Settings are retained.
   const response = await client.request({ type: 'getSettings' })
   if (response.type !== 'settings' || !current()) throw new Error('Daemon settings unavailable.')
-  if (enabled === undefined || response.settings[field] === enabled)
-    return response.settings[field]
+  if (enabled === undefined) return response.settings[field]
+  // An old settings file can still have the inner switch on while the
+  // experiment is off. Revealing the page must never authorize app control.
+  const computer = field === 'computer_use_experiment_enabled'
+  if (response.settings[field] === enabled && !(computer && !enabled && response.settings.computer_use_enabled))
+    return enabled
   const result = await client.request({
     type: 'updateSettings',
-    settings: { ...response.settings, [field]: enabled },
+    settings: {
+      ...response.settings,
+      [field]: enabled,
+      ...(computer ? { computer_use_enabled: false } : {}),
+    },
   })
   if (result.type !== 'ack' || !current()) throw new Error('Could not update daemon settings.')
   return enabled

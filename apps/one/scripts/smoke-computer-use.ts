@@ -1,3 +1,7 @@
+import type { WakuClient } from '@waku/client'
+import { daemonSwitch } from '../src/daemon-settings'
+import { editComputerSettings } from '../src/computer-settings'
+import { hasComputerGrant, rememberComputerGrant } from '../src/computer-approval'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -81,5 +85,47 @@ export async function checkComputerUse(bundle: string, home: string) {
     throw new Error('The staged JavaScript REPL failed to retain state between requests.')
   console.log(
     'Bundled daemon staged the signed Computer Use helper, matching skill and persistent JavaScript REPL.',
+  )
+}
+
+// Exercise settings persistence against a disposable daemon without launching a
+// provider, requesting OS permissions or granting access to an installed app.
+export async function checkComputerSettings(client: WakuClient, observer: WakuClient) {
+  const grant = {
+    bundleId: 'invalid.fixture.' + crypto.randomUUID(),
+    appName: 'Fixture',
+    verified: true,
+  }
+  const current = () => client.connected
+  const experiment = 'computer_use_experiment_enabled'
+  const original = await daemonSwitch(experiment, client)
+  await daemonSwitch(experiment, client, true)
+  await editComputerSettings(client, { enabled: true }, current)
+  await rememberComputerGrant(client, grant, current)
+  if (!(await hasComputerGrant(observer, grant)))
+    throw new Error('The saved Computer Use grant did not reach the second client.')
+  await daemonSwitch(experiment, client, false)
+  const disabled = await observer.request({ type: 'getSettings' })
+  if (
+    disabled.type !== 'settings' ||
+    disabled.settings.computer_use_enabled ||
+    disabled.settings.computer_use_experiment_enabled ||
+    (await hasComputerGrant(observer, grant))
+  )
+    throw new Error('Experiment opt-out left Computer Use enabled.')
+  await daemonSwitch(experiment, client, true)
+  const revealed = await observer.request({ type: 'getSettings' })
+  if (revealed.type !== 'settings' || revealed.settings.computer_use_enabled)
+    throw new Error('Revealing Computer Use re-enabled access.')
+  await editComputerSettings(client, { revoke: grant }, current)
+  const revoked = await observer.request({ type: 'getSettings' })
+  if (
+    revoked.type !== 'settings' ||
+    revoked.settings.computer_use_allowed_apps.some((saved) => saved.bundleId === grant.bundleId)
+  )
+    throw new Error('Revocation did not remove the saved app grant.')
+  await daemonSwitch(experiment, client, original)
+  console.log(
+    'Two daemon clients confirmed Computer Use opt-in, grant persistence, opt-out and revocation.',
   )
 }

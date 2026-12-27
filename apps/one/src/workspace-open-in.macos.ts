@@ -50,6 +50,22 @@ function preferredAppId(): string | null {
   return null
 }
 
+function applicationIcon(path: string) {
+  const tiff = NSWorkspace.shared.iconForFile(path).tiffRepresentation
+  const bitmap = tiff && NSBitmapImageRep.initData(tiff)
+  const png = bitmap?.representation('png', new Map())
+  if (!png) return null
+  let bytes = ''
+  for (const byte of new Uint8Array(png)) bytes += String.fromCharCode(byte)
+  return `data:image/png;base64,${btoa(bytes)}`
+}
+
+export function bundleIcon(bundleId: string) {
+  const url = NSWorkspace.shared.urlForApplicationWithBundleIdentifier(bundleId)
+  const path = url && NSURL.initString(url)?.path
+  return path ? applicationIcon(path) : null
+}
+
 export function detectWorkspaceOpenApps(): {
   apps: WorkspaceOpenApp[]
   preferred: WorkspaceOpenApp | undefined
@@ -60,13 +76,8 @@ export function detectWorkspaceOpenApps(): {
       const url = workspace.urlForApplicationWithBundleIdentifier(bundle)
       const path = url && NSURL.initString(url)?.path
       if (!url || !path) continue
-      const tiff = workspace.iconForFile(path).tiffRepresentation
-      const bitmap = tiff && NSBitmapImageRep.initData(tiff)
-      const png = bitmap?.representation('png', new Map())
-      if (!png) continue
-      let bytes = ''
-      for (const byte of new Uint8Array(png)) bytes += String.fromCharCode(byte)
-      return [{ id, label, url, icon: `data:image/png;base64,${btoa(bytes)}` }]
+      const icon = applicationIcon(path)
+      if (icon) return [{ id, label, url, icon }]
     }
     return []
   })
