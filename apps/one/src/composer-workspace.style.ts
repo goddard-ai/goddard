@@ -27,6 +27,11 @@ export default {
     color: 'var(--text-secondary)',
     fontSize: 'calc(13px * var(--ui-font-scale, 1))',
     lineHeight: 'calc(16px * var(--ui-font-scale, 1))',
+    '&[data-traits=true]': {
+      color: 'var(--text-tertiary)',
+      minWidth: 0,
+      '& svg': { flexShrink: 0 },
+    },
     '&[data-accent=true]': { color: 'var(--accent)' },
     '&[aria-expanded=true]': { background: 'var(--hairline)' },
     _hover: { background: 'var(--selected)' },

@@ -1089,6 +1089,111 @@
     "ja": "閉じる",
     "zh-CN": "关闭"
   },
+  "common.default": {
+    "en": "Default",
+    "ja": "デフォルト",
+    "zh-CN": "默认"
+  },
+  "models.standard": {
+    "en": "Standard",
+    "ja": "標準",
+    "zh-CN": "标准"
+  },
+  "models.reasoning": {
+    "en": "Reasoning",
+    "ja": "推論レベル",
+    "zh-CN": "推理强度"
+  },
+  "models.service_tier": {
+    "en": "Service Tier",
+    "ja": "サービスティア",
+    "zh-CN": "服务等级"
+  },
+  "models.context_window": {
+    "en": "Context Window",
+    "ja": "コンテキストウィンドウ",
+    "zh-CN": "上下文窗口"
+  },
+  "models.options": {
+    "en": "Model options",
+    "ja": "モデルオプション",
+    "zh-CN": "模型选项"
+  },
+  "model_option.none": {
+    "en": "None",
+    "ja": "なし",
+    "zh-CN": "无"
+  },
+  "model_option.minimal": {
+    "en": "Minimal",
+    "ja": "最小",
+    "zh-CN": "最低"
+  },
+  "model_option.low": {
+    "en": "Low",
+    "ja": "低",
+    "zh-CN": "低"
+  },
+  "model_option.medium": {
+    "en": "Medium",
+    "ja": "中",
+    "zh-CN": "中"
+  },
+  "model_option.high": {
+    "en": "High",
+    "ja": "高",
+    "zh-CN": "高"
+  },
+  "model_option.extra_high": {
+    "en": "Extra High",
+    "ja": "非常に高い",
+    "zh-CN": "极高"
+  },
+  "model_option.max": {
+    "en": "Max",
+    "ja": "最大",
+    "zh-CN": "最高"
+  },
+  "model_option.ultra": {
+    "en": "Ultra",
+    "ja": "超高",
+    "zh-CN": "超高"
+  },
+  "model_option.ultracode": {
+    "en": "Ultracode",
+    "ja": "Ultracode",
+    "zh-CN": "Ultracode"
+  },
+  "model_option.context_200k": {
+    "en": "200K",
+    "ja": "200K",
+    "zh-CN": "200K"
+  },
+  "model_option.context_1m": {
+    "en": "1M",
+    "ja": "1M",
+    "zh-CN": "1M"
+  },
+  "model_option.auto": {
+    "en": "Auto",
+    "ja": "自動",
+    "zh-CN": "自动"
+  },
+  "model_option.fast": {
+    "en": "Fast",
+    "ja": "高速",
+    "zh-CN": "快速"
+  },
+  "model_option.amp_fast_description": {
+    "en": "Use Amp's faster serving tier at a higher usage rate",
+    "ja": "使用量が増える代わりに、Amp の高速な処理階層を使用します",
+    "zh-CN": "使用 Amp 的快速服务等级，但会消耗更多用量"
+  },
+  "model_option.fast_description": {
+    "en": "Faster responses at a higher usage rate",
+    "ja": "使用量が増える代わりに、応答を高速化します",
+    "zh-CN": "更快获得回复，但会消耗更多用量"
+  },
   "session.agent_archive_request_many": {
     "en": "Archive %{count} tasks?",
     "ja": "%{count} 件のタスクをアーカイブしますか？",

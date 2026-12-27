@@ -75,6 +75,26 @@ export function modelAndEffort(
   return { model, effort }
 }
 
+export function selectedTier(
+  task: Pick<AgentSession, 'provider' | 'model' | 'service_tier'>,
+  model: ProviderModel,
+) {
+  const explicit = task.service_tier
+  if (
+    explicit &&
+    (explicit === 'default' || model.service_tiers.some((tier) => tier.id === explicit))
+  )
+    return explicit
+  const suffix = task.model && sidebarCatalogModel([model], task.model, task.provider)?.suffix
+  if (
+    suffix &&
+    suffix.split('-').includes('fast') &&
+    model.service_tiers.some((tier) => tier.id === 'fast')
+  )
+    return 'fast'
+  return model.default_service_tier ?? 'default'
+}
+
 export function sidebarModelDetail(
   task: Pick<AgentSession, 'provider' | 'model' | 'reasoning_effort'>,
   models: readonly ProviderModel[],

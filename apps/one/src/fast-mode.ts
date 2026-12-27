@@ -1,3 +1,4 @@
+import { selectedTier } from './sidebar-model-detail'
 import { sameSessionRuntimeOptions, type SlashCommand } from '@waku/client'
 import { providerModels, selectedModel } from './model-settings'
 import { discoverTaskCommands } from './command-submission'
@@ -27,8 +28,8 @@ export async function toggleFast(
   const fast = model?.service_tiers.find(
     (tier) => tier.id === 'fast' || tier.id === 'priority' || tier.label.toLowerCase() === 'fast',
   )
-  if (!fast) return false
-  const tier = task.service_tier === fast.id ? 'default' : fast.id
+  if (!model || !fast) return false
+  const tier = selectedTier(task, model) === fast.id ? 'default' : fast.id
   if (!target.saveModelOptions) throw new Error('Model settings are unavailable.')
   if (target.draft) {
     await target.saveModelOptions({ ...task, service_tier: tier })

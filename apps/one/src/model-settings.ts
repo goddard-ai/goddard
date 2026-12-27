@@ -1,3 +1,4 @@
+import { sidebarCatalogModel } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
 import {
   promptConfigurationForSession,
@@ -26,10 +27,9 @@ export async function providerModels(client: WakuClient, provider: AgentSession[
 }
 
 export function selectedModel(models: ProviderModel[], task: AgentSession) {
-  return (
-    models.find((item) => item.id === task.model) ??
-    (!task.model ? (models.find((item) => item.is_default) ?? models[0]) : undefined)
-  )
+  return task.model
+    ? sidebarCatalogModel(models, task.model, task.provider)?.model
+    : (models.find((item) => item.is_default) ?? models[0])
 }
 
 export async function saveModelSettings(client: WakuClient, next: AgentSession) {
@@ -60,9 +60,15 @@ export function effortLocked(status: AgentSession['status']) {
   return ['connecting', 'working', 'waiting', 'background'].includes(status)
 }
 
+export type ModelTrait = 'reasoning_effort' | 'service_tier' | 'context_window'
+
 // The configuration RPC writes every model trait. Refresh the owning task
 // before changing one field, and never write through a superseded visit.
-export async function chooseEffort(target: CompactTarget, effort: string | null) {
+export async function chooseModelTrait(
+  target: CompactTarget,
+  field: ModelTrait,
+  value: string | null,
+) {
   const { client, task, saveModelOptions } = target
   const valid = () => client.connected && target.current()
   if (!saveModelOptions || !valid() || effortLocked(task.status)) return
@@ -79,8 +85,8 @@ export async function chooseEffort(target: CompactTarget, effort: string | null)
       effortLocked(session.status) ||
       !sameSessionRuntimeOptions(task, session)
     )
-      throw new Error('Task settings changed. Try choosing the reasoning effort again.')
+      throw new Error('Task settings changed. Try choosing the model option again.')
     latest = session
   }
-  await saveModelOptions({ ...latest, reasoning_effort: effort })
+  await saveModelOptions({ ...latest, [field]: value })
 }

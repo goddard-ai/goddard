@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import type { CompactTarget } from './compact-context'
-import { chooseEffort, effortLocked } from './model-settings'
+import { chooseModelTrait, effortLocked } from './model-settings'
 import { newTask } from './new-task'
 import { effortKeys, effortOptions, openChoices, stepChoice } from './workspace-keyboard'
 
@@ -116,16 +116,16 @@ function fixture() {
 
 test('existing tasks recheck the owning daemon and drafts change only in memory', async () => {
   const { target, state, saved } = fixture()
-  await chooseEffort(target, null)
+  await chooseModelTrait(target, 'reasoning_effort', null)
   expect(saved[0]).toEqual({ ...state.hydrated, reasoning_effort: null })
-  await chooseEffort({ ...target, draft: true }, 'low')
+  await chooseModelTrait({ ...target, draft: true }, 'reasoning_effort', 'low')
   expect(saved[1]).toEqual({ ...target.task, reasoning_effort: 'low' })
   expect(state.reads).toBe(1)
 })
 
 test('switching tasks, becoming busy or changing model settings cannot overwrite a task', async () => {
   const { state, target, saved } = fixture()
-  const pending = chooseEffort(target, 'low')
+  const pending = chooseModelTrait(target, 'reasoning_effort', 'low')
   state.active = false
   await pending
   state.active = true
@@ -136,11 +136,29 @@ test('switching tasks, becoming busy or changing model settings cannot overwrite
     { archived_at: 1 },
   ]) {
     state.hydrated = { ...target.task, ...patch }
-    await expect(chooseEffort(target, 'low')).rejects.toThrow('Task settings changed')
+    await expect(chooseModelTrait(target, 'reasoning_effort', 'low')).rejects.toThrow(
+      'Task settings changed',
+    )
   }
   for (const status of ['connecting', 'working', 'waiting', 'background'] as const) {
     expect(effortLocked(status)).toBe(true)
-    await chooseEffort({ ...target, task: { ...target.task, status } }, 'low')
+    await chooseModelTrait(
+      { ...target, task: { ...target.task, status } },
+      'reasoning_effort',
+      'low',
+    )
   }
   expect(saved).toEqual([])
+})
+
+test('service and context picks preserve other hydrated traits and cannot cross visits', async () => {
+  const { state, target, saved } = fixture()
+  await chooseModelTrait(target, 'service_tier', 'default')
+  expect(saved[0]).toEqual({ ...state.hydrated, service_tier: 'default' })
+  await chooseModelTrait(target, 'context_window', '1m')
+  expect(saved[1]).toEqual({ ...state.hydrated, context_window: '1m' })
+  const pending = chooseModelTrait(target, 'context_window', '200k')
+  state.active = false
+  await pending
+  expect(saved).toHaveLength(2)
 })

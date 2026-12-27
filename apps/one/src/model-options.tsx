@@ -1,3 +1,5 @@
+import { modelTraits } from './model-traits'
+import { ModelTraitsMenu } from './model-traits-menu'
 import {
   draftEnvironment,
   environmentOptions,
@@ -16,7 +18,7 @@ import { favoriteCycleOptions } from './favorite-cycle'
 import { sessionProviderLocked, type ProviderKind } from '@waku/client'
 import { favoriteCatalog, sidebarProviderModels } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
-import { chooseEffort, effortLocked, providerCatalog, selectedModel } from './model-settings'
+import { chooseModelTrait, effortLocked, providerCatalog, type ModelTrait } from './model-settings'
 import type { AgentSession, ProviderModel, ProviderAgentPreset, WakuClient } from '@waku/client'
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
@@ -183,13 +185,12 @@ export function ModelOptions({
     environmentState,
   ])
 
-  const model = selectedModel(models, task)
-  async function update(patch: Partial<Patch>, keyboard = false) {
+  async function update(patch: Partial<Patch>, trait?: ModelTrait) {
     if (saving) return
     setSaving(true)
     setError(null)
     try {
-      if (keyboard && target) await chooseEffort(target, patch.reasoning_effort ?? null)
+      if (trait && target) await chooseModelTrait(target, trait, patch[trait] ?? null)
       else await onChange?.(patch)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not change model settings.')
@@ -199,6 +200,19 @@ export function ModelOptions({
   }
   const efforts = effortOptions(locale, task, models)
   const locked = effortLocked(task.status) || (liveStatus !== undefined && effortLocked(liveStatus))
+  const traits = modelTraits(locale, task, models, efforts)
+  function chooseTrait(field: ModelTrait, value: string | null) {
+    if (
+      disabled ||
+      locked ||
+      saving ||
+      !client?.connected ||
+      target === null ||
+      task[field] === value
+    )
+      return
+    void update({ [field]: value }, field)
+  }
   const { slots, windows, recent } = useContext(DesktopFavorites)
   const providerLocked = !!target && !target.draft && sessionProviderLocked(task)
   const [catalogs, setCatalogs] = useState<{
@@ -467,7 +481,7 @@ export function ModelOptions({
           disabled={locked}
           terminalFocused={terminalFocused}
           choose={(row) => {
-            if (row.kind === 'effort') void update({ reasoning_effort: row.value }, true)
+            if (row.kind === 'effort') chooseTrait('reasoning_effort', row.value)
           }}
         />
       )}
@@ -508,66 +522,6 @@ export function ModelOptions({
           ))}
         </select>
       </label>
-      {model && model.reasoning_efforts.length > 0 && (
-        <label>
-          Reasoning{' '}
-          <select
-            aria-label="Reasoning"
-            value={task.reasoning_effort ?? ''}
-            disabled={disabled || saving}
-            onChange={(event) => {
-              void update({ reasoning_effort: event.target.value || null })
-            }}
-          >
-            <option value="">Default</option>
-            {model.reasoning_efforts.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {model && model.service_tiers.length > 0 && (
-        <label>
-          Service tier{' '}
-          <select
-            aria-label="Service tier"
-            value={task.service_tier ?? ''}
-            disabled={disabled || saving}
-            onChange={(event) => {
-              void update({ service_tier: event.target.value || null })
-            }}
-          >
-            <option value="">Default</option>
-            {model.service_tiers.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
-      {model && model.context_windows.length > 0 && (
-        <label>
-          Context{' '}
-          <select
-            aria-label="Context window"
-            value={task.context_window ?? ''}
-            disabled={disabled || saving}
-            onChange={(event) => {
-              void update({ context_window: event.target.value || null })
-            }}
-          >
-            <option value="">Default</option>
-            {model.context_windows.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      )}
       {error && (
         <span className={styles.error} role="status">
           {error}
@@ -581,6 +535,14 @@ export function ModelOptions({
       <ComposerModelControls.Provider
         value={
           <>
+            {traits && (
+              <ModelTraitsMenu
+                key={JSON.stringify([task.id, task.provider, task.model])}
+                traits={traits}
+                disabled={target === null || disabled || locked || saving || !client?.connected}
+                choose={chooseTrait}
+              />
+            )}
             {preset}
             {access}
           </>

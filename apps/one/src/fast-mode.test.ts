@@ -118,3 +118,14 @@ test('host switches and concurrent configuration changes prevent a stale tier wr
     expect(saved).toHaveLength(0)
   }
 })
+
+test('Fast turns off a packed Fast alias until explicitly re-enabled', async () => {
+  const { target, saved } = setup('fast')
+  target.draft = true
+  target.task.model = 'selected-high-fast'
+  expect(await toggleFast(target, () => true, builtin)).toBe(true)
+  expect(saved[0]?.service_tier).toBe('default')
+  target.task = saved[0]!
+  expect(await toggleFast(target, () => true, builtin)).toBe(true)
+  expect(saved[1]?.service_tier).toBe('fast')
+})

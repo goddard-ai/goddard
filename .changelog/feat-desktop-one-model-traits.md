@@ -1,0 +1,1 @@
+- In One, change reasoning effort, service tier, and context window from the model options chip on local and remote tasks.

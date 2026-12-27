@@ -6,7 +6,7 @@ import {
   type ModelFavorite,
   type FavoriteSlot,
 } from './model-favorites'
-import { modelAndEffort, providers, sidebarCatalogModel } from './sidebar-model-detail'
+import { modelAndEffort, providers, selectedTier } from './sidebar-model-detail'
 
 type Catalog = { models: ProviderModel[]; enabled: boolean }
 export type FavoriteOption = {
@@ -24,16 +24,7 @@ export function currentCombo(task: AgentSession, models: readonly ProviderModel[
   const { model, effort } = modelAndEffort(task, models)
   const id = model?.id ?? task.model
   if (!id) return
-  const tier = task.service_tier
-  const suffix = task.model && sidebarCatalogModel(models, task.model, task.provider)?.suffix
-  const fast =
-    tier && (tier === 'default' || model?.service_tiers.some((t) => t.id === tier))
-      ? tier === 'fast'
-      : !!(
-          suffix &&
-          suffix.split('-').includes('fast') &&
-          model?.service_tiers.some((t) => t.id === 'fast')
-        ) || model?.default_service_tier === 'fast'
+  const fast = (model ? selectedTier(task, model) : task.service_tier) === 'fast'
   return {
     provider: task.provider,
     model: id,

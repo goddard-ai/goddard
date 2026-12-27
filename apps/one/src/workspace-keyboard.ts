@@ -3,7 +3,7 @@ import type { AccessOption } from './access-mode'
 import type { FavoriteOption } from './favorite-cycle'
 import type { AgentSession, ProviderModel } from '@waku/client'
 import { modelAndEffort } from './sidebar-model-detail'
-import { desktopText, type DesktopLocale } from './desktop-language'
+import { requestText, desktopText, type DesktopLocale } from './desktop-language'
 import { resolveShortcut } from './composer-shortcuts'
 import { shortcutLabel, shortcutSequence, optionLetter } from './shortcut-sequence'
 
@@ -57,10 +57,10 @@ export function effortOptions(
   const current =
     effort?.id ??
     (reset ? null : (model.default_reasoning_effort ?? model.reasoning_efforts[0]!.id))
-  const rows: EffortOption[] = model.reasoning_efforts.map(({ id, label }) => ({
+  const rows: EffortOption[] = model.reasoning_efforts.map(({ id, label, label_i18n }) => ({
     kind: 'effort',
     value: id,
-    label,
+    label: requestText(locale, label_i18n ?? undefined, label),
     selected: current === id,
   }))
   if (reset)
@@ -152,8 +152,9 @@ export function effortKeys(
     ).map((keys) => ({ keys, action }))
   })
   const sequence = shortcutSequence<'forward' | 'backward'>()
+  const forward = controls.filter((item) => item.action === 'forward').at(-1)
   return {
-    hint: undefined,
+    hint: forward ? shortcutLabel(forward.keys) : undefined,
     reset: sequence.reset,
     match(event: KeyboardEvent) {
       return sequence.match(optionLetter(event), event.isComposing, controls)
