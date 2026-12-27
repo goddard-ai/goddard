@@ -1,0 +1,1 @@
+- Restored One terminals keep displaying output after a connection timeout. A failed new terminal stays closed on reconnect.

@@ -470,3 +470,74 @@ test('a daemon restart ends a missing PTY once without opening a replacement', a
     await terminal.close()
   }
 })
+
+for (const resume of [true, false]) {
+  test(`a timed-out ${resume ? 'restore keeps output on reconnect' : 'startup cannot reclaim a closed terminal'}`, async () => {
+    const requests: string[] = []
+    const output: string[] = []
+    const recovered: string[] = []
+    let state: ((state: 'connected' | 'disconnected') => void) | undefined
+    let listener: ((event: unknown) => void) | undefined
+    function emit(text: string) {
+      listener?.({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+    }
+    const client = {
+      connected: true,
+      subscribe(_task: string, _runtime: string, next: typeof listener) {
+        listener = next
+        return () => {
+          listener = undefined
+        }
+      },
+      subscribeConnectionState(next: typeof state) {
+        state = next
+        return () => {
+          state = undefined
+        }
+      },
+      async request({ type }: { type: string }) {
+        requests.push(type)
+        if (requests.length === 1) throw new Error('timeout')
+        if (type === 'resizeTerminal') emit('live:offline')
+        return { type: 'ack' }
+      },
+      async notify({ type }: { type: string }) {
+        requests.push(type)
+      },
+    } as unknown as WakuClient
+    const terminal = new TerminalSession(
+      client,
+      'terminal',
+      'task',
+      '/work',
+      {
+        output: (bytes) => output.push(String.fromCharCode(...bytes)),
+        exit() {},
+        error() {},
+        recovered: (message) => recovered.push(message),
+      },
+      resume,
+    )
+    await expect(terminal.open(80, 24)).rejects.toThrow('timeout')
+    const old = terminal.inputEpoch
+    emit('tail')
+    emit('live')
+    state?.('disconnected')
+    state?.('connected')
+    if (resume) {
+      await terminal.write(Uint8Array.of(1), old)
+      await terminal.write(Uint8Array.of(2))
+      emit('after')
+      expect(output).toEqual(['tail', 'live', ':offline', 'after'])
+      expect(requests).toEqual(['resizeTerminal', 'resizeTerminal', 'writeTerminal'])
+    } else {
+      expect(requests).toEqual(['openTerminal', 'closeTerminal'])
+      expect(output).toEqual([])
+    }
+    expect(recovered).toEqual(resume ? ['timeout'] : [])
+    await terminal.close()
+    expect(listener).toBeUndefined()
+    expect(state).toBeUndefined()
+    expect(requests.filter((type) => type === 'closeTerminal')).toHaveLength(1)
+  })
+}

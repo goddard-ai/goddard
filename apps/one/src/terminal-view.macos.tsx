@@ -59,6 +59,7 @@ export function TerminalView({
   onMissing,
   onExit,
   onError,
+  onRecovered,
   onShortcut,
   onFocusChange,
   onEscape,
@@ -95,6 +96,7 @@ export function TerminalView({
   onMissing: (directory: string) => void
   onExit: () => void
   onError: (message: string) => void
+  onRecovered?: (message: string) => void
   onShortcut: (
     shortcut: 'close' | 'cycle' | 'focus' | 'palette' | 'finder' | 'maximize' | 'split' | 'split-down' | 'new' | 'stop-task',
   ) => void
@@ -155,6 +157,7 @@ export function TerminalView({
     onMissing,
     onExit,
     onError,
+    onRecovered,
     onShortcut,
     onFocusChange,
     onEscape,
@@ -170,6 +173,7 @@ export function TerminalView({
     onMissing,
     onExit,
     onError,
+    onRecovered,
     onShortcut,
     onFocusChange,
     onEscape,
@@ -302,6 +306,7 @@ export function TerminalView({
             callbacks.current.onExit()
           },
           error: (message) => callbacks.current.onError(message),
+          recovered: (message) => callbacks.current.onRecovered?.(message),
           shortcut: (shortcut) => callbacks.current.onShortcut(shortcut),
           focus: (focused) => callbacks.current.onFocusChange(focused),
           escape: (action, deadline) => callbacks.current.onEscape(action, deadline),

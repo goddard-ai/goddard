@@ -16,6 +16,7 @@ export class TerminalSession {
   private unsubscribeConnection: (() => void) | undefined
   private initialClaim = false
   private disconnected = false
+  private claimError?: string
   // SSH reconnect can replace the entire client and renderer for the same
   // daemon PTY. A session-local counter would reuse the old input token.
   private connectionEpoch = Symbol()
@@ -32,6 +33,7 @@ export class TerminalSession {
       output: (bytes: Uint8Array) => void
       exit: () => void
       error: (message: string) => void
+      recovered?: (message: string) => void
       missingOnRestore?: () => void
       disconnected?: () => void
       reset?: () => Promise<void>
@@ -72,7 +74,8 @@ export class TerminalSession {
               this.handleMissingTerminal(cause)
             )
               return
-            this.events.error(cause instanceof Error ? cause.message : 'Terminal reconnect failed.')
+            this.claimError = cause instanceof Error ? cause.message : 'Terminal reconnect failed.'
+            this.events.error(this.claimError)
             throw cause
           })
           void this.opening.catch(() => {})
@@ -147,11 +150,16 @@ export class TerminalSession {
       .catch((cause) => {
         if (this.disposed) throw cause
         if (this.client.connected === false || this.connectionEpoch !== openingEpoch) throw cause
-        if (this.resume && this.handleMissingTerminal(cause, true)) return
-        this.unsubscribe?.()
-        this.unsubscribe = undefined
-        // The daemon may have opened the PTY before its reply was lost.
-        if (!this.resume) void this.closeRemote().catch(() => {})
+        if (this.resume) {
+          if (this.handleMissingTerminal(cause, true)) return
+          this.claimError = cause instanceof Error ? cause.message : 'Terminal failed.'
+          // A lost restore reply can still be followed by the drained tail
+          // and live output. Keep listening through the next connection.
+          throw cause
+        }
+        // Cleanup owns this failed startup. Never reclaim it on reconnect.
+        this.unsubscribeAll()
+        void this.closeRemote().catch(() => {})
         throw cause
       })
     return this.opening
@@ -203,6 +211,10 @@ export class TerminalSession {
   detach(): void {
     if (this.disposed) return
     this.disposed = true
+    this.unsubscribeAll()
+  }
+
+  private unsubscribeAll(): void {
     this.unsubscribeConnection?.()
     this.unsubscribeConnection = undefined
     this.unsubscribe?.()
@@ -255,6 +267,10 @@ export class TerminalSession {
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
       this.flushReplay(skip)
+      if (this.claimError && !this.disposed && !this.exited) {
+        this.events.recovered?.(this.claimError)
+        this.claimError = undefined
+      }
     } catch (cause) {
       if (!this.disposed && this.connectionEpoch === epoch) this.flushReplay()
       throw cause

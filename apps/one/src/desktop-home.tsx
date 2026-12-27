@@ -7410,6 +7410,13 @@ function DesktopWorkspace() {
                       ),
                     )
                   }
+                  onRecovered={(message) =>
+                    setTerminals((current) =>
+                      current.map((item) =>
+                        item.id === terminal.id && item.error === message ? { ...item, error: null } : item,
+                      ),
+                    )
+                  }
                   onError={(error) =>
                     setTerminals((current) =>
                       current.map((item) => (item.id === terminal.id ? { ...item, error } : item)),

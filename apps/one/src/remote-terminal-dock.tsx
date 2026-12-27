@@ -444,6 +444,9 @@ export function RemoteTerminalDock({
                     if (!git.current() || closing?.includes(id) || !git.client.connected) return
                     if (!dock.restore(id, directory, git.task, git.projects)) exited()
                   }}
+                  onRecovered={(message) => {
+                    if (pane.error === message) pane.error = null
+                  }}
                   onError={(error) => {
                     pane.error = error
                   }}

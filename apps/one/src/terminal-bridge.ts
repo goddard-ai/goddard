@@ -37,6 +37,7 @@ export class TerminalBridge {
       focus?: (focused: boolean) => void
       escape?: (action: 'arm' | 'clear' | 'hide', deadline?: number) => void
       reset?: () => Promise<void>
+      recovered?: (message: string) => void
       missingOnRestore?: () => void
       starting?: () => void
       started?: () => void
@@ -89,6 +90,7 @@ export class TerminalBridge {
         error: (message) => {
           if (!this.disposed) this.events.error(message)
         },
+        recovered: events.recovered,
         missingOnRestore:
           events.missingOnRestore &&
           (() => {
