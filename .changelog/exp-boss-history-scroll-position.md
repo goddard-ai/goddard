@@ -1,0 +1,1 @@
+- Fixed Boss Chat jumping away from a file card when older history loads.

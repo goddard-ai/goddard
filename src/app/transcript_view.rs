@@ -2558,8 +2558,8 @@ impl Waku {
                 self.render_boss_planning_work(id, &theme, cx)
             }
             TranscriptRowKind::BossUnreadDivider(_) => unread_divider(&theme).into_any_element(),
-            TranscriptRowKind::BossChatDeliverable(index) => {
-                self.render_chat_deliverable(index, &theme, cx)
+            TranscriptRowKind::BossChatDeliverable(id) => {
+                self.render_chat_deliverable(id, &theme, cx)
             }
             | TranscriptRowKind::HistoryBoundary
             | TranscriptRowKind::FutureBoundary => div().into_any_element(),
@@ -6407,8 +6407,9 @@ impl Waku {
                 let id = self.transcript_session()?.messages.get(index)?.id;
                 self.boss_context_event(id)?
             }
-            TranscriptRowKind::BossChatContext(id) => self.boss_context_event(id)?,
-            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index)?,
+            TranscriptRowKind::BossChatContext(id) | TranscriptRowKind::BossChatDeliverable(id) => {
+                self.boss_context_event(id)?
+            }
             _ => return None,
         };
         let mut background = theme.event_background;
@@ -6745,7 +6746,7 @@ impl Waku {
     #[track_caller]
     fn render_chat_deliverable(
         &self,
-        index: usize,
+        event_id: Uuid,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -6756,7 +6757,7 @@ impl Waku {
         let Some(state) = self.boss_ui.states.get(&key) else {
             return div().into_any_element();
         };
-        let Some(event) = state.chat_events.get(index) else {
+        let Some(event) = self.boss_context_event(event_id) else {
             return div().into_any_element();
         };
         let EventContent::Deliverable { deliverable_id } = event.content else {
