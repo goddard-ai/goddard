@@ -3,6 +3,11 @@
 const keys = [
   'common.close',
   'project.no_project_name',
+  'input.go_to_line',
+  'go_to_line.count',
+  'go_to_line.range',
+  'file_finder.loading',
+  'find.close',
   'files.open_on_github',
   'files.show_tree',
   'files.hide_tree',

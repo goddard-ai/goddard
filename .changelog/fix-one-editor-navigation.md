@@ -1,0 +1,1 @@
+- The One desktop editor remembers selection and scroll position across tab switches and keeps visible Find and Go to Line results in place.

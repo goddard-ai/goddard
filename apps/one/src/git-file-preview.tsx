@@ -16,9 +16,13 @@ import { Input, TextArea } from 'one/ui'
 import { Markdown } from 'one/markdown'
 import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { editorKey, fileEditors } from './git-file-editors'
 import type { GitFileTarget } from './git-file-content'
+import {
+  captureEditorView, editorLineAt, editorViews, pendingEditorScroll, restoreEditorView,
+  revealEditorRange, type EditorView,
+} from './file-editor-view'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { markdownPreviewWorkspaceFile } from './file-finder-links'
 import { initialMarkdownPreviewPreference } from './markdown-preview-preference.macos'
@@ -148,11 +152,11 @@ export function GitFilePreview({
     key: string
     query: string
     invalid: boolean
-    origin: { start: number; end: number; top: number; left: number }
+    origin: EditorView
   } | null>(null)
   const activeJump = lineJump?.key === lineJumpKey ? lineJump : null
   const lineJumpOpen = activeJump !== null
-  const lineCount = useMemo(() => lineJumpOpen ? state.text.split('\n').length : 0, [lineJumpOpen, state.text])
+  const lineCount = useMemo(() => lineJumpOpen ? editorLineAt(state.text, state.text.length) : 0, [lineJumpOpen, state.text])
   useLayoutEffect(() => {
     setLineJump(null)
   }, [lineJumpKey])
@@ -167,21 +171,14 @@ export function GitFilePreview({
     const position = goToFileLine(query, field.value)
     setLineJump({ ...activeJump, query, invalid: !!query.trim() && !position })
     if (!position) return
-    field.setSelectionRange(position.start, position.end)
-    const height = Number.parseFloat(getComputedStyle(field).lineHeight) || 16
-    field.scrollTop = Math.max(0, (position.line - 1) * height - field.clientHeight / 2)
+    revealEditorRange(field, position.start, position.end)
   }
   function closeLineJump(restore: boolean) {
     const field = input.current
     setLineJump(null)
     if (!field || !activeJump) return
     field.focus()
-    if (restore) {
-      const { start, end, top, left } = activeJump.origin
-      field.setSelectionRange(start, end)
-      field.scrollTop = top
-      field.scrollLeft = left
-    }
+    if (restore) restoreEditorView(field, activeJump.origin)
   }
   const [findOpen, setFindOpen] = useState(false)
   const [findSeed, setFindSeed] = useState('')
@@ -208,6 +205,28 @@ export function GitFilePreview({
     return () => observer.disconnect()
   }, [])
   const appliedPosition = useRef<string | null>(null)
+  const sourceMounted = !previewing && !state.loading && state.base !== null
+  // Capture the native field before React removes it. Reading its scroll
+  // offset later, after layout teardown, can return zero.
+  const scrollFrame = useRef<number | null>(null)
+  const attachInput = useCallback((field: HTMLTextAreaElement | null) => {
+    if (scrollFrame.current !== null) cancelAnimationFrame(scrollFrame.current)
+    scrollFrame.current = null
+    if (!field && input.current)
+      editorViews.save(key, captureEditorView(input.current), appliedPosition.current)
+    input.current = field
+    if (!field) return
+    const saved = editorViews.get(key)
+    appliedPosition.current = saved?.positionId ?? null
+    if (!saved) return
+    restoreEditorView(field, saved.view)
+    const retry = pendingEditorScroll(field, saved.view)
+    if (!retry) return
+    scrollFrame.current = requestAnimationFrame(() => {
+      scrollFrame.current = null
+      if (input.current === field && appliedPosition.current === saved.positionId) retry()
+    })
+  }, [key])
   useEffect(() => {
     if (!showImage || editor.getSnapshot().base !== null) editor.setClient(client)
     if (!showImage) editor.start()
@@ -241,8 +260,8 @@ export function GitFilePreview({
     if (line === undefined) return
     const offset = filePositionOffset(state.text, line, 'column' in position ? position.column : 1)
     field.focus()
-    field.setSelectionRange(offset, offset)
-  }, [target.position?.id, state.base, editor])
+    revealEditorRange(field, offset, offset)
+  }, [target.position?.id, sourceMounted, editor])
   useEffect(
     () =>
       registerSavePreview(() => {
@@ -258,13 +277,14 @@ export function GitFilePreview({
       lineInput.current?.select()
       return
     }
-    const start = field.selectionStart ?? 0
+    const origin = captureEditorView(field)
+    const caret = origin.direction === 'backward' ? origin.start : origin.end
     setFindOpen(false)
     setLineJump({
       key: lineJumpKey,
-      query: String(field.value.slice(0, start).split('\n').length),
+      query: String(editorLineAt(field.value, caret)),
       invalid: false,
-      origin: { start, end: field.selectionEnd ?? start, top: field.scrollTop, left: field.scrollLeft },
+      origin,
     })
   }
   const openLineJumpRef = useRef(openLineJump)
@@ -436,9 +456,9 @@ export function GitFilePreview({
                 <Input
                   ref={lineInput}
                   className={findStyles.input}
-                  aria-label="Go to line"
+                  aria-label={desktopText(locale, 'input.go_to_line')}
                   aria-invalid={activeJump.invalid}
-                  placeholder="Go to line"
+                  placeholder={desktopText(locale, 'input.go_to_line')}
                   value={activeJump.query}
                   onValueChange={previewLine}
                   onKeyDown={(event) => {
@@ -451,10 +471,11 @@ export function GitFilePreview({
                 />
               </div>
               <span className={styles.lineJumpCount} data-invalid={activeJump.invalid} role="status">
-                {state.loading ? 'Loading…' : activeJump.invalid ? `Line 1–${lineCount}` : `of ${lineCount} lines`}
+                {state.loading ? desktopText(locale, 'file_finder.loading')
+                  : desktopText(locale, activeJump.invalid ? 'go_to_line.range' : 'go_to_line.count', { total: lineCount })}
               </span>
               <span className={findStyles.spacer} />
-              <LineJumpButton type="button" aria-label="Close Go to Line" onClick={() => closeLineJump(false)}>
+              <LineJumpButton type="button" aria-label={desktopText(locale, 'find.close')} onClick={() => closeLineJump(false)}>
                 <FileFindIcon name="close" />
               </LineJumpButton>
             </div>
@@ -575,7 +596,8 @@ export function GitFilePreview({
             </div>
           ) : target.source !== 'worktree' ? (
             <TextArea
-              ref={input}
+              key={key}
+              ref={attachInput}
               readOnly
               aria-label={`Read ${target.path}`}
               className={styles.readOnly}
@@ -584,7 +606,8 @@ export function GitFilePreview({
           ) : (
             <>
               <TextArea
-                ref={input}
+                key={key}
+                ref={attachInput}
                 autoFocus
                 aria-label={`Edit ${target.path}`}
                 className={styles.input}

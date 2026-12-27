@@ -1,4 +1,14 @@
 {
+  "file_finder.loading": {
+    "en": "Loading files…",
+    "ja": "ファイルを読み込み中…",
+    "zh-CN": "正在加载文件…"
+  },
+  "input.go_to_line": {
+    "en": "Line or line:column",
+    "ja": "行番号または 行:列",
+    "zh-CN": "行号或 行:列"
+  },
   "a11y.answer": {
     "en": "Your answer",
     "ja": "あなたの回答",
@@ -843,6 +853,21 @@
     "en": "Delete file",
     "ja": "ファイルを削除",
     "zh-CN": "删除文件"
+  },
+  "find.close": {
+    "en": "Close (Esc)",
+    "ja": "閉じる（Esc）",
+    "zh-CN": "关闭（Esc）"
+  },
+  "go_to_line.count": {
+    "en": "of %{total} lines",
+    "ja": "全 %{total} 行",
+    "zh-CN": "共 %{total} 行"
+  },
+  "go_to_line.range": {
+    "en": "Line 1–%{total}",
+    "ja": "1–%{total} 行目",
+    "zh-CN": "第 1–%{total} 行"
   },
   "common.reveal_in_finder": {
     "en": "Show in File Manager",

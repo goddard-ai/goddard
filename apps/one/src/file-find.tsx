@@ -14,6 +14,7 @@ import {
   replaceAllFileMatches,
   type FileMatch,
 } from './file-search'
+import { revealEditorRange } from './file-editor-view'
 import { FileFindIcon } from './file-find-icons'
 import {
   findFileRegexInBackground,
@@ -235,11 +236,7 @@ export function FileFind({
   function reveal(match: FileMatch | undefined) {
     if (!match) return
     if (!field.current) return
-    const element = field.current
-    element.setSelectionRange(match.start, match.end)
-    const line = text.slice(0, match.start).split('\n').length - 1
-    const height = Number.parseFloat(getComputedStyle(element).lineHeight) || 16
-    element.scrollTop = Math.max(0, line * height - element.clientHeight / 2)
+    revealEditorRange(field.current, match.start, match.end)
   }
   function move(step: number) {
     if (!matches.length) return
