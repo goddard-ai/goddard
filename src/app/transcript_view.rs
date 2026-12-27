@@ -6082,39 +6082,64 @@ impl Waku {
         };
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
-        let link = div()
+        let link = transcript_employee_card(theme)
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
             .track_focus(&focus)
             .tab_index(0)
-            .flex()
-            .items_center()
-            .w_full()
-            .min_w_0()
-            .h(px(boss::BOSS_EMPLOYEE_ROW_HEIGHT + 6.0))
-            .gap(px(8.0))
-            .px(px(9.0))
-            .rounded(px(9.0))
-            .border_1()
-            .border_color(theme.border_subtle)
-            .cursor_pointer()
-            .hover(|style| style.bg(theme.overlay_strong))
-            .focus_visible(|style| style.bg(theme.focus_highlight()).border_color(theme.text_secondary))
+            .focus_visible(|style| {
+                style
+                    .bg(theme.focus_highlight())
+                    .border_color(theme.text_secondary)
+            })
             .aria_label(format!("{} · {title} · {status}", tr!("boss.open_request")))
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .on_activation(cx, move |this, _, cx| {
                 this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
                 cx.notify();
             })
-            .child(self.boss_avatar_animated(&state.identity, boss::BOSS_EMPLOYEE_AVATAR, cx))
-            .child(div().flex_1().min_w_0().text_size(sp(13.5)).line_height(sp(18.0))
-                .child(div().flex().items_center().gap(px(6.0))
-                    .child(div().flex_1().min_w_0().truncate().child(state.identity.name.clone()))
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(self.boss_avatar_animated(&state.identity, 28.0, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(sp(13.0))
+                            .line_height(sp(16.0))
+                            .child(state.identity.name.clone()),
+                    )
                     .when(request.status == RequestStatus::Active, |row| {
-                        row.child(motion::spin_slow(icon("icons/loader-circle.svg", 12.0, theme.text_secondary)))
+                        row.child(motion::spin_slow(icon(
+                            "icons/loader-circle.svg",
+                            12.0,
+                            theme.text_secondary,
+                        )))
                     })
-                    .child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child(status)))
-                .child(div().truncate().text_size(sp(12.5)).text_color(theme.text_secondary).child(title)));
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(sp(12.0))
+                            .line_height(sp(16.0))
+                            .text_color(theme.text_secondary)
+                            .child(status),
+                    ),
+            )
+            .child(
+                div()
+                    .pl(px(36.0))
+                    .truncate()
+                    .text_size(sp(12.0))
+                    .line_height(sp(16.0))
+                    .child(title),
+            );
         let target = ReplyTarget { event_id: prompt.id, appearance_id: prompt.id };
         let mut actions = div().flex().items_center().gap(px(4.0)).child(self.chat_reply_control(
             key, target, format!("boss-request-reply-{}", prompt.id), &prompt.text, theme, cx,
@@ -6718,15 +6743,6 @@ impl Waku {
             .into_any_element()
     }
 
-    /// The live card a `boss_summon` transcript marker becomes: avatar,
-    /// name, job title, current status, and the employee's freshest
-    /// assistant commentary clamped to two lines. The whole card opens the
-    /// employee's chat — the same route the mention chips take.
-    ///
-    /// Status and commentary read live state; identity reads the roster
-    /// while the employee is on it — tracking renames and avatar re-rolls —
-    /// and falls back to the marker's frozen summon-time payload once the
-    /// record retires or the task archives.
     fn render_boss_event_card(
         &self,
         message: &Message,
@@ -6916,6 +6932,15 @@ impl Waku {
         }
     }
 
+    /// The live card a `boss_summon` transcript marker becomes: avatar,
+    /// name, job title, current status, and the employee's freshest
+    /// assistant commentary clamped to two lines. The whole card opens the
+    /// employee's chat — the same route the mention chips take.
+    ///
+    /// Status and commentary read live state; identity reads the roster
+    /// while the employee is on it — tracking renames and avatar re-rolls —
+    /// and falls back to the marker's frozen summon-time payload once the
+    /// record retires or the task archives.
     pub(super) fn render_summon_card(
         &self,
         owner_session: Uuid,
@@ -7021,26 +7046,10 @@ impl Waku {
             });
         let card_id = format!("summon-card-{owner_session}-{employee_id}");
         let focus = self.transcript_control_focus(card_id.clone(), cx);
-        let card_surface = theme.surface.blend(theme.overlay.opacity(0.7));
-        div()
+        transcript_employee_card(theme)
             .id(SharedString::from(card_id))
             .track_focus(&focus)
             .tab_index(0)
-            .w_full()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(px(11.0))
-            .border(hairline())
-            .border_color(theme.border_subtle)
-            .bg(card_surface)
-            .px(px(10.0))
-            .py(px(8.0))
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
-            .cursor_pointer()
-            .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_sent_by_task(employee_id, cx);
             }))
@@ -7740,6 +7749,27 @@ fn render_activity_image(
     .rounded(px(4.0))
     .object_fit(ObjectFit::Contain)
     .into_any_element()
+}
+
+/// The original summon-card surface, shared by coordinator links in Boss Chat.
+#[track_caller]
+fn transcript_employee_card(theme: &Theme) -> Div {
+    div()
+        .w_full()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(px(11.0))
+        .border(hairline())
+        .border_color(theme.border_subtle)
+        .bg(theme.surface.blend(theme.overlay.opacity(0.7)))
+        .px(px(10.0))
+        .py(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .cursor_pointer()
+        .focus_visible(|style| style.bg(theme.focus_highlight()))
+        .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
 }
 
 fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&str> {
