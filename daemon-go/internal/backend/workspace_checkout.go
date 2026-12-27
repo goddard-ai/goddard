@@ -27,6 +27,9 @@ func workspaceCheckoutOperation(ctx context.Context, action string, raw json.Raw
 	ctx, cancel := branchContext(ctx)
 	defer cancel()
 
+	if action == "inspectCommit" {
+		return inspectCommit(ctx, cwd)
+	}
 	if action == "inspectCheckoutStatus" || action == "inspectGitPanel" {
 		var base *string
 		if value := fields["base"]; value != nil && json.Unmarshal(value, &base) != nil {
@@ -71,7 +74,17 @@ func workspaceCheckoutOperation(ctx context.Context, action string, raw json.Raw
 		}
 		return workspaceResult(map[string]any{"type": "textFile", "content": string(result.stdout)})
 	}
-	if err := updateWorkspaceIndex(ctx, cwd, path, action == "stageFile"); err != nil {
+	switch action {
+	case "discardFile":
+		err = discardWorkspaceFile(ctx, cwd, path)
+	case "ignoreFile":
+		err = ignoreWorkspaceFile(ctx, cwd, path)
+	case "stageFile", "unstageFile":
+		err = updateWorkspaceIndex(ctx, cwd, path, action == "stageFile")
+	default:
+		return nil, errors.New("invalid checkout operation")
+	}
+	if err != nil {
 		return nil, err
 	}
 	return workspaceResult(map[string]any{"type": "ack"})
@@ -250,4 +263,62 @@ func checkoutLandBase(ctx context.Context, cwd string, current, recorded *string
 		}
 	}
 	return "", nil
+}
+
+func inspectCommit(ctx context.Context, cwd string) (json.RawMessage, error) {
+	if err := requireHistoryRepository(ctx, cwd); err != nil {
+		return nil, err
+	}
+	branch, err := branchRequired(ctx, cwd, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	if branch == "" {
+		branch, _ = branchGit(ctx, cwd, "rev-parse", "--short", "HEAD")
+		if branch == "" {
+			branch = "HEAD"
+		}
+	}
+	status, err := gitPanelRaw(ctx, cwd, "status", "--porcelain=v1", "--untracked-files=all")
+	if err != nil {
+		return nil, err
+	}
+	staged, unstaged := false, false
+	for _, line := range strings.Split(status, "\n") {
+		if len(line) < 2 {
+			continue
+		}
+		staged = staged || line[0] != ' ' && line[0] != '?'
+		unstaged = unstaged || line[1] != ' ' || line[0] == '?'
+	}
+	cached, _ := branchGit(ctx, cwd, "diff", "--cached", "--numstat", "--")
+	index := historyLineCounts(cached)
+	all, ok := branchGit(ctx, cwd, "diff", "--numstat", "HEAD", "--")
+	total := historyLineCounts(all)
+	if !ok {
+		working, _ := branchGit(ctx, cwd, "diff", "--numstat", "--")
+		total = historyLineCounts(working)
+		total.Additions += index.Additions
+		total.Deletions += index.Deletions
+	}
+	upstream, err := gitPanelOptional(ctx, cwd, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}")
+	if err != nil {
+		return nil, err
+	}
+	canPush := false
+	if upstream == nil {
+		remotes, err := branchRequired(ctx, cwd, "remote")
+		if err != nil {
+			return nil, err
+		}
+		canPush = remotes != ""
+	} else {
+		ahead, _ := gitPanelAhead(ctx, cwd, *upstream)
+		canPush = ahead > 0
+	}
+	return workspaceResult(map[string]any{"type": "commitSnapshot", "snapshot": map[string]any{
+		"branch": branch, "additions": total.Additions, "deletions": total.Deletions,
+		"staged_additions": index.Additions, "staged_deletions": index.Deletions,
+		"has_staged": staged, "has_unstaged": unstaged, "can_push": canPush,
+	}})
 }

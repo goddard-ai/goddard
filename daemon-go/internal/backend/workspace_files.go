@@ -136,7 +136,12 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return workspaceHistoryOperation(ctx, action, fields["operation"])
-	case "inspectCheckoutStatus", "inspectGitPanel", "readFileAtRef", "stageFile", "unstageFile":
+	case "fetchRemote", "deleteBranches", "pruneWorktrees", "repairWorktrees":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return workspaceRepositoryMutation(ctx, action, fields["operation"])
+	case "inspectCommit", "discardFile", "ignoreFile", "inspectCheckoutStatus", "inspectGitPanel", "readFileAtRef", "stageFile", "unstageFile":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
