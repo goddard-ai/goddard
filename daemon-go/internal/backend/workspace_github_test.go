@@ -97,3 +97,58 @@ func TestWorkspaceGitHubLogLimit(t *testing.T) {
 		t.Fatal("failed to retain log tail")
 	}
 }
+
+func TestWorkspaceGitHubIssuesMatchRust(t *testing.T) {
+	dir := fixtureGH(t, `
+case "$1 $2" in
+ "issue list")
+ case "$4" in
+ open) exit 1;;
+ closed) echo '[]';;
+ all)
+ [ "$9" = "--search" ] && [ "${10}" = "two words" ] || exit 1
+ echo '[{"number":3,"title":"Topic","url":"https://example.invalid/issues/3","state":"CLOSED","stateReason":"NOT_PLANNED","author":{"login":"author"},"labels":[{"name":"needs review"}],"assignees":[{"login":"owner"}],"createdAt":"2026-01-02T12:45:00Z","updatedAt":"invalid"},{"number":8,"title":"skip","url":"x","state":"FUTURE"}]'
+ esac;;
+ "issue view")
+ echo '{"number":8,"title":"Thread","url":"x","state":"FUTURE","body":"body","comments":[{"body":"hello","author":{"login":"author"},"url":"comment","createdAt":"2026-01-02T12:45:00Z"},{}]}' ;;
+ "issue create")
+ [ "$3" = "--title" ] && [ "$4" = "two words" ] && [ "$5" = "--body" ] && [ "$6" = "fixture" ] && [ "$7" = "--label" ] && [ "$8" = "needs review" ] && [ "$9" = "--assignee" ] && [ "${10}" = "owner" ] && [ "${11}" = "--milestone" ] && [ "${12}" = "release" ] || exit 1
+ echo 'https://example.invalid/owner/repo/issues/42/' ;;
+ "issue comment"|"pr comment")
+ [ "$4" = "--body" ] || exit 1
+ if [ "$5" = "reject" ];then echo 'fixture rejected' >&2;exit 1;fi
+ [ "$5" = "fixture message" ] ;;
+ *) exit 1;;
+esac
+`)
+	goClient, rustClient := worktreeOracleClients(t)
+	n := 3400
+	compare := func(kind string, fields map[string]any, success bool) map[string]any {
+		t.Helper()
+		n++
+		fields["type"], fields["cwd"] = kind, dir
+		got, want := worktreeRequest(t, goClient, n, fields), worktreeRequest(t, rustClient, n, fields)
+		if (got["status"] == "ok") != success || !reflect.DeepEqual(got, want) {
+			t.Fatal(kind, got, want)
+		}
+		if !success {
+			return nil
+		}
+		return got["payload"].(map[string]any)["result"].(map[string]any)
+	}
+	for _, state := range []string{"open", "closed", "all"} {
+		result := compare("listIssues", map[string]any{"state": state, "query": " two words "}, true)
+		if state == "all" && len(result["entries"].([]any)) != 1 {
+			t.Fatal(result)
+		}
+	}
+	compare("getIssue", map[string]any{"number": 8}, true)
+	result := compare("createIssue", map[string]any{"input": map[string]any{"title": "two words", "body": "fixture", "labels": []string{"needs review"}, "assignees": []string{"owner"}, "milestone": " release "}}, true)
+	if result["number"] != float64(42) {
+		t.Fatal(result)
+	}
+	for _, kind := range []string{"issue", "pullRequest"} {
+		compare("postWorkItemComment", map[string]any{"kind": kind, "number": 8, "body": "fixture message"}, true)
+		compare("postWorkItemComment", map[string]any{"kind": kind, "number": 8, "body": "reject"}, false)
+	}
+}
