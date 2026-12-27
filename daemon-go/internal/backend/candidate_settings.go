@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 
@@ -15,6 +16,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	evalTransport           http.RoundTripper
 	Usage                   *usage.Scanner
 	InferenceSecrets        storage.InferenceCredentialStore
 	Read                    func() ([]byte, error)
@@ -38,6 +40,12 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	var kind string
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
+	}
+	if kind == "evaluate" || kind == "testEvalConnection" {
+		if agent != "" {
+			return nil, errors.New("evaluation requires user authority")
+		}
+		return b.evaluate(ctx, request.Command, kind == "testEvalConnection")
 	}
 	if kind == "loadUsageHistory" && b.Usage != nil {
 		if agent != "" {

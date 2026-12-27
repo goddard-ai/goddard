@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"encoding/json"
+	"strings"
 )
 
 type decodedEvalSettings struct {
@@ -153,4 +154,63 @@ func (c PartialDaemonSettingsCodec) AbsorbInferenceSettingsDocument(ctx context.
 		return nil, false, invalidSettings()
 	}
 	return safe, rewritten || changed, nil
+}
+
+// EvaluationConfig is resolved per request. Never serialize it into the
+// settings document or decision log.
+type EvaluationConfig struct {
+	Provider   string
+	Credential string
+	Team       string
+	Account    string
+}
+
+// ResolveEvaluation hydrates only the selected provider. A connection probe
+// can stage unsaved settings without changing the persisted selection.
+func ResolveEvaluation(ctx context.Context, raw, staged json.RawMessage, secrets InferenceCredentialStore) (EvaluationConfig, error) {
+	var doc map[string]json.RawMessage
+	if json.Unmarshal(raw, &doc) != nil {
+		return EvaluationConfig{}, invalidSettings()
+	}
+	pick := doc["eval"]
+	if staged != nil {
+		pick = staged
+	}
+	inference, eval, _, err := decodeInferenceSettings(doc["inference"], pick)
+	if err != nil || eval == nil {
+		return EvaluationConfig{}, err
+	}
+	cfg := EvaluationConfig{Provider: eval.Provider}
+	config := func(field *string, key string) string {
+		if field != nil {
+			return *field
+		}
+		if entry := inference[cfg.Provider]; entry != nil && strings.TrimSpace(entry.Config[key]) != "" {
+			return entry.Config[key]
+		}
+		return ""
+	}
+	var credential *string
+	switch cfg.Provider {
+	case "typeSafe":
+		credential = eval.TypeSafeAPIKey
+	case "vercelGateway":
+		credential = eval.VercelAPIKey
+		cfg.Team = config(eval.VercelTeamID, "team_id")
+	case "cloudflare":
+		credential = eval.CloudflareAPIToken
+		cfg.Account = config(eval.CloudflareAccountID, "account_id")
+	case "openRouter":
+		return cfg, nil
+	}
+	if credential == nil || strings.TrimSpace(*credential) == "" {
+		credential, err = ReadInferenceCredential(ctx, secrets, cfg.Provider)
+		if err != nil {
+			return EvaluationConfig{}, err
+		}
+	}
+	if credential != nil {
+		cfg.Credential = *credential
+	}
+	return cfg, nil
 }
