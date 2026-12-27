@@ -100,6 +100,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return b.workspaceQA(ctx, action, fields["operation"])
+	case "resolveGitHubRepo", "listGitHubActivity", "getGitHubRelease", "getGitHubWorkflowRun":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return workspaceGitHub(ctx, action, fields["operation"])
 	case "listIssueTemplates":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
