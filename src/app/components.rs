@@ -3256,22 +3256,47 @@ pub(super) fn activity_header_title(
 /// exact command in the detail row.
 pub(super) fn live_command_program(command: &str) -> Option<&str> {
     let command = command.trim();
-    let mut leading = command.splitn(2, char::is_whitespace);
-    let executable = leading.next()?;
-    let program = executable.rsplit('/').next()?;
-    if matches!(program, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh") {
-        let mut args = leading.next()?.trim_start().splitn(2, char::is_whitespace);
-        if !matches!(args.next()?, "-c" | "-lc" | "-ic" | "-ilc") {
-            return None;
-        }
-        let script = args.next()?.trim();
-        let script = script.strip_prefix('\'')?.strip_suffix('\'')?;
+    if let Some(argument) = shell_command_argument(command) {
+        let script = argument.strip_prefix('\'')?.strip_suffix('\'')?;
         if script.contains('\'') {
             return None;
         }
         return simple_command_program(script);
     }
     simple_command_program(command)
+}
+
+fn shell_command_argument(command: &str) -> Option<&str> {
+    let blanks = [' ', '\t'];
+    let (executable, arguments) = command.trim().split_once(blanks)?;
+    let shell = executable.rsplit('/').next()?;
+    let (flags, argument) = arguments.trim_start_matches(blanks).split_once(blanks)?;
+    (matches!(shell, "sh" | "bash" | "zsh" | "fish" | "dash" | "ksh")
+        && matches!(flags, "-c" | "-lc" | "-ic" | "-ilc"))
+    .then(|| argument.trim_start_matches(blanks))
+}
+
+fn command_script_preview(command: &str) -> Option<String> {
+    let argument = shell_command_argument(command)?;
+    if argument.contains(['\n', '\r']) {
+        return None;
+    }
+    // Only unwrap one literal shell argument. Keep the original when the
+    // wrapper has extra arguments or the outer shell could expand the text.
+    if let Some(script) = argument
+        .strip_prefix('\'')
+        .and_then(|script| script.strip_suffix('\''))
+        && script.split("'\\''").all(|part| !part.contains('\''))
+        && !script.trim().is_empty()
+    {
+        return Some(crate::model::truncate_chars(
+            &script.replace("'\\''", "'"),
+            240,
+        ));
+    }
+    let script = argument.strip_prefix('"')?.strip_suffix('"')?;
+    (!script.contains(['"', '\\', '$', '`', '!']) && !script.trim().is_empty())
+        .then(|| crate::model::truncate_chars(script, 240))
 }
 
 fn simple_command_program(command: &str) -> Option<&str> {
@@ -3616,6 +3641,13 @@ pub(super) fn activity_row_detail(activity: &ActivityItem, reasoning_live: bool)
         ActivityKind::Command => activity
             .display_description
             .clone()
+            .or_else(|| {
+                activity
+                    .arguments
+                    .as_deref()
+                    .or(activity.display_target.as_deref())
+                    .and_then(command_script_preview)
+            })
             .or_else(|| activity.display_target.clone())
             .or_else(custom_title)
             .unwrap_or_default(),
@@ -4200,6 +4232,38 @@ mod message_time_tests {
             "",
         ] {
             assert_eq!(live_command_program(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn command_row_previews_the_script_and_keeps_the_full_invocation_in_details() {
+        for (command, preview) in [
+            ("/bin/zsh -lc 'git status --short'", "git status --short"),
+            (
+                r#"/bin/bash -c 'printf '\''a  b'\'' | tee out > log'"#,
+                "printf 'a  b' | tee out > log",
+            ),
+            (r#"/bin/zsh -lc "git status | head""#, "git status | head"),
+            (
+                r#"/bin/bash -c 'echo "$1"' sh value"#,
+                r#"/bin/bash -c 'echo "$1"' sh value"#,
+            ),
+            (
+                r#"/bin/zsh -lc "echo $HOME""#,
+                r#"/bin/zsh -lc "echo $HOME""#,
+            ),
+        ] {
+            let activity = ActivityItem::new(None, ActivityKind::Command, "Run", None, false)
+                .with_arguments(Some(command.to_owned()));
+            assert_eq!(activity_row_detail(&activity, false), preview);
+            assert!(
+                activity_disclosure_sections(&activity)
+                    .iter()
+                    .any(|section| {
+                        section.kind == ActivityDisclosureSectionKind::Command
+                            && section.content == command
+                    })
+            );
         }
     }
 

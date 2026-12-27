@@ -1,1 +1,1 @@
-- Follow running tools in a connected timeline with a moving highlight on the current tool label and its command preview. Expand a turn to inspect its steps.
+- Follow running tools in a connected timeline. Command previews highlight the script inside common shell wrappers, and the Command section shows the full invocation.
