@@ -1,3 +1,5 @@
+import { remoteDraftStore } from './remote-composer'
+import { composerDraftTarget } from './composer-drafts'
 import { waitForLinkedTask } from './desktop-deep-link'
 import { remotePaletteTasks } from './remote-palette'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
@@ -227,6 +229,7 @@ test('remote selection fences late reconnects and reopens only the selected host
   resume()
   expect(await pending).toBe(false)
   expect(selection.state.hostId).toBe('b')
+  expect(catalogs.selectedRemoteProject()?.identity).toBe(remotes.identityFor('b'))
   expect(reads).toEqual(['b'])
   drops.get('b')!()
   expect(selection.state.offline).toBe(true)
@@ -581,12 +584,14 @@ test('empty remote projects open unsent drafts without borrowing local IDs or fo
     expect(catalogs.startRemoteDraft('remote', identity, 'friends')).toBe(false)
     expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(true)
     expect(catalogs.selection.state.draftProjectId).toBe('project')
+    expect(catalogs.selectedRemoteProject()?.identity).toBe(identity)
     expect(catalogs.startRemoteDraft('remote', identity, 'project', { incognito: true })).toBe(true)
     expect(catalogs.selection.state.draftIncognitoId).toBeTruthy()
     expect(catalogs.selection.state.draftWorktree).toBeNull()
     const visit = catalogs.selection.captureDraft()
     remotes.setHosts([host('second')])
     expect(visit()).toBe(false)
+    expect(catalogs.selectedRemoteProject()).toBeNull()
     expect(catalogs.selection.state.draftProjectId).toBeNull()
     await remotes.connect('remote')
     expect(catalogs.startRemoteDraft('remote', identity, 'project')).toBe(false)
@@ -677,6 +682,65 @@ test('a linked remote task opens as soon as its catalog arrives while other host
     expect(remotes.state.hosts.slow?.phase).toBe('connected')
   } finally {
     for (const release of gates.values()) release()
+    await remotes.stop()
+  }
+})
+
+test('linked prompts append to the selected host’s saved draft and leave private text alone', async () => {
+  const writes: unknown[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: true } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { new_sessions: { repo: { text: 'Existing' } } } }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const remotes = createRemoteDaemons(async () => ({
+    client,
+    close() {},
+    subscribe: () => () => {},
+    load: async () => ({
+      type: 'taskState',
+      projects: [{ id: 'repo', path: '/repo' }],
+      sessions: [],
+    }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+  }))
+  const catalogs = createDesktopWorkspaceCatalogs(remotes, () => null)
+  try {
+    remotes.setHosts([{ id: 'box', name: 'Box', transport: { kind: 'ssh', destination: 'box' } }])
+    await remotes.connect('box')
+    const identity = remotes.identityFor('box')!
+    const drafts = remoteDraftStore(identity)
+    drafts.setClient(client)
+    const open = (linkedPrompt: string) =>
+      catalogs.startRemoteDraft('box', identity, 'repo', { linkedPrompt })
+    expect(open('too early')).toBe(false)
+    await drafts.load()
+    expect(catalogs.startRemoteDraft('box', identity, 'repo', { incognito: true })).toBe(true)
+    const id = catalogs.selection.state.draftIncognitoId!
+    const privateTarget = composerDraftTarget({ id, incognito: true }, 'repo')
+    drafts.edit(privateTarget, 'Private')
+    expect(open('First')).toBe(true)
+    const current = catalogs.selection.captureDraft()
+    expect(open('Second')).toBe(true)
+    expect(current()).toBe(true)
+    expect(catalogs.selection.state.draftIncognitoId).toBeNull()
+    expect(drafts.drafts[privateTarget.id]?.draft.text).toBe('Private')
+    await drafts.save(composerDraftTarget({ id: 'draft' }, 'repo'))
+    expect(drafts.drafts['new:repo']?.draft.text).toBe('Existing\n\nFirst\n\nSecond')
+    expect(writes.at(-1)).toEqual({
+      type: 'applyComposerDraftChanges',
+      changes: [{
+        target: { type: 'newSession', projectId: 'repo' },
+        draft: { text: 'Existing\n\nFirst\n\nSecond' },
+      }],
+    })
+    expect(JSON.stringify(writes)).not.toContain('Private')
+  } finally {
+    catalogs.dispose()
     await remotes.stop()
   }
 })

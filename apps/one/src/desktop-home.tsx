@@ -3223,7 +3223,20 @@ function DesktopWorkspace() {
     remoteFinderClient,
   ])
 
+  // A remote draft can be selected before its composer publishes a file finder.
+  // Resolve its owner from selection so consecutive links stay on the same host.
+  const remoteDestination = !focusedProject && !selectedTerminalId && remoteSelected
+    ? remoteWorkspace?.catalogs.selectedRemoteProject()
+    : null
+
   function newTaskFromSelection(linkedPrompt?: string, incognito = false) {
+    if (remoteDestination) {
+      const { hostId, identity, projectId } = remoteDestination
+      if (!startRemoteProjectDraft(hostId, identity, projectId, { linkedPrompt, incognito }))
+        setWorkspaceError('Could not start a task in the remote project.')
+      else remoteFocus.current?.()
+      return
+    }
     const project =
       focusedProject ?? projects.find((item) => item.id ===
         (selectedTask?.project_id ?? (remoteSelected ? null : lastDesktopProjectId)))
@@ -3252,7 +3265,10 @@ function DesktopWorkspace() {
   const [pendingDesktopLinks, setPendingDesktopLinks] = useState<
     NonNullable<ReturnType<typeof desktopDeepLink>>[]
   >([])
-  const draftLoadStatus = useSnapshot(drafts$).status
+  const linkDrafts = remoteDestination ? remoteDraftStore(remoteDestination.identity) : drafts$
+  const draftLoadStatus = useSnapshot(linkDrafts).status
+  const linkProjectId = remoteDestination?.projectId
+  const waitingDraft = useRef<{ store: typeof linkDrafts; projectId?: string } | null>(null)
   const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
     if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link))
@@ -3263,6 +3279,7 @@ function DesktopWorkspace() {
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   const desktopLookup = useRef<AbortController | null>(null)
   useEffect(() => () => {
+    waitingDraft.current = null
     desktopLookup.current?.abort()
     desktopLookup.current = null
     if (processingDesktopLink.current?.kind === 'task') processingDesktopLink.current = null
@@ -3270,8 +3287,18 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!pendingDesktopLink || processingDesktopLink.current === pendingDesktopLink ||
         !taskState || !connectedClient || projectlessPending) return
-    if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt &&
-        draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') return
+    if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt) {
+      const waiting = waitingDraft.current
+      if (waiting && (waiting.store !== linkDrafts || waiting.projectId !== linkProjectId)) {
+        setWorkspaceError('The draft destination changed. Open the link again in the intended project.')
+        setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
+        return
+      }
+      if (draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') {
+        waitingDraft.current = { store: linkDrafts, projectId: linkProjectId }
+        return
+      }
+    }
     if (pendingDesktopLink.kind === 'task' && pendingDesktopLink.taskId &&
         !remoteWorkspace && !remoteStartupFailed &&
         !taskState.sessions.some((task) => task.id === pendingDesktopLink.taskId)) return
@@ -3291,7 +3318,10 @@ function DesktopWorkspace() {
           setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
       }
     })()
-  }, [pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending, remoteWorkspace, remoteStartupFailed])
+  }, [
+    pendingDesktopLink, taskState, connectedClient, draftLoadStatus, projectlessPending,
+    remoteWorkspace, remoteStartupFailed, remoteSelected, linkDrafts, linkProjectId,
+  ])
 
   async function openDesktopTaskLink(link: { taskId?: string; messageId?: string }, signal?: AbortSignal) {
     if (!link.taskId || taskState?.sessions.some((task) => task.id === link.taskId)) {

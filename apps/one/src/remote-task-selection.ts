@@ -88,6 +88,10 @@ export function createRemoteTaskSelection(
     clear,
     beginDraft(hostId: string, projectId: string, current: () => boolean, worktree?: DraftWorktree, incognito = false) {
       if (disposed || !current()) return false
+      // Reopening the mounted project draft keeps its file finder and composer visit valid.
+      if (!incognito && !worktree && !state.connecting && !state.draftIncognitoId &&
+          !state.draftWorktree && state.hostId === hostId && state.draftProjectId === projectId &&
+          draftCurrent?.()) return true
       clear()
       draftCurrent = current
       state.hostId = hostId
@@ -95,6 +99,11 @@ export function createRemoteTaskSelection(
       state.draftWorktree = worktree ?? null
       state.draftIncognitoId = incognito ? crypto.randomUUID() : null
       return true
+    },
+    selectedProject() {
+      if (selected) return selected
+      if (!draftCurrent?.() || !state.hostId || !state.draftProjectId) return null
+      return { hostId: state.hostId, projectId: state.draftProjectId }
     },
     captureDraft() {
       const visit = generation

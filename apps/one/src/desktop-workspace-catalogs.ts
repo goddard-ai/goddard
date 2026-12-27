@@ -1,3 +1,7 @@
+import { isProjectlessPath } from './projectless'
+import { composerDraftTarget } from './composer-drafts'
+import { appendDeepLinkPrompt } from './desktop-deep-link'
+import { remoteDraftStore } from './remote-composer'
 import { createRemoteArchives } from './remote-archive'
 import { createUnseenReplies } from './unseen-replies'
 import type { AgentSession } from '@waku/client'
@@ -251,9 +255,23 @@ export function createDesktopWorkspaceCatalogs(
     },
     connectRemoteTask,
     selection,
+    selectedRemoteProject() {
+      const selected = selection.selectedProject()
+      if (!selected) return null
+      const { hostId, projectId } = selected
+      const identity = remotes.identityFor(hostId)
+      const catalog = remotes.state.hosts[hostId]?.catalog
+      if (!identity || !catalog) return null
+      if (catalog.projectlessRoot) {
+        const project = catalog.projects.find((row) => row.id === projectId)
+        if (!project || isProjectlessPath(project.path, catalog.projectlessRoot)) return null
+      }
+      return { hostId, identity, projectId }
+    },
     startRemoteDraft(hostId: string, identity: object, projectId: string, options?: {
       source?: { sessionId: string; path: string }
       incognito?: boolean
+      linkedPrompt?: string
     }) {
       const source = options?.source
       const project = remotes.state.hosts[hostId]?.catalog?.projects.find(
@@ -270,7 +288,12 @@ export function createDesktopWorkspaceCatalogs(
       }
       const worktree = worktreeFor()
       if (source && !worktree) return false
-      return selection.beginDraft(
+      const prompt = options?.linkedPrompt
+      if (prompt && (source || options.incognito || remotes.identityFor(hostId) !== identity))
+        return false
+      const drafts = prompt ? remoteDraftStore(identity) : null
+      if (drafts && drafts.status !== 'ready' && drafts.status !== 'disabled') return false
+      const opened = selection.beginDraft(
         hostId,
         projectId,
         () =>
@@ -281,6 +304,13 @@ export function createDesktopWorkspaceCatalogs(
         worktree,
         options?.incognito,
       )
+      if (opened && drafts && prompt) {
+        const target = composerDraftTarget({ id: projectId }, projectId)
+        const existing = drafts.drafts[target.id]?.draft.text ?? ''
+        drafts.edit(target, appendDeepLinkPrompt(existing, prompt))
+        void drafts.save(target).catch(() => {})
+      }
+      return opened
     },
     async connectRemoteProject(hostId: string, projectId: string, path: string) {
       const identity = remotes.identityFor(hostId)
