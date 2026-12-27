@@ -5901,11 +5901,13 @@ impl Waku {
         &self,
         id: Uuid,
         kind: TranscriptRowKind,
+        tag: (&'static str, String),
         label: String,
         summary: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let (symbol, tag_label) = tag;
         let expanded = self.boss_ui.chat_reading.expanded_cards.contains(&id);
         let control = format!("boss-disclosure-{id}");
         let focus = self.transcript_control_focus(control.clone(), cx);
@@ -5920,7 +5922,9 @@ impl Waku {
             .min_w_0()
             .flex()
             .items_center()
-            .gap(px(6.0))
+            .gap(px(8.0))
+            .px(px(6.0))
+            .bg(theme.event_background.opacity(0.5))
             .py(px(5.0))
             .rounded(px(6.0))
             .ui_text(TextRole::Compact)
@@ -5928,7 +5932,7 @@ impl Waku {
             .cursor_pointer()
             .hover(|style| style.bg(theme.overlay_strong))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .aria_label(format!("{label} · {summary}"))
+            .aria_label(format!("{tag_label} · {label} · {summary}"))
             .on_activation(cx, move |this, _, cx| {
                 this.pin_transcript_for_disclosure();
                 let cards = &mut this.boss_ui.chat_reading.expanded_cards;
@@ -5938,9 +5942,12 @@ impl Waku {
                 this.remeasure_transcript_row(kind);
                 cx.notify();
             })
-            .child(icon(arrow, 14.0, theme.text_secondary))
+            .child(Self::boss_event_tag(
+                symbol, tag_label, theme.text_secondary, theme.event_background,
+            ))
             .child(div().flex_none().child(label))
-            .child(div().min_w_0().truncate().child(summary))
+            .child(div().flex_1().min_w_0().truncate().child(summary))
+            .child(icon(arrow, 14.0, theme.text_secondary).flex_none())
             .into_any_element()
     }
 
@@ -5973,20 +5980,19 @@ impl Waku {
         };
         let project =
             self.boss_chat_context_label(request.and_then(|r| r.project_id).or(prompt.project_id));
-        let header = Self::boss_event_header(
-            "icons/message-square.svg",
-            label,
-            EventContext {
-                project,
-                outcome: None,
-            },
-            theme.text_secondary,
-            theme.event_background,
-            theme,
-        );
+        let header = |label, project| {
+            Self::boss_event_header(
+                "icons/message-square.svg",
+                label,
+                EventContext { project, outcome: None },
+                theme.text_secondary,
+                theme.event_background,
+                theme,
+            )
+        };
         let Some((request, session)) = request.and_then(|r| Some((r, r.coordinator_session?)))
         else {
-            return Some(header.into_any_element());
+            return Some(header(label, project));
         };
         let title = self
             .state
@@ -6021,18 +6027,30 @@ impl Waku {
             RequestStatus::Cancelled => tr!("session.stopped"),
         };
         let header = if request.status == RequestStatus::Completed {
-            let label = match request.employees.len() {
-                0 => tr!("boss.chat_completed").to_string(),
-                1 => tr!("boss.completed_one_employee").to_string(),
-                count => tr!("boss.completed_employees", count = count).to_string(),
+            let completion = match request.employees.len() {
+                0 => tr!("boss.chat_completed"),
+                1 => tr!("boss.completed_one_employee"),
+                count => tr!("boss.completed_employees", count = count),
             };
-            let disclosure = self.boss_card_disclosure(prompt.id, kind, label, &title, theme, cx);
+            let summary = match &project {
+                Some(project) => format!("{title} · {project}"),
+                None => title.clone(),
+            };
+            let disclosure = self.boss_card_disclosure(
+                prompt.id,
+                kind,
+                ("icons/message-square.svg", label),
+                completion,
+                &summary,
+                theme,
+                cx,
+            );
             if !reader.expanded_cards.contains(&prompt.id) {
                 return Some(div().pt(px(BOSS_CHAT_GROUP_GAP)).child(disclosure).into_any_element());
             }
-            div().child(disclosure).child(header).into_any_element()
+            disclosure
         } else {
-            header
+            header(label, project)
         };
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
@@ -6253,12 +6271,17 @@ impl Waku {
                 tr!("boss.decision_card"),
                 theme.text_secondary,
             ),
-            EventContent::Blocker { text, .. } if reader.settled_cards.contains(&event.id) => {
+            EventContent::Blocker { text, urgent } if reader.settled_cards.contains(&event.id) => {
                 let summary = reader.replies.get(&event.id)
                     .and_then(|&index| state.chat_prompts.get(index))
                     .map_or(text, |reply| &reply.text);
+                let tag = if *urgent {
+                    ("icons/circle-alert.svg", tr!("boss.chat_urgent"))
+                } else {
+                    ("icons/circle-help.svg", tr!("boss.chat_blocker"))
+                };
                 return Some(self.boss_card_disclosure(
-                    event.id, kind, tr!("boss.chat_resolved").to_string(), summary, theme, cx,
+                    event.id, kind, tag, tr!("boss.chat_resolved"), summary, theme, cx,
                 ));
             }
             EventContent::Blocker { urgent, .. } => {
@@ -6356,21 +6379,7 @@ impl Waku {
             .items_center()
             .gap(px(13.))
             .ui_text(TextRole::Compact)
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .pl(px(8.))
-                    .pr(px(9.))
-                    .py(px(4.))
-                    .gap(px(6.))
-                    .rounded_full()
-                    .bg(background)
-                    .text_color(color)
-                    .child(icon(symbol, 15., color))
-                    .child(label),
-            )
+            .child(Self::boss_event_tag(symbol, label, color, background))
             .when(
                 context.project.is_some() || context.outcome.is_some(),
                 |row| {
@@ -6406,6 +6415,27 @@ impl Waku {
                 },
             )
             .into_any_element()
+    }
+
+    fn boss_event_tag(
+        symbol: &'static str,
+        label: impl IntoElement,
+        color: Hsla,
+        background: Hsla,
+    ) -> Div {
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .pl(px(8.))
+            .pr(px(9.))
+            .py(px(4.))
+            .gap(px(6.))
+            .rounded_full()
+            .bg(background)
+            .text_color(color)
+            .child(icon(symbol, 15., color))
+            .child(label)
     }
 
     fn boss_chat_context_label(&self, project_id: Option<Uuid>) -> Option<String> {
