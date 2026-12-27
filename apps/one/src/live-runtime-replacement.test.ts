@@ -118,3 +118,114 @@ for (const taskViewsAvailable of [true, false]) {
     }
   })
 }
+
+for (const taskViewsAvailable of [true, false]) {
+  test(`failed setup clears provisional actions and retries without losing an answer (task views ${taskViewsAvailable})`, async () => {
+    const { task } = prepareNewTask(newTask('project'), 'start')
+    task.status = 'working'
+    const confirmation = Promise.withResolvers<void>()
+    let reads = 0
+    let attaches = 0
+    let subscriptions = 0
+    let releases = 0
+    let send!: (event: SequencedEvent) => void
+    const event = (sequence: number, event: SequencedEvent['event']): SequencedEvent => ({
+      runtimeId: 'same',
+      sessionId: task.id,
+      epoch: 'epoch',
+      sequence,
+      event,
+    })
+    const snapshot = event(1, {
+      kind: 'taskViewSnapshot',
+      payload: { session: task, detail: true },
+    })
+    const question = event(2, {
+      kind: 'userInputRequested',
+      payload: {
+        requestId: 'agent-ask-one',
+        questions: [{ id: 'q', question: 'Continue?' }],
+      },
+    })
+    const client = {
+      connected: true,
+      taskViewsAvailable,
+      runtimeEventsEnabled: true,
+      transcriptWindowsAvailable: true,
+      subscribe(_task: string, _runtime: string, next: typeof send) {
+        subscriptions++
+        send = next
+        return () => {
+          releases++
+        }
+      },
+      async request(command: { type: string; detail?: boolean }) {
+        if (command.type === 'attachSession') {
+          attaches++
+          if (!taskViewsAvailable && attaches === 2) await confirmation.promise
+          return { type: 'sessionRuntime', runtimeId: 'same', supportsSteer: true }
+        }
+        if (command.type === 'setTaskView') {
+          if (command.detail) {
+            send(snapshot)
+            if (subscriptions === 1) await confirmation.promise
+          }
+          return { type: 'ack' }
+        }
+        if (command.type !== 'readTranscriptWindow') throw new Error(command.type)
+        return {
+          type: 'transcriptWindow',
+          window: {
+            sessionId: task.id,
+            revision: ++reads,
+            entries: [],
+            entryCount: 0,
+            messageBase: 0,
+            messageCount: 0,
+            hasMoreBefore: false,
+            hasMoreAfter: false,
+            turns: task.turns,
+            queuedMessages: [],
+            sessionHeader: task,
+            eventCursor: { runtime_id: 'same', epoch: 'epoch', sequence: 1 },
+          },
+        }
+      },
+    } as unknown as WakuClient
+    const live = createLiveRuntimeStore(() => {})
+    try {
+      const opening = live.open(client, task)
+      await until(() => !!live.live)
+      const stale = send
+      stale(question)
+      expect(live.userInput?.requestId).toBe('agent-ask-one')
+      const bound = bindAttention(live, () => true)
+      const drafts = new Map<string, InputDraft>()
+      saveInputDraft(drafts, 'key', {
+        owner: live.userInput!,
+        index: 0,
+        selections: {},
+        custom: { q: 'unfinished' },
+      })
+      confirmation.reject(new Error('setup failed'))
+      await opening
+      expect(live.error).toBe('setup failed')
+      expect(releases).toBe(1)
+      expect(live.runtimeId).toBeNull()
+      expect(live.live).toBeNull()
+      expect(live.supportsSteer).toBe(false)
+      stale(snapshot)
+      stale(question)
+      expect(live.userInput).toBeNull()
+      expect(readInputDraft(drafts, 'key')?.custom.q).toBe('unfinished')
+      await until(() => live.live?.window.revision === 2)
+      send(question)
+      expect(live.userInput?.requestId).toBe('agent-ask-one')
+      expect(live.error).toBeNull()
+      await expect(bound.respondUserInput('agent-ask-one', [])).rejects.toThrow('no longer active')
+      expect(subscriptions).toBe(2)
+    } finally {
+      live.clear()
+    }
+  })
+}

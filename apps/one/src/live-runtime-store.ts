@@ -544,8 +544,12 @@ export function createLiveRuntimeStore(
       onSettled()
     }
 
-    function recover(reason: string) {
+    function recover(reason: string, replaced = false) {
       if (visit !== currentVisit || recoveryTimer !== undefined) return
+      // A snapshot can arrive before the daemon confirms attachment. Fence
+      // its subscription and pending reads before scheduling another attempt.
+      void observer?.select(null)
+      detachRuntime(replaced)
       if (stabilityTimer !== undefined) clearTimeout(stabilityTimer)
       stabilityTimer = undefined
       state$.error = reason
@@ -592,18 +596,6 @@ export function createLiveRuntimeStore(
       function invalidateSnapshot(reason: string) {
         if (visit !== currentVisit || request !== snapshotGeneration || invalidated) return
         invalidated = true
-        state$.work?.retire()
-        connection = undefined
-        state$.runtimeId = null
-        state$.live = null
-        state$.previews = []
-        state$.permission = null
-        state$.daemonRequest = null
-        state$.userInput = null
-        state$.loadingEarlier = false
-        state$.loadingPayload = null
-        state$.supportsUserInputActions = false
-        state$.supportsSteer = false
         recover(reason)
       }
       const nextHandoff = createRuntimeHandoff(task.id, runtimeId, {
@@ -758,7 +750,7 @@ export function createLiveRuntimeStore(
       handoff?.accept(event)
     }
 
-    function retireRuntime() {
+    function detachRuntime(replaced: boolean) {
       if (visit !== currentVisit) return
       checking = null
       snapshotGeneration++
@@ -771,7 +763,8 @@ export function createLiveRuntimeStore(
       state$.previews = []
       state$.permission = null
       state$.daemonRequest = null
-      retireInput(state$.userInput)
+      // A transient attachment failure does not close the provider question.
+      if (replaced) retireInput(state$.userInput)
       state$.userInput = null
       state$.loadingEarlier = false
       state$.loadingPayload = null
@@ -782,7 +775,7 @@ export function createLiveRuntimeStore(
     observer = createTaskObserver(client, {
       allowUnfiltered: true,
       onEvent: handleEvent,
-      onRuntimeRetired: retireRuntime,
+      onRuntimeRetired: () => detachRuntime(true),
       onRuntime: (runtimeId, supports, supportsSteer) => {
         if (visit !== currentVisit) return
         if (!client.taskViewsAvailable && connection?.runtimeId !== runtimeId)
@@ -813,14 +806,7 @@ export function createLiveRuntimeStore(
         return response.runtimeId
       },
       missing: () => reportMissingRuntime(client, task.id),
-      replaced: () => {
-        if (visit !== currentVisit) return
-        // Drop the old subscription before backoff. A late taskViewSnapshot
-        // must not reinstall its prompts while we wait for the new runtime.
-        void observer?.select(null)
-        retireRuntime()
-        recover('The task runtime changed. Reconnecting…')
-      },
+      replaced: () => recover('The task runtime changed. Reconnecting…', true),
     })
     try {
       const result = await observer.select(task.id)
@@ -831,8 +817,7 @@ export function createLiveRuntimeStore(
       )
         reportMissingRuntime(client, task.id)
     } catch (cause) {
-      if (visit === currentVisit)
-        state$.error = cause instanceof Error ? cause.message : 'Could not attach to the task.'
+      recover(cause instanceof Error ? cause.message : 'Could not attach to the task.')
     }
   }
 

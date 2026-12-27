@@ -56,6 +56,7 @@ export function createTaskObserver(client: WakuClient, options: ObserverOptions)
     task: string | null,
     replacements = 0,
   ): Promise<'attached' | 'idle' | 'unsupported' | 'superseded'> {
+    if (owners.get(client) !== observer) return 'superseded'
     const request = ++selection
     release()
     if (!task) return 'idle'

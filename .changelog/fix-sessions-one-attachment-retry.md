@@ -1,0 +1,1 @@
+- One now retries interrupted task attachments and clears stale controls while reconnecting, preserving unfinished answers for the same question.

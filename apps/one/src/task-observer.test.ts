@@ -170,6 +170,8 @@ test('replacing an observer releases its interest and preserves generation order
   await first.select('task')
   const second = createTaskObserver(client, options)
   await second.select('task')
+  // A delayed recovery attempt from the previous owner cannot reclaim the view.
+  expect(await first.select('task')).toBe('superseded')
   first.stop()
   expect(generations).toEqual([
     [true, 2],
