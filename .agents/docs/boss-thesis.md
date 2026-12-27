@@ -20,6 +20,65 @@ Independent work should proceed concurrently, and the user should be able to
 send the next prompt while it runs. Keep request state and authority in the app
 so concurrent coordinators can respect cancellations, decisions, and ownership.
 
+## What the Boss owns
+
+Use these responsibilities to guide future changes. The command names and
+employee handles below describe the intended interface. Check CLI help for
+what ships today.
+
+1. Resolve context. Use replies, recent conversation and work records to
+   identify the project, request, employee or outcome the user means. Clarify
+   consequential ambiguity before directing work.
+2. Delegate. Define the outcome and success criteria, assign employees and
+   arrange dependent phases into chains.
+3. Direct. Steer, stop, resume or reassign work when requirements change.
+4. Report. Answer questions about system state and work across projects.
+   Inspect the evidence needed to answer accurately.
+5. Resolve exceptions. Handle blockers, unexpected failures and work that
+   finished without meeting its objective. Ask the user when a decision
+   requires their authority or preference.
+
+Employees perform and verify the work and report results. Goddard tracks
+state, schedules resources, advances chains when their conditions are met,
+routes events and publishes routine results. A Boss turn should be able to end
+as soon as delegation succeeds, even if the work will take hours.
+
+## Give the Boss enough context to choose its next action
+
+Include the current request, explicit reply target, attached project,
+relevant conversation and applicable standing instructions. Give a compact
+overview of active work with employee handles, assignments, linked outcomes,
+status, blockers and pending decisions. Prioritize the current request and
+make omissions visible so the Boss knows when to look up more.
+
+Keep progress summaries, tool activity, health metrics, resource usage, file
+changes and verification details available through `boss inspect` on demand.
+For example, “Who is fixing notifications?” should usually be answerable from
+the overview. “Which test is still failing?” warrants inspecting that work.
+
+Keep `boss instructions` available for managing standing instructions. The Boss
+can list, show, pin, edit and retire them. Include applicable instructions
+automatically and leave the full catalog and supporting evidence available
+for lookup.
+
+## Identify employees and route decisions reliably
+
+Names can repeat. Give each employee a stable, unique number within the
+Boss workspace and retain its UUID internally. A handle such as `june#42`
+combines a readable name with the number that identifies the employee.
+Preserve the number across renames and never reuse it.
+
+Goddard automatically routes employee notifications to the last Boss
+coordinator that directed the employee. Spawning establishes control.
+An accepted steering, stop or resume command transfers it. Reading state
+leaves it unchanged. If the controller is unavailable, route pending decisions
+with their request context to a replacement. No explicit watch is required.
+
+Recording a notification and starting a Boss turn are separate decisions.
+Routine progress updates state. A successful phase can advance its chain
+automatically. Wake the controller when judgment is needed, for example when
+a phase fails and the chain has no defined recovery.
+
 ## Give every event a reason to be in chat
 
 An answer resolves a question. A blocker asks for a decision. An outcome tells
