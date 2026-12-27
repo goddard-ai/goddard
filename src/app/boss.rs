@@ -422,6 +422,7 @@ pub(super) struct BossUi {
     pub(super) chat_working_since: HashMap<DaemonKey, u64>,
     pub(super) chat_viewport: BossChatViewportDelivery,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
+    pub(super) chat_previews: HashMap<DaemonKey, Vec<Message>>,
     chat_retry: HashMap<DaemonKey, Vec<(Uuid, ChatRetryPayload)>>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
@@ -672,6 +673,7 @@ impl Default for BossUi {
             chat_viewport: BossChatViewportDelivery::default(),
             reply_drafts: HashMap::new(),
             chat_retries_in_flight: HashSet::new(),
+            chat_previews: HashMap::new(),
             chat_retry: HashMap::new(),
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
@@ -1366,6 +1368,20 @@ impl Waku {
                 reader.indexed_state = None;
                 self.transcript_row_kinds_fingerprint.set(None);
             }
+            // Only the Boss timeline can replace a routed preview. Session
+            // snapshots and routing acknowledgements can both arrive first.
+            if let Some(previews) = self.boss_ui.chat_previews.get_mut(&key) {
+                let reset = self.boss_ui.states.get(&key).is_some_and(|old| {
+                    old.identity.id != state.identity.id
+                        || old.chat_timeline.generation != state.chat_timeline.generation
+                });
+                previews.retain(|preview| {
+                    !reset && !state.chat_timeline.messages.contains_key(&preview.id)
+                });
+                if previews.is_empty() {
+                    self.boss_ui.chat_previews.remove(&key);
+                }
+            }
             self.boss_ui.states.insert(key, state);
             for id in approved_cards {
                 self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
@@ -1577,6 +1593,7 @@ impl Waku {
     pub(super) fn remove_remote_boss(&mut self, host: Uuid, cx: &mut Context<Self>) {
         let key = DaemonKey::Remote(host);
         if self.boss_ui.states.remove(&key).is_some() {
+            self.boss_ui.chat_previews.remove(&key);
             self.boss_ui.active.remove(&key);
             self.boss_ui.recent.remove(&key);
             self.boss_ui.outcome_rows.remove(&key);

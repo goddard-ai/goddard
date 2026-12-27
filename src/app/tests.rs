@@ -15394,6 +15394,41 @@ mod live_employee_approvals {
                 routed.iter().all(|(id, _)| session.messages.iter().filter(|message| message.id == *id).count() == 1)
             })
         });
+        // Routing can finish before either prompt reaches the Boss timeline.
+        let previews = read_app(vcx, &view, |waku| {
+            let rows = waku.selected_transcript_row_kinds();
+            let session = waku.selected_session().unwrap();
+            routed.iter().map(|(id, _)| {
+                let row = TranscriptRowKind::PendingPrompt(*id);
+                assert!(rows.contains(&row));
+                waku.transcript_prompt_message(session, row).unwrap().clone()
+            }).collect::<Vec<_>>()
+        });
+        for preview in previews {
+            let id = preview.id;
+            {
+                let mut state = daemon.boss.lock();
+                state.chat_timeline.messages.insert(id, preview);
+                state.chat_appearances.push(waku_protocol::boss_chat::Appearance {
+                    id, event_id: id, group_id: id, repeated_context: false,
+                    priority_after: None, priority_before: None,
+                });
+                state.revision += 1;
+            }
+            update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+            wait_for(vcx, &view, |waku| {
+                waku.selected_transcript_row_kinds().contains(&TranscriptRowKind::BossChatContext(id))
+            });
+            read_app(vcx, &view, |waku| {
+                let rows = waku.selected_transcript_row_kinds();
+                for (prompt, _) in &routed {
+                    assert_eq!(rows.iter().filter(|row| matches!(row,
+                        TranscriptRowKind::PendingPrompt(key) | TranscriptRowKind::BossChatContext(key)
+                            if key == prompt
+                    )).count(), 1);
+                }
+            });
+        }
         assert_ne!(routed[0].0, routed[1].0);
         assert!(prompts.iter().all(|text| routed.iter().any(|(_, prompt)| prompt == text)));
         assert!(read_app(vcx, &view, |waku| waku.selected_session()
@@ -15437,11 +15472,9 @@ mod live_employee_approvals {
             waku.refresh_transcript_row_kinds();
             assert_eq!(waku.boss_ui.transcript_task_count.get(), 2);
         });
-        chat.push_message(MessageRole::User, "Review the build.");
-        let request_id = chat.messages.last().unwrap().id;
-        chat.push_message(MessageRole::Assistant, "Choose a target.");
-        let id = chat.messages.last().unwrap().id;
-        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat;
+        // The idle session mirror stays stale while the timeline advances.
+        let request_id = Uuid::new_v4();
+        let id = Uuid::new_v4();
         let blocker = Event {
             id,
             request_id,
@@ -15453,8 +15486,8 @@ mod live_employee_approvals {
             content: EventContent::Blocker { text: "Choose a target.".into(), urgent: true },
         };
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![blocker]);
-        wait_for(vcx, &view, |waku| {
-            waku.selected_session().is_some_and(|chat| chat.messages.iter().any(|message| message.id == id))
+        read_app(vcx, &view, |waku| {
+            assert!(waku.selected_transcript_row_kinds().contains(&TranscriptRowKind::BossChatContext(id)));
         });
 
         update_app(vcx, &view, |waku, _, _| {

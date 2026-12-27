@@ -1039,20 +1039,32 @@ impl Waku {
                 rows.push(TranscriptRowKind::WorkingIndicator);
                 rows.len() - 1
             });
+        // Boss rows come from the timeline, never the session mirror.
+        let mirror = self.transcript_session().filter(|session| self.boss_chat_key_for(session).is_none());
         rows.splice(
             status..status,
             self.pending_transcript_prompts(session_id)
                 .filter(|preview| self.boss_timeline_message(preview.id).is_none())
-                .filter(|preview| !self.transcript_session().is_some_and(|session| {
+                .filter(|preview| !mirror.is_some_and(|session| {
                     session.messages.iter().any(|message| message.id == preview.id)
                 }))
                 .map(|message| TranscriptRowKind::PendingPrompt(message.id)),
         );
     }
 
+    fn boss_prompt_previews(&self, session_id: Uuid) -> &[Message] {
+        if self.boss_ui.chat_previews.is_empty() || self.transcript_session_id() != Some(session_id) {
+            return &[];
+        }
+        self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.chat_previews.get(&key))
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn transcript_prompt_is_sending(&self, session_id: Uuid) -> bool {
         self.runtime_submission_checks.contains_key(&session_id)
             || self.employee_prompt_previews.contains_key(&session_id)
+            || !self.boss_prompt_previews(session_id).is_empty()
     }
 
     pub(super) fn pending_transcript_prompts(
@@ -1069,6 +1081,7 @@ impl Waku {
                     .into_iter()
                     .flatten(),
             )
+            .chain(self.boss_prompt_previews(session_id))
     }
 
     pub(super) fn transcript_landing_id(&self, session_id: Uuid) -> Option<Uuid> {

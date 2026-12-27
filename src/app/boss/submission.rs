@@ -508,7 +508,15 @@ impl Waku {
         };
         submission.queued_id = Some(id);
         if let Some(preview) = submission.transcript_preview() {
-            self.show_employee_prompt_preview(session, preview, cx);
+            if panel_request.is_some() {
+                self.show_employee_prompt_preview(session, preview, cx);
+            } else {
+                let previews = self.boss_ui.chat_previews.entry(key).or_default();
+                if !previews.iter().any(|message| message.id == id) {
+                    previews.push(preview);
+                    self.refresh_runtime_submission_indicator(session, cx);
+                }
+            }
             if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
                 self.scroll_transcript_to_bottom(cx);
             }
@@ -546,7 +554,6 @@ impl Waku {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                let preview = this.take_employee_prompt_preview(session, id);
                 let recorded = matches!(
                     &result,
                     Ok(waku_client::ResponsePayload::Boss {
@@ -567,15 +574,20 @@ impl Waku {
                 if recorded {
                     this.record_sent_annotations(session, id, &submission.annotations);
                 }
-                // The visible chat can be idle while a separate coordinator runs.
-                // Keep the acknowledged prompt visible until its stored copy arrives.
-                if recorded
-                    && panel_request.is_none()
-                    && let Some(preview) = preview
-                    && let Some(chat) = this.state.session_mut(session)
-                    && !chat.messages.iter().any(|message| message.id == id)
-                {
-                    chat.messages.push(preview);
+                if panel_request.is_some() {
+                    this.take_employee_prompt_preview(session, id);
+                } else if let Some(previews) = this.boss_ui.chat_previews.get_mut(&key) {
+                    if !recorded {
+                        previews.retain(|message| message.id != id);
+                        if previews.is_empty() {
+                            this.boss_ui.chat_previews.remove(&key);
+                        }
+                    } else if let Some(preview) = previews.iter().find(|message| message.id == id)
+                        && let Some(chat) = this.state.session_mut(session)
+                        && !chat.messages.iter().any(|message| message.id == id)
+                    {
+                        chat.messages.push(preview.clone());
+                    }
                 }
                 this.refresh_runtime_submission_indicator(session, cx);
                 if let Some((message, retry)) = failure {

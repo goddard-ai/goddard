@@ -1,0 +1,1 @@
+- Sent prompts stay visible in Boss Chat while their request cards load.
