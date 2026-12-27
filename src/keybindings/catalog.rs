@@ -1670,6 +1670,15 @@ pub static COMMANDS: &[CommandDescriptor] = &[
         builtin_label: None,
     },
     CommandDescriptor {
+        id: "workspace.maximize_side_chat",
+        action: || Box::new(crate::ToggleSideChatMaximize),
+        title_key: "shortcuts.maximize_side_chat",
+        title_index: None,
+        category: C::Workspace,
+        editability: EDITABLE,
+        builtin_label: None,
+    },
+    CommandDescriptor {
         id: "workspace.push_base",
         action: || Box::new(crate::PushBaseBranch),
         title_key: "shortcuts.push_base",
@@ -3241,10 +3250,10 @@ pub static ENTRIES: &[CatalogEntry] = &[
         TerminalMaximizeScope,
     ),
     e(
-        "workspace.push_base",
+        "workspace.maximize_side_chat",
         All,
         "secondary-shift-enter",
-        WorkspaceNotTerminalMaximize,
+        "RightPanel > SideChat",
     ),
     e("workspace.pin_task", All, "secondary-alt-p", Workspace),
     e("workspace.copy_selection", All, "secondary-c", Workspace),
@@ -3382,8 +3391,6 @@ mod ctx {
     pub const DraftPicker: &str = "DraftPicker > TextInput";
     pub const DraftDeletionPending: &str = "DraftDeletionPending > TextInput";
     pub const WorkspaceNotTerminal: &str = "Workspace && !Terminal";
-    pub const WorkspaceNotTerminalMaximize: &str =
-        "Workspace && !StandaloneTerminal && !(RightPanel > Terminal)";
     /// Where the composer exists — the session surface mounts its lane, and
     /// Big Picture remounts it. Pages and terminal views never carry the
     /// context, so their own chords (tab switching, pty input) can't lose to

@@ -1877,6 +1877,7 @@ push_base.sync_and_retry: 同期してプッシュを再試行
 push_base.retry_push: プッシュを再試行
 push_base.copy_error: エラーをコピー
 push_base.synced: "%{base} は上流と同期済みです"
+shortcuts.maximize_side_chat: サイドチャットを最大化／元に戻す
 shortcuts.push_base: ベースブランチをプッシュ
 
 duration.second: "%{count} 秒"

@@ -5730,6 +5730,8 @@ shortcuts.archive_task:
   en: Archive Task
 shortcuts.pin_task:
   en: Pin or Unpin Task
+shortcuts.maximize_side_chat:
+  en: Maximize or restore side chat
 shortcuts.push_base:
   en: Push Base Branch
 shortcuts.copy_selection:

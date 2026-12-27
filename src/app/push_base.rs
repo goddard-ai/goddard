@@ -1,7 +1,7 @@
 //! Push-after-land: the transcript's landed notice offers to push the base
 //! branch to its upstream, and this module owns that affordance end to end —
 //! the cached upstream/ahead read the button renders from, the workspace
-//! op, the ⌘⇧↩ chord, and the failure modal.
+//! op, the push action, and the failure modal.
 //!
 //! The push state is a property of the workspace's base branch, not the
 //! notice: every landed card on that base renders the same live answer, so
@@ -605,7 +605,7 @@ impl Waku {
         }
     }
 
-    /// ⌘⇧↩ — push an empty local composer's current branch, or the
+    /// Push an empty local composer's current branch, or the
     /// selected worktree session's base branch to its upstream: the
     /// landed notice's button without the card. The base is the newest
     /// landed notice's, falling back to the session's recorded base.

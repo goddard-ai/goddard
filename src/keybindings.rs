@@ -539,36 +539,24 @@ mod tests {
     }
 
     #[gpui::test]
-    fn maximize_terminal_chord_routes_by_focused_surface(cx: &mut gpui::TestAppContext) {
+    fn maximize_chord_routes_by_focused_surface(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::bind_keys(cx));
 
         let chord = [gpui::Keystroke::parse_native("secondary-shift-enter").unwrap()];
-        for (context, expected, expected_count) in [
+        let terminal = Some(&crate::ToggleTerminalMaximize as &dyn gpui::Action);
+        let side_chat = Some(&crate::ToggleSideChatMaximize as &dyn gpui::Action);
+        for (context, expected) in [
+            ("Workspace StandaloneTerminal Terminal", terminal),
+            ("Workspace RightPanel Terminal", terminal),
+            ("Workspace PanelFullscreen RightPanel Terminal", terminal),
+            ("Workspace RightPanel SideChat TextInput", side_chat),
             (
-                "Workspace StandaloneTerminal Terminal",
-                &crate::ToggleTerminalMaximize as &dyn gpui::Action,
-                1,
+                "Workspace PanelFullscreen RightPanel SideChat Transcript",
+                side_chat,
             ),
-            (
-                "Workspace RightPanel Terminal",
-                &crate::ToggleTerminalMaximize as &dyn gpui::Action,
-                1,
-            ),
-            (
-                "Workspace PanelFullscreen RightPanel Terminal",
-                &crate::ToggleTerminalMaximize as &dyn gpui::Action,
-                1,
-            ),
-            (
-                "Workspace RightPanel FileEditorPane TextInput",
-                &crate::PushBaseBranch as &dyn gpui::Action,
-                1,
-            ),
-            (
-                "Workspace ComposerExists TextInput",
-                &crate::PushBaseBranch as &dyn gpui::Action,
-                1,
-            ),
+            ("Workspace RightPanel FileEditorPane TextInput", None),
+            ("Workspace ComposerExists TextInput", None),
+            ("Workspace", None),
         ] {
             let stack = context
                 .split_whitespace()
@@ -579,17 +567,10 @@ mod tests {
                     .borrow()
                     .bindings_for_input(&chord, &stack)
             });
-            assert_eq!(
-                bindings.len(),
-                expected_count,
-                "unexpected active binding count in {context}"
-            );
-            assert!(
-                bindings[0].action().partial_eq(expected),
-                "chord in {context} should resolve to {}, got {}",
-                expected.name(),
-                bindings[0].action().name()
-            );
+            assert_eq!(bindings.len(), usize::from(expected.is_some()), "{context}");
+            if let Some(expected) = expected {
+                assert!(bindings[0].action().partial_eq(expected), "{context}");
+            }
         }
     }
 

@@ -113,6 +113,7 @@ actions!(
         OpenResumePicker,
         ToggleFpsCounter,
         ToggleTerminalMaximize,
+        ToggleSideChatMaximize,
         NavigateBack,
         NavigateForward,
         GoToNextUnreadCompletion,
@@ -1092,9 +1093,6 @@ pub(crate) fn bind_keys(cx: &mut App) {
             Some("Workspace"),
         ),
         KeyBinding::new("secondary-shift-a", ArchiveSession, Some("Workspace")),
-        // Push the local session's current branch or a landed worktree's
-        // base branch to its upstream. A stronger submit
-        // chord: `secondary-enter` already means "send" in the composer.
         KeyBinding::new(
             "secondary-shift-enter",
             ToggleTerminalMaximize,
@@ -1102,8 +1100,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         ),
         KeyBinding::new(
             "secondary-shift-enter",
-            PushBaseBranch,
-            Some("Workspace && !StandaloneTerminal && !(RightPanel > Terminal)"),
+            ToggleSideChatMaximize,
+            Some("RightPanel > SideChat"),
         ),
         KeyBinding::new("secondary-alt-p", ToggleSessionPin, Some("Workspace")),
         KeyBinding::new("secondary-c", CopySelection, Some("Workspace")),
