@@ -23931,6 +23931,49 @@ fn worktree_moves_survive_stale_saves_and_reload() {
 }
 
 #[test]
+fn unchanged_window_save_leaves_clean_detail_alone_and_flushes_dirty_detail() {
+    let root = std::env::temp_dir().join(format!("window-save-{}", Uuid::new_v4()));
+    let (backend, id) = surface_test_backend(&root);
+    let read = || backend.task_store.load_session_detail(id).unwrap().unwrap();
+    let mut resident = read();
+    // An unmarked resident edit makes a redundant detail write observable.
+    resident.messages[0].content = "pending output".into();
+    let row = resident.list_projection();
+    {
+        let mut state = backend.task_state.lock();
+        *state.sessions.iter_mut().find(|s| s.id == id).unwrap() = resident;
+    }
+    let save = || {
+        let response = backend
+            .handle(
+                Request {
+                    request_id: Uuid::nil(),
+                    session_id: Uuid::nil(),
+                    runtime_id: Uuid::nil(),
+                    command: Command::SaveTaskState {
+                        projects: vec![],
+                        live_session_ids: vec![id],
+                        sessions: vec![row.clone()],
+                        session_tails: vec![],
+                    },
+                },
+                EventSink::detached(),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(response, ResponsePayload::TaskStateSaved { sessions }
+            if sessions.len() == 1 && !sessions[0].detail_loaded));
+    };
+    save();
+    assert_eq!(read().messages[0].content, "seed");
+    backend.task_state.lock().mark_session_dirty(id);
+    save();
+    assert_eq!(read().messages[0].content, "pending output");
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn task_metadata_edits_survive_stale_saves_and_reload() {
     use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
     let root = std::env::temp_dir().join(format!("task-metadata-{}", Uuid::new_v4()));

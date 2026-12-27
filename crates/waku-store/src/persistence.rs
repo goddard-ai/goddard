@@ -2664,7 +2664,7 @@ impl StateStore {
     /// Persists whatever the app marked as changed, so a streaming turn writes
     /// one session row and a selection change writes no rows at all.
     pub fn save(&self, state: &mut PersistedState) -> io::Result<()> {
-        let batch = self.borrow_save_batch(state);
+        let batch = self.borrow_save_batch(state, None);
         self.write_batch_with_checkpoint(&batch, None)?;
         state.dirty_sessions.clear();
         Ok(())
@@ -2713,7 +2713,7 @@ impl StateStore {
             ));
         }
         state.mark_session_dirty(owner.session_id);
-        let batch = self.borrow_save_batch(state);
+        let batch = self.borrow_save_batch(state, None);
         self.write_batch_with_checkpoint(&batch, Some((owner, sequence)))?;
         state.dirty_sessions.clear();
         Ok(())
@@ -2729,7 +2729,17 @@ impl StateStore {
     /// re-mark them if the write fails: a session re-dirtied mid-write then
     /// keeps its flag instead of losing it to a stale clear.
     pub fn save_batch(&self, state: &mut PersistedState) -> SaveBatch {
-        let batch = self.borrow_save_batch(state);
+        self.owned_save_batch(state, None)
+    }
+
+    /// Register the task and its project without claiming outstanding transcript
+    /// writes from other runtimes. Keep the full live set for deletion checks.
+    pub fn registration_batch(&self, state: &mut PersistedState, id: Uuid) -> SaveBatch {
+        self.owned_save_batch(state, Some(id))
+    }
+
+    fn owned_save_batch(&self, state: &mut PersistedState, only: Option<Uuid>) -> SaveBatch {
+        let batch = self.borrow_save_batch(state, only);
         SaveBatch {
             catalog: batch.catalog,
             write_session_columns: batch.write_session_columns,
@@ -2742,12 +2752,20 @@ impl StateStore {
     /// Synchronous saves already have exclusive access to the live state.
     /// Borrow the transcript through commit and leave cloning to callers
     /// that need to release their state lock before writing.
-    fn borrow_save_batch<'a>(&self, state: &'a mut PersistedState) -> SaveBatch<&'a AgentSession> {
+    fn borrow_save_batch<'a>(
+        &self,
+        state: &'a mut PersistedState,
+        only: Option<Uuid>,
+    ) -> SaveBatch<&'a AgentSession> {
         // Only changed sessions can hold a new inline payload, so the blob walk
         // follows the same set rather than every transcript on every save.
         // Incognito sessions are excluded here too — externalizing would leak
         // message payloads to the blob store even with no session row written.
-        let dirty = state.dirty_sessions.clone();
+        let included = |id| only.is_none_or(|target| target == id);
+        let dirty = match only {
+            Some(id) => state.dirty_sessions.get(&id).copied().into_iter().collect(),
+            None => state.dirty_sessions.clone(),
+        };
         externalize_blobs(
             state
                 .sessions
@@ -2787,7 +2805,8 @@ impl StateStore {
             let mut versions = self.metadata_versions.lock();
             versions.retain(|id, _| known_ids.contains(id));
             for session in state.sessions.iter_mut().filter(|session| {
-                (session.has_started() || session.boss_managed)
+                included(session.id)
+                    && (session.has_started() || session.boss_managed)
                     && (dirty.contains(&session.id) || !persisted.contains(&session.id))
             }) {
                 prepare_session_metadata(session, &mut versions);
@@ -2797,7 +2816,7 @@ impl StateStore {
             .sessions
             .iter()
             .filter(|session| {
-                if !should_persist(session) {
+                if !included(session.id) || !should_persist(session) {
                     return false;
                 }
                 // A skeleton's empty transcript means "not fetched", not
@@ -6480,6 +6499,37 @@ mod tests {
         drop(reopened);
         drop(store);
         std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn registration_writes_only_the_new_task_and_preserves_other_pending_saves() {
+        let directory = temporary_directory();
+        let store = store_in(&directory);
+        let mut state = PersistedState::fresh(PathBuf::from("/tmp/project"));
+        let other = state.sessions[0].id;
+        state.sessions[0].begin_turn("Existing task");
+        store.save(&mut state).unwrap();
+        state.session_mut(other).unwrap().messages[0].content = "Still streaming".into();
+        let mut task = state.new_session(state.sessions[0].project_id, ProviderKind::Codex);
+        task.begin_turn("New task");
+        let id = task.id;
+        state.push_session(task);
+
+        let batch = store.registration_batch(&mut state, id);
+        assert_eq!(batch.sessions.len(), 1);
+        assert_eq!(batch.sessions[0].id, id);
+        state.unmark_sessions_dirty(&batch.dirty_ids);
+        store.write_batch(&batch).unwrap();
+        let prompt = |id| {
+            store.load_session_detail(id).unwrap().unwrap().messages[0]
+                .content
+                .clone()
+        };
+        assert_eq!(prompt(id), "New task");
+        assert_eq!(prompt(other), "Existing task");
+        store.save(&mut state).unwrap();
+        assert_eq!(prompt(other), "Still streaming");
+        fs::remove_dir_all(directory).ok();
     }
 
     #[test]

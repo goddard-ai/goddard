@@ -489,6 +489,7 @@ impl Backend for WakuBackend {
         agent: Option<Uuid>,
         cancellation: &crate::server::RuntimeCancellation,
     ) -> anyhow::Result<ResponsePayload> {
+        let registration = request.task_registration_id();
         let Request {
             request_id,
             session_id,
@@ -1787,8 +1788,12 @@ impl Backend for WakuBackend {
                     }
                     saved_ids.push(existing.id);
                 }
+                for id in &saved_ids {
+                    state.mark_session_dirty(*id);
+                }
                 for mut session in sessions {
                     let session_id = session.id;
+                    let mut changed = true;
                     if let Some(tail) = tails.remove(&session_id) {
                         splice_session_tail(&state.sessions, &mut bases, &mut session, tail);
                     }
@@ -1934,11 +1939,20 @@ impl Backend for WakuBackend {
                             }
                             true
                         } else if !session.detail_loaded {
-                            merge_session_list_columns(
+                            // Windowed desktops echo list rows during streaming. Acknowledge
+                            // a no-op without cloning and serializing the resident transcript.
+                            // Never clear a dirty mark owned by another writer or earlier edit.
+                            let before = serde_json::to_vec(&existing.list_projection()).ok();
+                            let applied = merge_session_list_columns(
                                 existing,
                                 session,
                                 active_runtimes.contains_key(&session_id),
-                            )
+                            );
+                            if applied && let Some(before) = before {
+                                changed = serde_json::to_vec(&existing.list_projection())
+                                    .map_or(true, |after| after != before);
+                            }
+                            applied
                         } else if existing.has_started() && !session.has_started() {
                             // A session that has started can never become a
                             // draft again; an "empty" loaded projection is a
@@ -1988,6 +2002,9 @@ impl Backend for WakuBackend {
                         false
                     };
                     if applied {
+                        if changed {
+                            state.mark_session_dirty(session_id);
+                        }
                         saved_ids.push(session_id);
                     }
                 }
@@ -2002,27 +2019,25 @@ impl Backend for WakuBackend {
                         || used_project_ids.contains(&project.id)
                         || now.saturating_sub(project.created_at) < UNUSED_PROJECTLESS_GRACE_SECONDS
                 });
-                for session_id in &saved_ids {
-                    state.mark_session_dirty(*session_id);
-                }
                 // Archiving a task deletes its side chats — the same rule the
                 // native app applies. A client that only flips `archived_at`
                 // must not leave them in the catalog.
                 let mut cascaded = Vec::new();
-                let mut queue: Vec<Uuid> = state
-                    .sessions
-                    .iter()
-                    .filter(|session| session.archived_at.is_some())
-                    .map(|session| session.id)
-                    .collect();
-                while let Some(parent) = queue.pop() {
-                    for session in state
-                        .sessions
-                        .iter()
-                        .filter(|session| session.side_chat_of == Some(parent))
-                    {
-                        cascaded.push(session.id);
+                // Index side chats once instead of scanning the catalog per archived task.
+                let mut children = HashMap::<Uuid, Vec<Uuid>>::new();
+                let mut queue = Vec::new();
+                for session in &state.sessions {
+                    if session.archived_at.is_some() {
                         queue.push(session.id);
+                    }
+                    if let Some(parent) = session.side_chat_of {
+                        children.entry(parent).or_default().push(session.id);
+                    }
+                }
+                while let Some(parent) = queue.pop() {
+                    if let Some(ids) = children.remove(&parent) {
+                        queue.extend_from_slice(&ids);
+                        cascaded.extend(ids);
                     }
                 }
                 let cascaded_roots = state
@@ -2042,7 +2057,10 @@ impl Backend for WakuBackend {
                 }
                 // The batch claims the dirty marks up front so a session
                 // re-dirtied while the write runs unlocked keeps its flag.
-                let batch = self.task_store.save_batch(&mut state);
+                let batch = match registration {
+                    Some(id) => self.task_store.registration_batch(&mut state, id),
+                    None => self.task_store.save_batch(&mut state),
+                };
                 // Acknowledge the exact revision in this durable batch, not
                 // a later resident edit that might still be waiting to write.
                 let metadata_reply = metadata_only.then(|| {
@@ -2098,25 +2116,21 @@ impl Backend for WakuBackend {
                 let sessions = metadata_reply.unwrap_or_else(|| {
                     saved_ids
                         .into_iter()
-                        .filter_map(|id| {
-                            state
-                                .sessions
-                                .iter()
-                                .find(|session| session.id == id)
-                                .cloned()
+                        .filter_map(|id| state.sessions.iter().find(|session| session.id == id))
+                        .map(|session| {
+                            if !self.boss.is_managed(session.id) {
+                                self.auto_prompts.consider(std::slice::from_ref(session));
+                            }
+                            // Notifications only feed the server's catalog comparison.
+                            // Explicit requests still receive the complete saved detail.
+                            if request_id.is_nil() {
+                                session.list_projection()
+                            } else {
+                                session.clone()
+                            }
                         })
                         .collect::<Vec<_>>()
                 });
-                self.auto_prompts.consider(
-                    &sessions
-                        .iter()
-                        .filter(|session| !self.boss.is_managed(session.id))
-                        .cloned()
-                        .collect::<Vec<_>>(),
-                );
-                // The save above can adopt full transcripts for every session
-                // the client touched. Keep only the recent window resident;
-                // the echoed clones above still carry the saved detail.
                 trim_resident_transcripts(&mut state, &active_runtimes.keys().copied().collect());
                 let sessions = sessions
                     .into_iter()

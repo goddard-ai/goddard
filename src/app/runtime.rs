@@ -340,8 +340,9 @@ pub(super) fn start_driver(
             .clone_from(&options.reasoning_effort);
         session.service_tier.clone_from(&options.service_tier);
         session.context_window.clone_from(&options.context_window);
+        // Scope the acknowledged save to this task so registration can bypass bulk saves.
         let registered = match daemon.client().request(
-            Uuid::nil(),
+            session_id,
             Uuid::nil(),
             waku_client::Command::SaveTaskState {
                 projects: vec![project],
@@ -11488,6 +11489,7 @@ mod task_registration_tests {
                                     settings: Default::default(),
                                 },
                                 Command::SaveTaskState { sessions, .. } => {
+                                    assert_eq!(request.session_id, session_id);
                                     assert_eq!(sessions.len(), 1);
                                     assert_eq!(sessions[0].id, session_id);
                                     assert!(sessions[0].has_started());

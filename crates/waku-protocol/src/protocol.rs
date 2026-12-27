@@ -144,6 +144,28 @@ pub struct Request {
     pub command: Command,
 }
 
+impl Request {
+    /// The desktop scopes the acknowledged first save to the task about to start.
+    /// Bulk saves use a nil envelope session and may carry incremental tails.
+    pub fn task_registration_id(&self) -> Option<Uuid> {
+        let Command::SaveTaskState {
+            sessions,
+            live_session_ids,
+            session_tails,
+            ..
+        } = &self.command else {
+            return None;
+        };
+        (!self.request_id.is_nil()
+            && !self.session_id.is_nil()
+            && self.runtime_id.is_nil()
+            && matches!(sessions.as_slice(), [session] if session.id == self.session_id && session.detail_loaded)
+            && live_session_ids.as_slice() == [self.session_id]
+            && session_tails.is_empty())
+        .then_some(self.session_id)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ReplayCursor {

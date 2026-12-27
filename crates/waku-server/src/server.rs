@@ -340,10 +340,28 @@ struct LazyRequestWorkers {
     started: OnceLock<()>,
 }
 
+fn next_task_save(
+    saves: &Receiver<PoolJob>,
+    registrations: &Receiver<PoolJob>,
+    last_was_registration: bool,
+) -> Option<(PoolJob, bool)> {
+    // Allow one ordinary save between registrations under continuous load.
+    if last_was_registration && let Ok(job) = saves.try_recv() {
+        return Some((job, false));
+    }
+    // Drain both queues even when the dispatcher is dropped.
+    crossbeam_channel::select_biased! {
+        recv(registrations) -> job => job.ok().map(|job| (job, true))
+            .or_else(|| saves.recv().ok().map(|job| (job, false))),
+        recv(saves) -> job => job.ok().map(|job| (job, false))
+            .or_else(|| registrations.recv().ok().map(|job| (job, true))),
+    }
+}
+
 impl IndependentRequestPool {
     fn new(name: &'static str, workers: usize, queue_capacity: usize) -> Self {
         let (pool, receiver) = Self::register(name, queue_capacity);
-        pool.start_workers(receiver, workers);
+        pool.start_workers(receiver, workers, None);
         pool
     }
 
@@ -382,18 +400,47 @@ impl IndependentRequestPool {
         )
     }
 
-    fn start_workers(&self, receiver: Receiver<PoolJob>, workers: usize) {
+    // Separate admission keeps registrations out of the bulk backlog, including
+    // deferred requests on the same connection. One writer still owns both queues.
+    fn task_saves() -> (Self, Self) {
+        let (saves, receiver) = Self::register("task-save", TASK_SAVE_REQUEST_QUEUE);
+        let (registrations, priority) = Self::register("task-registration", 8);
+        saves.start_workers(receiver, 1, Some((priority, registrations.stats.clone())));
+        registrations.stats.lock().workers = saves.stats.lock().workers;
+        (saves, registrations)
+    }
+
+    fn start_workers(
+        &self,
+        receiver: Receiver<PoolJob>,
+        workers: usize,
+        priority: Option<(Receiver<PoolJob>, Arc<Mutex<RequestPoolStats>>)>,
+    ) {
         let mut started_workers = 0;
         let name = self.name;
         for index in 0..workers {
             let receiver = receiver.clone();
-            let pool_stats = Arc::clone(&self.stats);
+            let normal_stats = Arc::clone(&self.stats);
+            let priority = priority.clone();
             let worker_name = format!("goddard-daemon-{name}-{index}");
             if let Err(error) = std::thread::Builder::new()
                 .name(worker_name.clone())
                 .spawn(move || {
                     let phases = PhaseCapture::default();
-                    while let Ok(job) = receiver.recv() {
+                    let mut last_was_registration = false;
+                    loop {
+                        let (job, pool_stats) = if let Some((urgent, stats)) = &priority {
+                            let Some((job, registration)) =
+                                next_task_save(&receiver, urgent, last_was_registration)
+                            else {
+                                break;
+                            };
+                            last_was_registration = registration;
+                            (job, if registration { stats } else { &normal_stats })
+                        } else {
+                            let Ok(job) = receiver.recv() else { break };
+                            (job, &normal_stats)
+                        };
                         let started = Instant::now();
                         let submission = job.submission.expect("submitted jobs have timing");
                         let admitted = job.admitted.expect("queued jobs have admission time");
@@ -476,7 +523,7 @@ impl IndependentRequestPool {
         if let Some(lazy) = &self.lazy_workers {
             lazy.started.get_or_init(|| {
                 let receiver = lazy.receiver.lock().take().expect("new pool has a receiver");
-                self.start_workers(receiver, lazy.count);
+                self.start_workers(receiver, lazy.count, None);
             });
         }
     }
@@ -647,6 +694,7 @@ enum RequestPoolKind {
     Navigation,
     FileTree,
     TaskSave,
+    TaskRegistration,
     Resource,
     ResourceCleanup,
     ArchiveSnapshot,
@@ -683,6 +731,7 @@ impl RequestPoolKind {
             Self::FileTree => &dispatcher.file_tree_requests,
             Self::ProjectFileIndex => &dispatcher.project_file_indexes,
             Self::TaskSave => &dispatcher.task_save_requests,
+            Self::TaskRegistration => &dispatcher.task_registration_requests,
             Self::Resource => &dispatcher.resource_requests,
             Self::ResourceCleanup => &dispatcher.resource_cleanup_requests,
             Self::ResourceInventory => &dispatcher.resource_inventory_requests,
@@ -1845,6 +1894,7 @@ struct RequestDispatcher {
     file_tree_requests: IndependentRequestPool,
     project_file_indexes: IndependentRequestPool,
     task_save_requests: IndependentRequestPool,
+    task_registration_requests: IndependentRequestPool,
     resource_requests: IndependentRequestPool,
     resource_cleanup_requests: IndependentRequestPool,
     resource_inventory_requests: IndependentRequestPool,
@@ -2517,6 +2567,7 @@ impl Hub {
 
 impl RequestDispatcher {
     fn new(backend: Arc<dyn Backend>, hub: Arc<Hub>) -> Self {
+        let (task_save_requests, task_registration_requests) = IndependentRequestPool::task_saves();
         Self {
             backend,
             hub,
@@ -2561,13 +2612,8 @@ impl RequestDispatcher {
                 FILE_TREE_REQUEST_WORKERS,
                 FILE_TREE_REQUEST_QUEUE,
             ),
-            // The daemon serializes these writes already. Admit them on one
-            // worker so requests waiting to save cannot occupy general controls.
-            task_save_requests: IndependentRequestPool::new(
-                "task-save",
-                1,
-                TASK_SAVE_REQUEST_QUEUE,
-            ),
+            task_save_requests,
+            task_registration_requests,
             resource_requests: IndependentRequestPool::new(
                 "resource",
                 RESOURCE_REQUEST_WORKERS,
@@ -3078,6 +3124,8 @@ impl RequestDispatcher {
             )
         {
             RequestPoolKind::FileTree
+        } else if agent.is_none() && request.task_registration_id().is_some() {
+            RequestPoolKind::TaskRegistration
         } else if matches!(
             &request.command,
             Command::SaveTaskState { .. }
@@ -5377,8 +5425,7 @@ mod tests {
         pool.try_submit(test_job("blocking", move || {
             started_tx.send(()).unwrap();
             release_rx.recv().unwrap();
-        }))
-        .unwrap();
+        })).unwrap();
         started_rx
             .recv_timeout(Duration::from_secs(1))
             .expect("the worker should start the first request");
@@ -5470,7 +5517,8 @@ mod tests {
         pool.try_submit(test_job("held-request", move || {
             started.send(()).unwrap();
             let _ = gate.recv();
-        })).unwrap();
+        }))
+        .unwrap();
         received.recv_timeout(Duration::from_secs(1)).unwrap();
         let (drained, completed) = crossbeam_channel::bounded(1);
         pool.try_submit(test_job("queued-request", move || drained.send(()).unwrap())).unwrap();
@@ -7344,6 +7392,25 @@ mod tests {
             })
             .collect();
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        session.begin_turn("First prompt");
+        let registration = Uuid::new_v4();
+        dispatcher.dispatch(
+            Request {
+                request_id: registration,
+                session_id: session.id,
+                runtime_id: Uuid::nil(),
+                command: Command::SaveTaskState {
+                    projects: vec![],
+                    live_session_ids: vec![session.id],
+                    sessions: vec![session],
+                    session_tails: vec![],
+                },
+            },
+            outgoing.clone(),
+            0,
+            None,
+        );
         let catalog = dispatch(Command::LoadTaskState);
         let reply = responses.recv_timeout(Duration::from_secs(2));
         drop(release);
@@ -7351,6 +7418,18 @@ mod tests {
             reply,
             Ok(ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } })
                 if request_id == catalog
+        ));
+        // Only the already-running save may precede the registration.
+        let ServerMessage::Response { request_id, .. } =
+            responses.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("missing running save")
+        };
+        assert!(saves.remove(&request_id));
+        assert!(matches!(
+            responses.recv_timeout(Duration::from_secs(2)),
+            Ok(ServerMessage::Response { request_id, outcome: ResponseOutcome::Ok { .. } })
+                if request_id == registration
         ));
         for _ in 0..saves.len() {
             let ServerMessage::Response {
