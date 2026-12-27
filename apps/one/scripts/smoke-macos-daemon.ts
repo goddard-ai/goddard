@@ -24,6 +24,7 @@ import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalog
 import { createFollowUpStore } from '../src/follow-up-store'
 import { commitBranchWarning } from '../src/git-commit-journal'
 import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
+import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { requireClearGitJournal } from '../src/git-operation'
@@ -426,16 +427,24 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await checkEditorRefresh(client, worktree)
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   await mutateFile('stageFile', 'staged.txt')
+  const panel = createGitPanelReader()
+  const stagedPanel = await panel.read(client, worktree, context.base, false)
   const stagedState = await loadCommitReview(context)
   if (
+    !stagedPanel || gitPanelPrimary(stagedPanel.reviewed) !== 'commit' ||
+    stagedPanel.reviewed.staged_revision !== stagedState.reviewed.staged_revision ||
     gitPanelPrimary(stagedState.reviewed) !== 'commit' ||
     stagedState.reviewed.staged.map((file) => file.path).join() !== 'staged.txt' ||
     git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
     git(repository, 'diff', '--cached', '--name-only')
   ) throw new Error('Staging did not update only the selected worktree and file.')
   await mutateFile('unstageFile', 'staged.txt')
+  panel.invalidate()
+  const unstagedPanel = await panel.read(client, worktree, context.base, false)
   const unstagedState = await loadCommitReview(context)
   if (
+    !unstagedPanel || gitPanelPrimary(unstagedPanel.reviewed) !== 'confirm-all' ||
+    unstagedPanel.reviewed.staged.length ||
     gitPanelPrimary(unstagedState.reviewed) !== 'confirm-all' ||
     unstagedState.reviewed.staged.length ||
     !unstagedState.reviewed.unstaged.some((file) => file.path === 'staged.txt') ||

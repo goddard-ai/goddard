@@ -34,7 +34,8 @@ import {
   type GitRecoveryIssue,
 } from './git-operation'
 import { pushReviewedBranch } from './git-push'
-import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
+import { createGitPanelReader } from './git-panel-read'
+import { verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitPanelTop } from './git-panel-top'
 import { GitHistory } from './git-history'
@@ -194,9 +195,15 @@ function ReadyGitPanel({
     }
   }
   const [revision, setRevision] = useState(0)
-  useEffect(
-    () => subscribeWorkspaceInvalidation(client, task.id, () => setRevision((value) => value + 1)),
-    [client, task.id],
+  const [reader] = useState(createGitPanelReader)
+  const refreshPanel = useCallback(() => {
+    reader.invalidate()
+    if (enabled) setLoading(true)
+    setRevision((value) => value + 1)
+  }, [reader, enabled])
+  useLayoutEffect(
+    () => subscribeWorkspaceInvalidation(client, task.id, refreshPanel),
+    [client, task.id, refreshPanel],
   )
   const [pending, setPending] = useState(false)
   const [landingVersion, setLandingVersion] = useState(0)
@@ -499,7 +506,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
     if (stopped) autoResolve?.(stopped)
   }
@@ -575,7 +582,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -602,7 +609,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -731,7 +738,7 @@ function ReadyGitPanel({
       busy.current = false
       setPendingLabel(null)
       setPending(false)
-      if (receipt) setRevision((value) => value + 1)
+      if (receipt) invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -765,18 +772,9 @@ function ReadyGitPanel({
     let active = true
     setLoading(true)
     setError(null)
-    void client
-      .request({
-        type: 'workspace',
-        operation: { type: 'inspectGitPanel', cwd, base },
-      })
-      .then(async (response) => {
-        if (!active) return
-        if (response.type !== 'workspace' || response.result.type !== 'gitPanel')
-          throw new Error('Could not load Git status.')
-        const next = response.result.snapshot
-        const captured = next && await captureCommitBaseline(client, cwd, next, uncertain)
-        if (!active) return
+    void reader.read(client, cwd, base, uncertain)
+      .then((captured) => {
+        if (!active || captured === undefined) return
         setBaseline(captured)
         setLoading(false)
       })
@@ -790,7 +788,7 @@ function ReadyGitPanel({
     return () => {
       active = false
     }
-  }, [enabled, client, cwd, base, revision, uncertain])
+  }, [reader, enabled, client, cwd, base, revision, uncertain])
 
   useEffect(() => {
     if (!enabled) return
@@ -799,7 +797,10 @@ function ReadyGitPanel({
       if (document.visibilityState !== 'visible' || busy.current) return
       if (timer !== undefined) clearTimeout(timer)
       timer = setTimeout(() => {
-        if (!busy.current) setRevision((value) => value + 1)
+        if (busy.current) return
+        setSyncState(readSyncState())
+        setPendingCommit(readPendingCommit(commitKey))
+        refreshPanel()
       }, 250)
     }
     window.addEventListener('focus', refreshOnFocus)
@@ -809,7 +810,7 @@ function ReadyGitPanel({
       window.removeEventListener('focus', refreshOnFocus)
       document.removeEventListener('visibilitychange', refreshOnFocus)
     }
-  }, [enabled])
+  }, [enabled, refreshPanel, commitKey, syncKey])
 
   async function confirmCommitHistory() {
     if (busy.current || loading || landingBusy || !activeCheckout()) return
@@ -868,7 +869,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -920,7 +921,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -951,7 +952,7 @@ function ReadyGitPanel({
       finish()
       busy.current = false
       setPending(false)
-      setRevision((value) => value + 1)
+      invalidateTaskWorkspace(client, task.id)
     }
   }
 
@@ -1209,7 +1210,6 @@ function ReadyGitPanel({
             }}
             onChanged={() => {
               invalidateTaskWorkspace(client, task.id)
-              setRevision((value) => value + 1)
               onWorkspaceChanged()
             }}
           />

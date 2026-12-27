@@ -1,0 +1,1 @@
+- The One Git panel refreshes the task’s workspace views after Git changes and ignores status replies from before the change.
