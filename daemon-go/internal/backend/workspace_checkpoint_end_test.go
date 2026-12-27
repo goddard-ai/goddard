@@ -138,3 +138,43 @@ func TestWorkspaceTurnEndMatchesRust(t *testing.T) {
 		t.Fatalf("resident checkpoint missing after persistence: %s (%v)", resident["turns"], err)
 	}
 }
+
+func TestWorkspaceTurnLandMatchesRust(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	goClient, rustClient := worktreeOracleClients(t)
+	for _, client := range []*websocket.Conn{goClient, rustClient} {
+		repo := setupWorktreeRepo(t, t.TempDir())
+		n := 995
+		check := func(want bool) {
+			t.Helper()
+			n++
+			got := worktreeRequest(t, client, n, map[string]any{"type": "inspectTurnLand", "cwd": repo, "session_id": fixtureID, "turn_count": 1, "base": "main"})
+			if got["status"] != "ok" || got["payload"].(map[string]any)["result"].(map[string]any)["value"] != want {
+				t.Fatalf("want %t, got %v", want, got)
+			}
+		}
+		check(false)
+		if got := worktreeRequest(t, client, 994, map[string]any{"type": "captureTurnStart", "cwd": repo, "session_id": fixtureID, "turn_count": 1}); got["status"] != "ok" {
+			t.Fatal(got)
+		}
+		git := func(args ...string) string { return worktreeTestGit(t, repo, args...) }
+		end := workspaceTurnRefPrefix(fixtureID) + "1"
+		before := git("rev-parse", "HEAD")
+		git("update-ref", end, workspaceTurnRefPrefix(fixtureID)+"start-1")
+		check(false)
+		settle := func() { git("update-ref", end, git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "settle")) }
+		settle()
+		git("commit", "--allow-empty", "-m", "during")
+		check(false)
+		settle()
+		check(true)
+		git("commit", "--allow-empty", "-m", "later")
+		check(true)
+		git("switch", "--detach", before)
+		check(false)
+		git("switch", "feature")
+		git("branch", "-f", "main", "HEAD^")
+		check(false)
+	}
+}

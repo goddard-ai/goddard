@@ -25,7 +25,7 @@ func workspaceTurnRefPrefix(session string) string {
 }
 
 func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "session_id", "turn_count", "history_generation", "git_ref", "untouched", "identity",
+	fields, err := exactObject(raw, "type", "cwd", "base", "session_id", "turn_count", "history_generation", "git_ref", "untouched", "identity",
 		"source_session_id", "target_session_id", "through_turn_count", "retained_turn_count", "previous_turn_count")
 	if err != nil {
 		return nil, err
@@ -69,6 +69,17 @@ func (b *WorkspaceFileBackend) workspaceCheckpointOperation(ctx context.Context,
 	var count, generation *uint64
 	if json.Unmarshal(fields["turn_count"], &count) != nil || count == nil {
 		return nil, errors.New("invalid checkpoint turn count")
+	}
+	if action == "inspectTurnLand" {
+		var base *string
+		if raw := fields["base"]; raw != nil && json.Unmarshal(raw, &base) != nil {
+			return nil, errors.New("invalid landing base")
+		}
+		value, err := turnHasUnlandedCommits(ctx, cwd, session, *count, base)
+		if err != nil {
+			return nil, err
+		}
+		return workspaceResult(map[string]any{"type": "bool", "value": value})
 	}
 	if action == "captureTurn" {
 		return b.captureTurnEndOperation(ctx, cwd, session, *count, len(raw), fields)

@@ -276,15 +276,7 @@ func workspaceTargetBranchStart(ctx context.Context, cwd, start string, metadata
 		return metadata.Refs[*branch], nil
 	}
 	if head != nil {
-		var input strings.Builder
-		fmt.Fprintf(&input, "%s\n--not\n%s\n", *head, start)
-		if metadata.Head != nil {
-			fmt.Fprintln(&input, *metadata.Head)
-		}
-		for _, sha := range metadata.Refs {
-			fmt.Fprintln(&input, sha)
-		}
-		options := workspaceGitOptions{stdin: strings.NewReader(input.String())}
+		options := workspaceGitOptions{stdin: turnRevisionInput(*head, start, metadata, "")}
 		commits, err := workspaceCheckpointGit(ctx, cwd, options, "rev-list", "--first-parent", "--reverse", "--stdin")
 		if err != nil {
 			return "", err
@@ -306,4 +298,63 @@ func workspaceTargetBranchStart(ctx context.Context, cwd, start string, metadata
 		return "", err
 	}
 	return workspaceCheckpointCommit(ctx, cwd, tree, "Goddard empty turn diff base", nil)
+}
+
+// Exclude every ref that already existed at turn start, including branches
+// that only became reachable by switching or merging during the turn.
+func turnRevisionInput(tips, start string, metadata workspaceTurnStartMetadata, base string) *strings.Reader {
+	var input strings.Builder
+	fmt.Fprintf(&input, "%s\n--not\n%s\n", tips, start)
+	if base != "" {
+		fmt.Fprintln(&input, "refs/heads/"+base)
+	}
+	if metadata.Head != nil {
+		fmt.Fprintln(&input, *metadata.Head)
+	}
+	for _, sha := range metadata.Refs {
+		fmt.Fprintln(&input, sha)
+	}
+	return strings.NewReader(input.String())
+}
+
+func turnHasUnlandedCommits(ctx context.Context, cwd, session string, count uint64, recorded *string) (bool, error) {
+	prefix := workspaceTurnRefPrefix(session)
+	start, err := resolveHistoryCommit(ctx, cwd, fmt.Sprintf("%sstart-%d", prefix, count))
+	if err != nil || start == nil {
+		return false, err
+	}
+	end, err := resolveHistoryCommit(ctx, cwd, fmt.Sprintf("%s%d", prefix, count))
+	if err != nil || end == nil || *end == *start {
+		return false, err
+	}
+	settled, err := resolveHistoryCommit(ctx, cwd, *end+"^1")
+	if err != nil || settled == nil {
+		return false, err
+	}
+	metadata, err := readWorkspaceTurnStart(ctx, cwd, *start)
+	if err != nil || metadata.Head != nil && *metadata.Head == *settled {
+		return false, err
+	}
+	current, err := branchOptional(ctx, cwd, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return false, err
+	}
+	base, err := checkoutLandBase(ctx, cwd, current, recorded)
+	if err != nil || base == "" {
+		return false, err
+	}
+	head, err := resolveHistoryCommit(ctx, cwd, "HEAD")
+	if err != nil || head == nil {
+		return false, err
+	}
+	common := *settled
+	if *head != *settled {
+		common, err = branchRequired(ctx, cwd, "merge-base", "--all", *settled, *head)
+		if err != nil {
+			return false, err
+		}
+	}
+	options := workspaceGitOptions{stdin: turnRevisionInput(common, *start, metadata, base)}
+	commits, err := workspaceCheckpointGit(ctx, cwd, options, "rev-list", "--max-count=1", "--stdin")
+	return commits != "", err
 }
