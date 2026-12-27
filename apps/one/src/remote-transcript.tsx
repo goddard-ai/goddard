@@ -38,8 +38,7 @@ import type { SavedTranscript } from './transcript-data'
 import type { RemoteQueue } from './remote-follow-ups'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
-import { AnnotationOffer } from './annotation-offer'
-import { appendPassageToDraft } from './transcript-annotation'
+import { TranscriptAnnotationOffer } from './annotation-offer'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
 import { remoteComposerActions, remoteDraftStore } from './remote-composer'
@@ -685,24 +684,17 @@ export function RemoteTranscript({
             retry={() => queue.retry(sessionId)}
           />
         )}
-        <AnnotationOffer
+        <TranscriptAnnotationOffer
           key={JSON.stringify([remoteFinderEditorOwner(identity), sessionId, !!task.incognito, 'annotation'])}
           owner={body}
           focus={() => setFocus((n) => (n ?? 0) + 1)}
-          commit={(passage, comment) => {
-            try {
-              const catalog = workspace.remotes.state.hosts[hostId]?.catalog
-              const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
-              if (!current() || !latest || !!latest.incognito !== !!task.incognito)
-                throw new Error('The task changed. Select the passage again.')
-              const saved = appendPassageToDraft(drafts, task as AgentSession, passage, comment)
-              setAnnotationError(null)
-              void saved.catch(() => {})
-            } catch (error) {
-              setAnnotationError(
-                error instanceof Error ? error.message : 'Could not add annotation.',
-              )
-            }
+          store={drafts}
+          task={task as AgentSession}
+          fail={setAnnotationError}
+          current={() => {
+            const catalog = workspace.remotes.state.hosts[hostId]?.catalog
+            const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
+            return current() && !!latest && !!latest.incognito === !!task.incognito
           }}
         />
         {taskLinkError && <div role="alert">{taskLinkError}</div>}

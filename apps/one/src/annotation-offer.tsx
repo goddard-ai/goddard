@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { TextArea } from 'one/ui'
 import {
@@ -8,6 +8,9 @@ import {
 } from './transcript-annotation'
 import { composerMatcher } from './composer-shortcuts'
 import { desktopAnnotationShortcuts } from './composer-shortcuts.macos'
+import { pressedTranscriptPassage, type TranscriptPins } from './transcript-annotation-hit'
+import { saveTranscriptPassage } from './plan-annotation-edit'
+import type { AgentSession } from '@waku/client'
 import styles from './annotation-offer.style'
 
 // With no eligible selection the desktop handler must focus the composer
@@ -27,8 +30,46 @@ export function annotationSelection() {
   )
 }
 
+export function TranscriptAnnotationOffer({
+  store,
+  task,
+  current,
+  fail,
+  ...props
+}: {
+  store: TranscriptPins['store']
+  task: Pick<AgentSession, 'id' | 'incognito'>
+  current: () => boolean
+  fail: (message: string | null) => void
+  owner: RefObject<HTMLDivElement | null>
+  focus: () => void
+}) {
+  const pins = useMemo(() => ({ store, session: task.id }), [store, task.id])
+  function save(passage: Passage, comment: string | null) {
+    const report = (cause: unknown) => {
+      if (current()) fail(cause instanceof Error ? cause.message : 'Could not save annotation.')
+    }
+    if (!current()) return fail('The task changed. Select the passage again.')
+    try {
+      void saveTranscriptPassage(store, task, passage, comment).catch(report)
+      fail(null)
+    } catch (cause) {
+      report(cause)
+    }
+  }
+  return (
+    <AnnotationOffer
+      {...props}
+      pins={pins}
+      commit={save}
+      remove={(passage) => save(passage, null)}
+    />
+  )
+}
+
 export function AnnotationOffer({
   owner,
+  pins,
   commit,
   remove,
   focus,
@@ -36,6 +77,7 @@ export function AnnotationOffer({
   clear,
 }: {
   owner: RefObject<HTMLDivElement | null>
+  pins?: TranscriptPins
   commit: (passage: Passage, comment: string) => void
   remove?: (passage: Passage) => void
   focus: () => void
@@ -45,14 +87,16 @@ export function AnnotationOffer({
   const [offer, setOffer] = useState<Anchor | null>(null)
   const [editor, setEditor] = useState<Anchor | null>(null)
   const [comment, setComment] = useState('')
+  const press = useRef<{ target: EventTarget; x: number; y: number } | null>(null)
   const card = useRef<HTMLDivElement>(null)
   const context = read ? 'FileEditorPane' : 'Transcript'
   const shortcut = useRef<ReturnType<typeof composerMatcher> | null>(null)
   useEffect(() => {
     if (editor) return
     function reset() {
-      shortcut.current = composerMatcher(desktopAnnotationShortcuts(context), () =>
-        !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+      shortcut.current = composerMatcher(
+        desktopAnnotationShortcuts(context),
+        () => !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
       )
     }
     reset()
@@ -71,20 +115,47 @@ export function AnnotationOffer({
   }
   useEffect(() => {
     if (editor) return
+    function down(event: Event) {
+      const pointer = event as PointerEvent
+      press.current =
+        pointer.button === 0 && pointer.target
+          ? { target: pointer.target, x: pointer.clientX, y: pointer.clientY }
+          : null
+    }
     function update(event: Event) {
+      const start = press.current
+      press.current = null
       const root = owner.current
       if (!root) return
-      const transcript = !read ? root.querySelector('[data-annotation-transcript]') as HTMLElement | null : null
+      const transcript = !read
+        ? (root.querySelector('[data-annotation-transcript]') as HTMLElement | null)
+        : null
       if (transcript) {
-        const target = event.type === 'keydown' ? document.activeElement : event.target as Node
+        const target = event.type === 'keydown' ? document.activeElement : (event.target as Node)
         if (!transcript.contains(target)) return setOffer(null)
       }
-      const passage: Passage | null = read ? read(event) : transcript && selectedPassage(annotationSelection(), transcript)
+      const pointer = event as PointerEvent
+      let passage: Passage | null = read
+        ? read(event)
+        : transcript && selectedPassage(annotationSelection(), transcript)
+      if (
+        !passage &&
+        transcript &&
+        pins &&
+        event.type === 'pointerup' &&
+        pointer.button === 0 &&
+        start &&
+        start.target === event.target &&
+        Math.abs(start.x - pointer.clientX) <= 4 &&
+        Math.abs(start.y - pointer.clientY) <= 4 &&
+        !(start.target as Element).closest?.('a, button, input, textarea, [role="button"]')
+      ) {
+        passage = pressedTranscriptPassage(pins, annotationSelection(), start.target as Element)
+      }
       if (!passage) return setOffer(null)
       if (event.type === 'pointerup' && transcript && !transcript.contains(document.activeElement))
         transcript.focus()
       const bounds = root.getBoundingClientRect()
-      const pointer = event as PointerEvent
       const left = Math.max(
         8,
         Math.min(window.innerWidth - 160, (pointer.clientX ?? bounds.left + 100) - 70),
@@ -96,7 +167,7 @@ export function AnnotationOffer({
       const anchor = { passage, left, top }
       if (
         event.type === 'keydown' ||
-        (passage.editing && annotationSelection()?.isCollapsed) ||
+        (passage.editing && (pins || annotationSelection()?.isCollapsed)) ||
         (passage.file?.plan_session && pointer.altKey)
       ) {
         event.preventDefault()
@@ -122,15 +193,17 @@ export function AnnotationOffer({
       }
     }
     const hide = () => setOffer(null)
+    if (pins) document.addEventListener('pointerdown', down, true)
     document.addEventListener('pointerup', update)
     document.addEventListener('keydown', key, true)
     document.addEventListener('scroll', hide, true)
     return () => {
+      document.removeEventListener('pointerdown', down, true)
       document.removeEventListener('pointerup', update)
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('scroll', hide, true)
     }
-  }, [editor, owner, read, clear])
+  }, [editor, owner, read, clear, pins])
   useEffect(() => {
     if (!editor) return
     const outside = (event: Event) => {

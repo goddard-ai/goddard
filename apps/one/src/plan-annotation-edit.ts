@@ -51,7 +51,14 @@ function existingPassage(store: Store, id: string, passage: AnnotationPassage): 
 
 function matchesPassage(item: ComposerDraftAnnotation, passage: AnnotationPassage) {
   const file = passage.file
-  if (!file) return false
+  if (!file) {
+    if (item.file || item.history || item.message_id !== passage.messageId) return false
+    try {
+      return annotationQuote(item) === passage.text
+    } catch {
+      return false
+    }
+  }
   const pin = item.file
   if (
     !pin ||
@@ -151,6 +158,16 @@ export function saveFilePassage(
   return savePassage(owner.store, owner.task, passage, comment)
 }
 
+export function saveTranscriptPassage(
+  store: Store,
+  task: Task,
+  passage: AnnotationPassage,
+  comment: string | null,
+) {
+  if (passage.file) throw new Error('Select a transcript passage.')
+  return savePassage(store, task, passage, comment)
+}
+
 function savePassage(
   store: Store,
   owner: FileAnnotations['task'],
@@ -163,7 +180,7 @@ function savePassage(
   const edit = passage.editing
   if (!edit) {
     if (comment === null) return Promise.resolve()
-    if (existingPassage(store, task.id, passage).editing)
+    if (passage.file && existingPassage(store, task.id, passage).editing)
       throw new Error('The draft changed. Select the passage again.')
     return appendPassageToDraft(store, owner, passage, comment)
   }

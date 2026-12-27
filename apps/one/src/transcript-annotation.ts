@@ -11,6 +11,7 @@ export type AnnotationPassage = {
   messageId: string
   text: string
   editing?: { id: number; comment: string; version: number }
+  span?: { text: string; start: number; end: number }
   blockIndex?: number
   file?: ComposerDraftFileAnnotation
 }
@@ -60,6 +61,7 @@ export function annotationWorkspacePath(
 export type TranscriptSelection = {
   anchorNode: Endpoint | null
   anchorOffset?: number
+  focusOffset?: number
   focusNode: Endpoint | null
   isCollapsed: boolean
   rangeCount: number
@@ -67,7 +69,10 @@ export type TranscriptSelection = {
   removeAllRanges(): void
 }
 
-export function selectedTranscriptQuery(selection: TranscriptSelection | null, owner: Element | null) {
+export function selectedTranscriptQuery(
+  selection: TranscriptSelection | null,
+  owner: Element | null,
+) {
   if (!owner || !selection || selection.isCollapsed || selection.rangeCount !== 1) return null
   const { anchorNode, focusNode } = selection
   if (!anchorNode || !focusNode || !owner.contains(anchorNode) || !owner.contains(focusNode))
@@ -89,6 +94,26 @@ export function selectedPassage(selection: TranscriptSelection | null, owner: HT
   const messageId = anchor.getAttribute('data-annotation-message')
   const text = selection.toString()
   if (!messageId || !text.trim()) return null
+  const { anchorNode, focusNode, anchorOffset, focusOffset } = selection
+  if (
+    anchorNode?.nodeType === 3 &&
+    anchorNode === focusNode &&
+    anchorOffset != null &&
+    focusOffset != null
+  ) {
+    const value = anchorNode.textContent ?? ''
+    const start = Math.min(anchorOffset, focusOffset)
+    const end = Math.max(anchorOffset, focusOffset)
+    if (start >= 0 && end <= value.length && value.slice(start, end) === text) {
+      const encoder = new TextEncoder()
+      const offset = encoder.encode(value.slice(0, start)).length
+      return {
+        messageId,
+        text,
+        span: { text: value, start: offset, end: offset + encoder.encode(text).length },
+      }
+    }
+  }
   return { messageId, text }
 }
 
@@ -115,6 +140,7 @@ export function pinPassage(
         start: 0,
         end: new TextEncoder().encode(passage.text).length,
         text: passage.text,
+        ...passage.span,
         block_break: false,
       },
     ],

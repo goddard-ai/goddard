@@ -140,9 +140,8 @@ import type { DaemonOwner } from './daemon-routing'
 import type { FindMatch } from './live-transcript-find'
 import type { OutputFind } from './transcript-output-find'
 import { TranscriptFind } from './transcript-find'
-import { AnnotationOffer, annotationFocusRequested } from './annotation-offer'
+import { TranscriptAnnotationOffer, annotationFocusRequested } from './annotation-offer'
 import {
-  appendPassageToDraft,
   selectedTranscriptQuery,
   type AnnotationPassage,
   type TranscriptSelection,
@@ -6844,32 +6843,19 @@ function DesktopWorkspace() {
         )}
         {selectedTask && connectedClient && phase === 'connected' && !remoteSelected &&
         !selectedTerminalId && !inboxOpen && draftTask?.id !== selectedTask.id && (
-          <AnnotationOffer
+          <TranscriptAnnotationOffer
             key={JSON.stringify([daemonIdentity, selectedTask.id, !!selectedTask.incognito])}
             owner={transcriptBody}
             focus={() => setComposerFocus((current) => ({
               taskId: selectedTask.id,
               sequence: (current?.sequence ?? 0) + 1,
             }))}
-            commit={(passage, comment) => {
-              try {
-                const current = selectedTaskRef.current
-                if (
-                  connectedClientRef.current !== connectedClient ||
-                  current?.id !== selectedTask.id ||
-                  !!current.incognito !== !!selectedTask.incognito
-                )
-                  throw new Error('The task changed. Select the passage again.')
-                const saved = appendPassageToDraft(drafts$, current, passage, comment)
-                setAnnotationError(null)
-                void saved.catch(() => {})
-              } catch (cause) {
-                setAnnotationError({
-                  taskId: selectedTask.id,
-                  message: cause instanceof Error ? cause.message : 'Could not add annotation.',
-                })
-              }
-            }}
+            store={drafts$}
+            task={selectedTask}
+            current={() => connectedClientRef.current === connectedClient &&
+              selectedTaskRef.current?.id === selectedTask.id &&
+              !!selectedTaskRef.current.incognito === !!selectedTask.incognito}
+            fail={(message) => setAnnotationError(message ? { taskId: selectedTask.id, message } : null)}
           />
         )}
         {selectedTask && annotationError?.taskId === selectedTask.id && (
