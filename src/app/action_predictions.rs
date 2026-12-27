@@ -2052,7 +2052,7 @@ impl Waku {
     /// showing, with the same layering `render_action_suggestion` draws —
     /// with one precedence: a pending plan approval owns the chord
     /// outright, since a planning session's meaningful action is the plan
-    /// flow's Finalize chip whatever else the lane is showing. Otherwise a
+    /// flow's review or approval chip whatever else the lane is showing. Otherwise a
     /// deterministic Git follow-up wins first; a settled turn's status row
     /// claims the slot after that and its leftmost chip is the one the
     /// chord hits. Land can fill an otherwise empty row. Returns whether a suggestion fired —
@@ -2069,7 +2069,7 @@ impl Waku {
         let approval_session = self
             .composer_session()
             .filter(|session| self.plan_approval_pending(session))
-            .map(|session| session.id);
+            .map(|session| (session.id, self.planning_session_reviewed(session)));
         let displayed = self.displayed_suggestion();
         if approval_session.is_none() && displayed.is_none() {
             return false;
@@ -2079,8 +2079,8 @@ impl Waku {
         cx.defer(move |cx| {
             let _ = window_handle.update(cx, move |_, window, cx| {
                 let _ = waku.update(cx, |this, cx| {
-                    if let Some(session_id) = approval_session {
-                        this.request_plan_finalization(session_id, cx);
+                    if let Some((session_id, reviewed)) = approval_session {
+                        this.request_plan_finalization(session_id, reviewed, cx);
                         return;
                     }
                     match &displayed {

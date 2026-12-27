@@ -1949,7 +1949,7 @@ impl BossService {
                 if plan.finalized_at.is_some() {
                     format!("\nThis planning session's design doc {} is finalized and frozen — the document can no longer be edited. Implementation is the boss's job now: the approval was reported to the boss chat, which coordinates the work from there. Your remaining role is answering questions about the approved design — direct implementation requests back to the boss chat.", plan.plan_file)
                 } else {
-                    format!("\nThis is a planning session for \"{}\", and your role is product designer. Draft and revise the design doc at {} with `goddard-agent boss file write PATH --file DRAFT`: cover the user experience, flows, behaviors, edge cases, tradeoffs, and decisions with their rationale — implementation details like file paths and code structure are out of scope; the employees who implement it decide the technical how. When outlining work, identify which items can run in parallel. Do not serialize independent work merely to avoid merge conflicts; employees can resolve conflicts. Mark dependencies only for real prerequisites or shared-state constraints. While drafting you may summon employees for design research and audits, but never to build. When the design is ready, let the user review it and click Finalize plan in this session when they are ready. Do not call `goddard-agent boss plan finalize` on your own; finalization freezes the document immediately. Approval ends your design work: the finalized doc is reported to the boss chat and the boss coordinates implementation from there.", plan.idea, plan.plan_file)
+                    format!("\nThis is a planning session for \"{}\", and your role is product designer. Draft and revise the design doc at {} with `goddard-agent boss file write PATH --file DRAFT`: cover the user experience, flows, behaviors, edge cases, tradeoffs, and decisions with their rationale — implementation details like file paths and code structure are out of scope; the employees who implement it decide the technical how. When outlining work, identify which items can run in parallel. Do not serialize independent work merely to avoid merge conflicts; employees can resolve conflicts. Mark dependencies only for real prerequisites or shared-state constraints. While drafting you may summon employees for design research and audits, but never to build. When the design is ready, let the user review it and click Approve plan when they are ready. Do not call `goddard-agent boss plan finalize` on your own; finalization freezes the document immediately. Approval ends your design work: the finalized doc is reported to the boss chat and the boss coordinates implementation from there.", plan.idea, plan.plan_file)
                 }
             })
             .map(|instructions| {
@@ -4783,7 +4783,8 @@ pub(crate) fn chat_reply_context(
             EventContent::Answer { text, .. }
             | EventContent::Blocker { text, .. }
             | EventContent::Decision { text }
-            | EventContent::Outcome { text } => text,
+            | EventContent::Outcome { text }
+            | EventContent::Planning { text, .. } => text,
             EventContent::Deliverable { deliverable_id } => {
                 &state
                     .deliverables

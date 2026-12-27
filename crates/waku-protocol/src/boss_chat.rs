@@ -226,6 +226,10 @@ pub enum EventContent {
         #[ts(optional)]
         intent: Option<AnswerIntent>,
     },
+    Planning {
+        text: String,
+        coordinator_turn_id: Uuid,
+    },
     Blocker { text: String, urgent: bool },
     Decision { text: String },
     Outcome { text: String },

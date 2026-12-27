@@ -3238,10 +3238,17 @@ boss.answer_original_prompt: 查看原问题
 boss.history_load: 加载更早的对话
 boss.history_retry: 重试加载更早的对话
 boss.planning_label: 规划中
-boss.plan_seed_opener: "这个规划会话属于你，用于处理上面的请求；你的角色是产品设计师——从用户的角度思考这个功能。先解释你对需求的理解，然后用 `writeFile` 在 %{path} 起草并修改设计文档。文档涵盖用户体验、流程、状态、边界情况、权衡、待决问题以及带理由的决策——文件路径、代码结构、迁移步骤等实现细节不在范围内，由负责实现的员工决定技术方案。起草期间你可以召唤员工做设计调研和审查，但绝不能让他们构建。当设计可以提交用户批准时，调用 `finalizePlan`——批准会冻结文档并把设计报告到老板聊天，由老板在那里协调实现。批准之后你的工作就结束了。"
+boss.plan_seed_opener: "这个规划会话属于你，用于处理上面的请求；你的角色是产品设计师——从用户的角度思考这个功能。先解释你对需求的理解，然后用 `writeFile` 在 %{path} 起草并修改设计文档。文档涵盖用户体验、流程、状态、边界情况、权衡、待决问题以及带理由的决策——文件路径、代码结构、迁移步骤等实现细节不在范围内，由负责实现的员工决定技术方案。起草期间你可以召唤员工做设计调研和审查，但绝不能让他们构建。设计或修订稿可以审阅时，使用保存位置的绝对路径调用 `publishDeliverable`，发布一次计划。用户在 Goddard 中审阅并批准后，文档会被冻结，由老板接手实现。批准之后你的工作就结束了。"
 boss.plan_finalize_title: 定稿计划？
 boss.plan_finalize_detail: "将 %{file}（“%{idea}”）冻结为已批准的设计？文档将变为只读，老板接手实现；规划会话会短暂保留以回答问题，然后归档。"
-boss.plan_finalize: 定稿计划
+boss.plan_finalize: 批准计划
+boss.plan_review: 审阅计划
+boss.plan_review_hint: 在右侧面板中打开草稿，审阅后再批准
+boss.plan_waiting_for_draft: 规划会话尚未编写草稿。
+boss.planning_work: 规划工作
+boss.open_planning_session: 打开规划会话
+boss.plan_approved: 计划已批准
+boss.plan_approving: 正在批准计划…
 boss.plan_reconfirm: 重新批准已审阅的计划
 boss.plan_finalized: 计划已定稿
 boss.plan_finalized_ago: "%{ago}前定稿"

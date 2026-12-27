@@ -1215,6 +1215,13 @@ impl Waku {
         self.apply_boss_events(false, cx)
     }
 
+    pub(super) fn plan_approval_in_flight(&self, session_id: Uuid) -> bool {
+        self.boss_ui.plan_finalizing.contains(&session_id)
+            || self.boss_ui.queued_ops.iter().any(|(_, _, reply)| {
+                *reply == BossReply::Finalize(session_id)
+            })
+    }
+
     fn apply_boss_events(&mut self, mut changed: bool, cx: &mut Context<Self>) -> bool {
         let mut finalized_plan_host = None;
         while let Ok((key, mut state)) = self.boss_events.try_recv() {
@@ -1238,7 +1245,7 @@ impl Waku {
             }) {
                 state.counsel = previous.counsel.clone();
             }
-            // Agent-initiated approval has no BossReply in this client.
+            // Approval from another client has no BossReply here.
             // Follow its live state transition, but don't redirect when
             // opening an already-finalized plan or syncing another host.
             if viewed_plan_just_finalized(
@@ -1289,6 +1296,15 @@ impl Waku {
             // planning session's read so a waiting strip mounts its plan tab
             // once the file holds real contents.
             let planning = state.planning.clone();
+            let mut approved_cards = Vec::new();
+            for plan in planning.iter().filter(|plan| plan.finalized_at.is_some()) {
+                self.boss_ui.plan_finalizing.remove(&plan.session_id);
+                if self.boss_ui.states.get(&key).is_some_and(|old| {
+                    old.planning.iter().any(|entry| entry.id == plan.id && entry.finalized_at.is_none())
+                }) {
+                    approved_cards.push(plan.id);
+                }
+            }
             self.boss_ui.pin_rows.retain(|(host, _), _| *host != key);
             self.boss_ui
                 .pin_scope_labels
@@ -1350,6 +1366,9 @@ impl Waku {
                 self.transcript_row_kinds_fingerprint.set(None);
             }
             self.boss_ui.states.insert(key, state);
+            for id in approved_cards {
+                self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
+            }
             for plan in planning {
                 self.ensure_plan_doc(key, plan.session_id, &plan.plan_file, true, cx);
             }
@@ -2333,6 +2352,7 @@ impl Waku {
                     )
                 {
                     this.boss_ui.plan_finalizing.remove(&session_id);
+                    this.refresh_boss_state_on(key, cx);
                 }
                 match result {
                     Ok(waku_client::ResponsePayload::Boss { result }) => {
@@ -2496,7 +2516,11 @@ impl Waku {
                             BossResult::PlanFinalized { .. }
                                 if matches!(reply, BossReply::Finalize(_)) =>
                             {
-                                this.chat_with_boss(key, cx);
+                                if let BossReply::Finalize(session_id) = reply
+                                    && this.state.selected_session == Some(session_id)
+                                {
+                                    this.chat_with_boss(key, cx);
+                                }
                                 this.refresh_boss_state_on(key, cx);
                             }
                             BossResult::HistorySearch { result }

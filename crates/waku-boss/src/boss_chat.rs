@@ -864,6 +864,50 @@ impl BossService {
         Ok(())
     }
 
+    /// Publish only after the planning task has been launched. The provider's
+    /// closing prose is then redundant for this particular coordinator turn.
+    pub fn record_chat_planning_work(
+        &self,
+        coordinator: Uuid,
+        turn_id: Uuid,
+        inputs: &[Uuid],
+        plan: &waku_protocol::boss::BossPlan,
+        now: u64,
+    ) -> anyhow::Result<()> {
+        let viewport = self.live_chat_viewport();
+        self.update(|state| {
+            let Some(request) = state.chat_requests.iter().find(|request| {
+                request.coordinator_session == Some(coordinator)
+                    && request.status != RequestStatus::Cancelled
+            }) else {
+                return Ok(());
+            };
+            let Some(parent) = inputs.iter().rev().find_map(|&id| {
+                recovery_origin(state, coordinator, id).or_else(|| {
+                    request.coordinator_turns.contains_key(&id).then_some(id)
+                })
+            }) else {
+                return Ok(());
+            };
+            let Some(prompt) = state.chat_prompts.iter().find(|prompt| prompt.id == parent) else {
+                return Ok(());
+            };
+            insert_event(state, Event {
+                id: plan.id,
+                created_at: now.saturating_mul(1000),
+                request_id: request.id,
+                parent_id: Some(parent),
+                project_id: prompt.project_id.or(request.project_id),
+                task_id: Some(plan.session_id),
+                outcome_id: None,
+                content: EventContent::Planning {
+                    text: plan.idea.clone(),
+                    coordinator_turn_id: turn_id,
+                },
+            }, viewport)
+        })
+    }
+
     pub fn settle_chat_coordinator_turn(
         &self,
         coordinator: Uuid,
@@ -941,7 +985,12 @@ impl BossService {
                             ticket.assistant_prompt == Some(prompt_id)
                         })
                 });
-            let success = success && (origin.is_none() || delegated
+            let started_plan = state.chat_events.iter().any(|event| {
+                event.request_id == request_id
+                    && matches!(event.content, EventContent::Planning { coordinator_turn_id, .. }
+                        if coordinator_turn_id == turn_id)
+            });
+            let success = success && (origin.is_none() || delegated || started_plan
                 || text.as_ref().is_some_and(|answer| !answer.trim().is_empty()));
             for &id in inputs {
                 if id == prompt_id || request.coordinator_turns.contains_key(&id) {
@@ -949,7 +998,7 @@ impl BossService {
                 }
             }
             let text = if success {
-                text.filter(|_| !delegated)
+                text.filter(|_| !delegated && !started_plan)
             } else {
                 Some("The Boss coordinator could not finish this turn.".into())
             };
@@ -1453,7 +1502,7 @@ fn place_event(
         let last = rows.iter().position(|row| row.id == viewport.last)?;
         (first <= last).then_some((first, last))
     });
-    let question = if matches!(event.content, EventContent::Answer { .. }) {
+    let question = if matches!(event.content, EventContent::Answer { .. } | EventContent::Planning { .. }) {
         event
             .parent_id
             .and_then(|id| state.chat_prompts.iter().find(|prompt| prompt.id == id))
@@ -1528,6 +1577,71 @@ fn place_event(
 mod tests {
     use super::*;
     use waku_protocol::boss_chat::EventContent;
+
+    #[test]
+    fn planning_work_replaces_only_its_launch_turn_answer() {
+        let request = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("boss-chat-planning-{request}"));
+        let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
+        let coordinator = Uuid::new_v4();
+        let submit = |id, text: &str, intent| {
+            service.register_chat_prompt(Prompt {
+                id,
+                text: text.into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                routing: Routing::Pending,
+            }).unwrap();
+            service.route_chat_prompt(id, Routing::Classified { request_id: request, intent }).unwrap();
+        };
+        submit(request, "Plan the new onboarding", Intent::Request);
+        service.bind_chat_coordinator(request, coordinator, None).unwrap();
+        assert!(service.prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request).unwrap());
+
+        let plan = waku_protocol::boss::BossPlan {
+            id: Uuid::new_v4(),
+            session_id: Uuid::new_v4(),
+            plan_file: "plans/onboarding.md".into(),
+            idea: "Onboarding".into(),
+            finalized_at: None,
+            items: Vec::new(),
+            outcome: None,
+            history: Vec::new(),
+            approved_revisions: Vec::new(),
+        };
+        let launch = Uuid::new_v4();
+        service.add_plan_from(plan.clone(), Some(coordinator)).unwrap();
+        service.record_chat_planning_work(coordinator, launch, &[request], &plan, 2).unwrap();
+        service.record_chat_planning_work(coordinator, launch, &[request], &plan, 2).unwrap();
+        service.settle_chat_coordinator_turn(
+            coordinator, launch, request, 3, true, Some("Planning session opened.".into()),
+        ).unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_requests[0].status, RequestStatus::Completed);
+        let [event] = state.chat_events.as_slice() else { panic!("expected one planning event") };
+        assert_eq!(event.id, plan.id);
+        assert_eq!(event.parent_id, Some(request));
+        assert_eq!(event.task_id, Some(plan.session_id));
+        assert_eq!(event.content, EventContent::Planning {
+            text: plan.idea,
+            coordinator_turn_id: launch,
+        });
+
+        let follow_up = Uuid::new_v4();
+        submit(follow_up, "What should the plan cover?", Intent::FollowUp);
+        assert!(service.prepare_chat_coordinator_turn(request, coordinator, follow_up, Intent::FollowUp).unwrap());
+        service.settle_chat_coordinator_turn(
+            coordinator, Uuid::new_v4(), follow_up, 4, true, Some("Account setup.".into()),
+        ).unwrap();
+        assert!(service.document().chat_events.iter().any(|event| {
+            event.parent_id == Some(follow_up)
+                && matches!(&event.content, EventContent::Answer { text, .. } if text == "Account setup.")
+        }));
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn boss_chat_request_settles_after_coordinator_and_employee_and_can_reopen() {

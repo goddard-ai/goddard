@@ -2550,6 +2550,13 @@ impl Waku {
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
                 self.boss_quote(id, &theme, window, cx)
             }
+            TranscriptRowKind::BossChatContext(id)
+                if self.boss_context_event(id).is_some_and(|event| {
+                    matches!(event.content, waku_protocol::boss_chat::EventContent::Planning { .. })
+                }) =>
+            {
+                self.render_boss_planning_work(id, &theme, cx)
+            }
             TranscriptRowKind::BossUnreadDivider(_) => unread_divider(&theme).into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
                 self.render_chat_deliverable(index, &theme, cx)
@@ -5986,6 +5993,92 @@ impl Waku {
     }
 
     #[track_caller]
+    fn render_boss_planning_work(
+        &self,
+        id: Uuid,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use waku_protocol::boss_chat::EventContent;
+        let Some(key) = self.transcript_boss_chat_key() else {
+            return div().into_any_element();
+        };
+        let Some(event) = self.boss_context_event(id) else {
+            return div().into_any_element();
+        };
+        let (EventContent::Planning { text, .. }, Some(session_id)) = (&event.content, event.task_id) else {
+            return div().into_any_element();
+        };
+        let state = &self.boss_ui.states[&key];
+        let plan = state.planning.iter().find(|plan| plan.id == id);
+        let approved = plan.is_some_and(|plan| plan.finalized_at.is_some());
+        if approved && !self.boss_ui.chat_reading.expanded_cards.contains(&id) {
+            return div().into_any_element();
+        }
+
+        let link_id = format!("boss-planning-session-{id}");
+        let link_focus = self.transcript_control_focus(link_id.clone(), cx);
+        let link = transcript_employee_card(theme)
+            .id(SharedString::from(link_id))
+            .track_focus(&link_focus)
+            .tab_index(0)
+            .aria_label(format!("{} · {text}", tr!("boss.open_planning_session")))
+            .tooltip(Tooltip::text(tr!("boss.open_planning_session")))
+            .on_activation(cx, move |this, _, cx| {
+                this.open_right_panel_surface(RightPanelSurface::SideChat(session_id), cx);
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(icon("icons/map.svg", 16.0, theme.text_secondary))
+                    .child(div().min_w_0().truncate().child(text.clone())),
+            );
+        let mut card = div().flex().flex_col().gap(px(6.0)).child(link);
+        let available = self.state.sessions.iter().find(|session| session.id == session_id)
+            .is_none_or(|session| session.archived_at.is_none() && !self.plan_execution_locked(session));
+        if self.plan_approval_in_flight(session_id) && !approved {
+            card = card.child(div().ui_text(TextRole::Compact).child(tr!("boss.plan_approving")));
+        } else if let Some(plan) = plan.filter(|_| !approved && available) {
+            let control = format!("boss-approve-plan-{id}");
+            let focus = self.transcript_control_focus(control.clone(), cx);
+            let plan_file = plan.plan_file.clone();
+            let reviewed = self.reviewed_plan(key, session_id, &plan_file).is_some();
+            let hint = if reviewed {
+                tr!("boss.plan_approve_hint")
+            } else {
+                tr!("boss.plan_review_hint")
+            };
+            card = card.child(
+                div()
+                    .id(SharedString::from(control))
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .self_start()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(6.0))
+                    .bg(theme.raised)
+                    .ui_text(TextRole::Compact)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.raised.blend(theme.overlay_strong)))
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .tooltip(Tooltip::text(hint))
+                    .on_activation(cx, move |this, _, cx| {
+                        this.review_or_approve_plan(key, session_id, plan_file.clone(), reviewed, cx);
+                    })
+                    .child(icon("icons/check.svg", 12.0, theme.text_secondary))
+                    .child(tr!("boss.plan_finalize")),
+            );
+        }
+        card.into_any_element()
+    }
+
+    #[track_caller]
     fn boss_request_notice(
         &self,
         key: waku_client::DaemonKey,
@@ -6310,6 +6403,20 @@ impl Waku {
         };
         let mut background = theme.event_background;
         let (symbol, label, color) = match &event.content {
+            EventContent::Planning { text, .. } => {
+                if state.planning.iter().any(|plan| plan.id == event.id && plan.finalized_at.is_some()) {
+                    return Some(self.boss_card_disclosure(
+                        event.id,
+                        kind,
+                        ("icons/circle-check.svg", tr!("boss.plan_approved")),
+                        None,
+                        text,
+                        theme,
+                        cx,
+                    ));
+                }
+                ("icons/map.svg", tr!("boss.planning_work"), theme.text_secondary)
+            }
             EventContent::Answer { intent, .. } => {
                 use waku_protocol::boss_chat::AnswerIntent;
                 let (icon, label) = match intent {
@@ -6559,6 +6666,7 @@ impl Waku {
                 EventContent::Answer { text, .. }
                 | EventContent::Decision { text }
                 | EventContent::Outcome { text }
+                | EventContent::Planning { text, .. }
                 | EventContent::Blocker { text, .. } => Some(text.clone()),
             }
         });
@@ -7785,6 +7893,7 @@ fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&s
         EventContent::Answer { text, .. }
         | EventContent::Decision { text }
         | EventContent::Outcome { text }
+        | EventContent::Planning { text, .. }
         | EventContent::Blocker { text, .. } => Some(text),
         EventContent::Deliverable { .. } => None,
     }

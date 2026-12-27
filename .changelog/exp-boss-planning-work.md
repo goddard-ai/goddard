@@ -1,0 +1,1 @@
+- **Planning work:** Boss chat links to planning sessions and lets you approve a reviewed plan from its card. In the planning session, Review plan opens the draft before Approve plan becomes available.

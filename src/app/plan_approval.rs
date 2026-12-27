@@ -54,7 +54,7 @@ impl Waku {
         let Some(planning) = session.planning.as_ref() else {
             return false;
         };
-        self.boss_ui.plan_finalizing.contains(&session.id)
+        self.plan_approval_in_flight(session.id)
             || planning.finalized_at.is_some()
             || self.plan_approval_sent(session)
     }
@@ -63,19 +63,55 @@ impl Waku {
     /// with no approval prompt sent yet and no finalize dispatch in
     /// flight — a press lifts the chip until the reply lands.
     pub(super) fn plan_approval_pending(&self, session: &AgentSession) -> bool {
-        session
-            .planning
-            .as_ref()
-            .is_some_and(|planning| planning.finalized_at.is_none())
-            && !self.boss_ui.plan_finalizing.contains(&session.id)
+        let key = super::right_panel::plan_doc_host(
+            &self.boss_ui.states, self.daemons.session_owner(session.id), session.id,
+        );
+        session.archived_at.is_none()
+            && session.planning.as_ref().is_some_and(|planning| planning.finalized_at.is_none())
+            && !self.plan_is_approved(key, session.id)
+            && !self.plan_approval_in_flight(session.id)
             && !self.plan_approval_sent(session)
+    }
+
+    fn plan_is_approved(&self, key: waku_client::DaemonKey, session_id: Uuid) -> bool {
+        self.boss_ui.states.get(&key).is_some_and(|state| {
+            state.planning.iter().any(|plan| {
+                plan.session_id == session_id && plan.finalized_at.is_some()
+            })
+        })
+    }
+
+    pub(super) fn reviewed_plan(
+        &self,
+        key: waku_client::DaemonKey,
+        session_id: Uuid,
+        path: &str,
+    ) -> Option<&waku_client::boss::PlanReview> {
+        let doc = self.plan_docs.get(&session_id)?;
+        let shown = doc.displayed_reviewed.as_ref()?;
+        (doc.key == key && doc.path == path && doc.has_content()
+            && doc.reviewed.as_ref() == Some(shown)).then_some(shown)
+    }
+
+    pub(super) fn planning_session_reviewed(&self, session: &AgentSession) -> bool {
+        let key = super::right_panel::plan_doc_host(
+            &self.boss_ui.states, self.daemons.session_owner(session.id), session.id,
+        );
+        session.planning.as_ref().is_some_and(|plan| {
+            self.reviewed_plan(key, session.id, &plan.plan_file).is_some()
+        })
     }
 
     /// Send the human's `finalizePlan` for a still-pending planning
     /// session — the approval chip's activation and the empty-composer
     /// ⌘⏎ share this dispatch. The pending gate is re-checked here so a
     /// call arriving after finalization or approval is a no-op.
-    pub(super) fn request_plan_finalization(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn request_plan_finalization(
+        &mut self,
+        session_id: Uuid,
+        may_approve: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some(session) = self
             .state
             .sessions
@@ -94,22 +130,35 @@ impl Waku {
         else {
             return;
         };
-        let key = self.daemons.session_owner(session_id);
-        let Some(reviewed) = self
-            .plan_docs
-            .get(&session_id)
-            .filter(|doc| doc.key == key && matches!(&doc.content, Some(Ok(_))))
-            .and_then(|doc| doc.displayed_reviewed.clone())
-        else {
+        let key = super::right_panel::plan_doc_host(
+            &self.boss_ui.states, self.daemons.session_owner(session_id), session_id,
+        );
+        self.review_or_approve_plan(key, session_id, plan_file, may_approve, cx);
+    }
+
+    pub(super) fn review_or_approve_plan(
+        &mut self,
+        key: waku_client::DaemonKey,
+        session_id: Uuid,
+        plan_file: String,
+        may_approve: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.plan_approval_in_flight(session_id)
+            || self.plan_is_approved(key, session_id)
+            || self.state.sessions.iter().any(|session| {
+                session.id == session_id
+                    && (session.archived_at.is_some() || !self.plan_approval_pending(session))
+            })
+        {
+            return;
+        }
+        let reviewed = may_approve
+            .then(|| self.reviewed_plan(key, session_id, &plan_file).cloned())
+            .flatten();
+        let Some(reviewed) = reviewed else {
             self.ensure_plan_doc(key, session_id, &plan_file, true, cx);
-            self.mount_plan_tab(session_id, plan_file);
-            if let Some(index) = self.right_panel_surfaces.iter().position(|surface|
-                matches!(surface, RightPanelSurface::Plan { session_id: id, .. } if *id == session_id))
-            {
-                self.right_panel_active_surface = Some(index);
-                self.right_panel_visible = true;
-            }
-            cx.notify();
+            self.open_right_panel_surface(RightPanelSurface::Plan { session_id, plan_file }, cx);
             return;
         };
         self.boss_request(
@@ -170,12 +219,11 @@ impl Waku {
         );
     }
 
-    /// The "Finalize plan" approval chip — suggestion-chip shell, same as
+    /// The planning session's review or approval chip — suggestion-chip shell, same as
     /// the voice-briefing pause. It rides the composer suggestion rows
     /// when one claims the slot; otherwise `render_composer_float_chips`
     /// hangs it off the composer card's top edge in the same place.
-    /// Clicking sends the human's `finalizePlan` request directly, so this
-    /// action is the approval and does not ask the user to confirm it again.
+    /// The approval action sends the daemon the identity of the reviewed text.
     pub(super) fn plan_approval_chip(
         &self,
         window: &Window,
@@ -198,7 +246,12 @@ impl Waku {
         } else {
             None
         };
-        let (icon_path, label) = self.suggestion_parts(PLAN_APPROVAL_ACTION)?;
+        let reviewed = self.planning_session_reviewed(session);
+        let (icon_path, label, hint) = if reviewed {
+            ("icons/check.svg", tr!("boss.plan_finalize"), tr!("boss.plan_approve_hint"))
+        } else {
+            ("icons/book-open.svg", tr!("boss.plan_review"), tr!("boss.plan_review_hint"))
+        };
         Some(
             div()
                 .id("plan-approval")
@@ -235,9 +288,9 @@ impl Waku {
                             )
                         }),
                 )
-                .tooltip(Tooltip::text(tr_cow!("boss.plan_approve_hint")))
+                .tooltip(Tooltip::text(hint))
                 .on_activation(cx, move |this, _, cx| {
-                    this.request_plan_finalization(session_id, cx);
+                    this.request_plan_finalization(session_id, reviewed, cx);
                 }),
         )
     }

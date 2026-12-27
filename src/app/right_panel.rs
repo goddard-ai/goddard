@@ -1650,14 +1650,12 @@ fn ensure_boss_tabs(
     inserted.then_some(first_visit)
 }
 
-fn right_panel_surface_is_closable(surface: &RightPanelSurface) -> bool {
-    !matches!(
-        surface,
-        RightPanelSurface::Plan { .. }
-            | RightPanelSurface::Goals
-            | RightPanelSurface::Resources
-            | RightPanelSurface::BossCommits
-    )
+fn right_panel_surface_is_closable(surface: &RightPanelSurface, owner: RightPanelOwner) -> bool {
+    match surface {
+        RightPanelSurface::Plan { session_id, .. } => owner != RightPanelOwner::Session(*session_id),
+        RightPanelSurface::Goals | RightPanelSurface::Resources | RightPanelSurface::BossCommits => false,
+        _ => true,
+    }
 }
 
 fn right_panel_tab_label(surface: &RightPanelSurface, files_selected_path: Option<&str>) -> String {
@@ -3545,18 +3543,17 @@ mod tests {
 
     #[test]
     fn boss_tabs_cannot_be_closed() {
-        assert!(!right_panel_surface_is_closable(
-            &RightPanelSurface::BossCommits
-        ));
-        assert!(!right_panel_surface_is_closable(&RightPanelSurface::Goals));
-        assert!(!right_panel_surface_is_closable(
-            &RightPanelSurface::Resources
-        ));
-        assert!(!right_panel_surface_is_closable(&RightPanelSurface::Plan {
+        let owner = RightPanelOwner::Session(Uuid::nil());
+        assert!(!right_panel_surface_is_closable(&RightPanelSurface::BossCommits, owner));
+        assert!(!right_panel_surface_is_closable(&RightPanelSurface::Goals, owner));
+        assert!(!right_panel_surface_is_closable(&RightPanelSurface::Resources, owner));
+        let plan = RightPanelSurface::Plan {
             session_id: Uuid::nil(),
             plan_file: "plans/plan.md".into(),
-        }));
-        assert!(right_panel_surface_is_closable(&RightPanelSurface::Files));
+        };
+        assert!(!right_panel_surface_is_closable(&plan, owner));
+        assert!(right_panel_surface_is_closable(&plan, RightPanelOwner::Session(Uuid::new_v4())));
+        assert!(right_panel_surface_is_closable(&RightPanelSurface::Files, owner));
     }
 
     #[test]
@@ -7098,7 +7095,7 @@ impl Waku {
         }
         // A planning session's plan tab is part of the session — it leaves
         // only when the session does, never through a close gesture.
-        if !right_panel_surface_is_closable(&self.right_panel_surfaces[index]) {
+        if !right_panel_surface_is_closable(&self.right_panel_surfaces[index], self.right_panel_live_owner) {
             return;
         }
         if let Some(terminal_id) = self.right_panel_surfaces[index].terminal_id() {
@@ -9260,7 +9257,7 @@ impl Waku {
                 && self.right_panel_files_selected_path.is_some();
             // A plan tab is the session's own document — it stays mounted
             // for the session's life, so the strip draws no close control.
-            let closable = right_panel_surface_is_closable(&surface)
+            let closable = right_panel_surface_is_closable(&surface, self.right_panel_live_owner)
                 && !(self.qa_window.is_some() && surface == RightPanelSurface::Diff);
             let boss_tab = matches!(
                 surface,
@@ -12121,10 +12118,12 @@ impl Waku {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) -> Div {
-        if let Some(doc) = self.plan_docs.get_mut(&session_id) {
-            // Both callers render this doc's fetched text. Remember the
-            // version shown, not an unseen background refresh.
+        if let Some(doc) = self.plan_docs.get_mut(&session_id)
+            && doc.displayed_reviewed != doc.reviewed
+        {
+            // Remember the version shown, which may enable approval.
             doc.displayed_reviewed = doc.reviewed.clone();
+            cx.notify();
         }
         let theme = Theme::current(cx);
         let palette = MarkdownPalette::from_theme(&theme);
@@ -12394,10 +12393,16 @@ impl Waku {
         }
         let doc = self.plan_docs.get(&session_id);
         let document = match doc.and_then(|doc| doc.content.as_ref()) {
-            Some(Ok(text)) => {
+            Some(Ok(text)) if !text.trim().is_empty() => {
                 let text = text.clone();
-                self.plan_document_view(session_id, &text, true, Some(window), cx)
+                let annotatable = self.right_panel_live_owner == RightPanelOwner::Session(session_id);
+                self.plan_document_view(session_id, &text, annotatable, Some(window), cx)
             }
+            Some(Ok(_)) => self.render_right_panel_empty_message(
+                tr!("boss.plan_unavailable"),
+                tr!("boss.plan_waiting_for_draft"),
+                cx,
+            ),
             Some(Err(error)) => self.render_right_panel_empty_message(
                 tr!("boss.plan_unavailable"),
                 error.clone(),

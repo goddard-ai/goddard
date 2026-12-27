@@ -611,6 +611,9 @@ impl WakuBackend {
                     }),
                     EventContent::Decision { text } => json!({"kind": "decision", "text": truncate_chars(text, 480)}),
                     EventContent::Outcome { text } => json!({"kind": "outcome", "text": truncate_chars(text, 480)}),
+                    EventContent::Planning { text, .. } => json!({
+                        "kind": "planning", "text": truncate_chars(text, 480),
+                    }),
                     EventContent::Deliverable { deliverable_id } => json!({
                         "kind": "deliverable", "id": deliverable_id,
                         "name": state.deliverables.iter().find(|artifact| artifact.id == *deliverable_id)
@@ -1295,7 +1298,8 @@ fn routing_result_text<'a>(event: &'a Event, deliverables: &HashMap<Uuid, &'a st
         EventContent::Answer { text, .. }
         | EventContent::Blocker { text, .. }
         | EventContent::Decision { text }
-        | EventContent::Outcome { text } => text,
+        | EventContent::Outcome { text }
+        | EventContent::Planning { text, .. } => text,
         EventContent::Deliverable { deliverable_id } => deliverables
             .get(deliverable_id)
             .copied()
