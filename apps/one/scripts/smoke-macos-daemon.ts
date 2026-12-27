@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type Project } from '@waku/client'
+import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type Project, type QueuedMessage } from '@waku/client'
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
@@ -489,7 +489,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   if (!remote && recovery.intent?.headBefore !== movedHead.trim())
     throw new Error('The receipt lost the reviewed parent after a missing history reply.')
   if (recovery.branch !== 'smoke-worktree' || recovery.head !== git(worktree, 'rev-parse', 'HEAD').trim() ||
-      recovery.head === movedHead.trim() || storage.length !== 1)
+      recovery.head === movedHead.trim() || Number(storage.length) !== 1)
     throw new Error('Commit recovery did not show the actual new HEAD on the selected branch.')
   await rejects(
     runCommitAction(context, fresh, 'commit', 'Review fixture change', false, storage),
@@ -968,12 +968,7 @@ async function checkBaseChange(
   if (seed.type !== 'taskStateSaved') throw new Error('Could not seed the base-change fixture.')
 
   const target = { taskId: owner.id, branch, original: 'main', destination }
-  let raw: string | null = null
-  const storage = {
-    getItem: () => raw,
-    setItem: (_: string, value: string) => { raw = value },
-    removeItem: () => { raw = null },
-  } as Storage
+  const storage = fixtureStorage()
   let saves = 0
   const interrupted = {
     get connected() { return client.connected },
@@ -1637,7 +1632,9 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
     ) throw new Error('The remote rename did not stay on the selected daemon.')
     const left = await catalogs.connectRemoteTask(primary)
     const right = await catalogs.connectRemoteTask(secondary)
-    const target = remoteGitTarget(peerHost.id, right.task, [peerProject])
+    // Same readonly catalog boundary as RemoteGitPanel. These checks only read the task.
+    const remoteTask = right.task as AgentSession
+    const target = remoteGitTarget(peerHost.id, remoteTask, [peerProject])
     if (!target || target.cwd !== peerWorktree) throw new Error('Remote Git resolved the wrong checkout.')
     const visit = catalogs.selection.captureVisit(peerHost.id, right.task.id, right.client)
     const primaryHead = git(project.path, 'rev-parse', 'HEAD')
@@ -1646,7 +1643,7 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       client: right.client,
       cwd: target.cwd,
       base: target.base,
-      task: right.task,
+      task: remoteTask,
       checkout: JSON.stringify([target.daemon, target.cwd]),
       current: () => {
         const catalog = remotes.state.hosts[peerHost.id]?.catalog
@@ -1663,7 +1660,7 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
       { client: left.client, cwd: project.path, owner: left.task.id },
       { client: right.client, cwd: peerWorktree, owner: right.task.id },
     )
-    const verifyAttachments = await stageRemoteAttachments(right.client, left.client, right.task, visit)
+    const verifyAttachments = await stageRemoteAttachments(right.client, left.client, remoteTask, visit)
     await verifyAttachments(right.client)
     await checkRemoteCodeBlock(right.client, secondary.identity, right.task.id, peerWorktree, async () => {
       right.client.disconnect()
@@ -2183,7 +2180,8 @@ async function runSmoke() {
     privateView.session.queued_messages?.some((message) => message.id === privateId)
   ) throw new Error('One did not keep the temporary follow-up in its own memory.')
   await queue.refresh(task.id)
-  const pendingFollowUp = queue.queues[task.id]?.find((message) => message.id === queuedId)
+  const savedQueue = queue.queues[task.id] as readonly QueuedMessage[] | undefined
+  const pendingFollowUp = savedQueue?.find((message) => message.id === queuedId)
   if (!pendingFollowUp) throw new Error('The daemon did not save the follow-up.')
   queue.setClient(null)
   first.disconnect()
