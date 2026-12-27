@@ -5887,7 +5887,7 @@ impl Waku {
                 submission.boss_reply = Some(target);
                 this.submit_routed_boss_chat(key, session, submission, cx);
             })
-            .child(icon("icons/check.svg", 14.0, theme.text_secondary))
+            .child(icon("icons/check.svg", 14.0, theme.text_ghost))
             .child(tr!("boss.approve_proposal"));
         Some(div().flex().items_center().gap(px(4.0)).child(reply).child(approve).into_any_element())
     }
@@ -5928,7 +5928,7 @@ impl Waku {
                 window.focus(&this.composer.read(cx).focus(), cx);
                 cx.notify();
             })
-            .child(icon("icons/undo.svg", 14.0, theme.text_secondary))
+            .child(icon("icons/undo.svg", 14.0, theme.text_ghost))
             .child(tr!("boss.reply_to_event"))
             .into_any_element()
     }
@@ -6261,7 +6261,7 @@ impl Waku {
                 .on_activation(cx, move |this, _, cx| {
                     this.stop_boss_request(key, request_id, expected_version, cx);
                 })
-                .child(icon("icons/stop.svg", 14.0, theme.text_secondary))
+                .child(icon("icons/stop.svg", 14.0, theme.text_ghost))
                 .child(tr!("composer.stop")));
         }
         Some(
