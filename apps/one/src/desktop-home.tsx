@@ -8064,7 +8064,8 @@ function DesktopWorkspace() {
               const visit = navigationVersion.current
               const current = () => connectedClientRef.current === connectedClient &&
                 selectedTaskRef.current?.id === task.id && navigationVersion.current === visit
-              await stopOwnedTask(connectedClient, task.id, current)
+              const work = live$.taskId === task.id && live$.runtimeId ? live$.work : null
+              await stopOwnedTask(connectedClient, task.id, current, work)
               if (current()) refreshWorkspace.current?.()
             }}
             checkQueuedSave={(taskId, message, steerTurnId) =>

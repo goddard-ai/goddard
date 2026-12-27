@@ -1,3 +1,4 @@
+import type { BackgroundWork } from './background-work'
 import type { PendingSubmission, remoteSubmission } from './remote-submission'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -27,6 +28,7 @@ export function remoteComposerActions(
   pick: (client: WakuClient, current?: () => boolean) => Promise<MessageAttachment[]>,
   queue?: RemoteQueue | null,
   requireQueue = false,
+  work?: BackgroundWork | null,
 ) {
   function active() {
     if (!client?.connected || !current()) throw new Error('The remote connection changed.')
@@ -41,7 +43,7 @@ export function remoteComposerActions(
       return files
     },
     async stop(task: AgentSession) {
-      await stopOwnedTask(active(), task.id, current)
+      await stopOwnedTask(active(), task.id, current, work)
       if (current()) refresh()
     },
     async send(

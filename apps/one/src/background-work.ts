@@ -262,6 +262,34 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
     }
     if (changed) publish()
   }
+  async function stop(shown: WorkItem) {
+    const id = workId(shown.key)
+    const item = items.get(id)
+    if (
+      retired ||
+      !client.connected ||
+      !item ||
+      !canStop(item) ||
+      !item.controlId ||
+      item.controlId !== shown.controlId ||
+      item.startedAtMs !== shown.startedAtMs
+    )
+      return
+    receive({ type: 'stopRequested', ...item.key })
+    try {
+      const response = await client.request(
+        { type: 'stopBackgroundWork', key: item.key, controlId: item.controlId },
+        taskId,
+        runtimeId,
+        { timeoutMs: 15000 },
+      )
+      if (response.type !== 'ack') throw new Error('Stop was not confirmed.')
+    } catch {
+      const current = items.get(id)
+      if (current?.status === 'stopping' && current.controlId === item.controlId)
+        receive({ type: 'stopFailed', key: item.key, message: 'Stop was not confirmed.' })
+    }
+  }
   return {
     taskId,
     runtimeId,
@@ -280,33 +308,12 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
       settle('stopped', true)
       void client.notify({ type: 'refreshBackgroundWork' }, taskId, runtimeId).catch(() => {})
     },
-    async stop(shown: WorkItem) {
-      const id = workId(shown.key)
-      const item = items.get(id)
-      if (
-        retired ||
-        !client.connected ||
-        !item ||
-        !canStop(item) ||
-        !item.controlId ||
-        item.controlId !== shown.controlId ||
-        item.startedAtMs !== shown.startedAtMs
-      )
-        return
-      receive({ type: 'stopRequested', ...item.key })
-      try {
-        const response = await client.request(
-          { type: 'stopBackgroundWork', key: item.key, controlId: item.controlId },
-          taskId,
-          runtimeId,
-          { timeoutMs: 15000 },
-        )
-        if (response.type !== 'ack') throw new Error('Stop was not confirmed.')
-      } catch {
-        const current = items.get(id)
-        if (current?.status === 'stopping' && current.controlId === item.controlId)
-          receive({ type: 'stopFailed', key: item.key, message: 'Stop was not confirmed.' })
-      }
+    stop,
+    stopForeground(owner: WakuClient, session: string, runtime: string) {
+      if (retired || client !== owner || taskId !== session || runtimeId !== runtime) return false
+      // Start every stop before cancelling the turn, without waiting for provider replies.
+      for (const item of items.values()) if (!item.background && canStop(item)) void stop(item)
+      return true
     },
     retire() {
       if (retired) return

@@ -1,3 +1,4 @@
+import { stopOwnedTask } from './stop-recovering-task'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import {
@@ -148,4 +149,70 @@ test('streaming output updates the panel without invalidating the header', async
   unsubscribe()
   expect(work.getSummary()).toBe(summary)
   expect(work.getSnapshot()[0]?.output).toBe('line')
+})
+
+test('turn Stop dispatches foreground stops before both cancellations and skips detached or stopping work', async () => {
+  const calls: string[] = []
+  const pending = Promise.withResolvers<{ type: 'ack' }>()
+  const client = {
+    connected: true,
+    async request(
+      command: { type: string; controlId?: string },
+      taskId: string,
+      runtimeId?: string,
+    ) {
+      calls.push([command.type, taskId, runtimeId, command.controlId].join('/'))
+      if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
+      if (command.type === 'stopBackgroundWork') return pending.promise
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const registry = createBackgroundWork(client, 'task', 'runtime')
+  for (const row of [
+    item('shell', { background: false, controlId: 'shell' }),
+    item('agent', {
+      background: false,
+      key: { kind: 'subagent', providerId: 'child' },
+      controlId: 'child',
+    }),
+    item('detached'),
+    item('stopping', { background: false, status: 'stopping' }),
+    item('observer', { background: false, canStop: false }),
+  ])
+    registry.receive({ type: 'upsert', ...row })
+  try {
+    await stopOwnedTask(client, 'task', () => true, registry)
+    expect(calls).toEqual([
+      'attachSession/task//',
+      'stopBackgroundWork/task/runtime/shell',
+      'stopBackgroundWork/task/runtime/child',
+      'cancel/task/runtime/',
+      'cancelComputerUse/task/runtime/',
+    ])
+    expect(registry.getSnapshot().find((row) => row.key.providerId === 'detached')?.status).toBe(
+      'running',
+    )
+  } finally {
+    pending.resolve({ type: 'ack' })
+  }
+})
+
+test('a stale Stop cannot cancel a replacement runtime or use controls from another client', async () => {
+  const calls: string[] = []
+  const client = {
+    connected: true,
+    async request(command: { type: string }) {
+      calls.push(command.type)
+      return { type: 'sessionRuntime', runtimeId: 'replacement' }
+    },
+  } as unknown as WakuClient
+  const old = createBackgroundWork(client, 'task', 'original')
+  const wrongClient = createBackgroundWork({ ...client } as WakuClient, 'task', 'replacement')
+  const retired = createBackgroundWork(client, 'task', 'replacement')
+  retired.retire()
+  for (const registry of [old, wrongClient, retired])
+    await expect(stopOwnedTask(client, 'task', () => true, registry)).rejects.toThrow(
+      'runtime changed',
+    )
+  expect(calls).toEqual(['attachSession', 'attachSession', 'attachSession'])
 })

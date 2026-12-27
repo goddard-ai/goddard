@@ -380,6 +380,7 @@ export function RemoteTranscript({
     pickMacAttachments,
     queue,
     true,
+    runtime.taskId === task.id && runtime.runtimeId ? runtime.work : null,
   )
   const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]

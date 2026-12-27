@@ -1,8 +1,11 @@
+import type { BackgroundWork } from './background-work'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { stopTaskRecovery } from './recovery-stop'
 
 /** A delayed attach must never cancel a task after its owning view changes. */
-export async function stopOwnedTask(client: WakuClient, taskId: string, current: () => boolean) {
+export async function stopOwnedTask(
+  client: WakuClient, taskId: string, current: () => boolean, work?: BackgroundWork | null,
+) {
   const check = () => {
     if (!client.connected || !current()) throw new Error('The daemon connection changed before Stop.')
   }
@@ -14,6 +17,8 @@ export async function stopOwnedTask(client: WakuClient, taskId: string, current:
     return stopRecoveringTask(client, taskId, current)
   if (attached.type !== 'sessionRuntime' || !attached.runtimeId)
     throw new Error('The task has no active runtime.')
+  if (work && !work.stopForeground(client, taskId, attached.runtimeId))
+    throw new Error('The task runtime changed before Stop.')
   await stopAttachedRuntime(client, taskId, attached.runtimeId)
 }
 

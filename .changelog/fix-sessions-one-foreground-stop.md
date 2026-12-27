@@ -1,0 +1,1 @@
+- Stopping a turn in the One desktop preview now asks the provider to stop foreground commands and subagents while leaving detached jobs running.
