@@ -15,6 +15,20 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
         if body["type"] as? String == "shortcut", let shortcut = body["shortcut"] as? String {
             shortcuts.append(shortcut)
         }
+        if body["type"] as? String == "findResult", let webView = message.webView {
+            guard body["query"] as? String == "Recovered", body["total"] as? Int == 2,
+                  body["current"] as? Int == 0 else {
+                failure = "Terminal Find returned stale results or lost queued navigation. \(body)"
+                finished = true
+                return
+            }
+            webView.evaluateJavaScript("window.terminalFind(''); window.searchReplies >= 3") { value, error in
+                if value as? Bool != true {
+                    self.failure = error?.localizedDescription ?? "Terminal Find did not use the worker."
+                }
+                self.finished = true
+            }
+        }
         if body["type"] as? String == "ready" {
             guard let cols = body["cols"] as? Int, let rows = body["rows"] as? Int,
                   cols > 0, rows > 0, let webView = message.webView else {
@@ -33,7 +47,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                     window.terminalReset();
                     if (window.terminalMode() !== 'plain')
                         return 'Reset did not restore plain terminal mode.';
-                    window.terminalRestore('Recovered terminal output');
+                    window.terminalRestore('Recovered terminal output Recovered');
                     const scrollback = window.terminalScrollback();
                     if (!scrollback.includes('Recovered terminal output') || scrollback.includes('One terminal smoke'))
                         return 'Reset and restore did not replace the previous terminal output.';
@@ -44,6 +58,28 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                         press('Enter', 'Enter', { shiftKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true, repeat: true }))
                         return 'Terminal shortcut reached the shell.';
+                    // Change the query just before the renderer handles the first worker reply.
+                    window.searchReplies = 0;
+                    window.Worker = class extends Worker {
+                        postMessage(request) {
+                            super.postMessage(request);
+                            // Invalidate the second snapshot before its reply can arrive.
+                            if (window.searchReplies === 1) {
+                                const row = document.querySelector('.term-grid .term-row');
+                                row.appendChild(document.createTextNode(''));
+                            }
+                        }
+                        constructor(...args) {
+                            super(...args);
+                            this.addEventListener('message', () => {
+                                if (++window.searchReplies === 1) {
+                                    window.terminalFind('Recovered');
+                                    window.terminalFind('Recovered', -1);
+                                }
+                            });
+                        }
+                    };
+                    window.terminalFind('terminal');
                     return '';
                 })();
                 """) { value, error in
@@ -54,7 +90,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                 } else {
                     self.failure = "The terminal check returned an invalid result."
                 }
-                self.finished = true
+                if self.failure != nil { self.finished = true }
             }
         }
     }
@@ -64,6 +100,11 @@ try MainActor.assumeIsolated {
     NSApplication.shared.setActivationPolicy(.prohibited)
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
+    // An offscreen WKWebView suspends animation frames. Let WTerm flush its grid.
+    config.userContentController.addUserScript(WKUserScript(source: """
+        window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16);
+        window.cancelAnimationFrame = clearTimeout;
+        """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let smoke = TerminalSmoke()
     config.userContentController.add(smoke, name: "terminal")
     let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 480), configuration: config)
@@ -74,12 +115,12 @@ try MainActor.assumeIsolated {
         RunLoop.current.run(until: Date().addingTimeInterval(0.025))
     }
     if !smoke.finished || smoke.failure != nil {
-        FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal did not become ready.") + "\n").utf8))
+        FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal smoke check timed out.") + "\n").utf8))
         exit(1)
     }
     guard smoke.shortcuts == ["split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }
-    print("WebKit terminal initialized, tracked paste mode, restored output and dispatched shortcuts.")
+    print("WebKit terminal initialized, tracked paste mode, restored output, dispatched shortcuts and searched in a worker.")
 }

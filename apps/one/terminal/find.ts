@@ -48,21 +48,48 @@ export function terminalMatchIndex(count: number, current: number | null, steps:
   return (((base + steps) % count) + count) % count
 }
 
+export type TerminalSearchRequest = { rows: string[]; query: string; revision: number }
+
+// Transfer one buffer instead of cloning up to 20,000 nested match objects
+// onto the renderer thread. Only visible hits need DOM coordinates there.
+export function searchTerminal({ rows, query, revision }: TerminalSearchRequest) {
+  const { matches, limited } = findTerminalMatches(rows, query)
+  const offsets = new Uint32Array(matches.length * 4)
+  for (let i = 0; i < matches.length; i++) {
+    const { start, end } = matches[i]
+    offsets[i * 4] = start.row
+    offsets[i * 4 + 1] = start.offset
+    offsets[i * 4 + 2] = end.row
+    offsets[i * 4 + 3] = end.offset
+  }
+  return { offsets, count: matches.length, limited, revision }
+}
+
+export type TerminalSearchResult = ReturnType<typeof searchTerminal>
+
+export function terminalMatchAt({ offsets }: TerminalSearchResult, index: number): TerminalMatch {
+  const i = index * 4
+  return {
+    start: { row: offsets[i], offset: offsets[i + 1] },
+    end: { row: offsets[i + 2], offset: offsets[i + 3] },
+  }
+}
+
 // Results are disjoint and ordered. Include matches that start offscreen and
 // continue through the viewport, even when both endpoints are outside it.
 export function visibleTerminalMatches(
-  matches: readonly TerminalMatch[],
+  { offsets, count }: TerminalSearchResult,
   first: number,
   last: number,
 ) {
   let low = 0
-  let high = matches.length
+  let high = count
   while (low < high) {
     const mid = (low + high) >>> 1
-    if (matches[mid].end.row < first) low = mid + 1
+    if (offsets[mid * 4 + 2] < first) low = mid + 1
     else high = mid
   }
   let end = low
-  while (end < matches.length && matches[end].start.row <= last) end++
-  return matches.slice(low, end)
+  while (end < count && offsets[end * 4] <= last) end++
+  return { start: low, end }
 }
