@@ -241,6 +241,7 @@ export function createBackgroundWork(client: WakuClient, taskId: string, runtime
   }
   function restoreCommands(session: AgentSession) {
     const turn = session.turns.at(-1)
+    if (session.status === 'background') return
     if (turn?.status !== 'running' || session.provider === 'codex' || session.provider === 'claude')
       return
     let changed = false

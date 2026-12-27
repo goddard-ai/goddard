@@ -1,0 +1,1 @@
+- In the One desktop preview, keep detached work visible while a reply pauses and show new replies started by OpenCode or Muse.

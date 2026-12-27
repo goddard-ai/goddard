@@ -244,8 +244,15 @@ test('reopening a task mid-command links the saved row and applies live command 
       }
     },
   } as unknown as WakuClient
-  const live = createLiveRuntimeStore(() => {})
+  let settles = 0
+  const live = createLiveRuntimeStore(() => settles++)
   try {
+    // A parked snapshot may still include the last incomplete command row.
+    task.status = 'background'
+    await live.open(client, task)
+    expect(live.live?.session.status).toBe('background')
+    expect(live.work?.forActivity('build')).toBeUndefined()
+    task.status = 'working'
     await live.open(client, task)
     expect(live.error).toBeNull()
     expect(live.work?.forActivity('build')).toMatchObject({
@@ -256,10 +263,35 @@ test('reopening a task mid-command links the saved row and applies live command 
     expect(live.work?.forActivity('build')).toBeUndefined()
     emit(3, 'activity', { kind: 'command', id: 'another', title: 'Test', complete: false })
     expect(live.work?.forActivity('another')?.title).toBe('Test')
-    emit(4, 'turnFinished', { success: true })
-    expect(live.work?.getSnapshot()).toHaveLength(0)
-    emit(5, 'activity', { kind: 'command', id: 'late', title: 'Late', complete: false })
-    expect(live.work?.getSnapshot()).toHaveLength(0)
+    const key = { kind: 'process', providerId: 'job' }
+    emit(4, 'backgroundWork', {
+      type: 'upsert',
+      key,
+      title: 'Monitor',
+      output: '',
+      background: true,
+      canStop: true,
+      controlId: 'ctl',
+      status: 'running',
+      startedAtMs: 1,
+      updatedAtMs: 2,
+      outputTruncated: false,
+    })
+    emit(5, 'turnParked', null)
+    expect(live.live?.session.status).toBe('background')
+    expect(settles).toBe(0)
+    expect(live.work?.forActivity('another')).toBeUndefined()
+    expect(live.work?.getSnapshot()).toMatchObject([{ key, status: 'running' }])
+    emit(6, 'turnStarted', null)
+    emit(7, 'textDelta', 'Resumed')
+    expect(live.live?.session.messages.at(-1)).toMatchObject({ turn_id: turnId, content: 'Resumed' })
+    emit(8, 'activity', { kind: 'command', id: 'final', title: 'Final', complete: false })
+    expect(live.work?.forActivity('final')?.title).toBe('Final')
+    emit(9, 'turnFinished', { success: true })
+    expect(settles).toBe(1)
+    expect(live.work?.forActivity('final')).toBeUndefined()
+    emit(10, 'activity', { kind: 'command', id: 'late', title: 'Late', complete: false })
+    expect(live.work?.getSnapshot()).toMatchObject([{ key, status: 'running' }])
   } finally {
     live.clear()
   }

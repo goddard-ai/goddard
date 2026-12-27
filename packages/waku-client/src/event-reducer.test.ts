@@ -29,6 +29,52 @@ test('provider start time excludes preparation and survives duplicate start even
   expect(repeated.session.turns[0]?.provider_started_at).toBe(200)
 })
 
+test('a parked turn resumes without starting new work or resetting provider time', () => {
+  const started = apply(runningSession(), 'turnStarted', null)
+  started.work_activity = { at: 200_001, landed: true }
+  const parked = reduceRuntimeEvent(started, event('turnParked', null), clock)
+  expect(parked.settled).toBe(false)
+  expect(parked.session.status).toBe('background')
+  const resumed = reduceRuntimeEvent(parked.session, event('turnStarted', null), {
+    ...clock,
+    nowSeconds: () => 250,
+  }).session
+  expect(resumed.status).toBe('working')
+  expect(resumed.turns).toEqual(started.turns)
+  expect(resumed.work_activity).toEqual(started.work_activity)
+})
+
+test('provider turns stream without a synthetic prompt after bounded history', () => {
+  for (const provider of ['openCode', 'muse', 'codex', 'claude'] as const) {
+    const task = idleSession()
+    task.provider = provider
+    task.turns[0]!.turn_count = 81
+    task.work_activity = { at: 201_000, landed: false, land_conflict: 'pending' }
+    const started = apply(task, 'turnStarted', null)
+    expect(started.last_reply_at).toBe(200)
+    expect(started.work_activity).toEqual({ at: 201_001, landed: false, land_conflict: 'resolving' })
+    expect(started.turns.at(-1)).toMatchObject({ turn_count: 82, provider_started_at: 200 })
+    const reply = apply(apply(started, 'turnStarted', null), 'textDelta', 'Back')
+    expect(reply.turns).toHaveLength(2)
+    expect(reply.messages).toHaveLength(task.messages.length + 1)
+    expect(reply.messages.at(-1)).toMatchObject({
+      turn_id: started.turns.at(-1)?.id,
+      role: 'assistant',
+      content: 'Back',
+    })
+  }
+})
+
+test('a submitted prompt supersedes a landing and continues the absolute turn count', () => {
+  const task = idleSession()
+  task.turns[0]!.turn_count = 81
+  task.work_activity = { at: 199_000, landed: true }
+  const started = apply(task, 'promptSubmitted', SUBMISSION)
+  expect(started.turns.at(-1)?.turn_count).toBe(82)
+  expect(started.turns.at(-1)?.provider_started_at).toBeUndefined()
+  expect(started.work_activity).toEqual({ at: 200_000, landed: false, land_conflict: null })
+})
+
 test('a remote Stop stays interrupted through its settle and the next prompt streams', () => {
   const stopped = reduceRuntimeEvent(runningSession(), event('turnCancelled', null), clock)
   expect(stopped.settled).toBe(false)

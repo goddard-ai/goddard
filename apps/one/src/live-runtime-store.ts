@@ -723,6 +723,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     function applyWork({ event: { kind, payload } }: SequencedEvent) {
       const work = state$.work
       if (kind === 'backgroundWork') work?.receive(payload)
+      if (kind === 'turnParked') work?.settle('completed')
       if (kind === 'turnCancelled') work?.settle('stopped')
       if (kind === 'turnFinished') work?.settle(
         payload && typeof payload === 'object' && 'success' in payload && payload.success === false

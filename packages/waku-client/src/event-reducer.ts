@@ -251,25 +251,12 @@ export function reduceRuntimeEvent(
         turn.provider_turn_started = true
         session.status = 'working'
       } else if (
-        (session.provider === 'codex' || session.provider === 'claude')
+        ['codex', 'claude', 'openCode', 'muse'].includes(session.provider)
         && !['connecting', 'working', 'waiting', 'background'].includes(session.status)
       ) {
-        // Some providers start turns on their own: Codex goal continuation
-        // pursues an active goal whenever the thread is idle, and Claude Code
-        // re-enters the model once a backgrounded command, subagent or monitor
-        // settles. Give the turn a transcript home — there is no user message
-        // for it — so its work streams in instead of being dropped.
-        session.turns.push({
-          id: clock.randomUUID(),
-          turn_count: session.turns.length + 1,
-          status: 'running',
-          provider_turn_started: true,
-          provider_resume_at: null,
-          started_at: clock.nowSeconds(),
-          completed_at: null,
-          checkpoint: null,
-        })
-        session.status = 'working'
+        // Goal continuations, detached work and shared provider sessions can
+        // start a reply without a user prompt.
+        beginTurn(session, clock.randomUUID(), true, clock)
       }
       break
     }
@@ -546,16 +533,7 @@ function adoptSubmittedPrompt(
   // A hidden prompt is provider-facing text, not a user draft — the title
   // keeps the words a human actually typed.
   if (!hidden) setTitleFromPrompt(session, message)
-  session.turns.push({
-    id: turnId,
-    turn_count: session.turns.length + 1,
-    status: 'running',
-    provider_turn_started: false,
-    provider_resume_at: null,
-    started_at: now,
-    completed_at: null,
-    checkpoint: null,
-  })
+  beginTurn(session, turnId, false, clock)
   session.messages.push({
     id: messageId,
     turn_id: turnId,
@@ -566,7 +544,30 @@ function adoptSubmittedPrompt(
     created_at: now,
     streaming: false,
   })
-  session.status = 'connecting'
+}
+
+function beginTurn(session: AgentSession, id: string, providerStarted: boolean, clock: ReducerClock) {
+  const now = clock.nowSeconds()
+  // A transcript window can omit earlier turns. Keep the daemon's numbering.
+  const previous = session.turns.at(-1)?.turn_count ?? session.turns.length
+  session.turns.push({
+    id,
+    turn_count: previous + 1,
+    status: 'running',
+    provider_turn_started: providerStarted,
+    ...(providerStarted ? { provider_started_at: now } : {}),
+    provider_resume_at: null,
+    started_at: now,
+    completed_at: null,
+    checkpoint: null,
+  })
+  const activity = session.work_activity
+  session.work_activity = {
+    at: Math.max(clock.nowMillis(), (activity?.at ?? 0) + 1),
+    landed: false,
+    land_conflict: activity?.land_conflict === 'pending' ? 'resolving' : null,
+  }
+  session.status = providerStarted ? 'working' : 'connecting'
   session.last_reply_at = now
 }
 
