@@ -375,13 +375,19 @@ impl Waku {
         // otherwise valid selection before the annotation offer can appear.
         let session = self.transcript_session()?;
         let message_id = Uuid::parse_str(row.strip_prefix("message-")?).ok()?;
-        let message = session
-            .messages
-            .iter()
-            .find(|message| message.id == message_id)?;
-        (message.role == MessageRole::Assistant).then(|| AnnotatableSelection {
-            message_id,
-            spans,
+        self.is_annotatable_transcript_message(session, message_id)
+            .then_some(AnnotatableSelection { message_id, spans })
+    }
+
+    fn is_annotatable_transcript_message(&self, session: &AgentSession, id: Uuid) -> bool {
+        if let Some(message) = self.boss_timeline_message(id) {
+            return message.role == MessageRole::Assistant;
+        }
+        if self.boss_context_text(id).is_some() {
+            return true;
+        }
+        session.messages.iter().any(|message| {
+            message.id == id && message.role == MessageRole::Assistant
         })
     }
 
@@ -1770,6 +1776,14 @@ impl Waku {
         &self,
         message_id: Uuid,
     ) -> Option<Rc<Vec<TranscriptAnnotation>>> {
+        if let Some(parent) = self.boss_context_event(message_id).and_then(|event| event.parent_id) {
+            let session = self.transcript_session()?;
+            return self.sent_annotations.get(&session.id)?
+                .iter()
+                .rev()
+                .find(|(id, _)| *id == parent)
+                .map(|(_, set)| set.clone());
+        }
         self.refresh_transcript_row_kinds_for_frame();
         let fingerprint = self.transcript_row_kinds_fingerprint.get();
         if self.annotation_ref_sets_fingerprint.get() != fingerprint {
@@ -1827,10 +1841,7 @@ impl Waku {
                         // not the live message — it survives the source row
                         // unloading and the chat rotating again mid-edit.
                         annotation.history.is_some()
-                            || session.messages.iter().any(|message| {
-                                message.id == annotation.message_id
-                                    && message.role == MessageRole::Assistant
-                            })
+                            || self.is_annotatable_transcript_message(session, annotation.message_id)
                     });
                 }
                 None => annotations.items.clear(),

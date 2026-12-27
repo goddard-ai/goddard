@@ -517,6 +517,9 @@ impl Waku {
                     Ok(_) => Some((tr!("boss.unreachable").to_string(), true)),
                     Err(error) => Some((error.to_string(), true)),
                 };
+                if recorded {
+                    this.record_sent_annotations(session, id, &submission.annotations);
+                }
                 // The visible chat can be idle while a separate coordinator runs.
                 // Keep the acknowledged prompt visible until its stored copy arrives.
                 if recorded

@@ -6212,20 +6212,17 @@ impl Waku {
             return Some(message.clone());
         }
         let event = self.boss_context_event(id)?;
-        let text = match &event.content {
-            waku_protocol::boss_chat::EventContent::Answer { text, .. }
-            | waku_protocol::boss_chat::EventContent::Decision { text }
-            | waku_protocol::boss_chat::EventContent::Outcome { text }
-            | waku_protocol::boss_chat::EventContent::Blocker { text, .. } => text,
-            _ => return None,
-        };
-        let mut message = Message::new(MessageRole::Assistant, text);
+        let mut message = Message::new(MessageRole::Assistant, boss_event_message_text(event)?);
         message.id = id;
         message.created_at = event.created_at / 1000;
         Some(message)
     }
 
-    fn boss_context_event(&self, id: Uuid) -> Option<&waku_protocol::boss_chat::Event> {
+    pub(super) fn boss_context_text(&self, id: Uuid) -> Option<&str> {
+        boss_event_message_text(self.boss_context_event(id)?)
+    }
+
+    pub(super) fn boss_context_event(&self, id: Uuid) -> Option<&waku_protocol::boss_chat::Event> {
         let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
         state
             .chat_events
@@ -7714,6 +7711,17 @@ fn render_activity_image(
     .rounded(px(4.0))
     .object_fit(ObjectFit::Contain)
     .into_any_element()
+}
+
+fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&str> {
+    use waku_protocol::boss_chat::EventContent;
+    match &event.content {
+        EventContent::Answer { text, .. }
+        | EventContent::Decision { text }
+        | EventContent::Outcome { text }
+        | EventContent::Blocker { text, .. } => Some(text),
+        EventContent::Deliverable { .. } => None,
+    }
 }
 
 /// The opening paragraph of a message flattened to one line — the summon
