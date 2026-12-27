@@ -775,36 +775,41 @@ impl Backend for WakuBackend {
                 // Read ownership and the durable tail together. Never send a full
                 // task to recover a stale page or a replaced runtime.
                 let lifecycle = self.runtime_lifecycles.session(session_id);
-                let _owner = lifecycle.lock();
+                let owner = lifecycle.lock();
                 let actual = self
                     .sessions
                     .lock()
                     .get(&session_id)
                     .map(|entry| entry.runtime_id);
-                let mut window = self.read_transcript_window(TranscriptWindowRequest {
+                let request = TranscriptWindowRequest {
                     session_id,
                     target: TranscriptWindowTarget::Latest,
                     max_entries: Some(64),
                     max_bytes: None,
                     known_revision: None,
                     defer_navigation: true,
-                })?;
-                let mut header = window
-                    .session_header
-                    .take()
-                    .ok_or_else(|| anyhow!("the task is no longer available"))?;
-                anyhow::ensure!(
-                    header.id == session_id
-                        && header.project_id == project_id
-                        && header.provider == provider
-                        && header.history_generation >= history_generation
-                        && header.archived_at.is_none()
-                        && !header.quarantined
-                        && !header.boss_managed
-                        && !window.invalid_cursor
-                        && !window.has_more_after,
-                    "the task changed before the message was sent"
-                );
+                };
+                let read_latest = || -> anyhow::Result<_> {
+                    let mut window = self.read_transcript_window(request.clone())?;
+                    let header = window
+                        .session_header
+                        .take()
+                        .ok_or_else(|| anyhow!("the task is no longer available"))?;
+                    anyhow::ensure!(
+                        header.id == session_id
+                            && header.project_id == project_id
+                            && header.provider == provider
+                            && header.history_generation >= history_generation
+                            && header.archived_at.is_none()
+                            && !header.quarantined
+                            && !header.boss_managed
+                            && !window.invalid_cursor
+                            && !window.has_more_after,
+                        "the task changed before the message was sent"
+                    );
+                    Ok((header, window))
+                };
+                let (mut header, window) = read_latest()?;
                 let latest = window.turns.iter().max_by_key(|turn| turn.turn_count);
                 let same_tail = header.history_generation == history_generation
                     && latest.is_some_and(|turn| {
@@ -836,6 +841,56 @@ impl Backend for WakuBackend {
                     }
                 }
                 if let Some(turn) = latest.filter(|turn| turn.status == TurnStatus::Running) {
+                    // A restart during preparation can leave an idle task with
+                    // no provider start to resume. Connecting tasks still own
+                    // their pending prompt even before a runtime is registered.
+                    if actual.is_none()
+                        && owner.get().is_none()
+                        && header.status == SessionStatus::Idle
+                        && !turn.provider_turn_started
+                    {
+                        {
+                            let mut state = self.task_state.lock();
+                            let live = state
+                                .sessions
+                                .iter_mut()
+                                .find(|s| s.id == session_id)
+                                .ok_or_else(|| anyhow!("the task is no longer available"))?;
+                            self.task_store.hydrate(live)?;
+                            anyhow::ensure!(
+                                live.status == SessionStatus::Idle
+                                    && live.project_id == project_id
+                                    && live.provider == provider
+                                    && live.archived_at.is_none()
+                                    && !live.quarantined
+                                    && !live.boss_managed
+                                    && live.history_generation == header.history_generation
+                                    && live.active_turn_id() == Some(turn.id)
+                                    && live.turns.last().is_some_and(|t| !t.provider_turn_started),
+                                "the task changed before the message was sent"
+                            );
+                            super::events::apply_daemon_interrupt(live, None);
+                            state.mark_session_dirty(session_id);
+                            self.task_store.save(&mut state)?;
+                        }
+                        let (header, refresh) = read_latest()?;
+                        anyhow::ensure!(
+                            header.status == SessionStatus::Idle
+                                && refresh
+                                    .turns
+                                    .iter()
+                                    .max_by_key(|t| t.turn_count)
+                                    .is_some_and(|t| {
+                                        t.id == turn.id && t.status == TurnStatus::Interrupted
+                                    }),
+                            "the task changed before the message was sent"
+                        );
+                        return Ok(ResponsePayload::SubmissionState {
+                            runtime_id: None,
+                            header,
+                            refresh: Some(refresh),
+                        });
+                    }
                     if actual.is_none()
                         && turn.provider_turn_started
                         && (header.status == SessionStatus::Idle || (same_tail && interrupted))

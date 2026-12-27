@@ -997,3 +997,58 @@ fn submission_check_returns_only_the_header_or_a_bounded_replacement_page() {
     }
     assert!(check(project_id, Uuid::nil(), Some(last_turn_id)).is_err());
 }
+
+#[test]
+fn submission_check_interrupts_an_orphaned_preparation_only_when_idle() {
+    let root = std::env::temp_dir().join(format!("orphan-check-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let (project_id, provider, turn_id) = {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(session_id).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        let turn_id = session.begin_turn("pending");
+        session.status = SessionStatus::Connecting;
+        let result = (session.project_id, session.provider, turn_id);
+        backend.task_store.save(&mut state).unwrap();
+        result
+    };
+    let check = || {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id: Uuid::nil(),
+                command: Command::CheckSubmission {
+                    project_id,
+                    provider,
+                    history_generation: 0,
+                    last_turn_id: Some(turn_id),
+                    last_turn_count: 2,
+                    interrupted: false,
+                },
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    assert!(check().is_err());
+    {
+        let mut state = backend.task_state.lock();
+        state.session_mut(session_id).unwrap().status = SessionStatus::Idle;
+        backend.task_store.save(&mut state).unwrap();
+    }
+    let ResponsePayload::SubmissionState {
+        refresh: Some(page),
+        ..
+    } = check().unwrap()
+    else {
+        panic!("expected a corrected transcript");
+    };
+    let tail = page.turns.last().unwrap();
+    assert_eq!(tail.id, turn_id);
+    assert_eq!(tail.status, TurnStatus::Interrupted);
+    assert!(matches!(
+        check().unwrap(),
+        ResponsePayload::SubmissionState { refresh: None, .. }
+    ));
+}
