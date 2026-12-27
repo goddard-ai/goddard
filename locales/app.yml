@@ -8259,11 +8259,11 @@ boss.chat_answer_review:
 boss.chat_summary:
   en: Summary
 boss.request_started:
-  en: Boss request started
+  en: Delegating work
 boss.request_updated:
-  en: Boss request updated
+  en: Updating work
 boss.request_resumed:
-  en: Boss request resumed
+  en: Resuming work
 boss.outcome_started:
   en: Outcome started
 boss.open_request:
