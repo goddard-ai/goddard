@@ -7,7 +7,7 @@ import {
   type TranscriptSelection,
 } from './transcript-annotation'
 import { composerMatcher } from './composer-shortcuts'
-import { desktopAnnotationShortcuts } from './composer-shortcuts.macos'
+import { desktopAnnotationShortcuts } from './desktop-shortcuts.macos'
 import { pressedTranscriptPassage, type TranscriptPins } from './transcript-annotation-hit'
 import { saveTranscriptPassage } from './plan-annotation-edit'
 import type { AgentSession } from '@waku/client'

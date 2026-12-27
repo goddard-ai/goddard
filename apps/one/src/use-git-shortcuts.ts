@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { desktopShortcutProfile } from './composer-shortcuts.macos'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { gitShortcutProfile, gitShortcuts, gitModalKey, type GitSurface } from './git-shortcuts'
 
 const profiles = new Map<GitSurface, ReturnType<typeof gitShortcutProfile>>()

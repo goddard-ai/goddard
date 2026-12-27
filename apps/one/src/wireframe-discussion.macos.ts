@@ -1,4 +1,4 @@
-import { desktopComposerShortcuts } from './composer-shortcuts.macos'
+import { desktopComposerShortcuts } from './desktop-shortcuts.macos'
 import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import type { WKWebView } from 'one/macos/WebKit'
 import type { WireframeCommentThread } from '@waku/client'
