@@ -29,6 +29,7 @@ import (
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/daemon-go/internal/usage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/whistle"
 )
 
 func main() {
@@ -184,7 +185,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	settings := &backend.CandidateSettingsBackend{
 		Usage:            &usage.Scanner{DataDir: state.Owner.Root()},
 		InferenceSecrets: secretStore,
-		Read:             readSettings, Hub: hub, Fallback: drafts,
+		Read:             readSettings, Hub: hub, Fallback: &backend.DictationBackend{Model: whistle.New(root, home), Fallback: drafts},
 		EvalLogPath: filepath.Join(home, ".goddard", "eval-decisions.jsonl"),
 		CustomCommands: &backend.CustomCommandBackend{
 			Owner: storage.CandidateCustomCommands{Path: settingsPath, Read: readSettings},

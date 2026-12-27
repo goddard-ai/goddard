@@ -44,7 +44,7 @@ case "${1:-}" in
     (
       cd "$root/daemon-go"
       CGO_ENABLED=1 GOOS="$(go env GOHOSTOS)" GOARCH="$(go env GOHOSTARCH)" \
-        go build -trimpath -o "$staging/bin/goddard-daemon" ./cmd/goddard-daemon
+        ./scripts/go-with-whistle.sh build -trimpath -ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1" -o "$staging/bin/goddard-daemon" ./cmd/goddard-daemon
     )
     install -m 0755 "$host_binary" "$staging/bin/waku-runtime-host"
     install -m 0755 "$agent_binary" "$staging/bin/goddard-agent"

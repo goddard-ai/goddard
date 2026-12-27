@@ -261,7 +261,7 @@ if [ "$go_daemon_candidate" = "1" ]; then
   (
     cd daemon-go
     CGO_ENABLED=1 GOOS=darwin GOARCH="$(go env GOHOSTARCH)" \
-      go build -trimpath -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
+      ./scripts/go-with-whistle.sh build -trimpath -ldflags="-X github.com/goddard-ai/goddard/daemon-go/internal/whistle.releaseBuild=1" -o "$bundle_daemon_directory/$daemon_name" ./cmd/goddard-daemon
   )
   install -m 0755 "${WAKU_RUNTIME_HOST_BIN:-$cargo_target_dir/$profile/waku-runtime-host}" "$runtime_host_executable"
 else

@@ -47,4 +47,7 @@ export GODDARD_COMPAT_DAEMON GODDARD_RUNTIME_FIXTURE_BINARY GODDARD_RUNTIME_HOST
 export GODDARD_AGENT_SEARCH_ORACLE GODDARD_AGENT_HISTORY_ORACLE
 export GODDARD_TRANSCRIPT_STORE_ORACLE GODDARD_COMPAT_MODEL_ORACLE GODDARD_SESSION_MODEL_ORACLE GODDARD_DRIVER_WIRE_ORACLE
 cd "$project_dir/daemon-go"
-go test -race -count=1 ./...
+# Apple Silicon links the pinned engine. Supply GODDARD_TEST_WHISTLE_MODEL
+# and optionally GODDARD_TEST_WHISTLE_PCM (16 kHz mono signed 16-bit LE speech)
+# to exercise transcription without downloading a model during the suite.
+./scripts/go-with-whistle.sh test -race -count=1 ./...
