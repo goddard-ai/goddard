@@ -1,0 +1,1 @@
+- Boss Chat leaves three times as much space between transcript items.

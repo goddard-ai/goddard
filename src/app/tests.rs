@@ -15655,10 +15655,11 @@ mod live_employee_approvals {
             let first_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
             let second_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
             assert_eq!(waku.boss_chat_top_padding(key, None, update), 22.);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(update), first_prompt), 16.);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(first_prompt), second_prompt), 8.);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 4.);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 4.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(TranscriptRowKind::HistoryBoundary), update), 8.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), first_prompt), 48.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(first_prompt), second_prompt), 24.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 12.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 12.);
 
             let item_ix = waku.transcript_row_kinds.borrow().iter()
                 .position(|row| *row == blocker_row).unwrap();
@@ -15667,11 +15668,11 @@ mod live_employee_approvals {
                 offset_in_item: px(2.),
             });
             waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 16.);
-            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 16.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 48.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 48.);
             assert_eq!(waku.active_transcript_rows().logical_scroll_top(), ListOffset {
                 item_ix,
-                offset_in_item: px(14.),
+                offset_in_item: px(38.),
             });
             waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
             assert_eq!(waku.active_transcript_rows().logical_scroll_top(), ListOffset {

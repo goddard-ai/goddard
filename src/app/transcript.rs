@@ -85,8 +85,9 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
 pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
 pub(super) const BOSS_EVENT_GROUP: &str = "boss-chat-event";
 pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
-const BOSS_CHAT_MESSAGE_GAP: f32 = 16.0;
-const BOSS_CHAT_COLLAPSED_GAP: f32 = 4.0;
+const BOSS_CHAT_ITEM_GROUP_GAP: f32 = 24.0;
+const BOSS_CHAT_MESSAGE_GAP: f32 = 48.0;
+const BOSS_CHAT_COLLAPSED_GAP: f32 = 12.0;
 
 pub(super) fn display_message_content(message: &Message) -> String {
     message.visible_content().to_owned()
@@ -676,7 +677,7 @@ impl Waku {
 
         let consecutive_prompts = !expanded_request && prompt.is_some() && previous_prompt.is_some();
         if follows_quote || consecutive_prompts || matches!(row, ResponseFooter(..)) {
-            BOSS_CHAT_GROUP_GAP
+            BOSS_CHAT_ITEM_GROUP_GAP
         } else if collapsed && previous_collapsed {
             BOSS_CHAT_COLLAPSED_GAP
         } else {
