@@ -15610,6 +15610,81 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_spacing_tracks_disclosure_and_preserves_its_offset(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, _| {
+            let key = DaemonKey::Local;
+            let update = Uuid::new_v4();
+            let blocker = Uuid::new_v4();
+            let next = Uuid::new_v4();
+            let request_id = Uuid::new_v4();
+            let event = |id, content| Event {
+                id,
+                request_id,
+                created_at: 1,
+                project_id: None,
+                task_id: Some(ids.first),
+                outcome_id: None,
+                parent_id: None,
+                content,
+            };
+            waku.state.boss_experiment_enabled = true;
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            state.chat_events = vec![
+                event(update, EventContent::Outcome { text: "Work started".into() }),
+                event(blocker, EventContent::Blocker { text: "Resolved".into(), urgent: false }),
+                event(next, EventContent::Outcome { text: "Work resumed".into() }),
+            ];
+            state.chat_appearances = [update, blocker, next].into_iter().map(|id| Appearance {
+                id,
+                event_id: id,
+                group_id: id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            }).collect();
+            state.chat_timeline.events = [update, blocker, next].into_iter().collect();
+            state.chat_timeline.messages.clear();
+            state.chat_timeline.cleared = None;
+            state.revision += 1;
+            waku.index_boss_chat_rows();
+            waku.boss_ui.chat_reading.settled_cards.insert(blocker);
+            waku.reset_transcript_rows(waku.transcript_row_count());
+
+            let [update, blocker_row, next] = [update, blocker, next].map(TranscriptRowKind::BossChatContext);
+            let first_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
+            let second_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
+            assert_eq!(waku.boss_chat_top_padding(key, None, update), 22.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), first_prompt), 16.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(first_prompt), second_prompt), 8.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 4.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 4.);
+
+            let item_ix = waku.transcript_row_kinds.borrow().iter()
+                .position(|row| *row == blocker_row).unwrap();
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(2.),
+            });
+            waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), blocker_row), 16.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(blocker_row), next), 16.);
+            assert_eq!(waku.active_transcript_rows().logical_scroll_top(), ListOffset {
+                item_ix,
+                offset_in_item: px(14.),
+            });
+            waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
+            assert_eq!(waku.active_transcript_rows().logical_scroll_top(), ListOffset {
+                item_ix,
+                offset_in_item: px(2.),
+            });
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_older_page_preserves_deliverable_scroll_anchor(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};

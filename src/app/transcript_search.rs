@@ -960,7 +960,8 @@ impl Waku {
             && reader.events.contains_key(&target.message_id)
             && reader.expanded_cards.insert(target.message_id)
         {
-            self.remeasure_transcript_rows(target.row_index..target.row_index + 1);
+            let row_count = self.transcript_row_kinds.borrow().len();
+            self.remeasure_transcript_rows(target.row_index..(target.row_index + 2).min(row_count));
             cx.notify();
         }
 

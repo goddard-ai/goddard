@@ -85,7 +85,7 @@ pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
 pub(super) const BOSS_EVENT_GROUP: &str = "boss-chat-event";
 pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
 const BOSS_CHAT_MESSAGE_GAP: f32 = 16.0;
-const BOSS_CHAT_REQUEST_GAP: f32 = 24.0;
+const BOSS_CHAT_COLLAPSED_GAP: f32 = 4.0;
 
 pub(super) fn display_message_content(message: &Message) -> String {
     message.visible_content().to_owned()
@@ -570,52 +570,85 @@ impl Waku {
         let (Some(session), Some(state)) =
             (self.transcript_session(), self.boss_ui.states.get(&key))
         else {
-            return BOSS_CHAT_MESSAGE_GAP - BOSS_CHAT_GROUP_GAP;
+            return BOSS_CHAT_MESSAGE_GAP;
         };
-        let prompt_id = self.boss_chat_prompt_id(session, row);
-        let previous_prompt_id = self.boss_chat_prompt_id(session, previous);
         let reader = &self.boss_ui.chat_reading;
-        let appearance = |id| {
-            state
-                .chat_appearances
-                .get(*reader.appearances.get(&id)?)
-                .filter(|appearance| appearance.id == id)
-        };
-        let previous_id = previous_prompt_id
-            .or_else(|| self.boss_transcript_event_id(session, previous));
-        let reply_to = prompt_id.and_then(|id| {
-            state
-                .chat_prompts
-                .get(*reader.prompts.get(&id)?)
-                .filter(|prompt| prompt.id == id)?
-                .reply_appearance
-        });
-        let current_id = self.boss_transcript_event_id(session, row);
-        let follows_context = previous_id
-            .and_then(appearance)
-            .zip(current_id.and_then(appearance))
-            .is_some_and(|(previous, current)| {
-                previous.group_id == current.group_id
-                    && (previous.repeated_context || previous_prompt_id.is_some())
+        let spacing = |row| {
+            let prompt = self.boss_chat_prompt_id(session, row);
+            let id = self.boss_transcript_event_id(session, row);
+            let appearance = id.and_then(|id| {
+                state.chat_appearances.get(*reader.appearances.get(&id)?)
+                    .filter(|appearance| appearance.id == id)
             });
+            let collapsed = if let Some(quote) = appearance.filter(|row| row.repeated_context) {
+                !reader.expanded_quotes.contains(&quote.id)
+            } else {
+                id.and_then(|id| self.boss_context_event(id)).is_some_and(|event| {
+                    if reader.expanded_cards.contains(&event.id) {
+                        return false;
+                    }
+                    reader.settled_cards.contains(&event.id)
+                        || matches!(&event.content, EventContent::Outcome { text }
+                            if event.task_id.is_some() && !text.contains(['\r', '\n'])
+                                && self.boss_timeline_message(event.id)
+                                    .is_none_or(|message| message.notice.is_none()))
+                })
+            };
+            (prompt, appearance, collapsed)
+        };
+        let (prompt, appearance, collapsed) = spacing(row);
+        let (previous_prompt, previous_appearance, previous_collapsed) = spacing(previous);
+        let follows_quote = previous_appearance.filter(|quote| quote.repeated_context)
+            .is_some_and(|quote| {
+                appearance.is_some_and(|row| quote.group_id == row.group_id)
+                    || prompt.and_then(|id| state.chat_prompts.get(*reader.prompts.get(&id)?))
+                        .is_some_and(|prompt| prompt.reply_appearance == Some(quote.id))
+            });
+        let expanded_request = [prompt, previous_prompt].into_iter().flatten()
+            .any(|id| reader.expanded_cards.contains(&id));
 
-        let gap = if follows_context
-            || reply_to.is_some_and(|target| previous_id == Some(target))
-            || matches!(row, ResponseFooter(..))
-            || (prompt_id.is_some() && previous_prompt_id.is_some())
-        {
+        let consecutive_prompts = !expanded_request && prompt.is_some() && previous_prompt.is_some();
+        if follows_quote || consecutive_prompts || matches!(row, ResponseFooter(..)) {
             BOSS_CHAT_GROUP_GAP
-        } else if prompt_id.is_some() && reply_to.is_none() {
-            return FOLLOWUP_TURN_TOP_GAP;
-        } else if previous_id.is_some_and(|id| reader.events.contains_key(&id))
-            && current_id.is_some_and(|id| reader.events.contains_key(&id))
-        {
-            BOSS_CHAT_REQUEST_GAP
+        } else if collapsed && previous_collapsed {
+            BOSS_CHAT_COLLAPSED_GAP
         } else {
             BOSS_CHAT_MESSAGE_GAP
-        };
-        // Every ordinary row supplies 8 px below its content.
-        gap - BOSS_CHAT_GROUP_GAP
+        }
+    }
+
+    pub(super) fn toggle_boss_chat_disclosure(
+        &mut self,
+        kind: TranscriptRowKind,
+        id: Uuid,
+        quote: bool,
+    ) {
+        self.pin_transcript_for_disclosure();
+        let kinds = self.transcript_row_kinds.borrow();
+        let row = kinds.iter().position(|candidate| *candidate == kind);
+        let previous = row.and_then(|row| row.checked_sub(1)).map(|row| kinds[row]);
+        let key = self.transcript_boss_chat_key();
+        let old_top = key.map(|key| self.boss_chat_top_padding(key, previous, kind));
+        let reader = &mut self.boss_ui.chat_reading;
+        let expanded = if quote { &mut reader.expanded_quotes } else { &mut reader.expanded_cards };
+        if !expanded.remove(&id) {
+            expanded.insert(id);
+        }
+
+        if let Some(row) = row {
+            if let Some((key, old_top)) = key.zip(old_top) {
+                let delta = px(self.boss_chat_top_padding(key, previous, kind) - old_top);
+                let rows = self.active_transcript_rows();
+                let mut top = rows.logical_scroll_top();
+                // The disclosure header starts after this row's leading gap.
+                // Compensate for that gap before invalidating the old heights.
+                if delta != Pixels::ZERO && top.item_ix <= row {
+                    top.offset_in_item += delta;
+                    rows.scroll_to(top);
+                }
+            }
+            self.remeasure_transcript_rows(row..(row + 2).min(kinds.len()));
+        }
     }
 
     fn boss_chat_row_positions(
@@ -753,6 +786,11 @@ impl Waku {
                 Some((index, prompt.id, notice))
             }),
         ));
+        reader.settled_cards.extend(
+            state.planning.iter()
+                .filter(|plan| plan.finalized_at.is_some())
+                .map(|plan| plan.id),
+        );
         reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
         reader.started_outcomes = started_boss_chat_outcomes(state);
         reader.incoming = Self::boss_incoming_events(state);
@@ -779,7 +817,7 @@ impl Waku {
                 if let TranscriptRowKind::BossChatContext(id) = kind
                     && previous.contains(id) != settled.contains(id)
                 {
-                    self.remeasure_transcript_rows(index..index + 1);
+                    self.remeasure_transcript_rows(index..(index + 2).min(rows.len()));
                 }
             }
         }

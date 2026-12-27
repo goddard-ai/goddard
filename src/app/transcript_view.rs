@@ -2538,16 +2538,16 @@ impl Waku {
         let reader = &self.boss_ui.chat_reading;
         let settled = boss_message_id.filter(|id| reader.settled_cards.contains(id));
         let collapsed = settled.is_some_and(|id| !reader.expanded_cards.contains(&id));
-        let hide_blocker = collapsed && settled.is_some_and(|id| reader.events.contains_key(&id));
+        let hide_event_details = collapsed && settled.is_some_and(|id| reader.events.contains_key(&id));
         let boss_header = self.boss_chat_header(kind, &theme, cx)
-            .map(|header| div().when(!hide_blocker, |row| row.pb(px(BOSS_CHAT_GROUP_GAP))).child(header));
+            .map(|header| div().when(!hide_event_details, |row| row.pb(px(BOSS_CHAT_GROUP_GAP))).child(header));
         let boss_routing_notice =
             boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, kind, &theme, cx));
         let started_boss_outcomes = boss_message_id.filter(|_| !collapsed)
             .map(|id| self.boss_chat_started_outcomes(id))
             .unwrap_or_default();
         let inner = match kind {
-            _ if hide_blocker => div().into_any_element(),
+            _ if hide_event_details => div().into_any_element(),
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
                 self.boss_quote(id, &theme, window, cx)
             }
@@ -3083,7 +3083,7 @@ impl Waku {
                 element.pt(px(FOLLOWUP_TURN_TOP_GAP))
             })
             .when_some(boss_padding, |element, top| {
-                element.pt(px(top)).pb(px(BOSS_CHAT_GROUP_GAP))
+                element.pt(px(top)).pb(px(0.0))
             })
             .when(follows_opening_trigger, |element| element.pt(px(0.0)))
             .when(index + 1 == row_count, |element| element.pb(px(22.0)))
@@ -5977,12 +5977,7 @@ impl Waku {
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .aria_label(aria)
             .on_activation(cx, move |this, _, cx| {
-                this.pin_transcript_for_disclosure();
-                let cards = &mut this.boss_ui.chat_reading.expanded_cards;
-                if !cards.remove(&id) {
-                    cards.insert(id);
-                }
-                this.remeasure_transcript_row(kind);
+                this.toggle_boss_chat_disclosure(kind, id, false);
                 cx.notify();
             })
             .child(Self::boss_event_tag(
@@ -6716,12 +6711,7 @@ impl Waku {
             .cursor_pointer()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
-                this.pin_transcript_for_disclosure();
-                let quotes = &mut this.boss_ui.chat_reading.expanded_quotes;
-                if !quotes.remove(&id) {
-                    quotes.insert(id);
-                }
-                this.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
+                this.toggle_boss_chat_disclosure(TranscriptRowKind::BossChatContext(id), id, true);
                 cx.notify();
             })
             .child(
