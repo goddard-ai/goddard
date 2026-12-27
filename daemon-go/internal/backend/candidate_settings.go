@@ -16,6 +16,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	resetCreditMu           sync.Mutex
 	evalTransport           http.RoundTripper
 	Usage                   *usage.Scanner
 	InferenceSecrets        storage.InferenceCredentialStore
@@ -58,6 +59,17 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 			return nil, errors.New("evaluation requires user authority")
 		}
 		return b.evaluate(ctx, request.Command, kind == "testEvalConnection")
+	}
+	if (kind == "fetchPlanUsage" || kind == "consumeCodexResetCredit") && b.Usage != nil {
+		if agent != "" {
+			return nil, errors.New("plan usage requires user authority")
+		}
+		reply, err := b.planUsage(ctx, kind, request.Command)
+		var localized *usage.PlanError
+		if errors.As(err, &localized) {
+			return json.Marshal(map[string]any{"status": "error", "error": map[string]any{"message": err.Error(), "i18n": localized}})
+		}
+		return reply, err
 	}
 	if kind == "loadUsageHistory" && b.Usage != nil {
 		if agent != "" {
