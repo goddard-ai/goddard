@@ -1,0 +1,1 @@
+- The temporary sidebar stays open when you release Option, rename a terminal, or choose a task or terminal menu action.

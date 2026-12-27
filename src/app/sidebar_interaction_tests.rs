@@ -1056,6 +1056,97 @@ fn move_pointer(cx: &mut gpui::VisualTestContext, point: gpui::Point<gpui::Pixel
     cx.run_until_parked();
 }
 
+#[gpui::test]
+fn sidebar_peek_survives_option_release_until_pointer_exit(cx: &mut gpui::TestAppContext) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let row = leaked(format!("session-row-{}", fixture.sessions.today.id));
+    cx.update(|_, cx| {
+        cx.set_reduce_motion(true);
+        fixture.view.update(cx, |this, cx| {
+            this.sidebar_visible = false;
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(row).is_none());
+    move_pointer(cx, point(px(2.), px(200.)));
+    move_pointer(cx, point(px(100.), px(200.)));
+    assert!(cx.debug_bounds(row).is_some());
+
+    cx.simulate_modifiers_change(Modifiers {
+        alt: true,
+        ..Modifiers::none()
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.simulate_modifiers_change(Modifiers::none());
+    // GPUI synthesizes this keystroke on lone modifier release only in
+    // active windows. The test platform's window is inactive.
+    cx.simulate_keystrokes("alt");
+    assert!(
+        cx.debug_bounds(row).is_some(),
+        "Option release hid the peek"
+    );
+
+    move_pointer(cx, point(px(800.), px(200.)));
+    assert!(cx.debug_bounds(row).is_none(), "pointer exit kept the peek");
+}
+
+#[gpui::test]
+fn sidebar_peek_keeps_terminal_menu_actions_and_inline_rename_visible(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (fixture, cx) = open_waku_fixture(cx);
+    let terminal = fixture.view.update(cx, |this, cx| {
+        cx.set_reduce_motion(true);
+        this.sidebar_visible = false;
+        let id = this
+            .create_terminal(fixture._data_dir.clone(), None, None, cx)
+            .unwrap();
+        this.set_sidebar_group_collapsed(SidebarGroup::Terminals, false, cx);
+        this.reveal_sidebar_terminal(id);
+        cx.notify();
+        id
+    });
+    cx.run_until_parked();
+    move_pointer(cx, point(px(2.), px(200.)));
+    let row = leaked(format!("sidebar-terminal-{terminal}"));
+    let outside = point(px(800.), px(200.));
+    let open_menu = |cx: &mut gpui::VisualTestContext| {
+        let center = cx.debug_bounds(row).expect("terminal row").center();
+        move_pointer(cx, center);
+        cx.simulate_mouse_down(center, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(center, MouseButton::Right, Modifiers::none());
+        move_pointer(cx, outside);
+        let menu = cx.update(|_, cx| {
+            fixture.view.update(cx, |this, cx| {
+                this.menu_handle(format!("terminal-{terminal}"), cx)
+            })
+        });
+        assert!(menu.is_open());
+        cx.update(|window, cx| window.focus(menu.focus_handle(), cx));
+    };
+
+    open_menu(cx);
+    cx.simulate_keystrokes("home down enter");
+    assert!(cx.read(|app| fixture.view.read(app).terminal_records[&terminal].pinned));
+    assert!(cx.debug_bounds(row).is_some(), "pinning hid the peek");
+
+    open_menu(cx);
+    cx.simulate_keystrokes("home enter");
+    assert_eq!(
+        cx.read(|app| fixture.view.read(app).terminal_rename),
+        Some(terminal)
+    );
+    assert!(cx.debug_bounds(row).is_some(), "rename hid the editor");
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("escape");
+    assert!(
+        cx.debug_bounds(row).is_none(),
+        "rename kept the peek after cancel"
+    );
+}
+
 /// The eye only measures open once the header group is hovered — hover the
 /// header first, then the revealed control.
 fn click_eye(

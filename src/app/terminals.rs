@@ -4805,6 +4805,7 @@ impl Waku {
                             },
                             move |_, cx| {
                                 let _ = pin_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     let _ = waku.toggle_terminal_pin(terminal_id, cx);
                                 });
                             },
@@ -4818,6 +4819,7 @@ impl Waku {
                         MenuItem::Separator,
                         MenuItem::new(tr!("common.close"), move |_, cx| {
                             let _ = close_waku.update(cx, |waku, cx| {
+                                waku.hold_sidebar_peek();
                                 waku.close_terminal(terminal_id, cx);
                             });
                         })

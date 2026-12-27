@@ -433,6 +433,7 @@ impl Waku {
         self.menus.borrow().values().any(ContextMenuHandle::is_open)
             || self.composer.read(cx).context_menu_open(cx)
             || self.session_rename.is_some()
+            || self.terminal_rename.is_some()
     }
 
     /// The overlay is the hover surface once it is up — it covers the strip —
@@ -1435,6 +1436,9 @@ impl Render for Waku {
                                 .id("sidebar-peek-hover")
                                 .absolute()
                                 .inset_0()
+                                // Releasing a lone Option key switches GPUI to keyboard
+                                // input. Only the pointer leaving should end the peek.
+                                .hover_listener_mode(gpui::HoverListenerMode::InputModalityIndependent)
                                 .on_hover(cx.listener(Self::sidebar_peek_overlay_hover))
                                 .on_mouse_exit(cx.listener(|this, _, _, cx| {
                                     this.sidebar_peek_window_exit(cx);

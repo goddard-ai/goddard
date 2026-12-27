@@ -7495,6 +7495,7 @@ impl Waku {
     }
 
     fn set_sidebar_grouping(&mut self, grouping: SidebarGrouping, cx: &mut Context<Self>) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_grouping == grouping {
             return;
         }
@@ -7516,6 +7517,7 @@ impl Waku {
         ordering: SidebarProjectOrdering,
         cx: &mut Context<Self>,
     ) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_project_ordering == ordering {
             return;
         }
@@ -7613,6 +7615,7 @@ impl Waku {
     }
 
     fn set_sidebar_ordering(&mut self, ordering: SidebarOrdering, cx: &mut Context<Self>) {
+        self.hold_sidebar_peek();
         if self.state.sidebar_ordering == ordering {
             return;
         }
@@ -7967,6 +7970,7 @@ impl Waku {
                         .icon("icons/pencil.svg"),
                         MenuItem::new(tr!("rush.toggle"), move |_, cx| {
                             let _ = rush_waku.update(cx, |waku, cx| {
+                                waku.hold_sidebar_peek();
                                 waku.toggle_rush(session_id, cx);
                             });
                         })
@@ -7998,6 +8002,7 @@ impl Waku {
                             ),
                             move |_, cx| {
                                 let _ = unread_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     for target in &unread_targets {
                                         waku.mark_session_unread(*target, cx);
                                     }
@@ -8014,6 +8019,7 @@ impl Waku {
                             ),
                             move |_, cx| {
                                 let _ = copy_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     waku.copy_sessions_working_directory(&copy_targets, cx);
                                 });
                             },
@@ -8031,6 +8037,7 @@ impl Waku {
                                 ),
                                 move |_, cx| {
                                     let _ = move_waku.update(cx, |waku, cx| {
+                                        waku.hold_sidebar_peek();
                                         for target in &move_targets {
                                             waku.move_session_to_worktree(*target, None, cx);
                                         }
@@ -8084,6 +8091,7 @@ impl Waku {
                         items.push(
                             MenuItem::new(tr!("session.reclaim_space"), move |window, cx| {
                                 let _ = reclaim_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     waku.open_reclaim_dialog(window, cx);
                                 });
                             })
@@ -8099,6 +8107,7 @@ impl Waku {
                             ),
                             move |window, cx| {
                                 let _ = archive_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     let deliverables =
                                         waku.sidebar_deliverable_multi_selection_targets();
                                     waku.archive_sidebar_targets(
@@ -8121,6 +8130,7 @@ impl Waku {
                             ),
                             move |window, cx| {
                                 let _ = remove_waku.update(cx, |waku, cx| {
+                                    waku.hold_sidebar_peek();
                                     for target in &remove_targets {
                                         waku.remove_session(*target, window, cx)
                                     }
