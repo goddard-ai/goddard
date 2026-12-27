@@ -1,3 +1,4 @@
+import { previewVersion } from './preview-version'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -71,7 +72,11 @@ run('/usr/bin/plutil', [
 // embedded at compile time. Give the app the profile before signing.
 writeFileSync(join(bundle, 'Contents/Resources/goddard-daemon-profile'), profile.directory)
 writeWireframeResource(repository, join(bundle, 'Contents/Resources/wireframe'))
-writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
+const version = writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
+const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
+for (const [key, value] of Object.entries(fields)) {
+  run('/usr/bin/plutil', ['-replace', key, '-string', value, join(bundle, 'Contents/Info.plist')])
+}
 const terminalResources = join(bundle, 'Contents/Resources/terminal')
 mkdirSync(terminalResources, { recursive: true })
 copyFileSync(

@@ -1,3 +1,5 @@
+import { previewVersion } from './preview-version'
+import { cargoPackageVersion } from '../../../scripts/version'
 import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -68,6 +70,14 @@ try {
   if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== profile)
     throw new Error(`Expected a ${profile}-profile daemon in the preview.`)
   const plist = join(app, 'Contents/Info.plist')
+  const repository = fileURLToPath(new URL('../../../', import.meta.url))
+  const version = await cargoPackageVersion(repository, 'waku')
+  const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
+  for (const [key, value] of Object.entries(fields)) {
+    const field = Bun.spawnSync(['/usr/bin/plutil', '-extract', key, 'raw', '-o', '-', plist])
+    if (field.exitCode !== 0 || field.stdout.toString().trim() !== value)
+      throw new Error(`The relocated preview must have ${key} = ${value}.`)
+  }
   const schemes = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,
   ])
@@ -132,7 +142,7 @@ try {
   await run('/usr/bin/swift', fileURLToPath(new URL('smoke-terminal-webkit.swift', import.meta.url)), terminalPath)
   const bootstrapPath = join(app, 'Contents/Resources/ssh/bootstrap.json')
   const bootstrap = JSON.parse(await readFile(bootstrapPath, 'utf8'))
-  if (!bootstrap.version || typeof bootstrap.script !== 'string' ||
+  if (bootstrap.version !== version || typeof bootstrap.script !== 'string' ||
       !bootstrap.script.includes('%VERSION%') || !bootstrap.script.includes('%PROTOCOL%'))
     throw new Error('The relocated preview is missing its SSH bootstrap.')
   await checkRuntimeHost()
