@@ -7,6 +7,99 @@ use crate::ui::ActivationExt;
 use crate::ui::style::{Card, DesktopStyle, TextRole};
 use base64::Engine as _;
 
+struct ToolLabelShimmer {
+    text: gpui::StyledText,
+    phase: f32,
+    base: Hsla,
+    highlight: Hsla,
+}
+
+impl gpui::Element for ToolLabelShimmer {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, ()) {
+        self.text.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.text
+            .prepaint(id, inspector_id, bounds, layout, window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&gpui::GlobalElementId>,
+        inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        layout: &mut (),
+        prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let text_layout = self.text.layout();
+        let lines = text_layout.line_layouts();
+        let line = match lines.as_slice() {
+            [line] if line.wrap_boundaries.is_empty() => &line.unwrapped_layout,
+            _ => {
+                self.text
+                    .paint(id, inspector_id, bounds, layout, prepaint, window, cx);
+                return;
+            }
+        };
+        // Use the shaped, truncated line so the sweep follows the visible
+        // glyphs without changing the label's width or reshaping it for color.
+        let half_band = (line.width * 0.18).clamp(px(14.0), px(44.0));
+        let center = (line.width + half_band * 2.0) * self.phase - half_band;
+        let runs: Vec<_> = text_layout
+            .text()
+            .grapheme_indices(true)
+            .map(|(index, grapheme)| {
+                let distance = (line.x_for_index(index) - center).abs();
+                let strength = (1.0 - distance / half_band).max(0.0);
+                gpui::DecorationRun {
+                    len: grapheme.len() as u32,
+                    color: self.base.blend(self.highlight.opacity(strength)),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }
+            })
+            .collect();
+        let _ = line.paint(
+            bounds.origin,
+            text_layout.line_height(),
+            gpui::TextAlign::Left,
+            Some(bounds.size.width),
+            &runs,
+            window,
+            cx,
+        );
+    }
+}
+
 #[derive(Default)]
 struct EventContext {
     project: Option<String>,
@@ -5054,7 +5147,7 @@ impl Waku {
             .and_then(|_| markdown_preview_runs(&header_title));
         let header_palette = MarkdownPalette::from_theme(theme);
         let header_fonts = crate::fonts::current(cx);
-        let header_label = move |color: Hsla| {
+        let header_label = move |color: Hsla, shimmer: Option<(f32, Hsla)>| {
             let text = if let Some(runs) = header_runs {
                 let flat = md::render::flatten(
                     &runs,
@@ -5067,6 +5160,14 @@ impl Waku {
                 gpui::StyledText::new(flat.text)
                     .with_runs(flat.runs)
                     .into_any_element()
+            } else if let Some((phase, highlight)) = shimmer {
+                ToolLabelShimmer {
+                    text: gpui::StyledText::new(header_title),
+                    phase,
+                    base: color,
+                    highlight,
+                }
+                .into_any_element()
             } else {
                 SharedString::from(header_title).into_any_element()
             };
@@ -5078,17 +5179,25 @@ impl Waku {
                 .child(text)
                 .into_any_element()
         };
-        let label = if highlighted.is_some_and(|activity| !activity.complete && !activity.failed)
-            && !cx.reduce_motion()
-        {
-            let text = theme.text_secondary;
-            motion::pulse(Duration::from_millis(2200), move |phase| {
-                header_label(text.opacity(pulsating_between(0.72, 1.0)(phase)))
-            })
-            .every(2)
-            .into_any_element()
+        let running = highlighted.filter(|activity| !activity.complete && !activity.failed);
+        let base = theme.text_secondary;
+        let label = if let Some(activity) = running.filter(|_| !cx.reduce_motion()) {
+            if activity.reasoning.is_some() {
+                motion::pulse(Duration::from_millis(2200), move |phase| {
+                    header_label(base.opacity(pulsating_between(0.72, 1.0)(phase)), None)
+                })
+                .every(2)
+                .into_any_element()
+            } else {
+                let highlight = theme.text;
+                motion::pulse(Duration::from_secs(2), move |phase| {
+                    header_label(base, Some((phase, highlight)))
+                })
+                .every(2)
+                .into_any_element()
+            }
         } else {
-            header_label(theme.text_secondary)
+            header_label(base, None)
         };
         let header_id = format!("activity-toggle-{session_id}-{member}");
         let header_focus = self.transcript_control_focus(header_id.clone(), cx);

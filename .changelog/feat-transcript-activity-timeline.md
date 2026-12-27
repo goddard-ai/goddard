@@ -1,1 +1,1 @@
-- Follow running tools in a connected timeline and expand a completed turn to inspect its steps.
+- Follow running tools in a connected timeline with a moving highlight on the current tool, and expand a completed turn to inspect its steps.
