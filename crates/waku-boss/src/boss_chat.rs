@@ -179,21 +179,19 @@ impl BossService {
                 !state.chat_events.iter().any(|event| event.id == prompt.id),
                 "Boss Chat event ID already used"
             );
-            let mut row = original_appearance(prompt.id);
-            let position = match (prompt.reply_to, prompt.reply_appearance) {
+            match (prompt.reply_to, prompt.reply_appearance) {
                 (Some(event), Some(appearance)) => {
-                    let target = state
-                        .chat_appearances
-                        .iter()
-                        .position(|row| row.id == appearance && row.event_id == event)
-                        .context("unknown reply appearance")?;
-                    row.priority_after = state.chat_appearances[target].priority_after;
-                    target + 1
+                    ensure!(
+                        state.chat_appearances.iter().any(|row| {
+                            row.id == appearance && row.event_id == event
+                        }),
+                        "unknown reply appearance"
+                    );
                 }
-                (None, None) => state.chat_appearances.len(),
+                (None, None) => {}
                 _ => anyhow::bail!("reply requires both event and appearance"),
-            };
-            state.chat_appearances.insert(position, row);
+            }
+            state.chat_appearances.push(original_appearance(prompt.id));
             state.chat_requests.push(new_chat_request(prompt.id, prompt.project_id, None));
             state.chat_prompts.push(prompt);
             Ok(())
@@ -1470,7 +1468,7 @@ fn original_appearance_index(rows: &[Appearance], event_id: Uuid) -> Option<usiz
 
 fn group_end(rows: &[Appearance], index: usize) -> usize {
     let group = rows[index].group_id;
-    // Explicit replies may be interleaved with an existing context group.
+    // Older transcripts may have replies interleaved with a context group.
     rows.iter()
         .rposition(|row| row.group_id == group)
         .map_or(index + 1, |last| last + 1)
@@ -1599,6 +1597,7 @@ mod tests {
                 project_id: None,
                 reply_to: None,
                 reply_appearance: None,
+                full_access_source: None,
                 routing: Routing::Pending,
             }).unwrap();
             service.route_chat_prompt(id, Routing::Classified { request_id: request, intent }).unwrap();
@@ -2402,10 +2401,10 @@ mod tests {
             id
         };
         let parent = submit(None);
+        let question = submit(Some((parent, parent)));
         let first = submit(None);
         let last = submit(None);
         let next = submit(None);
-        let question = submit(Some((parent, parent)));
         let viewport = Some(ChatViewport { first, last, read_position: None });
         let event = |parent_id, content| Event {
             id: Uuid::new_v4(),
@@ -2417,8 +2416,7 @@ mod tests {
             outcome_id: None,
             content,
         };
-        let early_question = submit(Some((first, first)));
-        let early_answer = event(Some(early_question), EventContent::Answer {
+        let early_answer = event(Some(first), EventContent::Answer {
             intent: None,
             text: "Still in view".into(),
         });
@@ -2453,7 +2451,18 @@ mod tests {
             .find(|row| row.event_id == parent && row.repeated_context)
             .unwrap().id;
         assert_ne!(repeated_parent, parent);
+        service.set_chat_viewport(None, Some(ChatViewport {
+            first: repeated_parent,
+            last: answer.id,
+            read_position: None,
+        }), None).unwrap();
         let reply = submit(Some((parent, repeated_parent)));
+        let after_reply = service.document();
+        assert_eq!(
+            &after_reply.chat_appearances[..state.chat_appearances.len()],
+            &state.chat_appearances,
+        );
+        assert_eq!(after_reply.chat_appearances.last(), Some(&original_appearance(reply)));
         let overlapping_view = Some(ChatViewport {
             first,
             last: reply,
@@ -2480,8 +2489,8 @@ mod tests {
         assert_eq!(
             order,
             [
-                parent, question, first, early_question, early_answer.id, last, parent,
-                reply, question, answer.id, blocker.id, later_blocker.id, newest_blocker.id, next
+                parent, question, first, early_answer.id, last, parent, question,
+                answer.id, blocker.id, next, reply, later_blocker.id, newest_blocker.id
             ]
         );
         assert_eq!(state.chat_events, [early_answer, answer, blocker, later_blocker, newest_blocker]);

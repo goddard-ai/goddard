@@ -104,9 +104,10 @@ events from other work.
 ## Protect the user's reading position
 
 Favor conversational context and forward reading over strict chronology.
-Place a reply beside the event it addresses. Keep an answer with its question
-while the user is still there. After the user moves on, bring the answer and
-enough original context into the path ahead. An urgent blocker can also appear
+Append user replies to the end of the conversation and retain the quoted
+event as context. Keep an answer with its question while the user is still
+there. After the user moves on, bring the answer and enough original context
+into the path ahead. An urgent blocker can also appear
 just below what's visible. Preserve the content and scroll position the user
 is looking at while the conversation updates.
 
