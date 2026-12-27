@@ -1,0 +1,1 @@
+- Browse recent commits sooner in the Git panel. Older commits load as you scroll, and line counts load when you open a commit preview.

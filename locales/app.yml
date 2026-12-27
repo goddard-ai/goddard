@@ -4957,6 +4957,8 @@ git_panel.search_failed:
   en: Commit search failed
 git_panel.no_matching_commits:
   en: No matching commits
+git_panel.load_older:
+  en: Load older commits
 git_panel.search_more:
   en: Load more matches
 git_panel.no_commits:

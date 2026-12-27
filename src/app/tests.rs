@@ -11692,6 +11692,99 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn git_panel_pages_only_after_scrolling(cx: &mut gpui::TestAppContext) {
+        use waku_client::git::CommitEntry;
+        use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let id = session.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            let Command::Workspace { operation } = command else {
+                return None;
+            };
+            let result = match operation {
+                WorkspaceOperation::InspectGitPanel { .. } => WorkspaceResult::GitPanel {
+                    snapshot: Some(Default::default()),
+                },
+                WorkspaceOperation::ListCommits {
+                    skip,
+                    limit,
+                    metadata_only: Some(true),
+                    ..
+                } => {
+                    let count = if *skip == 0 { *limit } else { 1 };
+                    WorkspaceResult::Commits {
+                        entries: (*skip..*skip + count)
+                            .map(|index| CommitEntry {
+                                sha: format!("{index:040x}"),
+                                short_sha: format!("{index:07x}"),
+                                subject: format!("Commit {index}"),
+                                body: String::new(),
+                                author: "Author".into(),
+                                author_email: String::new(),
+                                authored_at: 0,
+                                additions: 0,
+                                deletions: 0,
+                            })
+                            .collect(),
+                    }
+                }
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace { result },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::ui::menu::init(cx);
+            waku_ui::input::init(cx);
+            cx.set_reduce_motion(true);
+            waku.state.git_panel_enabled = true;
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.sync_right_panel_owner(cx);
+            waku.set_git_panel_visible(true, window, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel
+                .as_ref()
+                .is_some_and(|panel| !panel.commits.is_empty())
+        });
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        let first_page = update_app(vcx, &view, |waku, _, cx| {
+            let panel = waku.git_panel.as_ref().unwrap();
+            assert!(!panel.commits_loading && !panel.commits_exhausted);
+            let scroll = &panel.commits_scroll;
+            let bottom = scroll.max_offset().y;
+            assert!(bottom > gpui::px(0.0));
+            scroll.set_offset(gpui::point(gpui::px(0.0), -bottom));
+            cx.notify();
+            panel.commits.len()
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel
+                .as_ref()
+                .is_some_and(|panel| panel.commits_exhausted && panel.commits.len() == first_page + 1)
+        });
+    }
+
+    #[gpui::test]
     fn git_panel_browses_draft_bases_without_switching_the_checkout(cx: &mut gpui::TestAppContext) {
         use super::super::SessionWorkspace;
         use waku_client::git::{BranchEntry, BranchSnapshot, CommitEntry};

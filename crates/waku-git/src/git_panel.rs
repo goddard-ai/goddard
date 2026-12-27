@@ -964,12 +964,17 @@ pub fn commit(cwd: &Path, sha: &str) -> anyhow::Result<CommitEntry> {
 
 /// `git log` on HEAD, paged. A repository with no commits yet reads as an
 /// empty history rather than an error.
-pub fn commits(cwd: &Path, skip: usize, limit: usize) -> anyhow::Result<Vec<CommitEntry>> {
+pub fn commits(
+    cwd: &Path,
+    skip: usize,
+    limit: usize,
+    include_stats: bool,
+) -> anyhow::Result<Vec<CommitEntry>> {
     ensure_repository(cwd)?;
     if !ref_exists(cwd, "HEAD")? {
         return Ok(Vec::new());
     }
-    log_commits(cwd, &[], skip, limit)
+    history_page(cwd, &[], skip, limit, include_stats)
 }
 
 /// `git log` for the selected new-task base branch, paged. When no branch was
@@ -980,12 +985,13 @@ pub fn base_commits(
     base: Option<&str>,
     skip: usize,
     limit: usize,
+    include_stats: bool,
 ) -> anyhow::Result<Vec<CommitEntry>> {
     ensure_repository(cwd)?;
     let Some(base_commit) = resolve_commit_base(cwd, base)? else {
         return Ok(Vec::new());
     };
-    log_commits(cwd, &[base_commit], skip, limit)
+    history_page(cwd, &[base_commit], skip, limit, include_stats)
 }
 
 fn resolve_commit_base(cwd: &Path, base: Option<&str>) -> anyhow::Result<Option<String>> {
@@ -1032,7 +1038,20 @@ pub fn log_commits(
     skip: usize,
     limit: usize,
 ) -> anyhow::Result<Vec<CommitEntry>> {
+    history_page(cwd, revs, skip, limit, true)
+}
+
+fn history_page(
+    cwd: &Path,
+    revs: &[String],
+    skip: usize,
+    limit: usize,
+    include_stats: bool,
+) -> anyhow::Result<Vec<CommitEntry>> {
     let mut entries = commit_metadata(cwd, revs, skip, limit)?;
+    if !include_stats {
+        return Ok(entries);
+    }
     let stats = commit_numstats(cwd, revs, skip, limit)?;
     attach_commit_stats(&mut entries, &stats);
     Ok(entries)
@@ -1428,7 +1447,7 @@ mod host_tests {
                 &["commit", "-qm", &format!("commit {index}"), "--allow-empty"],
             );
         }
-        let page = commits(&cwd, 1, 2).unwrap();
+        let page = commits(&cwd, 1, 2, false).unwrap();
         assert_eq!(page.len(), 2);
         assert_eq!(page[0].subject, "commit 3");
         assert_eq!(page[1].subject, "commit 2");
@@ -1565,16 +1584,25 @@ mod host_tests {
         std::fs::write(cwd.join("file.txt"), "one\n").unwrap();
         run_git(&cwd, &["commit", "-qam", "drop a line"]);
 
-        let page = commits(&cwd, 0, 10).unwrap();
+        let page = commits(&cwd, 0, 10, true).unwrap();
         assert_eq!(page[0].subject, "drop a line");
         assert_eq!((page[0].additions, page[0].deletions), (0, 1));
         assert_eq!((page[1].additions, page[1].deletions), (2, 0));
+
+        for preview in [
+            commits(&cwd, 0, 1, false).unwrap(),
+            base_commits(&cwd, Some("HEAD"), 0, 1, false).unwrap(),
+        ] {
+            assert_eq!(preview[0].sha, page[0].sha);
+            assert_eq!(preview[0].deletions, 0);
+            assert_eq!(commit(&cwd, &preview[0].sha).unwrap().deletions, 1);
+        }
     }
 
     #[test]
     fn commits_is_empty_before_the_first_commit() {
         let cwd = repository();
-        assert!(commits(&cwd, 0, 10).unwrap().is_empty());
+        assert!(commits(&cwd, 0, 10, true).unwrap().is_empty());
     }
 
     #[test]
@@ -1583,7 +1611,7 @@ mod host_tests {
         std::fs::write(cwd.join("file.txt"), "one\ntwo\n").unwrap();
         run_git(&cwd, &["add", "file.txt"]);
         run_git(&cwd, &["commit", "-qm", "init"]);
-        let listed = commits(&cwd, 0, 1).unwrap().remove(0);
+        let listed = commits(&cwd, 0, 1, false).unwrap().remove(0);
 
         for sha in [&listed.sha, &listed.short_sha] {
             let entry = commit(&cwd, sha).unwrap();

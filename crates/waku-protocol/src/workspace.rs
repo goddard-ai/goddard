@@ -1240,6 +1240,9 @@ pub enum WorkspaceOperation {
         cwd: PathBuf,
         skip: usize,
         limit: usize,
+        /// Skip line counts for lists that resolve previews on demand.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     /// `git log` for the selected new-task base branch, paged. `None` resolves
     /// the same default base branch used when creating a worktree.
@@ -1250,6 +1253,9 @@ pub enum WorkspaceOperation {
         base: Option<String>,
         skip: usize,
         limit: usize,
+        /// Skip line counts for lists that resolve previews on demand.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata_only: Option<bool>,
     },
     /// Search commit metadata from the selected refs on the workspace host.
     SearchCommits {
