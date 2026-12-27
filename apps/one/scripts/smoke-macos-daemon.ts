@@ -336,10 +336,25 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(peer, 'add', '--', 'staged.txt')
   git(peer, 'commit', '-m', 'Upstream conflicting fixture change')
   git(peer, 'push', 'origin', 'smoke-worktree')
+  // The remote advanced before the local tracking ref was refreshed.
+  const staleUpstream = await loadCommitReview(context)
+  if (gitPanelPrimary(staleUpstream.reviewed) !== 'push')
+    throw new Error('The local branch should appear pushable before fetching the competing commit.')
+  await rejects(
+    pushReviewedBranch(client, worktree, 'main', staleUpstream.reviewed, context.current),
+    /Check the remote before retrying/,
+  )
+  if (
+    git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD') ||
+    git(worktree, 'rev-parse', 'HEAD') !== localHead ||
+    git(worktree, 'status', '--porcelain')
+  ) throw new Error('A rejected push changed the remote, local commit or working tree.')
   const conflictFetch = await fetchUpstream()
   if (conflictFetch.type !== 'workspace' || conflictFetch.result.type !== 'bool' || !conflictFetch.result.value)
     throw new Error('Could not fetch the conflicting upstream fixture commit.')
   const beforeConflict = await loadCommitReview(context)
+  if (gitPanelPrimary(beforeConflict.reviewed) !== 'sync')
+    throw new Error('Fetching after push rejection should switch the panel to Sync changes.')
   async function stopRebase() {
     const result = await sync({ kind: 'sync', reviewed: beforeConflict.reviewed })
     const record = storage.getItem(syncKey)

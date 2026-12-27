@@ -44,3 +44,28 @@ export function watchGitCheckout(client: WakuClient, activeCheckout: () => boole
     stop,
   }
 }
+
+// A detached panel may belong to another task or host. Keep daemon errors,
+// paths, commit messages and private task titles out of global notifications.
+const recoveryHints = {
+  push: 'Push was not confirmed. Check the remote before retrying.',
+  commit: 'Commit was not confirmed. Check Git history before retrying.',
+  sync: 'Sync was not confirmed. Check the checkout before continuing.',
+  conflict: 'Sync stopped on conflicts. Open the Git panel to review the files.',
+  staging: 'Staging could not be confirmed. Check the index before continuing.',
+  discard: 'Discard could not be confirmed. Check the file before retrying.',
+  ignore: 'The ignore rule could not be confirmed. Check .gitignore before retrying.',
+  fetch: 'Fetch was not confirmed. Check the upstream status.',
+}
+
+export type GitRecoveryIssue = keyof typeof recoveryHints
+
+export function gitRecoveryWarning(
+  issue: GitRecoveryIssue,
+  task: { title: string; incognito?: boolean | null },
+  remote: boolean,
+) {
+  const title = task.incognito ? null : task.title.trim()
+  const owner = remote ? 'Remote task' : 'Task'
+  return `${title ? `${owner} “${title}”` : owner} — ${recoveryHints[issue]}`
+}

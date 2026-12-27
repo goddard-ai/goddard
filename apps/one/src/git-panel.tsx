@@ -12,9 +12,16 @@ import { replaceSyncRecord, runGitSync, syncDetails, syncResolutionPrompt } from
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
-import { registerGitPanel, beginGitOperation, pendingGitOperation, watchGitCheckout } from './git-operation'
+import {
+  registerGitPanel,
+  beginGitOperation,
+  pendingGitOperation,
+  watchGitCheckout,
+  gitRecoveryWarning,
+  type GitRecoveryIssue,
+} from './git-operation'
 import { pushReviewedBranch } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
@@ -63,6 +70,7 @@ type GitPanelProps = {
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
+  onBackgroundWarning: (message: string) => void
   onWorkspaceChanged: () => void
   onResolveConflict: (prompt: string) => Promise<void>
   onAnnotateFile?: (passage: AnnotationPassage, comment: string) => void
@@ -132,6 +140,7 @@ function ReadyGitPanel({
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
+  onBackgroundWarning,
   onWorkspaceChanged,
   onResolveConflict,
   onAnnotateFile,
@@ -181,7 +190,7 @@ function ReadyGitPanel({
     (checkoutCurrent?.() ?? true)
   const incognito = useRef(Boolean(task.incognito))
   incognito.current = Boolean(task.incognito)
-  useEffect(() => {
+  useLayoutEffect(() => {
     mounted.current = true
     return () => {
       mounted.current = false
@@ -285,6 +294,20 @@ function ReadyGitPanel({
     onFileOpenConsumed?.()
   }, [openFile?.id])
   const [notice, setNotice] = useState<string | null>(null)
+  const showingChanges = useRef(false)
+  useLayoutEffect(() => {
+    showingChanges.current = enabled && !overview && !files && !fileTarget && !reviewOpen
+  }, [enabled, overview, files, fileTarget, reviewOpen])
+
+  function reportGitIssue(issue: GitRecoveryIssue, detail?: string) {
+    const samePanel = mounted.current && panelScope.current.client === client &&
+      panelScope.current.cwd === cwd && panelScope.current.daemon === daemon
+    if (samePanel && detail) setActionError(detail)
+    if (samePanel && showingChanges.current) return
+    const owner = { title: task.title, incognito: task.incognito || incognito.current }
+    onBackgroundWarning(gitRecoveryWarning(issue, owner, daemon !== 'local'))
+  }
+
   async function sync(kind: 'sync' | 'merge' | 'abort' | 'save' = 'sync') {
     if (!activeCheckout() || busy.current || landingBusy) return
     const action =
@@ -315,10 +338,12 @@ function ReadyGitPanel({
         visit.current,
       )
       setNotice(result)
+      if (result === null) reportGitIssue('conflict')
       if (result && (kind === 'merge' || kind === 'save') && conflict?.destination)
         onWorkspaceChanged()
     } catch (cause) {
-      setActionError(
+      reportGitIssue(
+        'sync',
         `${cause instanceof Error ? cause.message : 'Could not confirm sync.'} Check the checkout before continuing.`,
       )
     } finally {
@@ -379,7 +404,8 @@ function ReadyGitPanel({
       await pushReviewedBranch(client, cwd, base, snapshot, visit.current)
       setNotice('Push completed.')
     } catch (cause) {
-      setActionError(
+      reportGitIssue(
+        'push',
         cause instanceof Error
           ? cause.message
           : 'Could not confirm the push. Check the remote before retrying.',
@@ -412,7 +438,7 @@ function ReadyGitPanel({
         throw new Error('Could not confirm the fetch.')
       setNotice(response.result.value ? 'Upstream updated.' : 'No remote upstream to fetch.')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Could not fetch upstream.')
+      reportGitIssue('fetch', cause instanceof Error ? cause.message : 'Could not fetch upstream.')
     } finally {
       finish()
       busy.current = false
@@ -529,7 +555,7 @@ function ReadyGitPanel({
         throw new Error('Commit confirmed. Another pending commit needs review.')
     } catch (cause) {
       if (receipt) setPendingCommit(readPendingCommit(commitKey) ?? receipt)
-      setActionError(cause instanceof Error ? cause.message : 'Could not confirm the commit.')
+      reportGitIssue('commit', cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
       visit.stop()
       finish()
@@ -632,7 +658,7 @@ function ReadyGitPanel({
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('Could not update staging.')
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Could not update staging.')
+      reportGitIssue('staging', cause instanceof Error ? cause.message : 'Could not update staging.')
     } finally {
       finish()
       busy.current = false
@@ -680,7 +706,7 @@ function ReadyGitPanel({
       await discardGitFile(client, cwd, base, target, activeCheckout)
       onWorkspaceChanged()
     } catch (cause) {
-      setActionError(cause instanceof Error ? cause.message : 'Could not discard changes.')
+      reportGitIssue('discard', cause instanceof Error ? cause.message : 'Could not discard changes.')
     } finally {
       finish()
       busy.current = false
@@ -707,7 +733,8 @@ function ReadyGitPanel({
         throw new Error('The daemon did not confirm the ignore rule.')
       onWorkspaceChanged()
     } catch (cause) {
-      setActionError(
+      reportGitIssue(
+        'ignore',
         `${cause instanceof Error ? cause.message : 'Could not update .gitignore.'} Check .gitignore before trying again.`,
       )
     } finally {

@@ -383,6 +383,9 @@ function DesktopWorkspace() {
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
   >([])
+  function reportGitWarning(message: string) {
+    setRecoveryWarnings((warnings) => [...warnings, { message }])
+  }
   function reportUnconfirmedRecovery(task: AgentSession, host?: string, dismiss?: () => void) {
     const name = task.title.trim() || 'Untitled task'
     const location = host ? ` on ${host}` : ''
@@ -6597,6 +6600,7 @@ function DesktopWorkspace() {
         <RemoteGitPanel
           key={taskPanel}
           workspace={remoteWorkspace}
+          onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
@@ -6679,6 +6683,7 @@ function DesktopWorkspace() {
       {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel])}
+          onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}

@@ -62,6 +62,7 @@ export function RemoteGitPanel({
   workspace,
   onClose,
   onFocus,
+  onBackgroundWarning,
   openFile,
   rightPanel,
   turnReview,
@@ -71,6 +72,7 @@ export function RemoteGitPanel({
   workspace: RemoteWorkspace
   onClose: () => void
   onFocus: () => void
+  onBackgroundWarning: (message: string) => void
   openFile?: RemoteFileRequest | null
   rightPanel: boolean
   turnReview?: TurnReviewRequest | null
@@ -154,6 +156,7 @@ export function RemoteGitPanel({
           () => {},
         )
       }}
+      onBackgroundWarning={onBackgroundWarning}
       onWorkspaceChanged={() => {
         if (!current()) return
         void workspace.catalogs.selection.transcript.retry(client)
