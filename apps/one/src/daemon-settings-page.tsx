@@ -11,6 +11,7 @@ import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { friendRows, friendsExperiment } from './friend-settings'
+import { usePairingSettings } from './pairing-settings'
 import { FriendSettingsPage } from './friend-settings-page'
 import { matchesExperiment, daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitExperiment, type GitPreferences } from './git-experiments'
@@ -250,7 +251,8 @@ export function DaemonSettingsPage({
   const [friendsFailed, setFriendsFailed] = useState(false)
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
   const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
-  const friendsVisible = friendsEnabled && Object.values(friendRows(query)).some(Boolean)
+  const pairing = usePairingSettings(friendsEnabled ? client : null, query)
+  const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friendRows(query)).some(Boolean))
   const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerRows = matchingComputerRows(query, !external)
@@ -358,7 +360,7 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'friends' && <FriendSettingsPage local={localFiles} openChat={openFriendChat} client={client} query={query} />}
+              {active === 'friends' && <FriendSettingsPage pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}

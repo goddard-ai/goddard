@@ -57,7 +57,9 @@ export function FriendSettingsPage({
   query,
   local,
   openChat,
+  pairing,
 }: {
+  pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
   openChat(id: string): Promise<boolean>
   client: WakuClient | null
@@ -84,13 +86,18 @@ export function FriendSettingsPage({
   if (!client || !client.connected) return <div role="status">Offline</div>
   if (failed)
     return (
-      <Button type="button" onClick={() => setReload((n) => n + 1)}>
-        Could not load Friends. Retry
-      </Button>
+      <div className={styles.column}>
+        <Button type="button" onClick={() => setReload((n) => n + 1)}>
+          Could not load Friends. Retry
+        </Button>
+        {pairing.requests}
+        {pairing.devices}
+      </div>
     )
   if (!state) return <div role="status">Loading…</div>
   return (
     <Contacts
+      pairing={pairing}
       local={local}
       openChat={openChat}
       key={visit}
@@ -107,7 +114,9 @@ function Contacts({
   query,
   local,
   openChat,
+  pairing,
 }: {
+  pairing: { requests: ReactNode; devices: ReactNode }
   local: boolean
   openChat(id: string): Promise<boolean>
   client: WakuClient
@@ -309,6 +318,7 @@ function Contacts({
             ))}
           </section>
         )}
+      {pairing.requests}
       {rows.list && (
         <section className={styles.card}>
           <h2 className={styles.title}>Friends · {state.friends.length}</h2>
@@ -480,6 +490,7 @@ function Contacts({
           })}
         </section>
       )}
+      {pairing.devices}
       {remove && (
         <AlertDialog.Root
           open
