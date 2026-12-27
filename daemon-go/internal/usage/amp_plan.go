@@ -89,6 +89,10 @@ func ampRenewal(line string, now time.Time) any {
 	if strings.HasPrefix(unit, "day") {
 		return now.Unix() + int64(count)*86400
 	}
+	return billingMonthEnd(now, count)
+}
+
+func billingMonthEnd(now time.Time, count int) any {
 	// Clamp the billing anchor to the last day of a shorter month.
 	now = now.UTC()
 	first := now.AddDate(0, 0, 1-now.Day()).AddDate(0, count, 0)

@@ -56,7 +56,7 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 			return nil, errors.New("provider environment unavailable")
 		}
 		plan, err = b.PlanProviders.ampPlan(ctx, override)
-	case "copilot":
+	case "droid", "copilot":
 		if b.PlanProviders == nil {
 			return nil, errors.New("provider environment unavailable")
 		}
@@ -64,8 +64,14 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 		if e != nil {
 			return nil, e
 		}
-		host, token := copilotAccount(ctx, env)
-		plan, err = usage.FetchCopilotPlan(ctx, host, token)
+		if provider == "droid" {
+			plan, err = usage.FetchDroidPlan(ctx, planEnvironment(env, "FACTORY_API_KEY"))
+		} else {
+			host, token := copilotAccount(ctx, env)
+			plan, err = usage.FetchCopilotPlan(ctx, host, token)
+		}
+	case "cursor":
+		plan, err = usage.FetchCursorPlan(ctx)
 	case "muse":
 		plan, err = usage.FetchMusePlan(ctx)
 	case "grok":

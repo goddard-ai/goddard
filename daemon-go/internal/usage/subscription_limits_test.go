@@ -198,3 +198,40 @@ func TestAmpPlanBalancesAndResetDates(t *testing.T) {
 		t.Fatal("balance became quota")
 	}
 }
+
+func TestDroidPlanUsage(t *testing.T) {
+	for _, modern := range []bool{false, true} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer synthetic" || r.Header.Get("x-factory-client") != "web-app" {
+				t.Error("invalid request headers")
+			}
+			switch r.URL.Path {
+			case "/api/app/auth/me":
+				fmt.Fprint(w, `{"organization":{"subscription":{"factoryTier":"pro_team"}}}`)
+			case "/api/billing/limits":
+				if modern {
+					fmt.Fprint(w, `{"usesTokenRateLimitsBilling":true,"limits":{"standard":{"fiveHour":{"usedPercent":76,"windowEnd":1},"weekly":{"usedPercent":20,"windowEnd":1,"secondsRemaining":0}},"core":{"monthly":{"usedPercent":31,"windowEnd":4000000000000}}}}`)
+				} else {
+					w.WriteHeader(404)
+				}
+			case "/api/organization/subscription/usage":
+				fmt.Fprint(w, `{"usage":{"endDate":"42000","standard":{"usedRatio":"0.42"},"premium":{"totalAllowance":1000000000000,"userTokens":1}}}`)
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		plan, err := droidPlan(t.Context(), "synthetic", server.URL, server.URL)
+		server.Close()
+		if err != nil || plan["planLabel"] != "Factory Pro Team" {
+			t.Fatal(plan, err)
+		}
+		rows := plan["windows"].([]object)
+		if modern {
+			if len(rows) != 3 || rows[0]["percent"] != 0.0 || rows[1]["percent"] != 20.0 || rows[2]["resetsAt"] != int64(4000000000) {
+				t.Fatal(plan)
+			}
+		} else if len(rows) != 1 || rows[0]["percent"] != 42.0 || rows[0]["resetsAt"] != int64(42) {
+			t.Fatal(plan)
+		}
+	}
+}
