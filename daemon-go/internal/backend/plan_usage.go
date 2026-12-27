@@ -38,14 +38,18 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 	if json.Unmarshal(fields["provider"], &provider) != nil {
 		return nil, errors.New("invalid plan usage provider")
 	}
-	for _, name := range []string{"binaryOverride", "cliVersion"} {
-		var value *string
-		if raw, ok := fields[name]; ok && json.Unmarshal(raw, &value) != nil {
+	var version, override *string
+	for name, dest := range map[string]**string{"binaryOverride": &override, "cliVersion": &version} {
+		if raw, ok := fields[name]; ok && json.Unmarshal(raw, dest) != nil {
 			return nil, errors.New("invalid plan usage option")
 		}
 	}
 	var plan map[string]any
 	switch provider {
+	case "claude":
+		plan, err = usage.FetchClaudePlan(ctx, version)
+	case "openCode", "openCode2":
+		plan, err = usage.FetchOpenCodePlan(ctx)
 	case "codex":
 		plan, err = usage.FetchCodexPlan(ctx)
 	default:

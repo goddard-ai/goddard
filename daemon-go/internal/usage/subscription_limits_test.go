@@ -1,0 +1,131 @@
+package usage
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestClaudePlanWindowsAndProfile(t *testing.T) {
+	auth, err := parseClaudeCredentials([]byte(`{"claudeAiOauth":{"accessToken":" synthetic ","rateLimitTier":"default_claude_max_5x"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []bool{true, false} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer synthetic" || r.UserAgent() != "claude-code/2.1.0" {
+				t.Error("wrong account headers")
+			}
+			switch r.URL.Path {
+			case "/usage":
+				if r.Header.Get("Anthropic-Beta") != "oauth-2025-04-20" {
+					t.Error("missing usage beta header")
+				}
+				fmt.Fprint(w, `{"limits":[{"kind":"session","percent":-1},{"kind":"weekly_all","percent":90},{"kind":"weekly_scoped","percent":101,"scope":{"model":{"display_name":"Sonnet"}}}],"five_hour":{"utilization":50},"extra_usage":{"is_enabled":true,"utilization":" 32.5 ","resets_at":"1970-01-01T00:00:35Z"}}`)
+			case "/profile":
+				if r.Header.Get("Anthropic-Beta") != "" {
+					t.Error("unexpected profile beta header")
+				}
+				if profile {
+					fmt.Fprint(w, `{"organization":{"organization_type":"claude_max","rate_limit_tier":"default_claude_max_20x"}}`)
+				} else {
+					w.WriteHeader(500)
+				}
+			default:
+				w.WriteHeader(404)
+			}
+		}))
+		plan, err := claudePlan(t.Context(), auth, nil, server.URL)
+		server.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		expected := "Max (5x)"
+		if profile {
+			expected = "Max (20x)"
+		}
+		rows := plan["windows"].([]object)
+		if plan["planLabel"] != expected || len(rows) != 4 || rows[0]["percent"] != float64(0) || rows[2]["percent"] != float64(100) || rows[3]["percent"] != 32.5 || rows[3]["resetsAt"] != int64(35) {
+			t.Fatal(plan)
+		}
+	}
+	rows := claudeWindows(object{"seven_day_opus": object{"utilization": json.Number("55")}, "five_hour": object{"utilization": json.Number("1")}})
+	if len(rows) != 2 || rows[0]["label"] != "5-hour limit" || rows[1]["labelI18n"].(object)["args"].(map[string]string)["model"] != "Opus" {
+		t.Fatal(rows)
+	}
+}
+
+func TestOpenCodeCredentialPrecedence(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", root)
+	t.Setenv("OPENCODE_AUTH_CONTENT", "")
+	t.Setenv("OPENCODE_API_KEY", "")
+	t.Setenv("OPENCODE_DB", "alternate.sqlite")
+	dir := filepath.Join(root, "opencode")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "auth.json"), []byte(`{"opencode-go":{"type":"api","key":"legacy"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	dbPath := filepath.Join(dir, "alternate.sqlite")
+	if openCodeStoredCredential(t.Context()) != "legacy" {
+		t.Fatal("missing legacy credential")
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatal("probe created store")
+	}
+	db, err := sql.Open("sqlite3", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err = db.Exec(`CREATE TABLE credential(integration_id TEXT,value TEXT,active INTEGER,time_updated INTEGER);
+ INSERT INTO credential VALUES ('opencode','{"type":"key","key":"ignored"}',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if plan, err := FetchOpenCodePlan(t.Context()); err != nil || plan != nil {
+		t.Fatal("empty store did not supersede legacy credential")
+	}
+	if _, err = db.Exec(`INSERT INTO credential VALUES ('opencode-go','{"type":"key","key":"inactive"}',0,2),('opencode-go','{"type":"key","key":"active"}',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if openCodeStoredCredential(t.Context()) != "active" {
+		t.Fatal("active key not selected")
+	}
+	t.Setenv("OPENCODE_AUTH_CONTENT", `{"opencode-go":{"type":"api","key":" override "}}`)
+	if openCodeStoredCredential(t.Context()) != "override" {
+		t.Fatal("override ignored")
+	}
+}
+
+func TestOpenCodePlanUsage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("wrong token")
+		}
+		if r.URL.Path == "/blocked" {
+			w.WriteHeader(403)
+			fmt.Fprint(w, `{"error":{"message":"Subscription required"}}`)
+			return
+		}
+		fmt.Fprint(w, `{"usage":{"rolling":{"percent":1},"weekly":{"percent":52.5,"resetsAt":"1970-01-01T01:00:42+01:00"},"monthly":{"percent":110}}}`)
+	}))
+	defer server.Close()
+	plan, err := openCodePlan(t.Context(), "fixture", server.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := plan["windows"].([]object)
+	if plan["planLabel"] != "Go" || len(rows) != 3 || rows[1]["resetsAt"] != int64(42) || rows[2]["percent"] != float64(100) {
+		t.Fatal(plan)
+	}
+	if _, err = openCodePlan(t.Context(), "fixture", server.URL+"/blocked"); err == nil || err.Error() != "Subscription required" {
+		t.Fatal(err)
+	}
+}

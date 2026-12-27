@@ -27,12 +27,19 @@ func planError(key string, args ...string) *PlanError {
 	return &PlanError{Key: "usage_error." + key, Args: values}
 }
 
-func planHTTPError(status int, body object) error {
-	code := strconv.Itoa(status)
+func planErrorDetail(body object) string {
 	for _, value := range []string{str(nested(body, "error"), "message"), str(body, "message"), str(body, "error")} {
 		if text := []rune(strings.TrimSpace(value)); len(text) > 0 {
-			return planError("http_status_detail", "status", code, "detail", string(text[:min(len(text), 200)]))
+			return string(text[:min(len(text), 200)])
 		}
+	}
+	return ""
+}
+
+func planHTTPError(status int, body object) error {
+	code := strconv.Itoa(status)
+	if detail := planErrorDetail(body); detail != "" {
+		return planError("http_status_detail", "status", code, "detail", detail)
 	}
 	return planError("http_status", "status", code)
 }
