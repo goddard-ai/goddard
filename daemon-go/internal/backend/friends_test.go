@@ -3,6 +3,9 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
@@ -57,5 +60,79 @@ func TestFriendsDesktop(t *testing.T) {
 	}
 	if len(filtered.Messages) != 0 {
 		t.Fatal("contacts leaked to session")
+	}
+}
+
+func TestFriendSyncConfig(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	repo, dir := t.TempDir(), t.TempDir()
+	git := func(args ...string) { worktreeTestGit(t, repo, args...) }
+	git("init", "-b", "main")
+	git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "--allow-empty", "-m", "fixture")
+	git("checkout", "-b", "topic")
+	path := filepath.Join(dir, "share.json")
+	raw, err := json.Marshal(map[string]any{"links": []any{map[string]any{"id": "one", "repo_path": repo, "paused_branches": []string{"topic", "main"}, "extension": true}}, "extra": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	var published json.RawMessage
+	b := &FriendsBackend{Store: &friends.Store{Dir: dir, Publish: func(state json.RawMessage) { published = state }}}
+	call := func(cmd string) (json.RawMessage, error) {
+		return b.Handle(context.Background(), transport.Request{Command: json.RawMessage(cmd)}, "")
+	}
+	check := func(want string) {
+		t.Helper()
+		result, err := call(`{"type":"getFriendSyncBranches","linkId":"one"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Payload struct {
+				Type, DefaultBranch string
+				Branches            []string
+			}
+		}
+		if json.Unmarshal(result, &got) != nil || got.Payload.Type != "friendSyncBranches" || got.Payload.DefaultBranch != want || !slices.Equal(got.Payload.Branches, []string{"main", "topic"}) {
+			t.Fatal(string(result))
+		}
+	}
+	check("topic")
+	git("checkout", "--detach")
+	check("main")
+	git("update-ref", "refs/remotes/origin/topic", "HEAD")
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/topic")
+	check("topic")
+	if _, err = call(`{"type":"setFriendSyncConfig","linkId":"one","autoPush":false,"enabledBranches":["main",null]}`); err == nil || published != nil {
+		t.Fatal("accepted malformed config")
+	}
+	if _, err = call(`{"type":"setFriendSyncConfig","linkId":"one","autoPush":false,"enabledBranches":["main","main"]}`); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		SyncLinks []struct {
+			EnabledBranches, PausedBranches []string
+			AutoPush                        bool
+		}
+	}
+	if json.Unmarshal(published, &got) != nil || len(got.SyncLinks) != 1 || got.SyncLinks[0].AutoPush || !slices.Equal(got.SyncLinks[0].EnabledBranches, []string{"main"}) || !slices.Equal(got.SyncLinks[0].PausedBranches, []string{"main"}) {
+		t.Fatal(string(published))
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct {
+		Extra bool
+		Links []struct {
+			Extension bool
+			Paused    []string `json:"paused_branches"`
+		}
+	}
+	if json.Unmarshal(data, &saved) != nil || !saved.Extra || !saved.Links[0].Extension || !slices.Equal(saved.Links[0].Paused, []string{"main"}) {
+		t.Fatal("lost persisted config or extensions")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -25,7 +26,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "getFriends":
+	case "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest":
@@ -46,6 +47,9 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		}
 		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friends", "state": state}})
 	}
+	if kind == "getFriendSyncBranches" || kind == "setFriendSyncConfig" {
+		return b.sync(ctx, request.Command, kind)
+	}
 	fields, err = exactObject(request.Command, "type", key)
 	if err != nil {
 		return nil, err
@@ -63,4 +67,83 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		return nil, err
 	}
 	return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+}
+
+func (b *FriendsBackend) sync(ctx context.Context, cmd json.RawMessage, kind string) (json.RawMessage, error) {
+	keys := []string{"type", "linkId"}
+	if kind == "setFriendSyncConfig" {
+		keys = append(keys, "autoPush", "enabledBranches")
+	}
+	fields, err := exactObject(cmd, keys...)
+	if err != nil {
+		return nil, err
+	}
+	var id *string
+	if json.Unmarshal(fields["linkId"], &id) != nil || id == nil {
+		return nil, errors.New("invalid sync link id")
+	}
+	if kind == "setFriendSyncConfig" {
+		var auto *bool
+		var names []*string
+		if json.Unmarshal(fields["autoPush"], &auto) != nil || auto == nil || json.Unmarshal(fields["enabledBranches"], &names) != nil || names == nil {
+			return nil, errors.New("invalid sync configuration")
+		}
+		enabled := make([]string, len(names))
+		for i, name := range names {
+			if name == nil {
+				return nil, errors.New("invalid branch name")
+			}
+			enabled[i] = *name
+		}
+		if err := b.Store.SetSyncConfig(*id, *auto, enabled); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
+	repo, err := b.Store.SyncRepository(*id)
+	if err != nil {
+		return nil, err
+	}
+	out, err := branchRequired(ctx, repo, "for-each-ref", "--format=%(refname:short)", "refs/heads")
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	if out != "" {
+		names = strings.Split(out, "\n")
+	}
+	def, err := friendDefaultBranch(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friendSyncBranches", "linkId": *id, "branches": names, "defaultBranch": def}})
+}
+
+func friendDefaultBranch(ctx context.Context, repo string) (*string, error) {
+	remote, err := branchOptional(ctx, repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD")
+	if err != nil {
+		return nil, err
+	}
+	if remote != nil {
+		if name, ok := strings.CutPrefix(*remote, "origin/"); ok {
+			return &name, nil
+		}
+	}
+	current, err := branchRequired(ctx, repo, "branch", "--show-current")
+	if err != nil {
+		return nil, err
+	}
+	if current != "" {
+		return &current, nil
+	}
+	for _, name := range []string{"main", "master"} {
+		rev, err := branchOptional(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/heads/"+name)
+		if err != nil {
+			return nil, err
+		}
+		if rev != nil {
+			return &name, nil
+		}
+	}
+	return nil, nil
 }
