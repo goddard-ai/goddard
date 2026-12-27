@@ -1,3 +1,4 @@
+import { useTurnMarker } from './status-markers'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import { ContextMenu, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -217,7 +218,8 @@ export function TaskRow({
   const title = taskTitle(task.title, task.auto_title)
   const landed = task.work_activity?.landed ?? false
   const landConflict = task.work_activity?.land_conflict != null
-  const status = taskStatusLabel(task.status, unread, landed, landConflict)
+  const marker = useTurnMarker(modelClient ?? null, task)
+  const status = taskStatusLabel(task.status, unread, landed, landConflict) || marker?.title
   const option = useSidebarOption()
   const pullRequest = useTaskPullRequest(
     task,
@@ -315,6 +317,7 @@ export function TaskRow({
             }}
           />
           <TaskStatus
+            marker={marker}
             status={task.status}
             unread={unread}
             landed={landed}
@@ -384,6 +387,7 @@ export function TaskRow({
               <span className={styles.taskTitle}>{title}</span>
               {!hovered && (
                 <TaskStatus
+                  marker={marker}
                   status={task.status}
                   unread={unread}
                   landed={landed}

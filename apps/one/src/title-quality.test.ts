@@ -1,3 +1,4 @@
+import { suggestions } from './suggestion-settings'
 import { expect, test } from 'bun:test'
 import { stripInjectedPromptBlocks, type AgentSession, type WakuClient } from '@waku/client'
 import { newTask } from './new-task'
@@ -263,6 +264,8 @@ test('only a witnessed running-to-completed transition triggers a title check', 
     async () => {},
     async () => {},
   )
+  const markers = suggestions.state.markers
+  suggestions.state.markers = true
   titleReviews.restore('test', true, null)
   try {
     queue.setClient(f.client)
@@ -274,10 +277,16 @@ test('only a witnessed running-to-completed transition triggers a title check', 
     await queue.refresh(f.task.id)
     await Bun.sleep(0)
     await queue.refresh(f.task.id)
-    expect(f.calls.filter((c) => c.type === 'evaluate')).toHaveLength(1)
+    expect(
+      f.calls
+        .filter((c) => c.type === 'evaluate')
+        .map((c) => c.feature)
+        .sort(),
+    ).toEqual(['title-quality', 'turn-status'])
     expect(f.calls.filter((c) => c.type === 'saveTaskState')).toHaveLength(1)
   } finally {
     queue.setClient(null)
+    suggestions.state.markers = markers
     titleReviews.restore('test', false, null)
   }
 })

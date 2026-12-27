@@ -1,3 +1,5 @@
+import { MarkerIcon, type useTurnMarker } from './status-markers'
+import markerStyles from './status-markers.style'
 import type { SessionStatus } from '@waku/client'
 import styles from './task-status.style'
 
@@ -23,11 +25,13 @@ export function taskStatusLabel(
 
 export function TaskStatus({
   status,
+  marker,
   unread,
   landed = false,
   landConflict = false,
 }: {
   status: SessionStatus
+  marker?: ReturnType<typeof useTurnMarker>
   unread: boolean
   landed?: boolean
   landConflict?: boolean
@@ -66,6 +70,11 @@ export function TaskStatus({
         <svg {...common} className={styles.failed}>
           <path d="m6 6 12 12M18 6 6 18" />
         </svg>
+      )}
+      {status === 'idle' && marker && !unread && !landed && !landConflict && (
+        <span className={markerStyles.marker} data-tone={marker.tone}>
+          <MarkerIcon icon={marker.icon} size={12} />
+        </span>
       )}
       {status === 'idle' && unread && !landConflict && <span className={styles.unread} />}
       {status === 'idle' && (landConflict || (!unread && landed)) && (

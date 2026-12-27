@@ -73,12 +73,14 @@ export function automaticAllowed(
 export function importedSuggestions(settings: {
   move_fast_break_things?: unknown
   automatic_suggested_actions?: unknown
+  status_markers_enabled?: unknown
   action_predictions_enabled?: unknown
   disabled_suggested_actions?: unknown
 }) {
   return {
     automatic: thresholds(settings.automatic_suggested_actions),
     fast: settings.move_fast_break_things === true,
+    markers: settings.status_markers_enabled !== false,
     enabled: settings.action_predictions_enabled !== false,
     disabled: Array.isArray(settings.disabled_suggested_actions)
       ? settings.disabled_suggested_actions.filter((id): id is string => typeof id === 'string')
@@ -89,6 +91,7 @@ export function createSuggestions() {
   const state = proxy({
     automatic: {} as Thresholds,
     fast: false,
+    markers: false,
     enabled: false,
     disabled: [] as string[],
   })
@@ -111,6 +114,7 @@ export function createSuggestions() {
           automatic:
             value.automatic === undefined ? defaults.automatic : thresholds(value.automatic),
           fast: typeof value.fast === 'boolean' ? value.fast : defaults.fast,
+          markers: typeof value.markers === 'boolean' ? value.markers : defaults.markers,
           enabled: value.enabled,
           disabled: value.disabled,
         })
@@ -126,8 +130,9 @@ export function createSuggestions() {
     Object.assign(state, patch)
     return true
   }
-  function toggle(storage: StorageLike, action?: Action | 'fast') {
+  function toggle(storage: StorageLike, action?: Action | 'fast' | 'markers') {
     if (!action) return persist(storage, { enabled: !state.enabled })
+    if (action === 'markers') return persist(storage, { markers: !state.markers })
     if (action === 'fast') return persist(storage, { fast: !state.fast })
     return persist(storage, {
       disabled: state.disabled.includes(action)

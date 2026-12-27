@@ -1,3 +1,4 @@
+import { forgetStatus, witnessStatus } from './status-store'
 import { forgetPredictions, witnessTurn } from './next-action'
 import { createTitleReviewer } from './title-quality'
 import { queuedMessageIsManagedGoal } from '@waku/client'
@@ -209,6 +210,7 @@ export function createFollowUpStore(
   function setClient(next: WakuClient | null) {
     if (client === next) return
     forgetPredictions(client)
+    forgetStatus(client)
     client = next
     for (const [id, unsubscribe] of temporarySteers) {
       unsubscribe()
@@ -368,7 +370,9 @@ export function createFollowUpStore(
       }
       const busy = ['connecting', 'working', 'waiting', 'background'].includes(task.status)
       // Only settle a turn this connection saw running. Opening history must never launch work.
-      witnessTurn(current, task, !busy && activeTurns.has(taskId))
+      const settled = !busy && activeTurns.has(taskId)
+      witnessTurn(current, task, settled)
+      void witnessStatus(current, task, settled)
       if (busy) activeTurns.add(taskId)
       else if (activeTurns.delete(taskId)) {
         const valid = () =>

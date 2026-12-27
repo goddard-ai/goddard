@@ -10,6 +10,7 @@ import {
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { matchesJev, usageRows } from './jev-usage'
 import { automaticActions, suggestions, suggestionRows, actions } from './suggestion-settings'
+import { clearStatusMarkers } from './status-store'
 import { promptRows } from './suggested-prompts'
 import { SuggestedPromptSettings } from './suggested-prompt-settings'
 import { AutoPrompts, type PromptProps } from './auto-prompts'
@@ -62,6 +63,11 @@ export function jevSections(
         desktopText(locale, 'suggestions.automatic_action_description'),
       ),
     )
+  const markers = matchesJev(
+    query,
+    desktopText(locale, 'jev.status_markers_title'),
+    desktopText(locale, 'jev.status_markers_description'),
+  )
   const fast = matchesJev(
     query,
     desktopText(locale, 'jev.tab_suggestions'),
@@ -115,6 +121,7 @@ export function jevSections(
   return {
     usage,
     master,
+    markers,
     ids,
     group,
     prompts,
@@ -124,6 +131,7 @@ export function jevSections(
     automatic,
     visible:
       !!automatic.length ||
+      markers ||
       fast ||
       !!canned.length ||
       master ||
@@ -141,13 +149,46 @@ export function JevTabs({
   const [tab, setTab] = useState<(typeof tabs)[number]>('suggestions')
   const choices = useSnapshot(suggestions.state)
   const [failed, setFailed] = useState(false)
-  const toggle = (id?: (typeof actions)[number][0] | 'fast') =>
-    setFailed(!suggestions.toggle(browserComposerPreferenceStorage(), id))
+  const toggle = (id?: (typeof actions)[number][0] | 'fast' | 'markers') => {
+    const saved = suggestions.toggle(browserComposerPreferenceStorage(), id)
+    if (saved && id === 'markers' && !suggestions.state.markers) clearStatusMarkers()
+    setFailed(!saved)
+  }
   const count = ['do-that', ...actions.map(([id]) => id)]
   const total = count.length
   const enabled = count.filter((id) => !choices.disabled.includes(id)).length
   return (
     <>
+      {sections.markers && (
+        <div className={page.card}>
+          <div className={page.row}>
+            <svg
+              aria-hidden="true"
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <div className={shared.info}>
+              <h2 className={shared.label}>{desktopText(locale, 'jev.status_markers_title')}</h2>
+              <div className={shared.description}>
+                {desktopText(locale, 'jev.status_markers_description')}
+              </div>
+            </div>
+            <Button type="button" aria-pressed={choices.markers} onClick={() => toggle('markers')}>
+              {desktopText(
+                locale,
+                choices.markers ? 'auto_prompts.disable' : 'auto_prompts.enable',
+              )}
+            </Button>
+          </div>
+        </div>
+      )}
       {sections.master && (
         <div className={page.card}>
           <div className={page.row}>

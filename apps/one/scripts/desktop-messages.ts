@@ -399,7 +399,6 @@ const keys = [
   'providers.coding_agents',
   'providers.description',
   'providers.web_description',
-  'status_markers.failed',
   'providers.check_failed',
   'providers.show_settings',
   'providers.hide_settings',
@@ -421,6 +420,8 @@ const keys = [
   'routing.feature_route_phase',
   'routing.feature_route_handoff',
   'routing.feature_route_class_suggest',
+  'jev.status_markers_title',
+  'jev.status_markers_description',
   'jev.suggested_actions_title',
   'routing.feature_inbox_action',
   'routing.feature_paste_classification',
@@ -484,6 +485,7 @@ const keys = [
   'suggestions.action_disabled',
   'suggestions.action_off',
   'suggestions.action_on',
+  'suggestions.named_check_to_run',
   'suggestions.run_tests',
   'suggestions.action_run_tests',
   'suggestions.fix_bug',
@@ -749,7 +751,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !/^(app_close\.|terminal\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !/^(app_close\.|terminal\.|status_markers\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

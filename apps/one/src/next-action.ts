@@ -1,3 +1,4 @@
+import { dismissStatus } from './status-store'
 import { actionJournal } from './action-journal'
 import {
   activitiesForBlock,
@@ -258,6 +259,7 @@ export function recentActions(client: WakuClient) {
   return actionJournal(client).recent()
 }
 export function recordPrompt(client: WakuClient, taskId: string, id?: PromptId) {
+  dismissStatus(client, taskId)
   delete predictionQueue(client)[taskId]
   actionJournal(client).record(taskId, id ?? 'new-prompt')
 }

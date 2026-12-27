@@ -116,7 +116,11 @@ function fixture() {
 }
 beforeEach(() => suggestions.restore('test', importedSuggestions({}), null))
 afterEach(() =>
-  suggestions.restore('test', importedSuggestions({ action_predictions_enabled: false }), null),
+  suggestions.restore(
+    'test',
+    importedSuggestions({ action_predictions_enabled: false, status_markers_enabled: false }),
+    null,
+  ),
 )
 test('only unread pull request events with an actionable reason are eligible', () => {
   for (const reason of ['author', 'subscribed', 'mention', 'comment'] as const)

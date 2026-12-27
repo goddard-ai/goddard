@@ -1,0 +1,41 @@
+import { css } from '../styled-system/css/index.mjs'
+
+export default {
+  footer: css({
+    height: '51px',
+    minWidth: 0,
+    width: '100%',
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: 0,
+    gap: '6px',
+  }),
+  actions: css({ display: 'flex', alignItems: 'center', height: '27px', flexShrink: 0 }),
+  strip: css({
+    display: 'flex',
+    alignItems: 'center',
+    minWidth: 0,
+    width: '100%',
+    height: '18px',
+    gap: '12px',
+    flexShrink: 0,
+    overflowX: 'auto',
+    overflowY: 'hidden',
+    _focusVisible: { background: 'var(--selected)', outline: '1px solid var(--accent)' },
+  }),
+  marker: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '4px',
+    flexShrink: 0,
+    whiteSpace: 'nowrap',
+    fontSize: 'calc(11px * var(--ui-font-scale, 1))',
+    lineHeight: '18px',
+    '&[data-tone=success]': { color: 'var(--success, var(--diff-add))' },
+    '&[data-tone=info]': { color: 'var(--info)' },
+    '&[data-tone=warning]': { color: 'var(--warning)' },
+    '&[data-tone=danger]': { color: 'var(--danger, var(--diff-remove))' },
+    '&[data-tone=favorite]': { color: 'light-dark(#ca8a04, #eab308)' },
+  }),
+  score: css({ color: 'var(--text-ghost)' }),
+}

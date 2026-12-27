@@ -73,7 +73,11 @@ function fixture(
 }
 beforeEach(() => suggestions.restore('test', importedSuggestions({}), null))
 afterEach(() => {
-  suggestions.restore('test', importedSuggestions({ action_predictions_enabled: false }), null)
+  suggestions.restore(
+    'test',
+    importedSuggestions({ action_predictions_enabled: false, status_markers_enabled: false }),
+    null,
+  )
   suggestedPrompts.restore('test', {}, null)
 })
 test('move fast relaxes probability and margin for momentum prompts only', () => {

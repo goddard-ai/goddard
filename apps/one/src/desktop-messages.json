@@ -409,10 +409,115 @@
     "ja": "エージェントのソースクエリに照らして、インデックス済みコードの候補を順位付けします。",
     "zh-CN": "根据智能体的源查询，对已索引代码的候选项进行排序。"
   },
+  "status_markers.complete": {
+    "en": "Complete",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "status_markers.answered": {
+    "en": "Answered",
+    "ja": "回答済み",
+    "zh-CN": "已回答"
+  },
+  "status_markers.proposed": {
+    "en": "Proposed",
+    "ja": "提案済み",
+    "zh-CN": "已提出方案"
+  },
+  "status_markers.nothing_to_do": {
+    "en": "Nothing to do",
+    "ja": "対応不要",
+    "zh-CN": "无需处理"
+  },
+  "status_markers.pushed_back": {
+    "en": "Pushed back",
+    "ja": "異議あり",
+    "zh-CN": "提出异议"
+  },
+  "status_markers.awaiting_input": {
+    "en": "Awaiting input",
+    "ja": "入力待ち",
+    "zh-CN": "等待输入"
+  },
+  "status_markers.go_ahead": {
+    "en": "Awaiting go-ahead",
+    "ja": "承認待ち",
+    "zh-CN": "等待确认"
+  },
+  "status_markers.decision": {
+    "en": "Awaiting decision",
+    "ja": "選択待ち",
+    "zh-CN": "等待决定"
+  },
+  "status_markers.details": {
+    "en": "Awaiting details",
+    "ja": "詳細待ち",
+    "zh-CN": "等待补充信息"
+  },
+  "status_markers.action_needed": {
+    "en": "Help requested",
+    "ja": "対応待ち",
+    "zh-CN": "请求协助"
+  },
+  "status_markers.aligned": {
+    "en": "Aligned",
+    "ja": "認識一致",
+    "zh-CN": "已对齐"
+  },
+  "status_markers.partial": {
+    "en": "Partial",
+    "ja": "一部完了",
+    "zh-CN": "部分完成"
+  },
+  "status_markers.needs_continuation": {
+    "en": "Needs continuation",
+    "ja": "続行が必要",
+    "zh-CN": "需要继续"
+  },
+  "status_markers.blocked": {
+    "en": "Blocked",
+    "ja": "ブロック中",
+    "zh-CN": "受阻"
+  },
   "status_markers.failed": {
     "en": "Failed",
     "ja": "失敗",
     "zh-CN": "失败"
+  },
+  "status_markers.errors_remain": {
+    "en": "Errors remain",
+    "ja": "エラーが残っています",
+    "zh-CN": "仍有错误"
+  },
+  "status_markers.bug_identified": {
+    "en": "Bug identified",
+    "ja": "バグを特定",
+    "zh-CN": "已确认缺陷"
+  },
+  "status_markers.not_tested": {
+    "en": "Not tested",
+    "ja": "未テスト",
+    "zh-CN": "未测试"
+  },
+  "status_markers.drifted": {
+    "en": "Drifted",
+    "ja": "脱線",
+    "zh-CN": "已偏离"
+  },
+  "status_markers.needs_review": {
+    "en": "Needs review",
+    "ja": "要レビュー",
+    "zh-CN": "待复核"
+  },
+  "status_markers.thrash": {
+    "en": "Thrashing",
+    "ja": "空回り",
+    "zh-CN": "反复试错"
+  },
+  "status_markers.assumed": {
+    "en": "Assumed",
+    "ja": "仮定で実行",
+    "zh-CN": "按假设执行"
   },
   "routing.backend": {
     "en": "Evaluation provider",
@@ -838,6 +943,16 @@
     "en": "Let Jev review automatic task titles after completed turns and request clearer titles when needed. Custom titles are preserved. Provider title updates work independently of this setting.",
     "ja": "ターンが完了すると、Jev が自動生成されたタスク名を確認し、必要に応じてわかりやすい名前への変更を依頼します。自分で付けた名前は変更されません。プロバイダーによる名前の更新は、この設定に関係なく行われます。",
     "zh-CN": "每个回合结束后，让 Jev 检查自动生成的任务标题，并在需要时请求使用更清楚的标题。自定义标题会保留。提供商的标题更新不受此设置影响。"
+  },
+  "jev.status_markers_title": {
+    "en": "Turn status markers",
+    "ja": "ターンステータスマーカー",
+    "zh-CN": "轮次状态标记"
+  },
+  "jev.status_markers_description": {
+    "en": "When an assistant turn ends, Jev evaluates the outcome. Status badges below the response can show whether work is complete, needs your help, or has unresolved errors.",
+    "ja": "アシスタントのターンが終わると、Jev が結果を評価します。応答の下に、完了、ユーザーの対応が必要、未解決のエラーなどの状態が表示されます。",
+    "zh-CN": "助手结束一轮后，Jev 会评估结果。回复下方的状态标签可显示工作是否完成、是否需要你的帮助或是否有未解决的错误。"
   },
   "jev.suggested_actions_title": {
     "en": "Suggested actions",
@@ -2648,6 +2763,11 @@
     "en": "Done — continue.",
     "ja": "完了しました — 続けてください。",
     "zh-CN": "已完成 — 请继续。"
+  },
+  "suggestions.named_check_to_run": {
+    "en": "Run this specific check: `%{check}`",
+    "ja": "次の確認を実行してください：`%{check}`",
+    "zh-CN": "请执行此项检查：`%{check}`"
   },
   "suggestions.run_tests": {
     "en": "Run the tests",

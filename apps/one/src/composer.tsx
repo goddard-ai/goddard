@@ -1,10 +1,12 @@
+import { statusStore } from './status-store'
+import { statusPrompt } from './turn-status'
 import { actionJournal } from './action-journal'
 import { InboxActions, useGithubInbox } from './github-inbox'
 import { checkoutSignals, suggestedGitAction } from './git-suggestions'
 import { pullRequestRevision } from './sidebar-pull-request'
 import { pendingGitOperation, watchGitOperation } from './git-operation'
-import { type AutomaticPick, type DispatchAutomatic, canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
-import { promptText, shortLabel, submittedPrompt, suggestedPrompts } from './suggested-prompts'
+import { type DispatchAutomatic, canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
+import { type PromptId, promptText, shortLabel, submittedPrompt, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
 import { DesktopFavorites } from './model-favorites'
@@ -519,7 +521,7 @@ function EditableComposer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
-  async function submit(steer = false, canned?: Exclude<AutomaticPick, 'push' | 'land'>) {
+  async function submit(steer = false, canned?: PromptId) {
     const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
@@ -716,8 +718,14 @@ function EditableComposer({
   const predictions = predictionQueue(client)
   const ticket = useSnapshot(predictions)[task.id]
   const templates = useSnapshot(suggestedPrompts.state)
-  const canPredict = !!client?.connected && choices.enabled && !busy && !approval && !draftProjectId &&
+  const canSuggest = !!client?.connected && !busy && !approval && !draftProjectId &&
     !task.incognito && !task.planning && task.status === 'idle' && !task.queued_messages?.length
+  const canPredict = canSuggest && choices.enabled
+  const turnId = task.turns.at(-1)?.id
+  const status = useSnapshot(statusStore(client))[turnId ?? '']
+  const reserved = canSuggest && choices.markers && !followUp && !ticket?.notification &&
+    status?.session === task.id && status.generation === (task.history_generation ?? 0) && status.reserved
+  const statusId = reserved && status.action && !choices.disabled.includes(status.action) ? status.action : undefined
   const automatic = useRef<DispatchAutomatic | null>(null)
   const visit = useMemo(() => ({}), [client, task.id, landCheckout])
   const currentVisit = useRef(visit)
@@ -750,12 +758,12 @@ function EditableComposer({
   const openPR = useMemo(() => !!client && canSuggestPR(client, task.id),
     [client, task.id, checkout, prRevision])
   const matchesCheckout = !ticket?.cwd || (ticket.cwd === checkout?.cwd && ticket.branch === checkout.branch)
-  const candidate = canPredict && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick) &&
+  const candidate = canPredict && !reserved && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick) &&
     matchesCheckout && (ticket.pick !== 'open-pr' || openPR) ? ticket.pick : undefined
-  const gitAction = canPredict && !followUp && !ticket?.notification && !changing && dispatchGit && landCheckout
+  const gitAction = canPredict && !reserved && !followUp && !ticket?.notification && !changing && dispatchGit && landCheckout
     ? suggestedGitAction(checkout, choices.disabled, candidate) : undefined
-  const promptId = !gitAction && candidate !== 'commit' && candidate !== 'push' && candidate !== 'land' ? candidate : undefined
-  const canned = promptId ? promptText(locale, promptId, templates.overrides) : null
+  const promptId = statusId ?? (!gitAction && candidate !== 'commit' && candidate !== 'push' && candidate !== 'land' ? candidate : undefined)
+  const canned = promptId ? statusPrompt(locale, promptId, templates.overrides, statusId ? status?.check : undefined) : null
   const suggestion = followUp
     ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
     : gitAction ? desktopText(locale, `suggestions.${gitAction}`)
@@ -813,6 +821,15 @@ function EditableComposer({
         actionJournal(gitOffer.client).adopt(latest?.predictionId)
         delete predictions[task.id]
       }
+    }
+    else if (client && statusId && turnId && canned && displayedPrompt.current === canned) {
+      const latest = statusStore(client)[turnId]
+      if (!suggestions.state.markers || latest?.action !== statusId || latest.session !== task.id ||
+        suggestions.state.disabled.includes(statusId)) return
+      const value = statusPrompt(locale, statusId, suggestedPrompts.state.overrides, latest.check)
+      if (value.label !== canned.label || value.prompt !== canned.prompt) return
+      store.edit(draftTarget, value.prompt)
+      void submit(false, statusId)
     }
     else if (!canned && client && landOffer?.()) {
       if (ticket?.pick === 'land') actionJournal(client).adopt(ticket.predictionId)
