@@ -3,6 +3,8 @@
 package backend
 
 import (
+	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -208,6 +210,84 @@ func TestWorkspaceGitHubFetchHead(t *testing.T) {
 		}
 		if worktreeTestGit(t, repo, "rev-parse", branch) != worktreeTestGit(t, repo, "rev-parse", "HEAD") {
 			t.Fatal("wrong head")
+		}
+	}
+}
+
+func TestWorkspaceGitHubNotificationsMatchRust(t *testing.T) {
+	fixtureGH(t, `
+case "$*" in
+ "auth token") exit 1;;
+ "api -X PATCH notifications/threads/42"|"api -X DELETE notifications/threads/42"|"api -X PUT repos/org/repo/notifications"|"api -X PATCH notifications") exit 0;;
+ *) echo 'unexpected fixture argument' >&2;exit 1;;
+esac
+`)
+	goClient, rustClient := worktreeOracleClients(t)
+	for i, op := range []map[string]any{
+		{"type": "listNotifications", "all": false},
+		{"type": "markNotificationRead", "thread_id": "42"},
+		{"type": "markNotificationDone", "thread_id": "42"},
+		{"type": "markRepoNotificationsRead", "repo": "org/repo"},
+		{"type": "markAllNotificationsRead"},
+	} {
+		got, want := worktreeRequest(t, goClient, 3600+i, op), worktreeRequest(t, rustClient, 3600+i, op)
+		if got["status"] != "ok" || !reflect.DeepEqual(got, want) {
+			t.Fatal(op, got, want)
+		}
+	}
+}
+
+func TestWorkspaceGitHubNotificationPoll(t *testing.T) {
+	fixtureGH(t, `[ "$*" = "auth token" ] || exit 1
+echo synthetic`)
+	c := newGHClient("")
+	for _, status := range []int{200, 304, 401, 503} {
+		transport := evalTransportFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.String() != "https://api.github.com/notifications?per_page=50&all=true" || req.Header.Get("Authorization") != "Bearer synthetic" || req.Header.Get("If-None-Match") != "old" || req.Header.Get("If-Modified-Since") != "previous" {
+				t.Fatal("wrong poll request")
+			}
+			resp, _ := evalReply(status, `[{"id":"42","unread":true,"reason":"review_requested","updated_at":"2026-01-01T00:00:00Z","subject":{"type":"PullRequest","url":"https://api.github.com/repos/team/repo/pulls/5","latest_comment_url":"https://api.github.com/repos/team/repo/pulls/comments/17","title":"review"},"repository":{"full_name":"team/repo","html_url":"https://github.com/team/repo"}}]`)
+			resp.Header = http.Header{"X-Poll-Interval": {"61"}, "Etag": {"new"}, "Last-Modified": {"now"}}
+			return resp, nil
+		})
+		raw := json.RawMessage(`{"type":"listNotifications","all":true,"etag":"old","if_modified_since":"previous"}`)
+		result, err := c.notifications(t.Context(), "listNotifications", raw, transport)
+		if status == 503 {
+			if err == nil || !strings.Contains(err.Error(), "503") {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if err != nil || strings.Contains(string(result), "synthetic") {
+			t.Fatal("invalid poll response")
+		}
+		var response struct {
+			Payload struct{ Result struct{ Poll map[string]any } }
+		}
+		if err := json.Unmarshal(result, &response); err != nil {
+			t.Fatal(err)
+		}
+		poll := response.Payload.Result.Poll
+		if status != 401 && poll["poll_interval_seconds"] != float64(61) {
+			t.Fatal(poll)
+		}
+		switch status {
+		case 200:
+			if poll["status"] != "changed" || poll["etag"] != "new" || poll["last_modified"] != "now" {
+				t.Fatal(poll)
+			}
+			thread := poll["threads"].([]any)[0].(map[string]any)
+			if thread["reason"] != "reviewRequested" || thread["url"] != "https://github.com/team/repo/pull/5#discussion_r17" || thread["number"] != float64(5) || thread["updatedAt"] != float64(1767225600) {
+				t.Fatal(thread)
+			}
+		case 304:
+			if poll["status"] != "unchanged" || poll["threads"] != nil {
+				t.Fatal(poll)
+			}
+		case 401:
+			if poll["availability"] != "unauthenticated" {
+				t.Fatal(poll)
+			}
 		}
 	}
 }

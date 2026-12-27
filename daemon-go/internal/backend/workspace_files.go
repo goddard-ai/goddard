@@ -100,6 +100,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return b.workspaceQA(ctx, action, fields["operation"])
+	case "listNotifications", "markNotificationRead", "markNotificationDone", "markRepoNotificationsRead", "markAllNotificationsRead":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return newGHClient("").notifications(ctx, action, fields["operation"], nil)
 	case "listPullRequests", "listRepoPullRequests", "getPullRequest", "fetchPullRequestHead", "listIssues", "getIssue", "createIssue", "postWorkItemComment", "resolveGitHubRepo", "listGitHubActivity", "getGitHubRelease", "getGitHubWorkflowRun":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")
