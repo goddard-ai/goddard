@@ -1,8 +1,8 @@
+import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
 import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import {
-  commitShortcut as resolveShortcut,
   generationLabel,
   loadCommitRecovery,
   loadCommitReview,
@@ -262,7 +262,8 @@ test('generation footer shows pinned provider tiers instead of the selected task
 })
 
 test('commit dialog keeps multiline entry and IME composition separate from action shortcuts', () => {
-  const commitShortcut = (event: typeof enter) => resolveShortcut(event, event.isComposing)
+  const shortcuts = gitShortcuts(gitShortcutProfile('CommitDialog'))
+  const commitShortcut = (event: typeof enter) => shortcuts.match(event, event.isComposing, true)
   const enter = {
     key: 'Enter',
     metaKey: false,

@@ -20,25 +20,26 @@ function stroke(parts: unknown) {
   }
 }
 
-type Stroke = NonNullable<ReturnType<typeof stroke>>
+export type Stroke = NonNullable<ReturnType<typeof stroke>>
 
 export type AnnotationContext = 'Transcript' | 'FileEditorPane'
 
 export function composerShortcuts(bytes?: ArrayBuffer, context?: 'WireframePreview'): Stroke[][] {
-  return resolve(bytes, 'workspace.focus_composer', context)
+  return resolveShortcut(bytes, 'workspace.focus_composer', context)
 }
 
 export function annotationShortcuts(bytes: ArrayBuffer | undefined, context: AnnotationContext) {
-  return resolve(bytes, 'workspace.add_to_chat', context, 'Transcript || FileEditorPane')
+  return resolveShortcut(bytes, 'workspace.add_to_chat', context, 'Transcript || FileEditorPane')
 }
 
-function resolve(
+export function resolveShortcut(
   bytes: ArrayBuffer | undefined,
   command: string,
   context?: string,
   catalogContext?: string,
+  defaultKeys = ['secondary', 'l'],
 ): Stroke[][] {
-  const defaults = [[stroke(['secondary', 'l'])!]]
+  const defaults = [[stroke(defaultKeys)!]]
   if (!bytes || bytes.byteLength > keybindingsLimit) return defaults
   const replacements: Stroke[][] = []
   const additions: Stroke[][] = []
@@ -97,6 +98,24 @@ const namedKeys = new Map([
   ['arrowright', 'right'],
 ])
 
+export type ShortcutKey = Pick<
+  KeyboardEvent,
+  'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'
+> &
+  Partial<Pick<KeyboardEvent, 'getModifierState'>>
+
+export function matchesStroke(part: Stroke, event: ShortcutKey) {
+  const key = event.key.toLowerCase()
+  return (
+    part.key === (namedKeys.get(key) ?? key) &&
+    part.platform === event.metaKey &&
+    part.control === event.ctrlKey &&
+    part.alt === event.altKey &&
+    part.shift === event.shiftKey &&
+    (!part.function || event.getModifierState?.('Fn'))
+  )
+}
+
 export function composerMatcher(bindings: Stroke[][], blocked?: () => boolean) {
   let remaining = bindings
   let deadline = 0
@@ -104,13 +123,7 @@ export function composerMatcher(bindings: Stroke[][], blocked?: () => boolean) {
   return (event: KeyboardEvent, scope: string, now = Date.now()) => {
     const key = event.key.toLowerCase()
     if (['alt', 'control', 'meta', 'shift'].includes(key)) return
-    const matches = ([part]: Stroke[]) =>
-      part.key === (namedKeys.get(key) ?? key) &&
-      part.platform === event.metaKey &&
-      part.control === event.ctrlKey &&
-      part.alt === event.altKey &&
-      part.shift === event.shiftKey &&
-      (!part.function || event.getModifierState?.('Fn'))
+    const matches = ([part]: Stroke[]) => matchesStroke(part!, event)
     const candidates = owner === scope && now < deadline ? remaining : bindings
     let next = candidates.filter(matches)
     if (!next.length && candidates !== bindings) next = bindings.filter(matches)

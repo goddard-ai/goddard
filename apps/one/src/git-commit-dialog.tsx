@@ -1,3 +1,4 @@
+import { useGitShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
@@ -6,7 +7,6 @@ import { beginGitOperation, gitPanelFor } from './git-operation'
 import {
   generationLabel,
   commitAction,
-  commitShortcut,
   loadCommitRecovery,
   loadCommitReview,
   runCommitAction,
@@ -17,8 +17,8 @@ import panel from './git-panel.style'
 import styles from './git-commit-dialog.style'
 
 const actions = [
-  ['generate', 'Generate message', 'Generating commit message…', '⌘G'],
-  ['commit', 'Commit', 'Committing…', '⌘↩'],
+  ['generate', 'Generate message', 'Generating commit message…', 'generate'],
+  ['commit', 'Commit', 'Committing…', 'commit'],
   ['both', 'Commit and push', 'Committing and pushing…', null],
   ['push', 'Push', 'Pushing…', null],
 ] as const
@@ -45,6 +45,7 @@ export function GitCommitDialog({
   const cancelGeneration = useRef<(() => void) | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
   const { checkout, task } = context
+  const shortcuts = useGitShortcuts('CommitDialog', checkout)
   const key = 'goddard.one.pending-commit:' + checkout
   useEffect(() => {
     alive.current = true
@@ -155,14 +156,19 @@ export function GitCommitDialog({
         <AlertDialog.Backdrop className={styles.scrim} onClick={close} />
         <AlertDialog.Popup
           className={styles.card}
+          onBlur={shortcuts.reset}
           onKeyDown={(event) => {
-            const shortcut = commitShortcut(event, event.nativeEvent.isComposing)
+            const shortcut = shortcuts.match(
+              event,
+              event.nativeEvent.isComposing,
+              event.target === input.current,
+            )
             if (!shortcut) return
             event.preventDefault()
             event.stopPropagation()
             if (event.repeat) return
             if (shortcut === 'dismiss') close()
-            else void submit(shortcut)
+            else if (shortcut === 'commit' || shortcut === 'generate') void submit(shortcut)
           }}
         >
           <AlertDialog.Title className={styles.header}>
@@ -279,7 +285,7 @@ export function GitCommitDialog({
               >
                 <Icon name={pending === kind ? 'loading' : kind} />
                 <span>{pending === kind ? status : label}</span>
-                {hint && <kbd>{hint}</kbd>}
+                {hint && shortcuts.hint(hint) && <kbd>{shortcuts.hint(hint)}</kbd>}
               </button>
             ))}
           </div>

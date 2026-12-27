@@ -8,6 +8,7 @@ import {
 
 let cached:
   | {
+      saved?: ArrayBuffer
       desktop: ReturnType<typeof composerShortcuts>
       preview: ReturnType<typeof composerShortcuts>
       Transcript: ReturnType<typeof annotationShortcuts>
@@ -33,6 +34,7 @@ function profile() {
       // An absent or unreadable profile uses the catalog default.
     }
     cached = {
+      saved,
       desktop: composerShortcuts(saved),
       Transcript: annotationShortcuts(saved, 'Transcript'),
       FileEditorPane: annotationShortcuts(saved, 'FileEditorPane'),
@@ -48,4 +50,8 @@ export function desktopComposerShortcuts(context?: 'WireframePreview') {
 
 export function desktopAnnotationShortcuts(context: AnnotationContext) {
   return profile()[context]
+}
+
+export function desktopShortcutProfile() {
+  return profile().saved
 }

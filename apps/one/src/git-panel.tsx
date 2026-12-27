@@ -1,3 +1,4 @@
+import { useGitShortcuts } from './use-git-shortcuts'
 import { panelFileOwner } from './panel-layout'
 import { panelFile } from './panel-tabs'
 import { SurfaceActions, SurfaceStrip } from './surface-chooser'
@@ -13,7 +14,7 @@ import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
-import { commitShortcut, generateSubject } from './git-dialog-actions'
+import { generateSubject } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -189,6 +190,7 @@ function ReadyGitPanel({
   const [landingBusy, setLandingBusy] = useState(false)
   const updateLandingBusy = useCallback((value: boolean) => setLandingBusy(value), [])
   const busy = useRef(false)
+  const shortcuts = useGitShortcuts('GitPanel', JSON.stringify([checkout, task.id]))
   const historySearch = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
   const ownsCheckout = () =>
@@ -986,6 +988,7 @@ function ReadyGitPanel({
     <DesktopSidePanel surface="git"
       aria-label="Git" tabIndex={-1}
       className={styles.panel}
+      onBlur={shortcuts.reset}
       onKeyDown={(event) => {
         if (
           overview &&
@@ -999,28 +1002,18 @@ function ReadyGitPanel({
           overview.request.restore()
           return
         }
-        if (commitShortcut(event, event.nativeEvent.isComposing) === 'commit') {
-          const target = event.target as HTMLElement
-          if (event.defaultPrevented || !event.currentTarget.contains(target) ||
-              target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]'))
-            return
-          event.preventDefault()
-          event.stopPropagation()
-          if (!event.repeat) void runPrimary()
+        const target = event.target as HTMLElement
+        if (!event.currentTarget.contains(target) ||
+            target.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+          shortcuts.reset()
           return
         }
-        if (
-          event.key.toLowerCase() === 'f' &&
-          event.metaKey &&
-          !event.altKey &&
-          !event.ctrlKey &&
-          !event.shiftKey &&
-          historySearch.current
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          historySearch.current.focus()
-        }
+        const shortcut = shortcuts.match(event, event.nativeEvent.isComposing, !!target.closest('input, textarea'))
+        if (!shortcut || (shortcut === 'search' && !historySearch.current)) return
+        event.preventDefault()
+        event.stopPropagation()
+        if (shortcut === 'primary') void runPrimary()
+        else if (shortcut === 'search') historySearch.current?.focus()
       }}
     >
       <div className={styles.header}>
@@ -1158,7 +1151,7 @@ function ReadyGitPanel({
               {pendingLabel ?? (primary === 'sync' ? 'Sync changes' : primary === 'push' ? 'Push changes' : 'Commit')}
               {!primaryDisabled && (
                 <span className={styles.accessory}>
-                  <span className={styles.shortcut}>⌘↩</span>
+                  {shortcuts.hint('primary') && <span className={styles.shortcut}>{shortcuts.hint('primary')}</span>}
                   {primary === 'sync' && (
                     <>
                       {snapshot.upstream?.behind}
