@@ -1,4 +1,4 @@
-import { checkFirstPrompt } from './smoke-first-prompt'
+import { checkFirstPrompt, checkRemoteFirstPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
@@ -2179,8 +2179,13 @@ async function runSmoke() {
         await checkRemoteCodeBlock(recovered, {}, rewindTask.id, rewindCheckout, reconnect)
         await checkTerminal(await reconnect(), directory, reconnect)
         await checkBaseChange(await reconnect(), repository, rewindProject, rewindTask, reconnect, directory)
+        const firstRepository = join(directory, 'first-prompt')
+        await createRepository(firstRepository)
+        await checkRemoteFirstPrompt(
+          await reconnect(), directory, firstRepository, fixtureStorage(), reconnect,
+        )
       })
-    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
+    console.log('Bundled daemon passed packaged SSH release download, checksum rejection, upload fallback, askpass, project draft persistence and first prompt recovery across reconnect, linked worktree Git review, archive restoration with and without edits, landing reconnect and cancellation, retained search before and after rewind, lost response fork reply recovery, provider rewind and draft restoration, command and interactive terminal reattachment, delayed checkout input, and cleanup checks.')
   }
   await checkFirstCommit(second)
   await checkWorktreeCommit(second, repository)

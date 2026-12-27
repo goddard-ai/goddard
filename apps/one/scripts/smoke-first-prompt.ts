@@ -5,17 +5,13 @@ import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
 import { activateNewTask, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
+import { startRemoteTask } from '../src/remote-new-task'
+import { remoteSubmission, type PendingSubmission } from '../src/remote-submission'
 import { addProject } from '../src/projects'
 import { createQueueSaveJournal } from '../src/queue-save-journal'
 import { PromptDeliveryUncertainError, sendPrompt } from '../src/send-prompt'
 
-export async function checkFirstPrompt(
-  client: WakuClient,
-  directory: string,
-  repository: string,
-  storage: Storage,
-  workspace: 'local' | 'newWorktree',
-) {
+async function configurePeer(client: WakuClient, directory: string) {
   const binary = join(directory, 'codex')
   const fixture = new URL('../../../crates/waku-runtime-codex/tests/app_server_fixture.py', import.meta.url)
   await writeFile(binary, await readFile(fixture), { mode: 0o700 })
@@ -30,6 +26,27 @@ export async function checkFirstPrompt(
     },
   })
   equal(configured.type, 'ack')
+  return { binary, settings: current.settings }
+}
+
+async function verifySinglePrompt(cwd: string, text: string) {
+  const requests = (await readFile(join(cwd, 'received.jsonl'), 'utf8')).trim().split('\n')
+  // The daemon can also start a structured title request using the same text.
+  const starts = requests.map((line) => JSON.parse(line)).filter((row) =>
+    row.method === 'turn/start' && !row.params.outputSchema?.properties?.title,
+  )
+  equal(starts.length, 1)
+  equal(starts[0].params.input[0].text, text)
+}
+
+export async function checkFirstPrompt(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  storage: Storage,
+  workspace: 'local' | 'newWorktree',
+) {
+  const { binary } = await configurePeer(client, directory)
   const project = await addProject(client, repository)
   const draft = newTask(project.id)
   if (workspace === 'newWorktree') draft.workspace = { kind: 'newWorktree', baseBranch: 'main' }
@@ -99,12 +116,80 @@ export async function checkFirstPrompt(
       equal(checkout.path, prepared.materializedWorktree?.workspace.path)
       cwd = checkout.path
     }
-    const requests = (await readFile(join(cwd, 'received.jsonl'), 'utf8')).trim().split('\n')
-    // The daemon can also start a structured title request using the same text.
-    const starts = requests.map((line) => JSON.parse(line)).filter((row) =>
-      row.method === 'turn/start' && !row.params.outputSchema?.properties?.title,
-    )
-    equal(starts.length, 1)
-    equal(starts[0].params.input[0].text, prepared.text)
+    await verifySinglePrompt(cwd, prepared.text)
+  }
+}
+
+export async function checkRemoteFirstPrompt(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  storage: Storage,
+  reconnect: () => Promise<WakuClient>,
+) {
+  const { binary, settings } = await configurePeer(client, directory)
+  const project = await addProject(client, repository)
+  const task = newTask(project.id)
+  task.workspace = { kind: 'newWorktree', baseBranch: 'main' }
+  const target = composerDraftTarget(task, project.id)
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  drafts.edit(target, 'abandon')
+  await drafts.save(target)
+  const journal = remoteSubmission(storage, 'ssh', project.id, repository, drafts)
+  const version = drafts.drafts[target.id]!.version
+  let receipt: PendingSubmission | undefined
+  let accepted = false
+  const interrupted = {
+    get connected() { return client.connected },
+    async request(...args: Parameters<WakuClient['request']>) {
+      const [command] = args
+      if (command.type === 'start') equal(command.options.binary, binary)
+      const response = await client.request(...args)
+      if (command.type === 'promptWithConfiguration' && response.type === 'ack') {
+        accepted = true
+        throw new Error('Simulated lost remote acknowledgement')
+      }
+      return response
+    },
+  } as WakuClient
+  try {
+    await rejects(startRemoteTask(
+      interrupted, () => client.connected, task, repository, 'abandon', [], undefined,
+      (ids) => { receipt = journal.begin(ids, version) },
+      (path) => journal.recordWorktree(receipt!, path),
+    ), PromptDeliveryUncertainError)
+    ok(accepted)
+  } finally {
+    if (receipt) journal.release(receipt)
+  }
+  const reader = await reconnect()
+  try {
+    const restored = createComposerDraftStore(reader)
+    await restored.load()
+    const recovery = remoteSubmission(storage, 'ssh', project.id, repository, restored)
+    const pending = recovery.read()
+    ok(pending?.worktreePath)
+    equal(pending.taskId, task.id)
+    equal(remoteSubmission(storage, 'other', project.id, repository, restored).read(), null)
+    const deadline = Date.now() + 10000
+    while (await recovery.checkDelivery(pending, reader, () => reader.connected) !== 'confirmed') {
+      if (Date.now() > deadline) throw new Error('Remote first prompt did not reach the provider.')
+      await Bun.sleep(50)
+    }
+    restored.edit(target, 'Newer remote draft')
+    await recovery.finish(pending, 'confirmed')
+    equal(recovery.read(), null)
+    const reloaded = createComposerDraftStore(reader)
+    await reloaded.load()
+    equal(reloaded.drafts[target.id]?.draft.text, 'Newer remote draft')
+    const reply = await reader.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(reply.type === 'session' && reply.session?.workspace?.kind === 'worktree')
+    equal(reply.session.workspace.path, pending.worktreePath)
+    equal(reply.session.turns.length, 1)
+    equal(reply.session.messages.filter((message) => message.role === 'user').length, 1)
+    await verifySinglePrompt(pending.worktreePath, 'abandon')
+  } finally {
+    await reader.request({ type: 'updateSettings', settings })
   }
 }
