@@ -10804,7 +10804,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn close_shortcut_closes_focused_boss_request_tab_while_turn_keeps_running(
+    fn close_shortcut_closes_boss_request_tab_and_panel_while_turn_keeps_running(
         cx: &mut gpui::TestAppContext,
     ) {
         use super::super::RightPanelSurface;
@@ -10866,7 +10866,7 @@ mod live_employee_approvals {
         vcx.simulate_keystrokes("secondary-w");
         vcx.run_until_parked();
         read_app(vcx, &view, |waku| {
-            assert!(waku.right_panel_visible);
+            assert!(!waku.right_panel_visible);
             assert_eq!(waku.right_panel_surfaces, vec![RightPanelSurface::Files]);
             let coordinator = waku
                 .state
@@ -10877,10 +10877,6 @@ mod live_employee_approvals {
             assert_eq!(coordinator.turns[0].id, turn_id);
             assert_eq!(coordinator.turns[0].status, TurnStatus::Running);
         });
-
-        vcx.simulate_keystrokes("secondary-w");
-        vcx.run_until_parked();
-        read_app(vcx, &view, |waku| assert!(!waku.right_panel_visible));
     }
 
     #[gpui::test]

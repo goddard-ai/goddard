@@ -1,1 +1,1 @@
-- Press Command-W in a focused Boss request side chat to close its tab while the request keeps running.
+- Press Command-W while a Boss request side chat is visible to close its tab and collapse the right panel while the request keeps running.
