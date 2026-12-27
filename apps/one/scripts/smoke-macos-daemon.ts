@@ -1569,17 +1569,27 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
 }
 
 async function checkTerminal(client: WakuClient) {
+  const repository = join(data, 'terminal-repo')
+  const worktree = join(data, 'terminal-linked')
+  await createRepository(repository)
+  git(repository, 'worktree', 'add', '-b', 'terminal-topic', worktree)
   const id = crypto.randomUUID()
   const decoder = new TextDecoder()
   let output = ''
   let failure: string | undefined
-  const terminal = new TerminalBridge(client, id, undefined, data, {
+  let messages = Promise.resolve()
+  let cancelled = false
+  const terminal = new TerminalBridge(client, id, undefined, worktree, {
+    pendingMessages: () => messages,
     async write(base64) {
       output += decoder.decode(Buffer.from(base64, 'base64'), { stream: true })
     },
     title() {},
     exit() { failure = 'The smoke test terminal exited early.' },
-    error(message) { failure = message },
+    error(message) {
+      if (message.includes('terminal input changed')) cancelled = true
+      else failure = message
+    },
   })
   const write = (command: string, epoch = terminal.inputEpoch) =>
     terminal.receive({ type: 'input', data: command + '\n' }, epoch)
@@ -1603,12 +1613,12 @@ async function checkTerminal(client: WakuClient) {
       "while [ ! -f smoke-release ]; do sleep 0.05; done; " +
       "printf '\\n%s%s\\n' 'goddard-' 'offline-output'; touch smoke-finished",
     )
-    await waitFor(() => existsSync(join(data, 'smoke-waiting')), 'The shell did not reach the reconnect gate.')
+    await waitFor(() => existsSync(join(worktree, 'smoke-waiting')), 'The shell did not reach the reconnect gate.')
     const beforeDisconnect = terminal.inputEpoch
     client.disconnect()
     const whileDisconnected = terminal.inputEpoch
-    await writeFile(join(data, 'smoke-release'), '')
-    await waitFor(() => existsSync(join(data, 'smoke-finished')), 'The shell stopped while disconnected.')
+    await writeFile(join(worktree, 'smoke-release'), '')
+    await waitFor(() => existsSync(join(worktree, 'smoke-finished')), 'The shell stopped while disconnected.')
     await client.connect()
     // Simulate WebKit finishing earlier message reads after reattachment.
     write('smoke_terminal=stale', beforeDisconnect)
@@ -1620,6 +1630,25 @@ async function checkTerminal(client: WakuClient) {
     )
     if ([...output.matchAll(/\ngoddard-offline-output\r?\n/g)].length !== 1)
       throw new Error('The terminal did not recover the disconnected output exactly once.')
+
+    // Decode input that arrived during the mode query only after checkout
+    // preparation has completed. Its command must run in the linked tree.
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    let queried = false
+    terminal.navigate('primary', async () => {
+      const epoch = terminal.inputEpoch
+      messages = delayed.then(() => write('pwd -P > location.tmp && mv location.tmp terminal-location', epoch))
+      queried = true
+      return 'plain'
+    })
+    await waitFor(() => queried, 'Checkout navigation did not query the shell mode.')
+    release()
+    const location = join(worktree, 'terminal-location')
+    await waitFor(() => cancelled && existsSync(location), 'Delayed input did not cancel checkout navigation.')
+    if ((await readFile(location, 'utf8')).trim() !== await realpath(worktree) ||
+        existsSync(join(repository, 'terminal-location')))
+      throw new Error('Delayed terminal input ran outside its original worktree.')
   } finally {
     if (client.connected) await terminal.close()
     else terminal.detach()

@@ -1,0 +1,1 @@
+- In the One desktop preview, switching terminal checkouts waits for queued keyboard and paste events so pending commands run in their original worktree.

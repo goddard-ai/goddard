@@ -248,6 +248,7 @@ export function TerminalView({
         owner,
         cwd,
         {
+          pendingMessages: () => messages,
           write: async (base64) => {
             await webview.evaluateJavaScript(
               `window.terminalWrite(${JSON.stringify(base64)}, ${!!callbacks.current.onServer})`,

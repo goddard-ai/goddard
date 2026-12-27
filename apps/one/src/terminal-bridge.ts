@@ -44,6 +44,8 @@ export class TerminalBridge {
     cwd: string,
     private readonly events: {
       write: (base64: string) => Promise<void>
+      // Return the current queue tail, stable until WebKit posts another message.
+      pendingMessages?: () => Promise<void>
       title: (title: string) => void
       shellEvent?: (event: TerminalShellEvent) => void
       exit: () => void
@@ -139,6 +141,18 @@ export class TerminalBridge {
           await this.output
           if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
           const value = await mode()
+          // A key or paste may already be in WebKit's queue, behind a frame
+          // check or clipboard operation. Drain only message decoding here.
+          // PTY writes are queued behind this operation and must not be awaited.
+          const pending = this.events.pendingMessages
+          if (pending) {
+            let batch: Promise<void>
+            do {
+              batch = pending()
+              await batch
+              if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
+            } while (inputRevision === this.inputRevision && batch !== pending())
+          }
           if (inputRevision !== this.inputRevision)
             throw new Error('terminal input changed; try again')
           return value

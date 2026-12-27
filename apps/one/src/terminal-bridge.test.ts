@@ -355,3 +355,65 @@ test('delayed WebKit messages keep their arrival connection even before renderer
   bridge.detach()
   expect(calls).toEqual(['openTerminal', 'resizeTerminal', 'resizeTerminal', 'fresh', 'unsubscribed'])
 })
+
+test('checkout waits for WebKit messages and cancels only when queued input arrives', async () => {
+  const writes: string[] = []
+  const errors: string[] = []
+  const client = {
+    subscribe: () => () => {},
+    async request({ operation }: { operation?: { type: string } }) {
+      if (!operation) return { type: 'ack' }
+      return {
+        type: 'workspace',
+        result: operation.type === 'inspectBranchMetadata'
+          ? { type: 'branchMetadata', snapshot: { repository: '/work' } }
+          : { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+      }
+    },
+    async notify({ data }: { data?: string }) {
+      if (data) writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  let messages = Promise.resolve()
+  const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error: message => errors.push(message),
+    pendingMessages: () => messages,
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  for (const input of [true, false]) {
+    let release!: () => void
+    const delayed = new Promise<void>(resolve => { release = resolve })
+    const epoch = bridge.inputEpoch
+    bridge.navigate('primary', async () => {
+      messages = delayed.then(() => {
+        bridge.receive({ type: 'focus', focused: true }, epoch)
+        // A second message arrives while the first one is being decoded.
+        messages = Bun.sleep(0).then(() => {
+          bridge.receive(
+            input ? { type: 'input', data: 'pwd\r' } : { type: 'resize', cols: 90, rows: 32 },
+            epoch,
+          )
+        })
+      })
+      return 'plain'
+    })
+    await Bun.sleep(0)
+    expect(writes).toEqual([])
+    release()
+    await messages
+    await messages
+    await Bun.sleep(0)
+    if (input) {
+      expect(writes.splice(0)).toEqual(['pwd\r'])
+      expect(errors).toHaveLength(1)
+      expect(errors[0]).toContain('input changed')
+    } else {
+      expect(writes).toEqual(['\x03', "cd -- '/main'", '\r'])
+      expect(errors).toHaveLength(1)
+    }
+  }
+  await bridge.close()
+})
