@@ -6,6 +6,7 @@ import {
   promptConfigurationForSession,
   reconcileSavedSession,
   sameSessionRuntimeOptions,
+  taskEnvironment,
   attachmentPromptToken,
   type AgentSession,
   type MessageAttachment,
@@ -273,6 +274,7 @@ async function submitPrompt(
     const canonical = saved.sessions.find((entry) => entry.id === task.id)
     if (
       !canonical ||
+      taskEnvironment(canonical) !== taskEnvironment(selected) ||
       canonical.workspace?.kind !== 'worktree' ||
       !matchesMaterializedWorktree(canonical.workspace, worktree)
     )

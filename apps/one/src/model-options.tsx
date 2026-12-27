@@ -1,3 +1,10 @@
+import {
+  draftEnvironment,
+  environmentOptions,
+  rememberEnvironment,
+  lastEnvironment,
+  type EnvironmentSettings,
+} from './execution-environment'
 import { AccessPicker } from './access-picker'
 import { changeAccess } from './access-mode'
 import { DesktopLanguage } from './desktop-language'
@@ -22,6 +29,8 @@ import styles from './model-options.style'
 
 type Patch = Pick<
   AgentSession,
+  | 'environment'
+  | 'sandboxed'
   | 'runtime_mode'
   | 'model'
   | 'reasoning_effort'
@@ -82,6 +91,78 @@ export function ModelOptions({
       active = false
     }
   }, [client, task.provider, keyboardOnly])
+
+  const draft = target === undefined || !!target?.draft
+  const [environmentState, setEnvironmentState] = useState<{
+    client: WakuClient
+    scope: string | null
+    settings: EnvironmentSettings
+    last: NonNullable<AgentSession['environment']>
+  }>()
+  useEffect(() => {
+    if (!client.connected) return
+    let active = true
+    const last = lastEnvironment(accessScope)
+    void client
+      .request({ type: 'getSettings' })
+      .then((result) => {
+        if (active && result.type === 'settings')
+          setEnvironmentState({
+            client,
+            scope: accessScope,
+            settings: {
+              sandbox_experiment_enabled: result.settings.sandbox_experiment_enabled,
+              sandbox_default_enabled: result.settings.sandbox_default_enabled,
+            },
+            last,
+          })
+      })
+      .catch(() => {
+        if (active) setEnvironmentState(undefined)
+      })
+    return () => {
+      active = false
+    }
+  }, [client, client.connected, accessScope, task.id])
+  const environments =
+    environmentState?.client === client && environmentState.scope === accessScope
+      ? environmentOptions(locale, task, draft, environmentState.settings, environmentState.last)
+      : []
+
+  // Pin the initial selection to this draft. A later pick in another
+  // project must not move an already open draft onto another host.
+  const seedEnvironment = useRef(onChange)
+  useLayoutEffect(() => {
+    seedEnvironment.current = onChange
+  })
+  useEffect(() => {
+    if (
+      !draft ||
+      disabled ||
+      !accessScope ||
+      task.environment != null ||
+      task.sandboxed ||
+      environmentState?.client !== client ||
+      environmentState.scope !== accessScope
+    )
+      return
+    const environment = draftEnvironment(task, environmentState.settings, environmentState.last)
+    void seedEnvironment
+      .current?.({ environment, sandboxed: false })
+      .catch((cause) =>
+        setError(cause instanceof Error ? cause.message : 'Could not set the draft environment.'),
+      )
+  }, [
+    draft,
+    disabled,
+    accessScope,
+    client,
+    task.id,
+    task.provider,
+    task.environment,
+    task.sandboxed,
+    environmentState,
+  ])
 
   const model = selectedModel(models, task)
   async function update(patch: Partial<Patch>, keyboard = false) {
@@ -265,6 +346,28 @@ export function ModelOptions({
       {target !== null && !disabled && client.connected && (
         <AccessPicker
           key={JSON.stringify([accessScope, task.id, task.runtime_mode, locked])}
+          environments={environments}
+          chooseEnvironment={(value) => {
+            if (
+              !draft ||
+              !onChange ||
+              saving ||
+              locked ||
+              !client.connected ||
+              !environments.some((row) => row.value === value && !row.disabled)
+            )
+              return
+            setSaving(true)
+            setError(null)
+            void onChange({ environment: value, sandboxed: false })
+              .then(() => rememberEnvironment(accessScope, value))
+              .catch((cause) =>
+                setError(
+                  cause instanceof Error ? cause.message : 'Could not change the environment.',
+                ),
+              )
+              .finally(() => setSaving(false))
+          }}
           project={task.project_id}
           scope={accessScope}
           mode={task.runtime_mode}

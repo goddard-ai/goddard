@@ -1,3 +1,4 @@
+import type { EnvironmentOption } from './execution-environment'
 import type { AccessOption } from './access-mode'
 import type { FavoriteOption } from './favorite-cycle'
 import type { AgentSession, ProviderModel } from '@waku/client'
@@ -74,7 +75,7 @@ export function effortOptions(
 }
 
 export type ChoiceCursor = {
-  rows: (WorkspaceOption | EffortOption | FavoriteOption | AccessOption)[]
+  rows: (WorkspaceOption | EffortOption | FavoriteOption | AccessOption | EnvironmentOption)[]
   index: number
   armed: boolean
 }
@@ -84,6 +85,11 @@ export function stepChoice(cursor: ChoiceCursor, direction: number) {
     cursor.index < 0 ? (direction < 0 ? count - 1 : 0) : (cursor.index + direction + count) % count
   return { ...cursor, index }
 }
+export function stepAccess(cursor: ChoiceCursor) {
+  const modes = cursor.rows.filter((row) => row.kind === 'access')
+  const index = cursor.index >= modes.length ? -1 : cursor.index
+  return { ...cursor, index: stepChoice({ ...cursor, rows: modes, index }, 1).index }
+}
 export function openChoices(rows: ChoiceCursor['rows'], armed: boolean, direction = 1) {
   const cursor = { rows, index: rows.findIndex((row) => row.selected), armed }
   return armed ? stepChoice(cursor, direction) : { ...cursor, index: Math.max(0, cursor.index) }
@@ -92,18 +98,37 @@ export function openChoices(rows: ChoiceCursor['rows'], armed: boolean, directio
 export function effortKeys(
   bytes?: ArrayBuffer,
   mode: 'favorites' | 'effort' | 'access' = 'effort',
+  environmentEnabled = false,
 ) {
   if (mode === 'access') {
     const controls = resolveShortcut(bytes, 'workspace.toggle_runtime_mode_picker', '', '', [
       'secondary',
       '.',
     ]).map((keys) => ({ keys, action: 'forward' as const }))
-    const sequence = shortcutSequence<'forward'>()
+    const environment = resolveShortcut(bytes, 'workspace.toggle_environment', '', '', [
+      'secondary',
+      'shift',
+      '.',
+    ]).map((keys) => ({ keys, action: 'environment' as const }))
+    const sequence = shortcutSequence<'forward' | 'environment'>()
     return {
       hint: undefined,
       reset: sequence.reset,
       match(event: KeyboardEvent) {
-        return sequence.match(event, event.isComposing, controls)
+        return sequence.match(
+          event.code === 'Period'
+            ? {
+                key: '.',
+                metaKey: event.metaKey,
+                ctrlKey: event.ctrlKey,
+                altKey: event.altKey,
+                shiftKey: event.shiftKey,
+                repeat: event.repeat,
+              }
+            : event,
+          event.isComposing,
+          environmentEnabled ? [...controls, ...environment] : controls,
+        )
       },
     }
   }

@@ -1,0 +1,1 @@
+- In One, use Command-Shift-period to choose This Mac, Sandbox VM, or a supported provider’s cloud for a draft when the sandbox experiment is enabled.

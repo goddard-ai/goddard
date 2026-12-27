@@ -1,3 +1,4 @@
+import { taskEnvironment } from '@waku/client'
 import type { ProjectName } from './project-display-names'
 import type { AgentSession, Project, WakuClient, WorkspaceMove } from '@waku/client'
 import { retireWorkspace } from './workspace-use'
@@ -101,7 +102,7 @@ export function canSwitchProject(task: AgentSession) {
     !task.friend_peer_id &&
     !task.planning &&
     task.archived_at == null &&
-    (task.environment ?? (task.sandboxed ? 'sandbox' : 'local')) === 'local' &&
+    taskEnvironment(task) === 'local' &&
     !(task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
   )
 }

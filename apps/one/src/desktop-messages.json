@@ -874,6 +874,46 @@
     "ja": "フルアクセスを有効にする",
     "zh-CN": "启用完全访问"
   },
+  "sandbox.environment": {
+    "en": "Environment",
+    "ja": "環境",
+    "zh-CN": "环境"
+  },
+  "sandbox.this_mac": {
+    "en": "This Mac",
+    "ja": "この Mac",
+    "zh-CN": "这台 Mac"
+  },
+  "sandbox.this_mac_description": {
+    "en": "Run commands and edits on this Mac",
+    "ja": "この Mac でコマンドと編集を実行",
+    "zh-CN": "在此 Mac 上运行命令和编辑"
+  },
+  "sandbox.sandbox_vm": {
+    "en": "Sandbox VM",
+    "ja": "サンドボックス VM",
+    "zh-CN": "沙箱 VM"
+  },
+  "sandbox.sandbox_vm_description": {
+    "en": "Run in an isolated Linux VM",
+    "ja": "分離された Linux VM で実行",
+    "zh-CN": "在隔离的 Linux 虚拟机中运行"
+  },
+  "sandbox.sandbox_vm_unsupported": {
+    "en": "{provider} can't start in a VM yet — pick This Mac.",
+    "ja": "{provider} はまだ VM で起動できません — この Mac を選んでください。",
+    "zh-CN": "{provider} 暂时无法在 VM 中启动 — 请选择这台 Mac。"
+  },
+  "sandbox.provider_cloud": {
+    "en": "%{provider} Cloud",
+    "ja": "%{provider} クラウド",
+    "zh-CN": "%{provider} 云端"
+  },
+  "sandbox.provider_cloud_description": {
+    "en": "Run in %{provider}'s hosted environment — pushed commits only",
+    "ja": "%{provider} のホスト環境で実行 — プッシュ済みのコミットのみ",
+    "zh-CN": "在 %{provider} 的托管环境中运行 — 仅包含已推送的提交"
+  },
   "computer_use.allow_for_task": {
     "en": "Allow for task",
     "ja": "このタスクで許可",

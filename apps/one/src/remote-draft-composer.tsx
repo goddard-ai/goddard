@@ -1,3 +1,4 @@
+import { resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences } from './access-mode'
 import { cleanupDraftCheckout } from './draft-worktree-cleanup'
 import { remoteSavedTerminalUses, remoteTerminalUses } from './remote-terminals'
@@ -12,6 +13,7 @@ import { useRemoteSubmission } from './remote-submission-recovery'
 import {
   browserComposerPreferenceStorage,
   readComposerPreferences,
+  sameSessionRuntimeOptions,
   type AgentSession,
   type WakuClient,
 } from '@waku/client'
@@ -344,6 +346,7 @@ export function RemoteDraftComposer({
           )}
           send={async (task, text, attachments, _steer, annotations) => {
             if (!client || !current() || operation.current ||
+                !sameSessionRuntimeOptions(latestDraft.current, task) ||
                 JSON.stringify(latestDraft.current.workspace) !== JSON.stringify(task.workspace))
               throw new Error('The remote draft or its workspace changed.')
             const recovery = journal()
@@ -354,10 +357,11 @@ export function RemoteDraftComposer({
             let acknowledged = false
             operation.current = 'submit'
             try {
+              const resolved = await resolveDraftEnvironment(client, task, remoteScope)
               await startRemoteTask(
                 client,
                 current,
-                task,
+                resolved,
                 path,
                 text,
                 attachments,

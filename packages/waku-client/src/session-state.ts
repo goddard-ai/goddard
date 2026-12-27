@@ -44,10 +44,16 @@ export function promptConfigurationForSession(session: AgentSession): PromptConf
   }
 }
 
+export function taskEnvironment(task: Pick<AgentSession, 'environment' | 'sandboxed'>) {
+  const environment = task.environment ?? 'local'
+  return environment === 'local' && task.sandboxed ? 'sandbox' : environment
+}
+
 /** Refresh live transcript state without silently changing a prompt's selected options. */
 export function sameSessionRuntimeOptions(left: AgentSession, right: AgentSession): boolean {
   return left.provider === right.provider
     && left.runtime_mode === right.runtime_mode
+    && taskEnvironment(left) === taskEnvironment(right)
     && (left.model ?? null) === (right.model ?? null)
     && (left.reasoning_effort ?? null) === (right.reasoning_effort ?? null)
     && (left.service_tier ?? null) === (right.service_tier ?? null)

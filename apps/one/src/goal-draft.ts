@@ -1,8 +1,9 @@
-import { reconcileSavedSession, setTitleFromPrompt, type AgentSession } from '@waku/client'
+import { taskEnvironment, reconcileSavedSession, setTitleFromPrompt, type AgentSession } from '@waku/client'
 import type { CompactTarget } from './compact-context'
 import { createDraftWorktree } from './draft-workspace'
 
 export type GoalDraftOwner = {
+  resolveEnvironment?: () => Promise<AgentSession>
   worktreeOptions?: import('./draft-workspace').WorktreeOptions
   current: () => boolean
   created: (task: AgentSession) => void
@@ -49,7 +50,9 @@ export async function activateGoalDraft(
       throw new Error('The selected draft changed.')
   }
   check()
-  const prepared = prepareGoalTask(task, objective)
+  const resolved = draftGoal.resolveEnvironment ? await draftGoal.resolveEnvironment() : task
+  check()
+  const prepared = prepareGoalTask(resolved, objective)
   const catalog = await client.request({ type: 'loadTaskState' })
   check()
   if (
@@ -86,6 +89,8 @@ export async function activateGoalDraft(
     throw cause
   }
   draftGoal.created(saved)
+  if (taskEnvironment(saved) !== taskEnvironment(ready))
+    throw new Error('The saved environment changed. Reopen the task.')
   if (
     ready.workspace?.kind === 'worktree' &&
     (saved.workspace?.kind !== 'worktree' || saved.workspace.path !== ready.workspace.path)

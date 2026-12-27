@@ -1,4 +1,12 @@
-import { createContext, useContext, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import {
+  Fragment,
+  createContext,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react'
 import { Dialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import type { AgentSession } from '@waku/client'
@@ -13,6 +21,7 @@ import {
   workspaceOptions,
   workspaceKeys,
   workspaceHold,
+  stepAccess,
   stepChoice,
   openChoices,
   type ChoiceCursor,
@@ -85,6 +94,7 @@ export function KeyboardChoicePicker({
   }
   function finish(index?: number) {
     const selected = index === undefined ? undefined : current.current?.rows[index]
+    if (selected?.kind === 'environment' && selected.disabled) return
     if (selected && latest.current.disabled && mode !== 'access') return
     show(null)
     if (
@@ -95,10 +105,11 @@ export function KeyboardChoicePicker({
     )
       latest.current.choose(selected)
   }
+  const environmentEnabled = rows.some((row) => row.kind === 'environment')
   useLayoutEffect(() => {
     const profile =
       mode !== 'workspace'
-        ? effortKeys(desktopShortcutProfile(), mode)
+        ? effortKeys(desktopShortcutProfile(), mode, environmentEnabled)
         : workspaceKeys(desktopShortcutProfile())
     const held = (event: KeyboardEvent) =>
       mode === 'favorites'
@@ -123,6 +134,8 @@ export function KeyboardChoicePicker({
         return
       }
       const match = profile.match(e)
+      if (match === 'environment' && !latest.current.rows.some((row) => row.kind === 'environment'))
+        return
       if (!active && !match) return
       if (
         !active &&
@@ -137,8 +150,17 @@ export function KeyboardChoicePicker({
       e.preventDefault()
       e.stopImmediatePropagation()
       if (match === 'prefix') return
+      if (match === 'environment') {
+        show(openChoices(latest.current.rows, false))
+        return
+      }
       if (match) {
         const armed = held(e) && !(mode === 'access' && latest.current.disabled)
+        if (mode === 'access' && armed) {
+          const cursor = active ?? openChoices(latest.current.rows, false)
+          show(stepAccess({ ...cursor, armed }))
+          return
+        }
         const direction = match === 'backward' ? -1 : 1
         show(
           active
@@ -172,7 +194,7 @@ export function KeyboardChoicePicker({
       document.removeEventListener('keyup', up, true)
       window.removeEventListener('blur', blur)
     }
-  }, [host, blocked, mode])
+  }, [host, blocked, mode, environmentEnabled])
   useLayoutEffect(() => {
     if (cursor) buttons.current[cursor.index]?.focus()
   }, [cursor])
@@ -205,72 +227,85 @@ export function KeyboardChoicePicker({
           )}
           <div className={styles.list}>
             {cursor?.rows.map((row, index) => (
-              <Row
-                type="button"
-                data-favorite={row.kind === 'favorite'}
+              <Fragment
                 key={
                   row.kind === 'favorite'
                     ? JSON.stringify(row.combo)
-                    : row.kind === 'effort' || row.kind === 'access'
+                    : row.kind === 'effort' || row.kind === 'access' || row.kind === 'environment'
                       ? (row.value ?? 'default-effort')
                       : row.kind
                 }
-                aria-disabled={disabled}
-                ref={(node) => {
-                  buttons.current[index] = node
-                }}
-                tabIndex={cursor.index === index ? 0 : -1}
-                autoFocus={cursor.index === index}
-                aria-pressed={row.selected}
-                data-active={cursor.index === index}
-                onFocus={() => highlight(index)}
-                onMouseMove={() => highlight(index)}
-                onClick={() => finish(index)}
               >
-                {row.kind === 'favorite' ? (
-                  <>
-                    <span className={styles.label}>
-                      <span className={styles.name}>
-                        <span className={styles.truncate}>{row.label}</span>
-                        {row.detail && <span className={styles.trait}>{row.detail}</span>}
-                        {row.combo.fast && (
-                          <svg
-                            role="img"
-                            aria-label={desktopText(locale, 'keyboard_options.fast')}
-                            width={11.5}
-                            height={11.5}
-                            viewBox={zapMark.viewBox}
-                            fill="currentColor"
-                          >
-                            {zapMark.paths.map((path, i) => (
-                              <path key={i} {...path} />
-                            ))}
-                          </svg>
-                        )}
-                      </span>
-                      <span className={styles.provider}>
-                        <ProviderMark name={providers[row.combo.provider].icon} size={12} />
-                        {row.subtitle}
-                      </span>
-                    </span>
-                    {row.hint && <span className={styles.hint}>{row.hint}</span>}
-                  </>
-                ) : (
-                  <>
-                    {row.kind === 'access' && <AccessIcon icon={row.icon} size={14} />}
-                    {row.kind !== 'access' && row.kind !== 'effort' && (
-                      <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
-                    )}
-                    <span className={styles.label}>
-                      {row.label}
-                      {(row.kind === 'effort' || row.kind === 'access') && row.description && (
-                        <span className={styles.description}>{row.description}</span>
-                      )}
-                    </span>
-                    {row.selected && <PickerIcon icon="check" size={12} />}
-                  </>
+                {row.kind === 'environment' && cursor.rows[index - 1]?.kind !== 'environment' && (
+                  <div className={styles.title}>{desktopText(locale, 'sandbox.environment')}</div>
                 )}
-              </Row>
+                <Row
+                  type="button"
+                  data-favorite={row.kind === 'favorite'}
+                  aria-disabled={disabled || (row.kind === 'environment' && row.disabled)}
+                  ref={(node) => {
+                    buttons.current[index] = node
+                  }}
+                  tabIndex={cursor.index === index ? 0 : -1}
+                  autoFocus={cursor.index === index}
+                  aria-pressed={row.selected}
+                  data-active={cursor.index === index}
+                  onFocus={() => highlight(index)}
+                  onMouseMove={() => highlight(index)}
+                  onClick={() => finish(index)}
+                >
+                  {row.kind === 'favorite' ? (
+                    <>
+                      <span className={styles.label}>
+                        <span className={styles.name}>
+                          <span className={styles.truncate}>{row.label}</span>
+                          {row.detail && <span className={styles.trait}>{row.detail}</span>}
+                          {row.combo.fast && (
+                            <svg
+                              role="img"
+                              aria-label={desktopText(locale, 'keyboard_options.fast')}
+                              width={11.5}
+                              height={11.5}
+                              viewBox={zapMark.viewBox}
+                              fill="currentColor"
+                            >
+                              {zapMark.paths.map((path, i) => (
+                                <path key={i} {...path} />
+                              ))}
+                            </svg>
+                          )}
+                        </span>
+                        <span className={styles.provider}>
+                          <ProviderMark name={providers[row.combo.provider].icon} size={12} />
+                          {row.subtitle}
+                        </span>
+                      </span>
+                      {row.hint && <span className={styles.hint}>{row.hint}</span>}
+                    </>
+                  ) : (
+                    <>
+                      {(row.kind === 'access' || row.kind === 'environment') && (
+                        <AccessIcon icon={row.icon} size={14} />
+                      )}
+                      {row.kind !== 'access' &&
+                        row.kind !== 'environment' &&
+                        row.kind !== 'effort' && (
+                          <PickerIcon icon={row.kind === 'local' ? 'local' : 'fork'} size={14} />
+                        )}
+                      <span className={styles.label}>
+                        {row.label}
+                        {(row.kind === 'effort' ||
+                          row.kind === 'access' ||
+                          row.kind === 'environment') &&
+                          row.description && (
+                            <span className={styles.description}>{row.description}</span>
+                          )}
+                      </span>
+                      {row.selected && <PickerIcon icon="check" size={12} />}
+                    </>
+                  )}
+                </Row>
+              </Fragment>
             ))}
           </div>
           <Dialog.Description className={styles.hint}>

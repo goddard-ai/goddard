@@ -1,3 +1,4 @@
+import type { Environment, EnvironmentOption } from './execution-environment'
 import { useContext, useState } from 'react'
 import { Dialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -14,12 +15,16 @@ export function AccessPicker({
   project,
   mode,
   disabled,
+  environments,
+  chooseEnvironment,
   choose,
 }: {
   scope: string | null
   project: string
   mode: AccessMode
   disabled: boolean
+  environments: EnvironmentOption[]
+  chooseEnvironment: (value: Environment) => void
   choose: (mode: AccessMode) => Promise<boolean>
 }) {
   const locale = useContext(DesktopLanguage)
@@ -49,10 +54,11 @@ export function AccessPicker({
     <>
       <KeyboardChoicePicker
         mode="access"
-        rows={accessOptions(locale, mode)}
+        rows={[...accessOptions(locale, mode), ...environments]}
         blocked={confirm}
         disabled={disabled}
         choose={(row) => {
+          if (row.kind === 'environment' && !row.disabled) chooseEnvironment(row.value)
           if (row.kind === 'access') void apply(row.value)
         }}
       />

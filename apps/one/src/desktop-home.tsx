@@ -1,3 +1,4 @@
+import { importEnvironment, resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences, importAccessDefaults } from './access-mode'
 import { BranchCommandHost } from './branch-keyboard-picker'
 import { BackgroundPanel } from './background-work-view'
@@ -1662,6 +1663,7 @@ function DesktopWorkspace() {
       try {
         legacy = readMacDesktopState()
         importAccessDefaults(desktopPreferencesOwner, legacy)
+        importEnvironment(desktopPreferencesOwner, legacy)
         setModelWindows(rememberedWindows(legacy))
         const imported = (legacy as { recent_model_uses?: unknown } | null)?.recent_model_uses
         setRecentUses((items) => recentModels(items, imported))
@@ -2529,6 +2531,7 @@ function DesktopWorkspace() {
       if (preparedDrafts.current.has(task.id))
         throw new Error('The task has already started.')
       setDraftTask((current) => (current?.id === task.id ? { ...current, ...patch } : current))
+      if (patch.environment !== undefined) return
     } else {
       await saveModelSettings(client, next)
       refreshWorkspace.current?.()
@@ -2673,6 +2676,7 @@ function DesktopWorkspace() {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
       goalChanged: followUps$.observeGoal,
       draftGoal: task.id === draftTask?.id ? {
+        resolveEnvironment: () => resolveDraftEnvironment(client, task, selectionScope),
         worktreeOptions: desktopPreferences.workspace,
         current: () => selectedTaskRef.current === task && !preparedDrafts.current.has(task.id),
         created: (saved) => {
@@ -8242,8 +8246,10 @@ function DesktopWorkspace() {
                 if (!prepared) {
                   const project = projects.find((entry) => entry.id === task.project_id)
                   if (!project) throw new Error('The task project is unavailable.')
+                  const resolved = await resolveDraftEnvironment(connectedClient, task, selectionScope)
+                  checkDraft()
                   prepared = {
-                    ...prepareNewTask(task, text, attachments, annotations),
+                    ...prepareNewTask(resolved, text, attachments, annotations),
                     expectedProjectPath: project.path,
                     worktreeOptions: desktopPreferences.workspace,
                     saved: false,
