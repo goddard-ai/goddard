@@ -1,0 +1,1 @@
+- Boss Chat shows a chevron at the right edge of quoted messages only when they’re cut off. Hover over an event to see its copy button and timestamp.

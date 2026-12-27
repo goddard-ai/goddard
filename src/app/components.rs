@@ -1267,7 +1267,7 @@ fn render_markdown_message_body<'a>(
 }
 
 pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement {
-    use super::transcript::BOSS_CHAT_GROUP_GAP;
+    use super::transcript::{BOSS_CHAT_GROUP_GAP, BOSS_EVENT_GROUP};
 
     let MessageRender {
         boss_chat,
@@ -1315,6 +1315,10 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         .clone()
         .unwrap_or_else(|| SharedString::from(waku_protocol::model::atom_visible_text(&content)));
     let message_id = message.id;
+    // Boss event headers and routing notices share the row's hover target.
+    let footer_group = |message_group: SharedString| {
+        if boss_chat { BOSS_EVENT_GROUP.into() } else { message_group }
+    };
     let role = message.role;
     let offer_speed_reader =
         role == MessageRole::Assistant && message.notice.is_none() && !content.trim().is_empty();
@@ -1707,8 +1711,8 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     SharedString::from(content.clone()),
                     copied,
                     false,
-                    group_name,
-                    boss_chat,
+                    footer_group(group_name),
+                    false,
                     true,
                     None,
                     user_message_action,
@@ -1761,8 +1765,8 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                         copy_content,
                         copied,
                         show_response_token_speed,
-                        group_name,
-                        boss_chat,
+                        footer_group(group_name),
+                        false,
                         false,
                         assistant_message_action,
                         None,

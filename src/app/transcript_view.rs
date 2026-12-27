@@ -1,6 +1,6 @@
 use super::boss::QueuedCardPhase;
 use super::right_panel::{DiffRowStyle, render_diff_code_row};
-use super::transcript::BOSS_CHAT_GROUP_GAP;
+use super::transcript::{BOSS_CHAT_GROUP_GAP, BOSS_EVENT_GROUP};
 use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
@@ -2544,7 +2544,7 @@ impl Waku {
             .unwrap_or_default();
         let inner = match kind {
             TranscriptRowKind::BossChatContext(id) if self.boss_context_is_quote(id) => {
-                self.boss_quote(id, &theme, cx)
+                self.boss_quote(id, &theme, window, cx)
             }
             TranscriptRowKind::BossUnreadDivider(_) => unread_divider(&theme).into_any_element(),
             TranscriptRowKind::BossChatDeliverable(index) => {
@@ -2589,11 +2589,10 @@ impl Waku {
                         let footer = render_message_footer(
                             &theme, &message, message.created_at, message.content.clone().into(),
                             self.copied_message_feedback.contains_key(&message.id), false,
-                            format!("boss-event-group-{}", message.id).into(), false, false,
+                            BOSS_EVENT_GROUP.into(), false, false,
                             None, None, None, reply, cx.entity().downgrade(),
                         );
                         return div()
-                            .group(SharedString::from(format!("boss-event-group-{}", message.id)))
                             .w_full()
                             .flex()
                             .flex_col()
@@ -3087,6 +3086,7 @@ impl Waku {
                     .max_w(px(CONTENT_MAX_WIDTH))
                     .min_w_0()
                     .when_some(new_content_dot, |column, dot| column.relative().child(dot))
+                    .when(boss_chat_key.is_some(), |event| event.group(BOSS_EVENT_GROUP))
                     .children(boss_header)
                     .child(inner)
                     .children(boss_routing_notice)
@@ -3159,10 +3159,9 @@ impl Waku {
         };
         let copied = self.copied_message_feedback.contains_key(&message.id);
         let action = self.assistant_message_action_for_message(message_index);
-        let force_visible = boss_chat
-            || self
-                .hovered_response_row
-                .is_some_and(|(hovered_turn_id, _)| hovered_turn_id == turn_id);
+        let force_visible = self
+            .hovered_response_row
+            .is_some_and(|(hovered_turn_id, _)| hovered_turn_id == turn_id);
         let footer = render_message_footer(
             theme,
             &message,
@@ -6380,7 +6379,13 @@ impl Waku {
         }
     }
 
-    fn boss_quote(&self, id: Uuid, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn boss_quote(
+        &self,
+        id: Uuid,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         use waku_protocol::boss_chat::EventContent;
         let reader = &self.boss_ui.chat_reading;
         let content = self.transcript_boss_chat_key().and_then(|key| {
@@ -6403,6 +6408,29 @@ impl Waku {
         let Some(text) = content else {
             return div().into_any_element();
         };
+        let preview = SharedString::from(text.replace(['\r', '\n'], " "));
+        let padding = px(8.0);
+        let font_size = sp(13.0);
+        // Measure before reserving space for the chevron so it never causes
+        // the very truncation that makes it appear.
+        let width = self.transcript_layout_width.get() - padding - px(2.0);
+        let line = window.text_system().layout_line(
+            preview.clone(),
+            font_size.to_pixels(window.rem_size()),
+            &[window.text_style().to_run(preview.len())],
+            None,
+        );
+        let quote = div()
+            .w_full()
+            .pl(padding)
+            .border_l_2()
+            .border_color(theme.border_subtle)
+            .text_size(font_size)
+            .text_color(theme.text_secondary);
+        if line.width <= width {
+            return quote.child(preview).into_any_element();
+        }
+
         let expanded = reader.expanded_quotes.contains(&id);
         let control = format!("boss-quote-{id}");
         let focus = self.transcript_control_focus(control.clone(), cx);
@@ -6411,18 +6439,12 @@ impl Waku {
         } else {
             "icons/chevron-right.svg"
         };
-        div()
+        quote
             .id(SharedString::from(control))
             .track_focus(&focus)
             .tab_index(0)
-            .w_full()
             .flex()
             .gap(px(5.0))
-            .pl(px(8.0))
-            .border_l_2()
-            .border_color(theme.border_subtle)
-            .text_size(sp(13.0))
-            .text_color(theme.text_secondary)
             .cursor_pointer()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
@@ -6434,18 +6456,14 @@ impl Waku {
                 this.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
                 cx.notify();
             })
-            .child(icon(arrow, 14.0, theme.text_secondary))
             .child(
                 div()
                     .min_w_0()
                     .flex_1()
                     .when(!expanded, |body| body.truncate())
-                    .child(if expanded {
-                        text
-                    } else {
-                        text.replace(['\r', '\n'], " ")
-                    }),
+                    .child(if expanded { text.into() } else { preview }),
             )
+            .child(icon(arrow, 14.0, theme.text_secondary).flex_none())
             .into_any_element()
     }
 
@@ -6547,7 +6565,6 @@ impl Waku {
             )
             .into_any_element();
         let reply = self.boss_reply_button_for(event.id, appearance, &title, theme, cx);
-        let group = SharedString::from(format!("boss-file-{appearance}"));
         let mut message = Message::new(MessageRole::Assistant, &title);
         message.id = event.id;
         let footer = render_message_footer(
@@ -6557,8 +6574,8 @@ impl Waku {
             title.into(),
             self.copied_message_feedback.contains_key(&event.id),
             false,
-            group.clone(),
-            true,
+            BOSS_EVENT_GROUP.into(),
+            false,
             false,
             None,
             None,
@@ -6567,7 +6584,6 @@ impl Waku {
             cx.entity().downgrade(),
         );
         div()
-            .group(group)
             .w_full()
             .flex()
             .flex_col()
