@@ -53,3 +53,26 @@ export function rightPanelOpen(panel: TaskPanel | null) {
 export function requestedTaskPanel(panel: TaskPanel | null): TaskPanel {
   return panel && !rightPanelOpen(panel) ? panel : 'right'
 }
+
+// Command-W addresses the topmost workspace surface. A floating terminal
+// only closes its shell when the pane itself has focus.
+export function workspaceCloseTarget(state: {
+  blocked: boolean
+  projectFile: boolean
+  floating: boolean
+  paneFocused: boolean
+  panel: TaskPanel | null
+  mainTerminal: boolean
+  pasted: boolean
+  tab: boolean
+}) {
+  if (state.blocked) return 'blocked'
+  if (state.projectFile) return 'project'
+  if (state.floating) return state.paneFocused ? 'pane' : 'dismiss'
+  if (state.panel === 'git' || state.panel === 'chooser') return 'hide'
+  if (recoveryPanel(state.panel)) return 'blocked'
+  if (state.mainTerminal) return 'main'
+  if (state.pasted) return 'paste'
+  if (state.tab) return 'tab'
+  return state.panel ? 'hide' : 'window'
+}

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import {
   focusReviewTree,
   taskPanelShortcut,
+  workspaceCloseTarget,
   panelChoices,
   rightPanelOpen,
   requestedTaskPanel,
@@ -64,4 +65,32 @@ test('direct review and file requests skip the chooser without replacing a recov
     expect(rightPanelOpen(panel)).toBe(false)
     expect(requestedTaskPanel(panel)).toBe(panel)
   }
+})
+
+test('Close addresses the topmost workspace layer before the window', () => {
+  const empty = {
+    blocked: false,
+    projectFile: false,
+    floating: false,
+    paneFocused: false,
+    mainTerminal: false,
+    pasted: false,
+    tab: false,
+    panel: null,
+  }
+  const tab = { ...empty, tab: true }
+  const card = { ...tab, floating: true }
+  expect(workspaceCloseTarget({ ...card, blocked: true })).toBe('blocked')
+  expect(workspaceCloseTarget({ ...card, projectFile: true })).toBe('project')
+  expect(workspaceCloseTarget({ ...card, paneFocused: true })).toBe('pane')
+  expect(workspaceCloseTarget({ ...card, panel: 'git' })).toBe('dismiss')
+  expect(workspaceCloseTarget({ ...tab, panel: 'git' })).toBe('hide')
+  expect(workspaceCloseTarget({ ...tab, panel: 'chooser' })).toBe('hide')
+  expect(workspaceCloseTarget({ ...tab, panel: 'sync' })).toBe('blocked')
+  expect(workspaceCloseTarget({ ...tab, panel: 'landing' })).toBe('blocked')
+  expect(workspaceCloseTarget({ ...tab, mainTerminal: true })).toBe('main')
+  expect(workspaceCloseTarget({ ...tab, pasted: true })).toBe('paste')
+  expect(workspaceCloseTarget({ ...tab, panel: 'files' })).toBe('tab')
+  expect(workspaceCloseTarget(tab)).toBe('tab')
+  expect(workspaceCloseTarget(empty)).toBe('window')
 })

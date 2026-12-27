@@ -28,7 +28,7 @@ import { taskNotificationTarget } from './task-notification-target'
 import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
-import { useAppEvent } from 'one/desktop'
+import { useAppEvent, useWindow } from 'one/desktop'
 import {
   appendDeepLinkPrompt,
   desktopDeepLink,
@@ -75,7 +75,7 @@ import {
 } from '@waku/client'
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
-import { One } from 'one'
+import { One, useCommand } from 'one'
 import { AlertDialog, ContextMenu } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
@@ -203,7 +203,7 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, taskPanelShortcut, type GitRecoveryPanel, type TaskPanel } from './task-panel'
+import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, taskPanelShortcut, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
 import { saveResolutionDraft } from './git-sync'
 import { GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
@@ -5047,10 +5047,26 @@ function DesktopWorkspace() {
     }
     activateTab(tab)
   }
+  function closePastedText(id: string) {
+    if (!activePastedText) return
+    const index = pastedTextTabs.findIndex((tab) => tab.id === id)
+    const remaining = pastedTextTabs.filter((tab) => tab.id !== id)
+    const active = id === activePastedText.id
+      ? (remaining[index] ?? remaining.at(-1))?.id ?? ''
+      : activePastedText.id
+    setPastedTextPanel({ tabs: remaining, active })
+    if (!remaining.length) pastedTextTabs[index]?.restoreFocus()
+  }
+  function requestCloseGroup(id: string) {
+    const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
+    if (!group) return
+    if (group.members.length === 1) requestCloseTerminal(id)
+    else setTerminalToClose(group.members.map(item => item.id))
+  }
   function closeTab(tab: PanelTab) {
     if (tab.kind === 'terminal') {
-      if (remoteSelected) remoteTerminal.current?.({ type: 'close', id: tab.id })
-      else requestCloseTerminal(tab.id)
+      if (remoteSelected) remoteTerminal.current?.({ type: 'closeGroup', id: tab.id })
+      else requestCloseGroup(tab.id)
       return
     }
     if (tab.kind === 'files') {
@@ -5104,6 +5120,55 @@ function DesktopWorkspace() {
       setTaskPanel(next === 'right' ? 'chooser' : next)
     }
   }
+
+  const desktopWindow = useWindow()
+  useCommand('closeSurface', () => {
+    const remote = !!remoteSelected && !selectedTerminalId
+    const pane = remote ? remoteTerminalFocused.current :
+      focusedTerminalId && frames.has(focusedTerminalId) ? focusedTerminalId : null
+    const floating = remote ? remoteDockVisible && !sideTerminalScopes.has(pageScope)
+      : !selectedTerminalId && !!surface && terminalIsVisible(surface) && !showSideTerminal
+    const target = workspaceCloseTarget({
+      blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+        promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
+        fileFinderOpen || remoteFinderOpen || inboxOpen || (daemonSettings && !projectFile) ||
+        document.querySelector('[role="dialog"], [role="menu"]')),
+      projectFile: !!projectFile,
+      floating, paneFocused: !!pane, panel: taskPanel,
+      mainTerminal: !!selectedTerminalId,
+      pasted: !!activePastedText && !taskPanel && !browserVisible && !showSideTerminal,
+      tab: !!selectedTab,
+    })
+    switch (target) {
+      case 'blocked': return
+      case 'project': return setProjectFile(null)
+      case 'dismiss':
+        if (remote) remoteTerminal.current?.('hide')
+        else if (surface) hideDockedTerminal(surface)
+        return
+      case 'pane':
+        if (pane && remote) remoteTerminal.current?.({ type: 'close', id: pane })
+        else if (pane) requestCloseTerminal(pane)
+        return
+      case 'main':
+        if (selectedTerminalId) requestCloseGroup(selectedTerminalId)
+        return
+      case 'paste':
+        if (activePastedText) closePastedText(activePastedText.id)
+        return
+      case 'hide': setMode(null); break
+      case 'tab':
+        if (!selectedTab) return
+        closeTab(selectedTab)
+        if (pageTabs.length > 1 || selectedTab.kind === 'terminal') return
+        break
+      case 'window': return desktopWindow.close()
+    }
+    if (remote) remoteFocus.current?.()
+    else if (selectedTask) setComposerFocus(current => ({
+      taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+    }))
+  })
 
   useEffect(() => {
     const onKeyDown = (raw: Event) => {
@@ -5209,9 +5274,6 @@ function DesktopWorkspace() {
       } else if (event.shiftKey && event.key.toLowerCase() === 't') {
         event.preventDefault()
         openTerminals()
-      } else if (!event.shiftKey && event.key.toLowerCase() === 'w' && selectedTerminalId) {
-        event.preventDefault()
-        requestCloseTerminal(selectedTerminalId)
       } else if (!event.shiftKey && event.key.toLowerCase() === 'j') {
         event.preventDefault()
         toggleTaskTerminal()
@@ -5517,10 +5579,7 @@ function DesktopWorkspace() {
                       pin={() => setTerminals((items) =>
                         items.map((item) => item.id === anchor.id ? { ...item, pinned: !item.pinned } : item),
                       )}
-                      close={() => {
-                        if (members.length === 1) requestCloseTerminal(anchor.id)
-                        else setTerminalToClose(members.map((item) => item.id))
-                      }}
+                      close={() => requestCloseGroup(anchor.id)}
                     />
                   ))}
                 </div>
@@ -6266,7 +6325,10 @@ function DesktopWorkspace() {
                   }
                   onShortcut={(shortcut) => {
                     if (!terminalIsVisible(terminal) || terminalToClose) return
-                    if (shortcut === 'close') requestCloseTerminal(terminal.id)
+                    if (shortcut === 'close') {
+                      if (selectedTerminalId || showSideTerminal) requestCloseGroup(terminal.id)
+                      else requestCloseTerminal(terminal.id)
+                    }
                     else if (shortcut === 'stop-task') {
                       const composer = localPrompt.current
                       if (!selectedTerminalId && terminalIsVisible(terminal) &&
@@ -6967,15 +7029,7 @@ function DesktopWorkspace() {
           tabs={pastedTextTabs}
           active={activePastedText.id}
           select={(id) => setPastedTextPanel((previous) => ({ ...previous, active: id }))}
-          close={(id) => {
-            const index = pastedTextTabs.findIndex((tab) => tab.id === id)
-            const remaining = pastedTextTabs.filter((tab) => tab.id !== id)
-            const active = id === activePastedText.id
-              ? (remaining[index] ?? remaining.at(-1))?.id ?? ''
-              : activePastedText.id
-            setPastedTextPanel({ tabs: remaining, active })
-            if (!remaining.length) pastedTextTabs[index]?.restoreFocus()
-          }}
+          close={closePastedText}
         />
       )}
       {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&

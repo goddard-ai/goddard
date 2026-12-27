@@ -91,3 +91,15 @@ export function confirmedTerminalRow<T extends Member>(
   if (row.members.length === ids.length && row.members.every((item) => ids.includes(item.id)))
     return row
 }
+
+export function confirmedClosingPanes<T extends Member & { closing?: boolean }>(
+  panes: T[],
+  groups: PaneTree[],
+  ids: string[],
+) {
+  const row = confirmedTerminalRow(terminalRows(panes, groups), ids)
+  if (!row) return
+  const targets = row.members.filter((pane) => ids.includes(pane.id))
+  if (targets.some((pane) => pane.closing)) return
+  return targets
+}

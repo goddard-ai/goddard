@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   confirmedTerminalRow,
+  confirmedClosingPanes,
   moveTerminalGroupAfter,
   terminalRows,
   terminalSidebarAge,
@@ -99,4 +100,15 @@ test('a successful pane can supply the unread status for its group', () => {
   expect(
     terminalRows([{ ...item('a'), unreadCompletion: true }, item('b')], groups)[0].unread,
   ).toBe(false)
+})
+
+test('a remote group confirmation cannot close a changed group or a pane already closing', () => {
+  const panes = [item('a'), item('b'), item('c'), item('other')]
+  const ids = ['a', 'c', 'b']
+  expect(confirmedClosingPanes(panes, groups, ids)).toEqual(panes.slice(0, 3))
+  expect(confirmedClosingPanes(panes, groups, ['c'])).toEqual([panes[2]])
+  expect(confirmedClosingPanes(panes, groups, ['a', 'b'])).toBeUndefined()
+  expect(confirmedClosingPanes(panes, [], ids)).toBeUndefined()
+  const busy = panes.map((pane) => ({ ...pane, closing: pane.id === 'b' }))
+  expect(confirmedClosingPanes(busy, groups, ids)).toBeUndefined()
 })
