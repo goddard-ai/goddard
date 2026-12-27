@@ -148,7 +148,10 @@ export function RemoteRewindTranscript({
           .catch(report)
       }}
       onChangeRewind={(text) => setEdit((value) => (value ? { ...value, text } : value))}
-      onCancelRewind={() => setEdit(undefined)}
+      onCancelRewind={() => {
+        setEdit(undefined)
+        focusComposer()
+      }}
       onSubmitRewind={() => {
         if (!coordinator || !edit || edit.busy || props.forking) return
         setEdit({ ...edit, busy: true, error: null })

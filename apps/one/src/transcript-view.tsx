@@ -15,7 +15,7 @@ import type { CommitRequest } from './git-commit-overview-state'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { TranscriptTurnChanges, TranscriptTurnChangesPending } from './transcript-turn-changes'
 import type { CapturedTurnCheckpoint } from './checkpoint-coordinator'
-import { VirtualList } from 'one/ui'
+import { Tooltip, VirtualList } from 'one/ui'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { SavedTranscript } from './transcript-data'
 import { liveTranscriptRows, transcriptRows, type TranscriptRow } from './transcript-rows'
@@ -767,22 +767,49 @@ export function TranscriptView({
         capturedCheckpoint.historyGeneration === rewindGeneration && capturedCheckpoint.cwd === reviewCwd
           ? capturedCheckpoint.checkpoint : undefined
       )
+      const attachments = !!row.message.attachments?.length && (
+        <div className={styles.attachments}>
+          {row.message.attachments.map((attachment, index) => (
+            attachment.pasted_text_preview != null ? (
+              <PastedTextAttachment
+                key={`${attachment.path}-${index}`}
+                client={client}
+                attachment={attachment}
+                canReveal={revealLocalAttachments}
+              />
+            ) : (
+              <AttachmentContextMenu
+                key={`${attachment.path}-${index}`}
+                path={attachment.path}
+                canReveal={revealLocalAttachments && !!client?.connected}
+              >
+                <span className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}>
+                  <AttachmentPreview client={client} attachment={attachment} transcript />
+                  {!attachment.is_image && attachment.name}
+                </span>
+              </AttachmentContextMenu>
+            )
+          ))}
+        </div>
+      )
       return (
         <div
           data-testid="transcript-message"
           data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
           className={`transcript-row transcript-row-${row.message.role}`}
         >
+          {row.message.role === 'user' && attachments}
           {edit && !edit.busy ? (
             <RewindEditor
               text={edit.text}
+              hasAttachments={!!row.message.attachments?.length}
               busy={Boolean(rewindPending)}
               error={rewindPending ? null : edit.error}
               onChange={onChangeRewind}
               onCancel={onCancelRewind}
               onSubmit={onSubmitRewind}
             />
-          ) : (
+          ) : row.message.role !== 'user' || content.trim() ? (
             <div className="transcript-message">
               <TranscriptMarkdown
                 source={content}
@@ -809,32 +836,8 @@ export function TranscriptView({
                 })}
               />
             </div>
-          )}
-          {!!row.message.attachments?.length && (
-            <div className={styles.attachments}>
-              {row.message.attachments.map((attachment, index) => (
-                attachment.pasted_text_preview != null ? (
-                  <PastedTextAttachment
-                    key={`${attachment.path}-${index}`}
-                    client={client}
-                    attachment={attachment}
-                    canReveal={revealLocalAttachments}
-                  />
-                ) : (
-                  <AttachmentContextMenu
-                    key={`${attachment.path}-${index}`}
-                    path={attachment.path}
-                    canReveal={revealLocalAttachments && !!client?.connected}
-                  >
-                    <span className={`${styles.attachment} ${attachment.is_image ? styles.imageAttachment : ''}`}>
-                      <AttachmentPreview client={client} attachment={attachment} transcript />
-                      {!attachment.is_image && attachment.name}
-                    </span>
-                  </AttachmentContextMenu>
-                )
-              ))}
-            </div>
-          )}
+          ) : null}
+          {row.message.role !== 'user' && attachments}
           {removablePreviews?.has(row.message.id) && onRemovePreview && (
             <button
               type="button"
@@ -876,34 +879,41 @@ export function TranscriptView({
             rewindHeader &&
             workspacePath &&
             (task.status === 'idle' || task.status === 'failed') && (
-              <CopyButton
-                type="button"
-                aria-label="Edit message"
-                onClick={() =>
-                  onBeginRewind({
-                    taskId: task.id,
-                    messageId: row.message.id,
-                    turnId: rewindTurn.id,
-                    turnCount: rewindTurn.turn_count,
-                    historyGeneration: rewindGeneration,
-                    cwd: workspacePath,
-                  })
-                }
-              >
-                <svg
-                  viewBox="0 0 14 14"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.2"
-                  strokeLinecap="round"
-                  aria-hidden="true"
+              <Tooltip.Root>
+                <Tooltip.Trigger
+                  className={styles.copyButton()}
+                  aria-label="Revert to here"
+                  onClick={() =>
+                    onBeginRewind({
+                      taskId: task.id,
+                      messageId: row.message.id,
+                      turnId: rewindTurn.id,
+                      turnCount: rewindTurn.turn_count,
+                      historyGeneration: rewindGeneration,
+                      cwd: workspacePath,
+                    })
+                  }
                 >
-                  <g transform="translate(1.7999 1.7996)">
-                    <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
-                    <path d="m6.7601 1.5602 2.0801 2.0801" />
-                  </g>
-                </svg>
-              </CopyButton>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 14 14"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <g transform="translate(1.7999 1.7996)">
+                      <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
+                      <path d="m6.7601 1.5602 2.0801 2.0801" />
+                    </g>
+                  </svg>
+                </Tooltip.Trigger>
+                <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
+                  Revert to here
+                </Tooltip.Popup>
+              </Tooltip.Root>
             )}
           {row.message.role === 'assistant' &&
             row.message.turn_id &&

@@ -6857,13 +6857,17 @@ function DesktopWorkspace() {
                 return edit ? { ...current, [selectedTask.id]: { ...edit, text } } : current
               })
             }
-            onCancelRewind={() =>
+            onCancelRewind={() => {
               setRewindEdits((current) => {
                 const next = { ...current }
                 delete next[selectedTask.id]
                 return next
               })
-            }
+              setComposerFocus((current) => ({
+                taskId: selectedTask.id,
+                sequence: (current?.sequence ?? 0) + 1,
+              }))
+            }}
             onSubmitRewind={() => void submitRewind(selectedTask.id)}
             onRestoreRewind={() => {
               void (async () => {

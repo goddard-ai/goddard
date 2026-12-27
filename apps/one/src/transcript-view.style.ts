@@ -20,6 +20,15 @@ export default {
     color: 'var(--text-secondary)',
   }),
   imageAttachment: css({ padding: '0', overflow: 'hidden', borderRadius: '11px' }),
+  tooltip: css({
+    padding: '6px 9px',
+    borderRadius: '8px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12px',
+    lineHeight: '16px',
+  }),
   copyButton: cva({
     base: {
       display: 'flex',
