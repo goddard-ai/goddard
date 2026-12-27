@@ -1,3 +1,5 @@
+import { observedLanding } from '@waku/client'
+import { checkLandingQueue, pendingLandingConflict } from './git-landing-recovery'
 import { landTask } from './landing-command'
 import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -47,7 +49,7 @@ export function paletteGit(
   projectPath: string | null,
   current: () => boolean,
   notify: (message: string) => void,
-  refresh: (conflict: boolean) => void,
+  refresh: (conflict: boolean, landing?: boolean) => void,
   restoreFocus: () => void,
   remoteOwner?: string | null,
 ) {
@@ -61,10 +63,18 @@ export function paletteGit(
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
   const commitKey = 'goddard.one.pending-commit:' + checkout
+  const readLanding = () => task && workspace
+    ? pendingLandingConflict(localStorage, observedLanding(client, task.id, cwd),
+        daemon, cwd, task.id, remoteOwner ?? undefined, client)
+    : null
+  let landing: ReturnType<typeof readLanding> = null
   let pendingCommit: string | null = null
   let recovery: string | null = null
   try {
     const saved = localStorage.getItem(key)
+    if (saved === null && !pendingGitOperation(checkout) && !gitPanelFor(checkout) &&
+        localStorage.getItem(commitKey) === null)
+      landing = readLanding()
     if (syncDetails(saved)?.picker) {
       recovery = saved
     } else if (!task) {
@@ -90,7 +100,27 @@ export function paletteGit(
       return false
     }
   }
-  if (!stoppedPicker && !available()) return null
+  const recovering = stoppedPicker || !!landing
+  if (!recovering && !available()) return null
+  async function reviewLanding(resolved: boolean) {
+    if (!landing || !cwd || !current() || !client?.connected || pendingGitOperation(checkout)) return
+    try {
+      if (landing.kind === 'queued') await checkLandingQueue(client, landing.job, cwd)
+      if (!current() || !client.connected || pendingGitOperation(checkout)) return
+      if (localStorage.getItem(key) !== null || localStorage.getItem(commitKey) !== null ||
+          gitPanelFor(checkout)) return notify('Another Git operation needs attention.')
+      const latest = readLanding()
+      if (!latest || latest.key !== landing.key ||
+          (landing.kind === 'legacy' && (latest.kind !== 'legacy' || latest.record !== landing.record)))
+        return notify('The selected landing changed.')
+      if (!resolved) return refresh(true, true)
+      if (landing.kind === 'queued') localStorage.setItem(landing.key, 'resolved')
+      else localStorage.removeItem(landing.key)
+      refresh(false)
+    } catch (cause) {
+      notify(cause instanceof Error ? cause.message : 'Could not review the landing.')
+    }
+  }
   async function execute(
     action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string },
   ) {
@@ -118,7 +148,7 @@ export function paletteGit(
             if (current()) notify(detail)
           },
         )
-        if (current()) refresh(conflict)
+        if (current()) refresh(conflict, true)
         return
       }
       if (typeof action === 'string') {
@@ -197,12 +227,12 @@ export function paletteGit(
   }
   return {
     syncScope: { client, daemon, cwd, current, remoteOwner },
-    base: stoppedPicker ? null : base,
+    base: recovering ? null : base,
     client,
-    canChange: !stoppedPicker && canChange,
+    canChange: !recovering && canChange,
     cwd,
     commit:
-      recovery === null
+      !recovering && recovery === null
         ? {
             client,
             cwd,
@@ -219,9 +249,13 @@ export function paletteGit(
         : null,
     land:
       !stoppedPicker && task && workspace
-        ? { client, taskId: task.id, cwd, base, current, run: () => execute('land') }
+        ? {
+            client, taskId: task.id, cwd, base, current,
+            run: () => landing ? reviewLanding(false) : execute('land'),
+          }
         : null,
-    commands: !stoppedPicker && pendingCommit === null ? paletteGitEntries(recovery) : [],
+    acknowledgeLanding: landing ? () => reviewLanding(true) : null,
+    commands: !recovering && pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

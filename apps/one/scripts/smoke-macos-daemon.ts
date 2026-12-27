@@ -6,7 +6,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadComposerDrafts, WakuClient, type AgentSession, type Project } from '@waku/client'
+import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type Project } from '@waku/client'
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
@@ -23,6 +23,9 @@ import { loadCommitReview, runCommitAction, type CommitContext } from '../src/gi
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
+import {
+  checkLandingQueue, landingResolutionPrompt, mergeLandingInstead, pendingLandingConflict, verifyLandingCheckout,
+} from '../src/git-landing-recovery'
 import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
@@ -694,6 +697,44 @@ async function checkBaseChange(
     git(worktree, 'rev-parse', 'HEAD') !== stoppedHead ||
     git(worktree, 'diff', '--name-only', '--diff-filter=U').trim() !== 'topic.txt'
   ) throw new Error('Chat handoff did not preserve the conflict and update both linked tasks.')
+
+  // Land the same divergent branches through the real daemon queue. A merge
+  // retry must replace the old rebase job without moving either branch.
+  git(worktree, 'rebase', '--abort')
+  const baseHead = git(baseCheckout, 'rev-parse', 'HEAD')
+  const queue = landingStore(client)
+  const submit = (base: string, strategy: 'rebase' | 'merge') =>
+    queue.land(owner.id, worktree, base, strategy)
+  const pending = () => pendingLandingConflict(
+    { getItem: () => null }, observedLanding(client, owner.id, worktree), 'local', worktree, owner.id, undefined, client,
+  )
+  const result = await submit(conflictBase, 'rebase')
+  const observedJob = observedLanding(client, owner.id, worktree)?.job
+  if (!observedJob || !await verifyLandingCheckout(client, worktree, observedJob))
+    throw new Error('The landing queue used another checkout.')
+  const first = pending()
+  if (!('conflict' in result) || result.conflict.in_progress !== 'rebase' ||
+      !result.conflict.files.includes('topic.txt') || first?.kind !== 'queued')
+    throw new Error('The landing rebase did not expose its stopped job and file.')
+  await checkLandingQueue(client, first.job, worktree)
+  const retry = await mergeLandingInstead(
+    client, owner.id, worktree, result.conflict, () => client.connected && pending()?.key === first.key,
+    () => {}, (base) => submit(base, 'merge'),
+  )
+  const second = pending()
+  if (!('conflict' in retry) || retry.conflict.in_progress !== 'merge' ||
+      !landingResolutionPrompt(retry.conflict).includes('complete the merge') ||
+      second?.kind !== 'queued' || first.key === second.key)
+    throw new Error('The landing merge retry did not replace the original conflict.')
+  await rejects(checkLandingQueue(client, first.job, worktree), /queue changed/)
+  await checkLandingQueue(client, second.job, worktree)
+  const abort = await client.request({
+    type: 'workspace', operation: { type: 'abortSync', cwd: worktree },
+  }, owner.id)
+  if (abort.type !== 'workspace' || abort.result.type !== 'ack' ||
+      git(worktree, 'rev-parse', 'HEAD') !== rebasedHead ||
+      git(baseCheckout, 'rev-parse', 'HEAD') !== baseHead || git(worktree, 'status', '--porcelain'))
+    throw new Error('Aborting the merge failed to restore the original worktree and base.')
 
 }
 

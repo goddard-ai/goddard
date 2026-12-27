@@ -2417,9 +2417,10 @@ function DesktopWorkspace() {
           sameGitTaskPrivacy(initialTask, selectedTaskRef.current) && checkout !== null &&
           checkout === paletteTaskCheckout(selectedTaskRef.current,
             ordinaryProjectsRef.current.find((project) => project.id === selectedTaskRef.current?.project_id)?.path ?? null),
-        notify, (conflict) => {
+        notify, (conflict, landing) => {
           refreshWorkspace.current?.()
-          if (conflict && desktopPreferences.gitPanel) setTaskPanel('git')
+          if (conflict && (landing || desktopPreferences.gitPanel))
+            setTaskPanel(desktopPreferences.gitPanel ? 'git' : 'landing')
         }, () => {
           if (!viewedTask) return
           setComposerFocus((current) => ({
@@ -2449,8 +2450,9 @@ function DesktopWorkspace() {
           checkout === paletteTaskCheckout(task as AgentSession | undefined,
             catalog?.projects.find((project) => project.id === projectId)?.path ?? null)
       },
-      notify, (conflict) => {
-        if (conflict && desktopPreferences.gitPanel) setTaskPanel('git')
+      notify, (conflict, landing) => {
+        if (conflict && (landing || desktopPreferences.gitPanel))
+          setTaskPanel(desktopPreferences.gitPanel ? 'git' : 'landing')
         void remotes.connect(hostId).catch(() => {})
       }, () => remoteFocus.current?.(), paletteRemoteScope)
   }
@@ -6655,6 +6657,7 @@ function DesktopWorkspace() {
           workspace={remoteWorkspace}
           onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
+          landingOnly={taskPanel === 'landing'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           openFile={remoteFileRequest}
@@ -6738,6 +6741,7 @@ function DesktopWorkspace() {
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel])}
           onBackgroundWarning={reportGitWarning}
           rightPanel={taskPanel === 'right'}
+          landingOnly={taskPanel === 'landing'}
           turnReview={turnReview}
           onTurnReviewConsumed={consumeTurnReview}
           client={connectedClient}

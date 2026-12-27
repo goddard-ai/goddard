@@ -29,6 +29,11 @@ export function landingStore(client: WakuClient): LandingStore {
   return store;
 }
 
+/** Read the last observed job without opening a subscription from a render path. */
+export function observedLanding(client: WakuClient, task: string, cwd: string): LandingView | undefined {
+  return stores.get(client)?.get(task, cwd);
+}
+
 /** One connection-level projection, shared by task surfaces across navigation. */
 export class LandingStore {
   private contexts = new Map<string, Context>();
@@ -62,7 +67,9 @@ export class LandingStore {
     }
     return context;
   }
-  get(task: string, cwd: string): LandingView { return this.context(task, cwd).view; }
+  get(task: string, cwd: string): LandingView {
+    return this.contexts.get(JSON.stringify([task, cwd]))?.view ?? EMPTY;
+  }
   subscribe(task: string, cwd: string, listener: () => void): () => void {
     const context = this.context(task, cwd);
     context.listeners.add(listener);

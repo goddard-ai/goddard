@@ -12,6 +12,7 @@ const Primary = createButton(() => panel.confirm)
 export function GitSyncConflict({
   conflict,
   destination,
+  landing,
   canMerge,
   disabled,
   onFile,
@@ -20,6 +21,7 @@ export function GitSyncConflict({
 }: {
   conflict: { in_progress: 'merge' | 'rebase'; files: string[] }
   destination?: string
+  landing?: string
   canMerge: boolean
   disabled: boolean
   onFile: (path: string) => void
@@ -69,7 +71,9 @@ export function GitSyncConflict({
             {rebase ? 'Rebase stopped on conflicts' : 'Merge stopped on conflicts'}
           </AlertDialog.Title>
           <AlertDialog.Description className={panel.confirmText}>
-            {destination
+            {landing
+              ? `Landing onto ${landing} stopped midway — the conflicts are still in the working tree.`
+              : destination
               ? `Rebasing onto ${destination} stopped midway — the conflicts are still in the working tree.`
               : 'Pulling stopped midway through — the conflicts are still in the working tree.'}
           </AlertDialog.Description>

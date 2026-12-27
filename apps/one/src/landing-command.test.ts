@@ -1,6 +1,7 @@
 import { test, expect } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { landTask, landingProgress } from './landing-command'
+import { paletteGit } from './palette-git'
 import { legacyConflict } from './git-landing-recovery'
 
 const id = '00000000-1111-2222-3333-444444444444'
@@ -16,7 +17,7 @@ function fixture() {
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   } as unknown as Storage
-  const state = { latest: task, active: true, queued: false, canceled: false, owner: task.id }
+  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, conflict: false, queued: false, canceled: false, owner: task.id }
   const writes: any[] = []
   const job = () => ({
     id,
@@ -24,13 +25,15 @@ function fixture() {
     sequence: 1,
     kind: 'land',
     taskId: state.owner,
-    cwd: '/wt',
+    cwd: state.cwd,
     base: 'main',
     strategy: 'rebase',
     state: state.canceled ? 'canceled' : state.queued ? 'queued' : 'finished',
     position: 2,
     result: state.queued
       ? null
+      : state.conflict
+      ? { type: 'land', outcome: { conflict: { base: 'main', in_progress: 'rebase', files: ['a.ts'] } } }
       : { type: 'land', outcome: { landed: { base: 'main', commits: [], ahead: 1 } } },
   })
   const client = {
@@ -38,7 +41,7 @@ function fixture() {
     landingQueueAvailable: true,
     landingReceiptsAvailable: true,
     subscribeLandingQueue() {},
-    subscribeConnectionState() {},
+    subscribeConnectionState() { return () => {} },
     createOperationId: () => id,
     async request(payload: any, taskId?: string) {
       if (payload.type === 'loadTaskState') return { type: 'taskState', sessions: [state.latest] }
@@ -49,6 +52,8 @@ function fixture() {
       const operation = payload.operation
       const reply = (result: unknown) => ({ type: 'workspace', result })
       switch (operation.type) {
+        case 'inspectBranchMetadata':
+          return reply({ type: 'branchMetadata', snapshot: { repository: state.root } })
         case 'landingQueue':
         case 'landingSnapshot':
           return reply({
@@ -90,7 +95,7 @@ function fixture() {
       () => {},
       () => {},
     )
-  return { client, state, progress, run, writes, data, task, owner }
+  return { client, state, progress, run, writes, data, task, owner, storage }
 }
 test('palette landing uses one task-scoped id for queue admission and transcript receipt', async () => {
   const f = fixture()
@@ -157,4 +162,51 @@ test('joining a different task landing never claims its receipt or cancel button
   expect(f.writes).toHaveLength(1)
   expect(f.progress.message).toBeNull()
   expect(f.progress.cancel).toBeNull()
+})
+
+test('reopening a stopped landing from the palette does not submit another job', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  try {
+    for (const queued of [false, true]) {
+      const f = fixture()
+      f.state.conflict = true
+      f.client.landingQueueAvailable = queued
+      if (queued) f.state.cwd = f.state.root = '/canonical/wt'
+      f.task.detail_loaded = false
+      Object.defineProperty(globalThis, 'localStorage', { value: f.storage, configurable: true })
+      const opened: boolean[] = []
+      const palette = () => paletteGit(
+        f.task, f.owner, 'east', '/project', () => f.state.active,
+        () => {}, (conflict, landing) => opened.push(!!landing && conflict), () => {},
+      )
+      await palette()!.land!.run()
+      const stopped = palette()!
+      expect(stopped.acknowledgeLanding).toBeFunction()
+      expect(stopped.commit).toBeNull()
+      expect(stopped.commands).toEqual([])
+      await stopped.land!.run()
+      expect(opened.filter(Boolean)).toHaveLength(2)
+      expect(f.writes).toHaveLength(1)
+      if (queued) {
+        f.state.root = '/unrelated'
+        await stopped.acknowledgeLanding!()
+        expect([...f.data.keys()].some((key) => key.includes('landing-ack'))).toBeFalse()
+        f.state.root = f.state.cwd
+        await stopped.land!.run()
+        expect(f.writes).toHaveLength(1)
+      }
+      f.state.active = false
+      await stopped.acknowledgeLanding!()
+      expect(palette()?.acknowledgeLanding).toBeFunction()
+      f.state.active = true
+      await stopped.acknowledgeLanding!()
+      expect(palette()?.acknowledgeLanding).toBeNull()
+      await stopped.land!.run()
+      expect(opened.filter(Boolean)).toHaveLength(queued ? 3 : 2)
+      expect(f.writes).toHaveLength(1)
+    }
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
 })

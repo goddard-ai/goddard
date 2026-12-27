@@ -1,3 +1,4 @@
+import { gitRoot } from './git-file-content'
 import type { LandOutcome, WakuClient } from '@waku/client'
 
 type Landed = Extract<LandOutcome, { landed: unknown }>['landed']
@@ -115,7 +116,11 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
         forget(id)
         continue
       }
-      if (job.id !== id || job.kind !== 'land' || job.taskId !== taskId || job.cwd !== cwd) continue
+      if (job.id !== id || job.kind !== 'land' || job.taskId !== taskId) continue
+      if (job.cwd !== cwd) {
+        if (await gitRoot(client, cwd) !== job.cwd) continue
+        if (!client.connected || !current() || read().get(id) !== historyGeneration) break
+      }
       if (job.state !== 'finished' || !job.result) continue
       if (job.result.type === 'land' && 'landed' in job.result.outcome) {
         await save(client, id, job.result.outcome.landed)

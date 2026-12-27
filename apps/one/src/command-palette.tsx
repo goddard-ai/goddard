@@ -437,7 +437,7 @@ export function CommandPalette({
       if (git?.land)
         add(
           'land-changes',
-          'Land changes',
+          git.acknowledgeLanding ? 'Review landing conflict…' : 'Land changes',
           git.base ? '→ ' + git.base : undefined,
           0,
           () => {
@@ -445,6 +445,18 @@ export function CommandPalette({
             void git.land?.run()
           },
           'land changes commits onto base branch rebase merge integrate fast-forward worktree git',
+        )
+      if (git?.acknowledgeLanding)
+        add(
+          'landing-resolved',
+          'I resolved the landing',
+          git.cwd,
+          0,
+          () => {
+            onClose()
+            void git.acknowledgeLanding?.()
+          },
+          'git landing conflict resolved dismiss',
         )
       if (git?.base)
         add(

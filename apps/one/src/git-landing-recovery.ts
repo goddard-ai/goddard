@@ -1,19 +1,70 @@
-import type { LandingJob, LandOutcome, WakuClient } from '@waku/client'
+import { gitRoot } from './git-file-content'
+import { landingAcknowledgementKey } from './landing-receipt'
+import type { LandingJob, LandingView, LandOutcome, WakuClient } from '@waku/client'
 
 type Conflict = Extract<LandOutcome, { conflict: unknown }>['conflict']
 
-export function ownsLandingConflict(job: LandingJob | null, taskId: string, cwd: string) {
+export function landingResolutionPrompt({ base, in_progress }: Conflict) {
+  const branch = '`' + base + '`'
+  const resolution = in_progress === 'rebase'
+    ? 'The rebase of this worktree onto ' + branch + ' stopped on conflicts. Resolve the conflicts in the working tree and run `git rebase --continue` until the rebase completes.'
+    : 'The merge of ' + branch + ' into this worktree stopped on conflicts. Resolve the conflicts in the working tree and complete the merge.'
+  return resolution + ' Then land the result by fast-forwarding ' + branch +
+    ' to this HEAD: use `git worktree list` to find where ' + branch +
+    ' is checked out and run `git -C <path> merge --ff-only HEAD` there — or `git branch -f ' +
+    base + ' HEAD` when it is not checked out anywhere. Do not switch branches in that other checkout.'
+}
+
+// The daemon queues the canonical Git root, while a saved worktree can use
+// a symlink. Cache only for presentation. Recheck the root before acting.
+const verified = new WeakMap<WakuClient, Map<string, string>>()
+
+export function landingCheckout(client: WakuClient, cwd: string, job: LandingJob) {
+  return job.cwd === cwd || verified.get(client)?.get(cwd) === job.cwd
+}
+
+export async function verifyLandingCheckout(client: WakuClient, cwd: string, job: LandingJob) {
+  if (job.cwd === cwd) return true
+  const root = await gitRoot(client, cwd)
+  let roots = verified.get(client)
+  if (!roots) verified.set(client, (roots = new Map()))
+  roots.set(cwd, root)
+  return root === job.cwd
+}
+
+export function ownsLandingConflict(job: LandingJob | null, taskId: string, cwd: string, client?: WakuClient) {
   return (
     job?.kind === 'land' &&
     job.state === 'finished' &&
-    job.cwd === cwd &&
+    (job.cwd === cwd || (!!client && landingCheckout(client, cwd, job))) &&
     job.taskId === taskId &&
     job.result?.type === 'land' &&
     'conflict' in job.result.outcome
   )
 }
 
-export async function checkLandingQueue(client: WakuClient, job: LandingJob) {
+export function pendingLandingConflict(
+  storage: Pick<Storage, 'getItem'>,
+  view: LandingView | undefined,
+  daemon: string,
+  cwd: string,
+  taskId: string,
+  remoteScope?: string,
+  client?: WakuClient,
+) {
+  const legacyKey = 'goddard.one.legacy-landing:' + JSON.stringify([daemon, cwd])
+  const record = storage.getItem(legacyKey)
+  if (record !== null)
+    return legacyConflict(record, taskId) ? { kind: 'legacy' as const, key: legacyKey, record } : null
+  const job = view?.job
+  if (view?.phase !== 'known' || !job || !ownsLandingConflict(job, taskId, cwd, client)) return null
+  const key = landingAcknowledgementKey(daemon, cwd, job.id, remoteScope)
+  return storage.getItem(key) === 'resolved' ? null : { kind: 'queued' as const, key, job }
+}
+
+export async function checkLandingQueue(client: WakuClient, job: LandingJob, cwd = job.cwd) {
+  if (!await verifyLandingCheckout(client, cwd, job))
+    throw new Error('The landing checkout changed.')
   const response = await client.request({
     type: 'workspace',
     operation: { type: 'landingQueue', cwd: job.cwd },
@@ -25,7 +76,10 @@ export async function checkLandingQueue(client: WakuClient, job: LandingJob) {
   if (
     !queue ||
     queue.queueId !== job.queueId ||
-    !queue.jobs.some((item) => item.id === job.id && item.state === 'finished') ||
+    !queue.jobs.some((item) =>
+      item.id === job.id && item.state === 'finished' && item.taskId === job.taskId &&
+      item.cwd === job.cwd && item.kind === job.kind && item.sequence === job.sequence,
+    ) ||
     queue.jobs.some(
       (item) =>
         item.sequence > job.sequence && (item.taskId === job.taskId || item.cwd === job.cwd),

@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { LandingJob, WakuClient } from '@waku/client'
 import {
   checkLandingQueue,
+  landingResolutionPrompt,
   legacyConflict,
   mergeLandingInstead,
   ownsLandingConflict,
@@ -109,6 +110,20 @@ test('a newer job on the task or checkout supersedes an old conflict before abor
   await expect(checkLandingQueue(client, job)).rejects.toThrow('queue changed')
   snapshot.jobs = [job, { ...next, taskId: job.taskId }]
   await expect(checkLandingQueue(client, job)).rejects.toThrow('queue changed')
+  snapshot.jobs = [{ ...job, taskId: 'other' }]
+  await expect(checkLandingQueue(client, job)).rejects.toThrow('queue changed')
   snapshot.jobs = []
   await expect(checkLandingQueue(client, job)).rejects.toThrow('queue changed')
+})
+
+test('resolution drafts explain how to finish landing for both checked-out and unattached bases', () => {
+  for (const in_progress of ['merge', 'rebase'] as const) {
+    const prompt = landingResolutionPrompt({ ...conflict, in_progress, base: 'release/next' })
+    expect(prompt.includes('git rebase --continue')).toBe(in_progress === 'rebase')
+    expect(prompt.includes('complete the merge')).toBe(in_progress === 'merge')
+    expect(prompt).toContain('git worktree list')
+    expect(prompt).toContain('git -C <path> merge --ff-only HEAD')
+    expect(prompt).toContain('git branch -f release/next HEAD')
+    expect(prompt).toContain('Do not switch branches in that other checkout.')
+  }
 })

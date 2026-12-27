@@ -66,6 +66,7 @@ export function RemoteGitPanel({
   onBackgroundWarning,
   openFile,
   rightPanel,
+  landingOnly,
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
@@ -76,6 +77,7 @@ export function RemoteGitPanel({
   onBackgroundWarning: (message: string) => void
   openFile?: RemoteFileRequest | null
   rightPanel: boolean
+  landingOnly?: boolean
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: (id: string) => void
@@ -136,6 +138,7 @@ export function RemoteGitPanel({
       checkoutCurrent={current}
       task={task}
       rightPanel={rightPanel}
+      landingOnly={landingOnly}
       turnReview={turnReview}
       onTurnReviewConsumed={onTurnReviewConsumed}
       openFile={

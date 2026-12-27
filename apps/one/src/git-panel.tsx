@@ -69,6 +69,7 @@ type GitPanelProps = {
   task: AgentSession
   openFile?: { id: string; target: GitFileTarget } | null
   rightPanel: boolean
+  landingOnly?: boolean
   turnReview?: TurnReviewRequest | null
   onTurnReviewConsumed?: (id: string) => void
   onFileOpenConsumed?: () => void
@@ -139,6 +140,7 @@ function ReadyGitPanel({
   task,
   openFile,
   rightPanel,
+  landingOnly,
   turnReview,
   onTurnReviewConsumed,
   onFileOpenConsumed,
@@ -792,8 +794,8 @@ function ReadyGitPanel({
   // File links and turn reviews share the panel slot even without Git history.
   // Let their requests mount first, then release the slot when the preview closes.
   useEffect(() => {
-    if (!enabled && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
-  }, [enabled, fileTarget, reviewOpen, turnReview, openFile, onClose])
+    if (!enabled && !landingOnly && !fileTarget && !reviewOpen && !turnReview && !openFile) onClose()
+  }, [enabled, landingOnly, fileTarget, reviewOpen, turnReview, openFile, onClose])
 
   if (reviewOpen)
     return (
@@ -845,6 +847,39 @@ function ReadyGitPanel({
       </DesktopSidePanel>
     )
 
+  const landing = task.workspace?.kind === 'worktree' && (
+    <GitLanding
+      key={landingVersion}
+      current={activeCheckout}
+      client={client}
+      taskId={task.id}
+      historyGeneration={task.history_generation ?? 0}
+      incognito={!!task.incognito}
+      cwd={cwd}
+      daemon={daemon}
+      remoteScope={remoteRecoveryScope}
+      base={base}
+      target={snapshot?.land_target?.branch ?? null}
+      disabled={
+        pending ||
+        (!landingOnly && loading) ||
+        uncertain ||
+        !!syncState ||
+        ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+      }
+      onBusyChange={updateLandingBusy}
+      onResolveConflict={onResolveConflict}
+      onDismiss={landingOnly ? onClose : undefined}
+      onWarning={onBackgroundWarning}
+      showDialog={!overview && !syncState}
+      onFile={(path) => setFileTarget({ path, source: 'worktree' })}
+      onChanged={() => {
+        setRevision((value) => value + 1)
+        onWorkspaceChanged()
+      }}
+    />
+  )
+  if (landingOnly) return landing || null
   if (!enabled) return null
 
   if (files)
@@ -1122,34 +1157,7 @@ function ReadyGitPanel({
             </AlertDialog.Popup>
           </AlertDialog.Viewport>
         </AlertDialog.Root>
-        {task.workspace?.kind === 'worktree' && (
-          <GitLanding
-            key={landingVersion}
-            current={activeCheckout}
-            client={client}
-            taskId={task.id}
-            historyGeneration={task.history_generation ?? 0}
-            incognito={!!task.incognito}
-            cwd={cwd}
-            daemon={daemon}
-            remoteScope={remoteRecoveryScope}
-            base={base}
-            target={snapshot?.land_target?.branch ?? null}
-            disabled={
-              pending ||
-              loading ||
-              uncertain ||
-              !!syncState ||
-              ['connecting', 'working', 'waiting', 'background'].includes(task.status)
-            }
-            onBusyChange={updateLandingBusy}
-            onResolveConflict={onResolveConflict}
-            onChanged={() => {
-              setRevision((value) => value + 1)
-              onWorkspaceChanged()
-            }}
-          />
-        )}
+        {landing}
         {uncertain && (
           <div role="alert">
             {commitIntent?.push || !commitIntent

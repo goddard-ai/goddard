@@ -1,4 +1,4 @@
-export type TaskPanel = 'git' | 'right'
+export type TaskPanel = 'git' | 'right' | 'landing'
 
 export function taskPanelShortcut(
   event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'code' | 'key'>,

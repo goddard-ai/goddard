@@ -1,10 +1,13 @@
+import { GitSyncConflict } from './git-sync-conflict'
 import { submitQueuedLanding } from './landing-command'
 import { landingAcknowledgementKey, landingReceipts } from './landing-receipt'
 import {
   checkLandingQueue,
+  landingResolutionPrompt,
   legacyConflict,
   mergeLandingInstead,
   ownsLandingConflict,
+  verifyLandingCheckout,
 } from './git-landing-recovery'
 import { landingStore, type WakuClient } from '@waku/client'
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -24,6 +27,10 @@ type Props = {
   onChanged: () => void
   onBusyChange: (busy: boolean) => void
   onResolveConflict: (prompt: string) => Promise<void>
+  onFile: (path: string) => void
+  onDismiss?: () => void
+  onWarning: (message: string) => void
+  showDialog: boolean
 }
 
 export function GitLanding(props: Props) {
@@ -67,6 +74,10 @@ function QueuedLanding({
   onChanged,
   onBusyChange,
   onResolveConflict,
+  onFile,
+  onDismiss,
+  onWarning,
+  showDialog,
 }: Props) {
   const store = landingStore(client)
   const subscribe = useCallback(
@@ -77,9 +88,11 @@ function QueuedLanding({
   const view = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
   const [confirming, setConfirming] = useState(false)
   const [acknowledged, setAcknowledged] = useState<string | null>(null)
+  const [checked, setChecked] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-  const [aborting, setAborting] = useState(false)
-  const abortInFlight = useRef(false)
+  const [action, setAction] = useState<'merge' | 'abort' | 'resolve' | null>(null)
+  const recovering = action !== null
+  const recoveryInFlight = useRef(false)
   const jobId = view.job?.id ?? null
   const acknowledgementKey = jobId
     ? landingAcknowledgementKey(daemon, cwd, jobId, remoteScope)
@@ -92,6 +105,7 @@ function QueuedLanding({
     } catch {
       // Keep the conflict visible when its acknowledgement cannot be read.
     }
+    setChecked(acknowledgementKey)
   }, [acknowledgementKey, jobId])
 
   function acknowledgeConflict() {
@@ -160,14 +174,27 @@ function QueuedLanding({
   }
   const conflict = !!outcome && 'conflict' in outcome && acknowledged !== view.job?.id
   useEffect(() => {
-    onBusyChange(!!busy || aborting || view.phase === 'unavailable' || conflict)
+    onBusyChange(!!busy || recovering || view.phase === 'unavailable' || conflict)
     return () => onBusyChange(false)
-  }, [busy, aborting, view.phase, conflict, onBusyChange])
+  }, [busy, recovering, view.phase, conflict, onBusyChange])
 
-  const owned = view.phase === 'known' && ownsLandingConflict(view.job, taskId, cwd)
-  async function abortLanding(merge = false) {
+  const [verifiedJob, setVerifiedJob] = useState<string | null>(null)
+  const job = view.job
+  const verifying = conflict && job?.taskId === taskId && job.cwd !== cwd && verifiedJob !== job.id
+  useEffect(() => {
+    if (!verifying || !job) return
+    let active = true
+    void verifyLandingCheckout(client, cwd, job).then(
+      () => { if (active) setVerifiedJob(job.id) },
+      () => { if (active) setActionError('Could not verify the landing checkout.') },
+    )
+    return () => { active = false }
+  }, [verifying, client, cwd, job])
+  const owned = !verifying && view.phase === 'known' && ownsLandingConflict(job, taskId, cwd, client)
+  async function recover(kind: 'merge' | 'abort' | 'resolve') {
     if (
-      abortInFlight.current ||
+      recoveryInFlight.current ||
+      (kind === 'merge' && disabled) ||
       !conflict ||
       !owned ||
       !current() ||
@@ -181,17 +208,22 @@ function QueuedLanding({
         current() &&
         latest.phase === 'known' &&
         latest.job?.id === jobId &&
-        ownsLandingConflict(latest.job, taskId, cwd)
+        ownsLandingConflict(latest.job, taskId, cwd, client)
       )
     }
     if (!view.job || !stillCurrent()) return
-    abortInFlight.current = true
-    setAborting(true)
+    recoveryInFlight.current = true
+    setAction(kind)
     setActionError(null)
     try {
-      await checkLandingQueue(client, view.job)
-      if (!stillCurrent()) return
-      if (merge) {
+      await checkLandingQueue(client, view.job, cwd)
+      if (!stillCurrent()) throw new Error('The selected landing changed.')
+      if (kind === 'resolve') {
+        await onResolveConflict(landingResolutionPrompt(outcome.conflict))
+        if (current()) onDismiss?.()
+        return
+      }
+      if (kind === 'merge') {
         await mergeLandingInstead(
           client,
           taskId,
@@ -212,23 +244,45 @@ function QueuedLanding({
       acknowledgeConflict()
     } catch (cause) {
       setActionError(
-        `${cause instanceof Error ? cause.message : 'Could not abort the landing.'} Check the checkout before retrying.`,
+        `${cause instanceof Error ? cause.message : 'Could not recover the landing.'} Check the checkout before retrying.`,
       )
     } finally {
-      abortInFlight.current = false
-      setAborting(false)
-      onChanged()
+      recoveryInFlight.current = false
+      setAction(null)
+      if (kind !== 'resolve') onChanged()
     }
   }
+  useEffect(() => {
+    if (!onDismiss || busy || recovering || (verifying && !actionError)) return
+    if (actionError) onWarning(actionError)
+    if (actionError || !owned || !conflict) onDismiss()
+  }, [onDismiss, onWarning, busy, recovering, verifying, actionError, owned, conflict])
+  const dialog = showDialog && owned && conflict && checked === acknowledgementKey &&
+    outcome && 'conflict' in outcome ? (
+      <GitSyncConflict
+        key={jobId}
+        conflict={outcome.conflict}
+        landing={outcome.conflict.base}
+        canMerge={!disabled && outcome.conflict.in_progress === 'rebase'}
+        disabled={recovering}
+        onFile={(path) => {
+          if (current() && store.get(taskId, cwd).job?.id === jobId) onFile(path)
+        }}
+        onDismiss={onDismiss}
+        onAction={(kind) => void recover(kind)}
+      />
+    ) : null
+  if (onDismiss) return dialog
   return (
     <section>
+      {dialog}
       {target && (
         <button
           type="button"
           disabled={
             disabled ||
             !!busy ||
-            aborting ||
+            recovering ||
             conflict ||
             view.phase === 'unavailable' ||
             !client.landingQueueAvailable
@@ -249,7 +303,7 @@ function QueuedLanding({
           <p>Land this worktree’s commits onto {target}?</p>
           <button
             type="button"
-            disabled={disabled || !!busy || aborting || conflict}
+            disabled={disabled || !!busy || recovering || conflict}
             onClick={() => {
               setConfirming(false)
               if (!current()) return
@@ -305,31 +359,24 @@ function QueuedLanding({
           </p>
           <button
             type="button"
-            disabled={aborting}
-            onClick={() => {
-              const description = `Landing onto ${outcome.conflict.base} stopped on conflicts. Resolve the conflicts, complete the ${outcome.conflict.in_progress}, and finish landing the worktree onto ${outcome.conflict.base}.`
-              void onResolveConflict(description).catch((cause) =>
-                setActionError(
-                  cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.',
-                ),
-              )
-            }}
+            disabled={recovering || !owned}
+            onClick={() => void recover('resolve')}
           >
             Resolve in chat
           </button>
           {owned && outcome.conflict.in_progress === 'rebase' && (
             <button
               type="button"
-              disabled={aborting || disabled}
-              onClick={() => void abortLanding(true)}
+              disabled={recovering || disabled}
+              onClick={() => void recover('merge')}
             >
               Merge instead
             </button>
           )}
-          <button type="button" disabled={aborting || !owned} onClick={() => void abortLanding()}>
-            {aborting ? 'Aborting…' : 'Abort landing'}
+          <button type="button" disabled={recovering || !owned} onClick={() => void recover('abort')}>
+            {action === 'abort' ? 'Aborting…' : 'Abort landing'}
           </button>
-          <button type="button" disabled={aborting} onClick={acknowledgeConflict}>
+          <button type="button" disabled={recovering} onClick={acknowledgeConflict}>
             I resolved the landing
           </button>
         </div>
@@ -351,6 +398,10 @@ function LegacyLanding({
   onChanged,
   onBusyChange,
   onResolveConflict,
+  onFile,
+  onDismiss,
+  onWarning,
+  showDialog,
 }: Props) {
   const key = `goddard.one.legacy-landing:${JSON.stringify([daemon, cwd])}`
   const [state, setState] = useState<string | null>(() => {
@@ -473,8 +524,54 @@ function LegacyLanding({
       onChanged()
     }
   }
+  async function resolve() {
+    if (!current() || busy.current || !description) return
+    busy.current = true
+    setPending(true)
+    setError(null)
+    try {
+      if (localStorage.getItem(key) !== state) throw new Error('The pending landing changed.')
+      await onResolveConflict(stopped ? landingResolutionPrompt(stopped) : description)
+      if (current()) onDismiss?.()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.')
+    } finally {
+      busy.current = false
+      setPending(false)
+    }
+  }
+  useEffect(() => {
+    if (!onDismiss || pending) return
+    if (error) onWarning(error)
+    if (error || !stopped) onDismiss()
+  }, [onDismiss, onWarning, pending, error, stopped])
+  const dialog = showDialog && stopped && state ? (
+    <GitSyncConflict
+      key={state}
+      conflict={stopped}
+      landing={stopped.base}
+      canMerge={!disabled && stopped.in_progress === 'rebase'}
+      disabled={pending}
+      onFile={(path) => {
+        try {
+          if (current() && localStorage.getItem(key) === state) onFile(path)
+          else setError('The pending landing changed.')
+        } catch {
+          setError('Could not read landing state.')
+        }
+      }}
+      onDismiss={onDismiss}
+      onAction={(action) => {
+        if (action === 'resolve') void resolve()
+        else if (action === 'merge') void land(true)
+        else void abort()
+      }}
+    />
+  ) : null
+  if (onDismiss) return dialog
   return (
     <section>
+      {dialog}
       {target && (
         <button
           type="button"
@@ -513,13 +610,7 @@ function LegacyLanding({
           {description && (
             <button
               type="button"
-              onClick={() =>
-                void onResolveConflict(description).catch((cause) =>
-                  setError(
-                    cause instanceof Error ? cause.message : 'Could not prepare resolution prompt.',
-                  ),
-                )
-              }
+              onClick={() => void resolve()}
             >
               Resolve in chat
             </button>

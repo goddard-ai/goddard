@@ -1,3 +1,4 @@
+import { landingCheckout, verifyLandingCheckout } from './git-landing-recovery'
 import {
   landingStore,
   LandingCanceledError,
@@ -147,7 +148,7 @@ export async function landTask(
       const update = () => {
         const view = store.get(task.id, cwd)
         const job = view.job
-        if (!job || job.kind !== 'land' || job.taskId !== task.id || job.cwd !== cwd) return
+        if (!job || job.kind !== 'land' || job.taskId !== task.id || !landingCheckout(client, cwd, job)) return
         id = job.id
         if (view.phase === 'canceling') show('Canceling queued landing…')
         else if (job.state === 'queued')
@@ -180,7 +181,8 @@ export async function landTask(
         },
       )
       const admitted = store.get(task.id, cwd).job
-      if (admitted?.taskId !== task.id || admitted.cwd !== cwd || admitted.kind !== 'land') {
+      if (admitted?.taskId !== task.id || admitted.kind !== 'land' ||
+          !await verifyLandingCheckout(client, cwd, admitted)) {
         progress.message = null
         progress.cancel = null
         warn('Another task owns this landing. Check Git for its result.')

@@ -33,6 +33,7 @@ function fixture() {
   } as Storage
   const state = {
     active: true,
+    root: owner.cwd,
     ack: true,
     job: {
       id,
@@ -49,6 +50,8 @@ function fixture() {
     landingReceiptsAvailable: true,
     async request(command: any, task?: string) {
       calls.push(command.operation?.type ?? command.type)
+      if (command.operation?.type === 'inspectBranchMetadata')
+        return { type: 'workspace', result: { type: 'branchMetadata', snapshot: { repository: state.root } } }
       if (command.type === 'workspace') {
         expect(command.operation).toEqual({ type: 'landingJob', id })
         return { type: 'workspace', result: { type: 'landingJob', job: state.job } }
@@ -122,7 +125,7 @@ test('expired, canceled, mismatched and conflicted jobs never write a landed not
     landingReceipts(owner, f.storage).remember(id)
     f.state.job = change ? { ...f.state.job, ...change } : null
     expect(await f.recover()).toBe(false)
-    expect(f.calls).toEqual(['landingJob'])
+    expect(f.calls).toEqual(change?.cwd ? ['landingJob', 'inspectBranchMetadata'] : ['landingJob'])
   }
 })
 
@@ -145,4 +148,12 @@ test('leaving a checkout during recovery keeps the result pending', async () => 
   expect(await checking).toBe(false)
   expect(f.calls).toEqual(['landingJob'])
   expect(f.data.size).toBe(1)
+})
+
+test('landing receipt recovery confirms checkout aliases with the owning daemon', async () => {
+  const f = fixture()
+  landingReceipts(owner, f.storage).remember(id)
+  f.state.job.cwd = f.state.root = '/canonical/branch'
+  expect(await f.recover()).toBe(true)
+  expect(f.calls).toEqual(['landingJob', 'inspectBranchMetadata', 'saveLandingReceipt'])
 })
