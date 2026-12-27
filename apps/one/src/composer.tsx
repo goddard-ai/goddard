@@ -25,7 +25,7 @@ import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } fr
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useContext, useEffect, useRef, useState, type ComponentProps, type RefObject } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type ComponentProps, type RefObject } from 'react'
 import { approvalPrompt, approvalSent, emptyApprovalDraft } from './plan-approval'
 import { PlanApprovalChip, PlanApprovalContext, SealedPlan } from './plan-approval-ui'
 import { createButton } from 'onyxia/pandacss'
@@ -34,6 +34,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
+import { createComposerEditHistory, type ComposerSelection } from './composer-edit-history'
 import { composerListEdit, composerListKey } from './composer-list'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
@@ -214,11 +215,11 @@ function EditableComposer({
   }, [focusRequest])
   const draftTarget = composerDraftTarget(task, draftProjectId)
   const attachmentVisit = useRef(createAttachmentVisit()).current
-  attachmentVisit.update(
-    JSON.stringify([draftOwner, task.id, task.project_id, draftTarget.id, !!task.incognito, task.workspace ?? null]),
-    client,
-    store,
-  )
+  const visitKey = JSON.stringify([
+    draftOwner, task.id, task.project_id, draftTarget.id, !!task.incognito, task.workspace ?? null,
+  ])
+  attachmentVisit.update(visitKey, client, store)
+  const editHistory = useMemo(createComposerEditHistory, [visitKey, client, store])
   const slot = state.drafts[draftTarget.id]
   const uncertain = state.uncertain[task.id]
   useEffect(() => setRecoveryNotFound(false), [task.id, uncertain?.messageId])
@@ -630,12 +631,27 @@ function EditableComposer({
       void store.save(draftTarget).catch(() => {})
     }, 500)
   }
-  function applyTextEdit(field: HTMLTextAreaElement, edit: { value: string; cursor: number }) {
+  function writeSelection(field: HTMLTextAreaElement, edit: ComposerSelection) {
     editText(edit.value)
+    const version = store.drafts[draftTarget.id]!.version
+    const current = attachmentVisit.capture()
     setTimeout(() => {
-      if (input.current === field && field.value === edit.value)
-        field.setSelectionRange(edit.cursor, edit.cursor)
+      if (current() && input.current === field && field.value === edit.value &&
+          store.drafts[draftTarget.id]?.version === version)
+        field.setSelectionRange(edit.start, edit.end, edit.direction)
     }, 0)
+    return version
+  }
+  function applyTextEdit(field: HTMLTextAreaElement, edit: { value: string; cursor: number }) {
+    const current = store.drafts[draftTarget.id]?.version
+    const start = field.selectionStart ?? field.value.length
+    const before = {
+      value: field.value, start, end: field.selectionEnd ?? start,
+      direction: field.selectionDirection ?? undefined,
+    }
+    const after = { value: edit.value, start: edit.cursor, end: edit.cursor }
+    const next = writeSelection(field, after)
+    editHistory.record(current, next, before, after)
   }
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
@@ -891,6 +907,18 @@ function EditableComposer({
           onKeyDown={(event) => {
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
             if (event.nativeEvent.isComposing) return
+            if (editable && event.metaKey && !event.ctrlKey && !event.altKey &&
+                event.key.toLowerCase() === 'z') {
+              const field = input.current as HTMLTextAreaElement | null
+              const current = store.drafts[draftTarget.id]
+              if (field && current && field.value === current.draft.text &&
+                  editHistory.move(current.version, field.value, event.shiftKey,
+                    (edit) => writeSelection(field, edit))) {
+                event.preventDefault()
+                event.stopPropagation()
+              }
+              return
+            }
             const action = composerListKey(event, process.env.ONE_PLATFORM === 'macos')
             if (action) {
               const field = input.current as HTMLTextAreaElement | null
@@ -931,7 +959,11 @@ function EditableComposer({
             }
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
-          onValueChange={editText}
+          onValueChange={(text) => {
+            const current = store.drafts[draftTarget.id]?.version
+            editText(text)
+            editHistory.nativeEdit(current, store.drafts[draftTarget.id]!.version)
+          }}
           className={styles.input}
         />
         {message && (
