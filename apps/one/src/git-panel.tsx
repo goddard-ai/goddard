@@ -49,6 +49,8 @@ import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-dis
 import { GitFilePreview } from './git-file-preview'
 import { editorKey, fileEditors } from './git-file-editors'
 import type { FileAnnotations } from './plan-annotation-edit'
+import { changeSections, discardPrompt } from './git-change-list'
+import { GitChangeRow } from './git-change-row'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -293,6 +295,7 @@ function ReadyGitPanel({
   const primaryDisabled = blocked || !primary || !!confirmAll
 
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
+  const discard = discardTarget && discardPrompt(locale, discardTarget.scope)
   const commitAllKeys = useGitModalKeys(confirmAll, () => setConfirmAll(null), () => {
     if (!blocked && confirmAll) void commit(true)
   })
@@ -1296,16 +1299,9 @@ function ReadyGitPanel({
         )}
         {!loading && !error && !snapshot && <p>No Git repository found.</p>}
         {snapshot &&
-          (
-            [
-              ['Staged', snapshot.staged, true],
-              ['Changes', snapshot.unstaged, false],
-            ] as const
-          ).map(([label, files, staged]) => (
-            <section key={label}>
-              <h3>
-                {label} ({files.length})
-              </h3>
+          changeSections(snapshot).map(({ label, heading, files, staged }) => (
+            <section key={label} aria-label={desktopText(locale, label)}>
+              {heading && <h3 className={styles.changeHeading}>{desktopText(locale, label)}</h3>}
               {files.map((file) => (
                 <GitFileHover
                   key={file.path}
@@ -1319,35 +1315,27 @@ function ReadyGitPanel({
                 >
                   <ContextMenu.Root>
                     <ContextMenu.Trigger>
-                      <button
-                        className={styles.row}
-                        type="button"
-                        onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
-                      >
-                        <span>{file.status}</span>
-                        <span>{file.path}</span>
-                        {(file.additions > 0 || file.deletions > 0) && (
-                          <span
-                            aria-label={`${file.additions} additions, ${file.deletions} deletions`}
-                          >
-                            +{file.additions} −{file.deletions}
-                          </span>
-                        )}
-                      </button>
+                      <GitChangeRow
+                        file={file}
+                        staged={staged}
+                        blocked={blocked}
+                        onReview={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
+                        onStage={() => void changeStage(file.path, staged)}
+                      />
                     </ContextMenu.Trigger>
                     <ContextMenu.Popup className={styles.fileMenu}>
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
                         onClick={() => setReviewOpen({ target: reviewTarget(file.path, staged) })}
                       >
-                        Open changes
+                        {desktopText(locale, 'git_panel.open_changes')}
                       </ContextMenu.Item>
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
                         disabled={pending || landingBusy || loading || file.status.startsWith('D')}
                         onClick={() => setFileTarget({ path: file.path, source: 'worktree' })}
                       >
-                        Open file
+                        {desktopText(locale, 'git_panel.open_file')}
                       </ContextMenu.Item>
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
@@ -1360,29 +1348,29 @@ function ReadyGitPanel({
                         }
                         onClick={() => setFileTarget({ path: file.path, source: 'head' })}
                       >
-                        Open file (HEAD)
+                        {desktopText(locale, 'git_panel.open_file_head')}
                       </ContextMenu.Item>
                       <ContextMenu.Separator className={styles.fileMenuSeparator} />
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
-                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        disabled={blocked}
                         onClick={() => void requestDiscard(file.path)}
                       >
-                        Discard changes
+                        {desktopText(locale, 'git_panel.discard_changes')}
                       </ContextMenu.Item>
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
-                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        disabled={blocked}
                         onClick={() => void changeStage(file.path, staged)}
                       >
-                        {staged ? 'Unstage changes' : 'Stage changes'}
+                        {desktopText(locale, staged ? 'git_panel.unstage_changes' : 'git_panel.stage_changes')}
                       </ContextMenu.Item>
                       <ContextMenu.Item
                         className={styles.fileMenuItem}
-                        disabled={pending || landingBusy || loading || uncertain || !!syncState}
+                        disabled={blocked}
                         onClick={() => void ignoreFile(file.path)}
                       >
-                        Add to .gitignore
+                        {desktopText(locale, 'git_panel.add_to_gitignore')}
                       </ContextMenu.Item>
                       <ContextMenu.Separator className={styles.fileMenuSeparator} />
                       {daemon === 'local' && !file.status.startsWith('D') && (
@@ -1402,7 +1390,7 @@ function ReadyGitPanel({
                               d="M4.75488 2.1416C5.30942 2.14164 5.74594 2.23705 6.11816 2.38965C6.48323 2.53934 6.76728 2.73817 7.00391 2.9043L7.02148 2.91699C7.47057 3.23238 7.8162 3.47463 8.55176 3.47461H11.333C12.7194 3.47484 13.8311 4.61217 13.8311 6L13.875 6.38281H13.8594C14.8729 6.38292 15.5982 7.3629 15.3018 8.33203L14.0068 12.5586C13.7703 13.3297 13.0576 13.8563 12.251 13.8564H3.83984C3.4199 13.8564 3.04144 13.7174 2.73828 13.4883L2.67383 13.4346C1.99907 12.9811 1.55577 12.2065 1.55566 11.3311L0.941406 4.66699C0.941406 3.2792 2.05315 2.1419 3.43945 2.1416H4.75488ZM4.7627 7.42969C4.56039 7.42972 4.3807 7.5625 4.32129 7.75586L3.08594 11.7891C2.96123 12.1965 3.18214 12.6072 3.54883 12.7529C3.63476 12.7768 3.74102 12.7958 3.88184 12.8086H12.251C12.5974 12.8085 12.9033 12.5821 13.0049 12.251L14.2998 8.02539C14.3901 7.72947 14.1688 7.42979 13.8594 7.42969H4.7627ZM3.43945 3.19141C2.64724 3.1917 1.99121 3.84481 1.99121 4.66699L2.49316 10.1201L3.32031 7.44922C3.51452 6.81571 4.10008 6.38284 4.7627 6.38281H12.8252L12.7812 6C12.7812 5.22902 12.2045 4.607 11.4795 4.53223L11.333 4.52441H8.55176C8.05756 4.52442 7.64464 4.44062 7.2666 4.2793C6.91453 4.12896 6.6274 3.92345 6.41797 3.77637L6.40039 3.76367C6.16212 3.59639 5.96404 3.46151 5.71973 3.36133C5.54113 3.28812 5.32754 3.2289 5.05176 3.2041L4.75488 3.19141H3.43945Z"
                             />
                           </svg>
-                          Reveal in Finder
+                          {desktopText(locale, 'common.reveal_in_finder')}
                         </ContextMenu.Item>
                       )}
                       <ContextMenu.Item
@@ -1410,17 +1398,10 @@ function ReadyGitPanel({
                         disabled={file.status.startsWith('D') || pending || landingBusy || loading}
                         onClick={() => void revealInFiles(file.path)}
                       >
-                        Reveal in Files
+                        {desktopText(locale, 'git_panel.reveal_in_files')}
                       </ContextMenu.Item>
                     </ContextMenu.Popup>
                   </ContextMenu.Root>
-                  <button
-                    type="button"
-                    disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                    onClick={() => void changeStage(file.path, staged)}
-                  >
-                    {staged ? 'Unstage' : 'Stage'}
-                  </button>
                 </GitFileHover>
               ))}
             </section>
@@ -1433,25 +1414,24 @@ function ReadyGitPanel({
         >
           <AlertDialog.Viewport>
             <AlertDialog.Backdrop />
-            <AlertDialog.Popup className={styles.discardDialog} {...discardKeys}>
-              <AlertDialog.Title>
-                {discardTarget?.scope.deletesFile
-                  ? 'Delete untracked changes?'
-                  : 'Discard changes?'}
-              </AlertDialog.Title>
-              <AlertDialog.Description>
-                {discardTarget?.scope.deletesFile
-                  ? `This permanently deletes ${discardTarget.scope.path} and any contents, including staged and unstaged changes.`
-                  : `This restores ${discardTarget?.scope.path ?? 'the file'} to HEAD, discarding its staged and unstaged changes.`}
+            <AlertDialog.Popup className={styles.confirmCard} {...discardKeys}>
+              <AlertDialog.Title className={styles.confirmTitle}>{discard?.title}</AlertDialog.Title>
+              <AlertDialog.Description className={styles.confirmText}>
+                {discard?.description}
               </AlertDialog.Description>
-              <button
-                type="button"
-                disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                onClick={() => void confirmDiscard()}
-              >
-                {discardTarget?.scope.deletesFile ? 'Delete changes' : 'Discard changes'}
-              </button>
-              <AlertDialog.Close>Cancel</AlertDialog.Close>
+              <div className={styles.confirmActions}>
+                <AlertDialog.Close className={styles.cancel}>
+                  {desktopText(locale, 'common.cancel')}
+                </AlertDialog.Close>
+                <button
+                  type="button"
+                  className={styles.confirm}
+                  disabled={blocked}
+                  onClick={() => void confirmDiscard()}
+                >
+                  {discard?.confirm}
+                </button>
+              </div>
             </AlertDialog.Popup>
           </AlertDialog.Viewport>
         </AlertDialog.Root>

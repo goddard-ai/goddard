@@ -1,0 +1,1 @@
+- Match the One desktop Git panel’s file grouping, staging controls, and localized discard warnings to the existing desktop app.
