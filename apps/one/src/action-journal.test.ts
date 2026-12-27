@@ -1,3 +1,6 @@
+import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
+import { createDraftWorktree } from './draft-workspace'
+import { saveModelSettings } from './model-settings'
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { actionJournal, createActionJournal, recordOperation } from './action-journal'
@@ -98,4 +101,45 @@ test('recognize typed templates without retaining the submitted text', () => {
   suggestedPrompts.state.overrides = { 'run-tests': { prompt: 'Run My Suite' } }
   expect(submittedPrompt('en', ' run MY suite ')).toBe('run-tests')
   expect(submittedPrompt('en', 'run my suite later')).toBeUndefined()
+})
+
+test('acknowledged task, worktree and model changes count once, retries and trait edits do not', async () => {
+  const draft = newTask('project')
+  const prepared = { ...prepareNewTask(draft, 'hello'), expectedProjectPath: '/repo' }
+  let saved = false
+  const client = {
+    request: async ({ type }: { type: string }) => {
+      if (type === 'loadTaskState')
+        return {
+          type: 'taskState',
+          projects: [{ id: 'project', path: '/repo' }],
+          sessions: saved ? [draft] : [],
+        }
+      if (type === 'workspace')
+        return {
+          type: 'workspace',
+          result: { type: 'worktreeCreated', worktree: { path: '/tree', name: 'branch' } },
+        }
+      saved = true
+      return { type: 'taskStateSaved', sessions: [draft] }
+    },
+  } as unknown as WakuClient
+  await activateLocalDraft(
+    client,
+    prepared,
+    false,
+    () => {},
+    () => {},
+  )
+  await activateLocalDraft(
+    client,
+    prepared,
+    true,
+    () => {},
+    () => {},
+  )
+  await createDraftWorktree(client, { ...draft, workspace: { kind: 'newWorktree' } }, '/repo')
+  await saveModelSettings(client, { ...draft, model: 'next' }, draft)
+  await saveModelSettings(client, { ...draft, reasoning_effort: 'high' }, draft)
+  expect(actionJournal(client).recent()).toEqual(['new-task', 'new-worktree', 'switch-model'])
 })

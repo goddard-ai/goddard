@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { routeDraft } from './auto-route'
 import type { AgentSession, ComposerPreferences, MessageAttachment, WakuClient } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -56,6 +57,7 @@ export async function startRemoteTask(
   const prepared = prepareNewTask(routed, text, attachments, annotations)
   claimed({ taskId: draft.id, messageId: prepared.messageId, turnId: prepared.turnId })
   await activateNewTask(client, prepared)
+  recordOperation(client, prepared.task, 'new-task')
   check()
   await sendRemotePrompt(
     client,

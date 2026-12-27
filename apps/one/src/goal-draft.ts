@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { taskEnvironment, reconcileSavedSession, setTitleFromPrompt, type AgentSession } from '@waku/client'
 import type { CompactTarget } from './compact-context'
 import { createDraftWorktree } from './draft-workspace'
@@ -88,6 +89,7 @@ export async function activateGoalDraft(
       draftGoal.retainWorkspace(ready.workspace)
     throw cause
   }
+  if (!task.incognito) recordOperation(client, saved, 'new-task')
   draftGoal.created(saved)
   if (taskEnvironment(saved) !== taskEnvironment(ready))
     throw new Error('The saved environment changed. Reopen the task.')

@@ -1,3 +1,5 @@
+import { actionJournal } from './action-journal'
+import { suggestions } from './suggestion-settings'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
@@ -546,5 +548,24 @@ test('replacement preflight detects reconnect or new recovery after a confirmed 
     expect(result).toMatchObject({ kind: 'uncertain', phase: 'sending' })
     expect(flow.pending('task')?.prompt).toBe('edit')
     expect(pendingGitOperation('["local","/work"]')).toBeUndefined()
+  }
+})
+
+test('only an acknowledged rewind counts even when sending the replacement fails', async () => {
+  const enabled = suggestions.state.enabled
+  suggestions.state.enabled = true
+  try {
+    for (const acknowledged of [false, true]) {
+      const item = fixture()
+      if (!acknowledged) item.failRewind()
+      const flow = createRewindWorkflow(item.storage, 'daemon')
+      const result = await flow.execute(item.client, item.target, 'edited', item.version, async () => {
+        throw new Error('send failed')
+      })
+      expect(result.kind).toBe('uncertain')
+      expect(actionJournal(item.client).recent()).toEqual(acknowledged ? ['revert'] : [])
+    }
+  } finally {
+    suggestions.state.enabled = enabled
   }
 })

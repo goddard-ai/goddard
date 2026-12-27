@@ -633,3 +633,52 @@ test('replacement checkout honors the last busy shell and directory until fresh 
     await bridge.close()
   }
 })
+
+test('terminal action history ignores restored prompts and counts custom commands only on launch', async () => {
+  for (const mode of ['fresh', 'restored', 'custom', 'restored-custom']) {
+    let output!: (event: unknown) => void
+    let runs = 0
+    const emit = (markers: string[]) => {
+      const data = btoa(markers.map((marker) => '\x1b]2;goddard-' + marker + '\x07').join(''))
+      output({ event: { kind: 'terminalOutput', payload: { data } } })
+    }
+    const client = {
+      subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+        output = listener
+        return () => {}
+      },
+      request: async (command: { type: string }) => {
+        if (command.type === 'resizeTerminal') emit(['shell:begin', 'shell:end:0'])
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient
+    const custom = mode.endsWith('custom')
+    const bridge = new TerminalBridge(
+      client,
+      'terminal',
+      'task',
+      '/work',
+      {
+        write: async () => {},
+        title() {},
+        commandRun: () => {
+          runs++
+        },
+        exit() {},
+        error() {},
+      },
+      mode.startsWith('restored'),
+      custom
+        ? { id: 'custom', script: 'true', icon: 'terminal', close_on_success: false }
+        : undefined,
+    )
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    emit(['shell:end:0'])
+    expect(runs).toBe(mode === 'custom' ? 1 : 0)
+    emit(['shell:begin', 'shell:end:1'])
+    if (custom) emit(['command-exit:1'])
+    expect(runs).toBe(mode === 'restored-custom' ? 0 : 1)
+    await bridge.close()
+  }
+})

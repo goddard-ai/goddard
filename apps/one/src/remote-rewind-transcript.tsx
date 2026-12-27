@@ -1,4 +1,5 @@
-import { useEffect, useState, type ComponentProps } from 'react'
+import { DesktopLanguage } from './desktop-language'
+import { useContext, useEffect, useState, type ComponentProps } from 'react'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
@@ -41,6 +42,7 @@ export function RemoteRewindTranscript({
   onRewound: (warning: string | null) => void
   focusComposer: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [coordinator, setCoordinator] = useState<ReturnType<typeof createRemoteRewind> | null>(null)
   const [edit, setEdit] = useState<Edit>()
   const [pending, setPending] = useState<PendingRewind | null>(null)
@@ -159,7 +161,7 @@ export function RemoteRewindTranscript({
         if (!coordinator || !edit || edit.busy || props.forking) return
         setEdit({ ...edit, busy: true, error: null })
         void coordinator
-          .execute(edit)
+          .execute(edit, locale)
           .then((result) => {
             if (result.kind === 'complete') {
               setEdit(undefined)

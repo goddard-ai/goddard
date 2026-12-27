@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import {
   attachmentPromptToken,
   type AgentSession,
@@ -110,6 +111,7 @@ export async function activateLocalDraft(
   }
   claim()
   await activateNewTask(client, prepared)
+  recordOperation(client, prepared.task, 'new-task')
 }
 
 export async function activateNewTask(

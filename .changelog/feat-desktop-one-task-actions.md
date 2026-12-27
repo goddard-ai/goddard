@@ -1,0 +1,1 @@
+- In One, Jev can use recent task, worktree, model, rewind and terminal actions when suggesting what to do next.

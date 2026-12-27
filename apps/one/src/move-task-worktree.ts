@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { retireWorkspace } from './workspace-use'
 
@@ -66,6 +67,7 @@ export async function moveTaskToWorktree(
       const saved = result.type === 'sidebarIntent' && result.result.type === 'task' ? result.result.session : null
       if (saved?.id !== task.id || saved.workspace?.kind !== 'worktree' || saved.workspace.path !== path)
         throw new Error('The daemon did not confirm the task move.')
+      recordOperation(client, task, 'new-worktree')
       if (attached.runtimeId) {
         const closed = await client.request({ type: 'closeSession' }, task.id, attached.runtimeId)
         if (closed.type !== 'ack') throw new Error('The old runtime could not be closed.')

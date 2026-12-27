@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { sidebarCatalogModel } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
 import {
@@ -32,7 +33,11 @@ export function selectedModel(models: ProviderModel[], task: AgentSession) {
     : (models.find((item) => item.is_default) ?? models[0])
 }
 
-export async function saveModelSettings(client: WakuClient, next: AgentSession) {
+export async function saveModelSettings(
+  client: WakuClient,
+  next: AgentSession,
+  previous?: AgentSession,
+) {
   const response = await client.request({
     type: 'updateTaskMetadata',
     updates: [
@@ -54,6 +59,12 @@ export async function saveModelSettings(client: WakuClient, next: AgentSession) 
     )
   )
     throw new Error('The daemon did not save the model settings.')
+  if (
+    previous?.id === next.id &&
+    !previous.incognito &&
+    (previous.provider !== next.provider || previous.model !== next.model)
+  )
+    recordOperation(client, next, 'switch-model')
 }
 
 export function effortLocked(status: AgentSession['status']) {

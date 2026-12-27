@@ -1,3 +1,6 @@
+import { recordPrompt } from './next-action'
+import { submittedPrompt } from './suggested-prompts'
+import { DesktopLanguage } from './desktop-language'
 import { DesktopFavorites } from './model-favorites'
 import { resolveDraftEnvironment } from './execution-environment'
 import { accessPreferences } from './access-mode'
@@ -86,6 +89,7 @@ export function RemoteDraftComposer({
     return workspaceBaseMemory(scope, { project_id: projectId, incognito: !!incognitoId })
       .initial(workspacePreferences, !projectless)
   }
+  const locale = useContext(DesktopLanguage)
   const { routing = 'disabled', defaults, record: recordRecent } = useContext(DesktopFavorites)
   const [draft, setDraftValue] = useState(() => {
     const saved = remoteDraftState(identity, draftKey, () => {
@@ -388,6 +392,7 @@ export function RemoteDraftComposer({
               )
               acknowledged = true
               if (!started.incognito) {
+                recordPrompt(client, started.id, submittedPrompt(locale, text))
                 defaults?.remember(browserComposerPreferenceStorage(), owner, started)
                 if (started.route_decision) recordRecent?.(client, started)
               }

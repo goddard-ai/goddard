@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { terminalLinkTarget } from '../terminal/links'
 import { terminalPreferences } from './terminal-settings'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -298,6 +299,11 @@ export function TerminalView({
           },
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
+          commandRun: () => {
+            const task = commandOwner.current.commandTask()
+            if (owner && task?.id !== owner) return
+            recordOperation(client, task, 'terminal-command')
+          },
           missingOnRestore: firstRestore.current
             ? missingShellHandler(
                 client,

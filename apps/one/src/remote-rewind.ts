@@ -1,3 +1,6 @@
+import { recordPrompt } from './next-action'
+import { submittedPrompt } from './suggested-prompts'
+import type { DesktopLocale } from './desktop-language'
 import { atomPayloadContent, type AgentSession, type WakuClient } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
@@ -52,7 +55,10 @@ export function createRemoteRewind(
         ),
       }
     },
-    async execute(edit: { target: RewindTarget; originalMessageVersion: string; text: string }) {
+    async execute(
+      edit: { target: RewindTarget; originalMessageVersion: string; text: string },
+      locale: DesktopLocale = 'en',
+    ) {
       assertCurrent()
       const id = edit.target.taskId
       if (!drafts.beginSend(id, 'rewind')) throw new Error('A message is already being sent.')
@@ -84,6 +90,8 @@ export function createRemoteRewind(
               undefined,
               assertReady,
             )
+            if (!session.incognito)
+              recordPrompt(client, session.id, submittedPrompt(locale, prompt))
           },
           active,
           { daemon: gitDaemon, remoteScope: scope },

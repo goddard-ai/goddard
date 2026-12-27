@@ -1,3 +1,4 @@
+import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
 import { titleReviews } from './title-quality'
 import { codingTerminals } from './coding-terminal'
@@ -54,7 +55,7 @@ import { wireframeDestination, wireframeReveal } from './wireframe-requests'
 import { useWireframeRequests } from './use-wireframe-requests'
 import { canStageWireframeFeedback, stageWireframeFeedback } from './wireframe-feedback'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
-import { promptText, suggestedPrompts } from './suggested-prompts'
+import { promptText, submittedPrompt, suggestedPrompts } from './suggested-prompts'
 import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
@@ -2559,6 +2560,7 @@ function DesktopWorkspace() {
     client: WakuClient,
     task: AgentSession,
     patch: Partial<AgentSession>,
+    previous = task,
   ) {
     const next = { ...task, ...patch }
     if (draftTask?.id === task.id) {
@@ -2567,7 +2569,7 @@ function DesktopWorkspace() {
       setDraftTask((current) => (current?.id === task.id ? { ...current, ...patch } : current))
       if (patch.environment !== undefined) return
     } else {
-      await saveModelSettings(client, next)
+      await saveModelSettings(client, next, previous)
       refreshWorkspace.current?.()
     }
     defaults.remember(browserComposerPreferenceStorage(), desktopPreferencesOwner, next)
@@ -2692,7 +2694,7 @@ function DesktopWorkspace() {
           void remoteWorkspace.remotes.connect(hostId).catch(() => {})
         },
         saveModelOptions: async (next) => {
-          await saveModelSettings(client, next)
+          await saveModelSettings(client, next, task)
           if (catalogs.identityFor(hostId) === identity && catalogs.clientFor(hostId) === client)
             void remoteWorkspace.remotes.connect(hostId).catch(() => {})
         },
@@ -2746,7 +2748,7 @@ function DesktopWorkspace() {
           agent_preset: next.agent_preset,
           auto_route: next.auto_route,
           route_decision: next.route_decision,
-        })
+        }, selected)
       },
       current: () => navigationVersion.current === navigation && connectedClientRef.current === client &&
         selectedTaskRef.current?.id === task.id && !selectedTerminalRef.current,
@@ -4723,6 +4725,8 @@ function DesktopWorkspace() {
             undefined,
             assertReady,
           )
+          if (!session.incognito)
+            recordPrompt(client, session.id, submittedPrompt(desktopPreferences.locale, prompt))
         },
         current,
         { daemon: daemonIdentity },

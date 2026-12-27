@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import {
   promptConfigurationForSession,
   sameSessionRuntimeOptions,
@@ -145,6 +146,7 @@ export async function switchProvider(proposal: SwitchProposal) {
       result.session.provider !== destination.provider
     )
       throw new Error('Check the task before attempting another provider switch.')
+    if (!task.incognito) recordOperation(client, result.session, 'switch-model')
     return result.session
   } finally {
     pending.delete(id)

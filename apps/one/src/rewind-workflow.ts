@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import {
   attachmentPromptToken,
   type AgentSession,
@@ -269,6 +270,7 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
         )
           throw new Error('The daemon did not confirm the expected rewind.')
         session = response.session
+        recordOperation(client, session, 'revert')
         warning = response.cleanupWarning ?? null
       } catch (cause) {
         return {

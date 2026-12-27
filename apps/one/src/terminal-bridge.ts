@@ -32,6 +32,7 @@ export class TerminalBridge {
       pendingMessages?: () => Promise<void>
       title: (title: string) => void
       shellEvent?: (event: TerminalShellEvent) => void
+      commandRun?: () => void
       exit: () => void
       error: (message: string) => void
       shortcut?: (shortcut: TerminalBridgeShortcut) => void
@@ -52,12 +53,18 @@ export class TerminalBridge {
     this.checkout = new TerminalCheckout(client, shell)
     if (resume) this.events.shellEvent?.({ type: 'disconnected' })
     let completed = false
+    let replaying = false
     const titles = new TerminalTitleParser((event) => {
       if (this.disposed) return
       if (event.type === 'title') this.events.title(event.title)
       else {
         const observed = this.checkout.observe(event)
-        if (observed.completed) completed = true
+        if (observed.completed) {
+          completed = true
+          // Custom commands are counted once on launch. A restored PTY can
+          // replay many old prompt markers before live output resumes.
+          if (!command && !replaying && event.type === 'end') this.events.commandRun?.()
+        }
         this.events.shellEvent?.(observed.event)
       }
     })
@@ -67,7 +74,9 @@ export class TerminalBridge {
       owner,
       cwd,
       {
-        output: (bytes) => {
+        commandStarted: events.commandRun,
+        output: (bytes, replay) => {
+          replaying = replay
           titles.write(bytes)
           // A replay chunk can contain many completions. Invalidate once
           // using the original checkout, never a path from terminal output.

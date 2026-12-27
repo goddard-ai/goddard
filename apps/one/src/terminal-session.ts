@@ -30,7 +30,8 @@ export class TerminalSession {
     private readonly owner: string | undefined,
     private readonly cwd: string,
     private readonly events: {
-      output: (bytes: Uint8Array) => void
+      output: (bytes: Uint8Array, replay: boolean) => void
+      commandStarted?: () => void
       exit: () => void
       error: (message: string) => void
       recovered?: (message: string) => void
@@ -106,10 +107,11 @@ export class TerminalSession {
           for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
           if (this.replayBuffer) this.replayBuffer.push(bytes)
           else {
+            const replay = this.initialClaim
             if (this.initialClaim) {
               this.initialClaim = false
             } else this.replay.observe(bytes)
-            this.events.output(bytes)
+            this.events.output(bytes, replay)
           }
         } catch {
           this.events.error('Could not decode terminal output.')
@@ -146,6 +148,7 @@ export class TerminalSession {
               ? 'The daemon did not confirm terminal reconnection.'
               : 'The daemon did not confirm terminal startup.',
           )
+        if (!this.resume && this.command && !this.disposed) this.events.commandStarted?.()
       })
       .catch((cause) => {
         if (this.disposed) throw cause
@@ -246,7 +249,7 @@ export class TerminalSession {
     for (const [index, bytes] of buffer.entries()) {
       if (index > 0) this.replay.observe(bytes)
       const unseen = index === 0 ? bytes.subarray(prefix) : bytes
-      if (unseen.length) this.events.output(unseen)
+      if (unseen.length) this.events.output(unseen, index === 0)
     }
     if (this.exited && !this.disposed) this.events.exit()
   }

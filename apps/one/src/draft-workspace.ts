@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import type { AgentSession, WakuClient } from '@waku/client'
 
 export type MaterializedWorktree = Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
@@ -28,6 +29,7 @@ export async function createDraftWorktree(
     })
     if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')
       throw new Error('The daemon could not create the worktree.')
+    recordOperation(client, task, 'new-worktree')
     const worktree = created.result.worktree
     task = {
       ...task,
