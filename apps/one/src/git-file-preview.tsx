@@ -6,7 +6,7 @@ import { Markdown } from 'one/markdown'
 import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createGitFileEditor } from './git-file-editor-store'
+import { editorKey, fileEditors } from './git-file-editors'
 import type { GitFileTarget } from './git-file-content'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { markdownPreviewWorkspaceFile } from './file-finder-links'
@@ -27,25 +27,7 @@ import {
 import styles from './git-file-preview.style'
 import findStyles from './file-find.style'
 
-const editors = new Map<string, ReturnType<typeof createGitFileEditor>>()
 const LineJumpButton = createButton(findStyles.button)
-
-function editorKey(daemon: string, cwd: string, target: GitFileTarget) {
-  return JSON.stringify([
-    daemon,
-    cwd,
-    target.path,
-    target.source,
-    target.root ?? null,
-    target.ref ?? null,
-    !!target.linked,
-  ])
-}
-
-export function fileHasPendingChanges(daemon: string, cwd: string, target: GitFileTarget) {
-  const value = editors.get(editorKey(daemon, cwd, target))?.getSnapshot()
-  return !!value && (value.saving || !!value.uncertain || (value.base !== null && value.text !== value.base))
-}
 
 export function GitFilePreview({
   client,
@@ -75,29 +57,7 @@ export function GitFilePreview({
   onAnnotate?: (passage: AnnotationPassage, comment: string) => void
 }) {
   const key = editorKey(daemon, cwd, target)
-  const editor = useMemo(() => {
-    let existing = editors.get(key)
-    if (!existing) {
-      if (editors.size >= 32) {
-        for (const [oldKey, old] of editors) {
-          const value = old.getSnapshot()
-          if (
-            !old.hasSubscribers() &&
-            !value.saving &&
-            !value.uncertain &&
-            (value.base === null || value.text === value.base)
-          ) {
-            old.dispose()
-            editors.delete(oldKey)
-          }
-          if (editors.size < 32) break
-        }
-      }
-      existing = createGitFileEditor(client, cwd, target)
-      editors.set(key, existing)
-    }
-    return existing
-  }, [key])
+  const editor = useMemo(() => fileEditors.acquire(client, daemon, cwd, target), [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
   const [markdownPreference, setMarkdownPreference] = useState({
     key: null as string | null, enabled: false,
@@ -203,19 +163,7 @@ export function GitFilePreview({
     editor.setClient(client)
     editor.start()
     return () => {
-      queueMicrotask(() => {
-        const value = editor.getSnapshot()
-        if (
-          !editor.hasSubscribers() &&
-          !value.saving &&
-          !value.uncertain &&
-          (value.base === null || value.text === value.base) &&
-          editors.get(key) === editor
-        ) {
-          editor.dispose()
-          editors.delete(key)
-        }
-      })
+      queueMicrotask(() => fileEditors.release(key, editor))
     }
   }, [client, editor, key])
   useEffect(() => {

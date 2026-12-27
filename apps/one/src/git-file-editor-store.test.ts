@@ -1,3 +1,4 @@
+import { createFileEditors, editorKey } from './git-file-editors'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { createGitFileEditor } from './git-file-editor-store'
@@ -285,4 +286,60 @@ test('a larger supported edit can be saved and reopened', async () => {
   const reopened = createGitFileEditor(f.client, '/repo', target)
   await loaded(reopened)
   expect(reopened.getSnapshot().text).toBe(text)
+})
+
+test('inactive tabs observe only pending transitions without keeping clean editors alive', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const target = { path: 'a.txt', source: 'worktree' as const }
+  const key = editorKey('local', '/repo', target)
+  const changes: boolean[] = []
+  const stop = cache.watch(key, () => changes.push(cache.pending(key)))
+  const editor = cache.acquire(f.client, 'local', '/repo', target)
+  await loaded(editor)
+  editor.edit('a')
+  editor.edit('ab')
+  expect(changes).toEqual([true])
+  cache.release(key, editor)
+  expect(cache.acquire(f.client, 'local', '/repo', target)).toBe(editor)
+  expect(cache.pending(editorKey('remote', '/repo', target))).toBeFalse()
+  expect(cache.pending(editorKey('local', '/other', target))).toBeFalse()
+  expect(cache.pending(editorKey('local', '/repo', { ...target, source: 'head' }))).toBeFalse()
+  f.delayWrite()
+  const save = editor.save()
+  await f.started
+  editor.edit('before')
+  expect(cache.pending(key)).toBeTrue()
+  f.release()
+  await save
+  expect(changes).toEqual([true])
+  editor.edit('ab')
+  await Promise.resolve()
+  expect(changes).toEqual([true, false])
+  const reopened = cache.acquire(f.client, 'local', '/repo', target)
+  expect(reopened).not.toBe(editor)
+  await loaded(reopened)
+  expect(reopened.getSnapshot().text).toBe('ab')
+  stop()
+  reopened.edit('next')
+  expect(changes).toEqual([true, false])
+})
+
+test('a closed tab retains its uncertain save until the user acknowledges the observed file', async () => {
+  const f = fixture()
+  const cache = createFileEditors()
+  const target = { path: 'a.txt', source: 'worktree' as const }
+  const key = editorKey('local', '/repo', target)
+  const editor = cache.acquire(f.client, 'local', '/repo', target)
+  await loaded(editor)
+  f.failWrite = true
+  editor.edit('save me')
+  await editor.save()
+  cache.release(key, editor)
+  expect(cache.pending(key)).toBeTrue()
+  expect(cache.acquire(f.client, 'local', '/repo', target)).toBe(editor)
+  await editor.reconcile()
+  expect(cache.pending(key)).toBeTrue()
+  editor.acknowledge()
+  expect(cache.pending(key)).toBeFalse()
 })

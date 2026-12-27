@@ -5902,6 +5902,10 @@ function DesktopWorkspace() {
         />
       )}
       <SurfaceActions.Provider value={{
+        editorScope: panelCwd && (!remoteSelected || panelIdentity) ? {
+          daemon: remoteSelected && panelIdentity ? remoteFinderEditorOwner(panelIdentity) : daemonIdentity,
+          cwd: panelCwd,
+        } : undefined,
         openDocument(owner, target, finder) {
           setPanelTabs(state => openPanelDocument(state, pageScope, owner, target, finder))
           setMode(undefined)

@@ -1,8 +1,16 @@
+import { editorKey, fileEditors } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelTab, SavedReviewSource } from './panel-tabs'
-import { createContext, useContext, useEffect, useRef } from 'react'
-import { Menu } from 'one/ui'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+} from 'react'
+import { Menu, Tooltip } from 'one/ui'
 import home from './desktop-home.style'
 import { createButton } from 'onyxia/pandacss'
 import { DesktopSidePanel } from './desktop-side-panel'
@@ -19,6 +27,7 @@ const paths = {
 }
 export const SurfaceActions = createContext<{
   tabs: PanelTab[]
+  editorScope?: { daemon: string; cwd: string }
   active: string | undefined
   rememberSource: (id: string, source: SavedReviewSource) => void
   openDocument: (owner: string, target: GitFileTarget, finder: boolean) => void
@@ -28,6 +37,47 @@ export const SurfaceActions = createContext<{
   choices: ReturnType<typeof panelChoices>
   choose: (id: PanelChoice) => void
 } | null>(null)
+
+function FileTabButton({
+  id,
+  path,
+  label,
+  active,
+  select,
+}: {
+  id: string
+  path: string
+  label: string
+  active: boolean
+  select: () => void
+}) {
+  const subscribe = useCallback((notify: () => void) => fileEditors.watch(id, notify), [id])
+  const pending = useSyncExternalStore(
+    subscribe,
+    () => fileEditors.pending(id),
+    () => false,
+  )
+  const hint = 'Unsaved changes — ⌘S to save'
+  return (
+    <Tooltip.Root>
+      <Tooltip.Trigger
+        className={styles.select}
+        aria-label={pending ? label + ', ' + hint : label}
+        aria-pressed={active}
+        onClick={select}
+      >
+        <FileTypeIcon name={path} size={13} />
+        <span className={styles.title}>{label}</span>
+        {pending && <span aria-hidden="true" className={styles.dirty} />}
+      </Tooltip.Trigger>
+      {pending && (
+        <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
+          {hint}
+        </Tooltip.Popup>
+      )}
+    </Tooltip.Root>
+  )
+}
 
 export function SurfaceStrip() {
   const actions = useContext(SurfaceActions)
@@ -56,31 +106,41 @@ export function SurfaceStrip() {
             className={styles.tab}
             data-active={active}
           >
-            <button
-              type="button"
-              className={styles.select}
-              aria-pressed={active}
-              onClick={() => actions.select(tab)}
-            >
-              {tab.file ? (
-                <FileTypeIcon name={tab.file.target.path} size={13} />
-              ) : (
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d={paths[tab.kind]} />
-                </svg>
-              )}
-              <span className={styles.title}>{label}</span>
-            </button>
+            {actions.editorScope && tab.file?.target.source === 'worktree' ? (
+              <FileTabButton
+                id={editorKey(actions.editorScope.daemon, actions.editorScope.cwd, tab.file.target)}
+                path={tab.file.target.path}
+                label={label}
+                active={active}
+                select={() => actions.select(tab)}
+              />
+            ) : (
+              <button
+                type="button"
+                className={styles.select}
+                aria-pressed={active}
+                onClick={() => actions.select(tab)}
+              >
+                {tab.file ? (
+                  <FileTypeIcon name={tab.file.target.path} size={13} />
+                ) : (
+                  <svg
+                    width="13"
+                    height="13"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <path d={paths[tab.kind]} />
+                  </svg>
+                )}
+                <span className={styles.title}>{label}</span>
+              </button>
+            )}
             <button
               type="button"
               className={styles.close}

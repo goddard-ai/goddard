@@ -15,7 +15,12 @@ type State = {
 }
 
 /** Holds unsaved file text across panel and task navigation for this app session. */
-export function createGitFileEditor(client: WakuClient, cwd: string, target: GitFileTarget) {
+export function createGitFileEditor(
+  client: WakuClient,
+  cwd: string,
+  target: GitFileTarget,
+  pendingChanged?: (pending: boolean) => void,
+) {
   let currentClient = client
   let loadGeneration = 0
   let connectionGeneration = 0
@@ -34,8 +39,14 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
     error: null,
   }
   const listeners = new Set<() => void>()
+  let pending = false
   function update(patch: Partial<State>) {
     state = { ...state, ...patch }
+    const next = state.saving || state.uncertain || (state.base !== null && state.text !== state.base)
+    if (pending !== next) {
+      pending = next
+      pendingChanged?.(pending)
+    }
     for (const listener of listeners) listener()
   }
   function watchConnection() {
@@ -71,6 +82,7 @@ export function createGitFileEditor(client: WakuClient, cwd: string, target: Git
   return {
     getSnapshot: () => state,
     hasSubscribers: () => listeners.size > 0,
+    hasPendingChanges: () => pending,
     subscribe(listener: () => void) {
       listeners.add(listener)
       return () => listeners.delete(listener)

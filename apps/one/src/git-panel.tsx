@@ -42,7 +42,8 @@ import {
   saveCommitIntent,
 } from './git-commit-journal'
 import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-discard'
-import { GitFilePreview, fileHasPendingChanges } from './git-file-preview'
+import { GitFilePreview } from './git-file-preview'
+import { editorKey, fileEditors } from './git-file-editors'
 import type { AnnotationPassage } from './transcript-annotation'
 import { GitFileHover } from './git-file-hover'
 import { gitRevealPath } from './git-reveal'
@@ -311,7 +312,7 @@ function ReadyGitPanel({
   const fileTarget = fileTab ? panelFile(fileTab, fileOwner) : localTarget
   function selectFile(target: GitFileTarget) {
     if (fileTab && surfaces) {
-      const dirty = !!fileTarget && fileHasPendingChanges(editorOwner ?? daemon, cwd, fileTarget)
+      const dirty = !!fileTarget && fileEditors.pending(editorKey(editorOwner ?? daemon, cwd, fileTarget))
       surfaces.rememberFile(fileTab.id, fileOwner, target, dirty)
       return
     }
