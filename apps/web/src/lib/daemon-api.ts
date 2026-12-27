@@ -36,6 +36,7 @@ import type {
   WorkspaceResult,
 } from '@waku/client'
 import { attachmentPromptToken } from '@waku/client'
+import { promptTitle } from '@waku/client/event-reducer'
 import { reconcileSavedSession } from '@waku/client/session-state'
 
 export type TaskState = Extract<ResponsePayload, { type: 'taskState' }>
@@ -823,13 +824,6 @@ export function sessionCwd(session: AgentSession, project: Project): string {
 
 export function unixTime() {
   return Math.floor(Date.now() / 1_000)
-}
-
-function promptTitle(prompt: string): string | null {
-  let title = prompt.trim().split(/\s+/).slice(0, 7).join(' ')
-  if (!title) return null
-  if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`
-  return title
 }
 
 function upsertProject(projects: Project[], project?: Project): Project[] {

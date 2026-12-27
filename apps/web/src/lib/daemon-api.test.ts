@@ -62,6 +62,13 @@ describe('beginTurn', () => {
     expect(active.turns).toHaveLength(1)
     expect(draft.messages).toHaveLength(0)
   })
+
+  test('uses the request after injected context for the temporary title', () => {
+    const draft = createSession('project', 'codex', false)
+    const context = '<goddard-provider-context>\nProvider instructions\n</goddard-provider-context>'
+    expect(beginTurn(draft, `${context}\n\nFix the sidebar`).auto_title).toBe('Fix the sidebar')
+    expect(beginTurn(draft, context).auto_title).toBeNull()
+  })
 })
 
 describe('browseDaemonDirectory', () => {

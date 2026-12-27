@@ -2126,12 +2126,8 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-/// Context blocks the daemon prepends to a session's first visible prompt —
-/// `<project-map>`, then `<project-memory>`, then `<goddard-agent>`. They are
-/// provider-facing context,
-/// not user text, but a provider can still report them back as a title (Kimi
-/// echoes the prompt verbatim; Devin's stored placeholder can truncate inside
-/// a block), so anything deriving a title from prompt text drops them first.
+/// Removes daemon-injected context before deriving or accepting an automatic title.
+/// Providers can echo the full prompt or truncate it inside a context block.
 /// An opener whose closer was truncated away is removed only when nothing
 /// precedes it — a mid-title mention is real text.
 pub fn strip_injected_prompt_blocks(text: &str) -> String {
@@ -2142,6 +2138,9 @@ pub fn strip_injected_prompt_blocks(text: &str) -> String {
             "project-map",
             "project-memory",
             "goddard-agent",
+            "goddard-provider-context",
+            "goddard-boss-context",
+            "goddard-instruction-pins",
             "boss-persona",
             "goddard-counsel",
             "goddard-counsel-recent-sessions",
@@ -7932,6 +7931,28 @@ mod tests {
     }
 
     #[test]
+    fn context_only_prompts_and_provider_echoes_keep_the_title_available() {
+        let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        let context = concat!(
+            "<goddard-provider-context>\n",
+            "<goddard-instruction-pins>\nPinned notes\n</goddard-instruction-pins>\n",
+            "</goddard-provider-context>\n\n",
+            "<goddard-boss-context>\nCurrent work\n</goddard-boss-context>",
+        );
+        session.set_title_from_prompt(context);
+        assert_eq!(session.display_title(), AgentSession::DEFAULT_TITLE);
+        assert!(!session.auto_title_is_prompt);
+
+        session.set_title_from_prompt("Fix the title lookup");
+        for echo in [context, "<goddard-provider-context>\nTruncated context"] {
+            assert!(!session.set_provider_title(Some(echo.into())));
+            assert_eq!(session.display_title(), "Fix the title lookup");
+        }
+        assert!(session.set_provider_title(Some("Repair task titles".into())));
+        assert_eq!(session.display_title(), "Repair task titles");
+    }
+
+    #[test]
     fn provider_titles_only_replace_the_default_display_title() {
         let project = Project::from_path(PathBuf::from("/tmp/waku"));
         let mut session = AgentSession::new(project.id, ProviderKind::OpenCode);
@@ -8878,7 +8899,7 @@ mod tests {
     }
 
     #[test]
-    fn submitted_provider_context_stays_in_history_but_not_the_transcript() {
+    fn submitted_provider_context_stays_in_history_but_not_the_title_or_transcript() {
         let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
         let prompt = "<goddard-provider-context>\nContinue from Claude.\n</goddard-provider-context>\n\nPlease continue.";
         let message_id = Uuid::new_v4();
@@ -8891,6 +8912,7 @@ mod tests {
             None,
         ));
 
+        assert_eq!(session.display_title(), "Please continue.");
         let submitted = session.messages.last().unwrap();
         assert_eq!(submitted.content, prompt);
         assert_eq!(submitted.visible_content(), "Please continue.");

@@ -777,17 +777,24 @@ function asThreadGoal(payload: unknown): ThreadGoal | null {
   return value as unknown as ThreadGoal
 }
 
-/** Mirror of the desktop's `strip_injected_prompt_blocks`: the daemon prepends
- * `<project-map>`/`<project-memory>` context to a session's first prompt, and a
- * provider can report that text back as a title. An opener whose closer was
- * truncated away is removed only when nothing precedes it — a mid-title
- * mention is real text. */
+/** Mirror of Rust's `strip_injected_prompt_blocks`. Providers can echo injected
+ * prompt text as their title or truncate it inside a block. */
 function stripInjectedPromptBlocks(text: string) {
   let cleaned = text
   let before = -1
   while (cleaned.length !== before) {
     before = cleaned.length
-    for (const tag of ['project-map', 'project-memory']) {
+    for (const tag of [
+      'project-map',
+      'project-memory',
+      'goddard-agent',
+      'goddard-provider-context',
+      'goddard-boss-context',
+      'goddard-instruction-pins',
+      'boss-persona',
+      'goddard-counsel',
+      'goddard-counsel-recent-sessions',
+    ]) {
       const open = `<${tag}>`
       const close = `</${tag}>`
       for (;;) {
@@ -805,13 +812,18 @@ function stripInjectedPromptBlocks(text: string) {
   return cleaned.trim()
 }
 
-/** Mirror of the desktop's prompt-derived title fallback: first seven words,
- * ellipsized at 54 characters, applied only while the task is unnamed. */
+/** Mirror of Rust's prompt-derived fallback, limited to seven words and 54 characters. */
+export function promptTitle(prompt: string): string | null {
+  let title = stripInjectedPromptBlocks(prompt).split(/\s+/u).filter(Boolean).slice(0, 7).join(' ')
+  if (!title) return null
+  if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`
+  return title
+}
+
 function setTitleFromPrompt(session: AgentSession, prompt: string) {
   if (session.messages.length > 0 || session.title !== 'New task' || session.auto_title) return
-  let title = stripInjectedPromptBlocks(prompt).split(/\s+/u).filter(Boolean).slice(0, 7).join(' ')
+  const title = promptTitle(prompt)
   if (!title) return
-  if ([...title].length > 54) title = `${[...title].slice(0, 53).join('')}…`
   session.auto_title = title
   session.auto_title_is_prompt = true
 }

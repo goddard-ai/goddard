@@ -160,6 +160,8 @@ describe('promptSubmitted', () => {
     const injected =
       '<project-map>\nA structural map.\n</project-map>\n\n' +
       '<project-memory>\nDistilled notes.\n</project-memory>\n\n' +
+      '<goddard-provider-context>\nProvider handoff.\n</goddard-provider-context>\n\n' +
+      '<goddard-boss-context>\nCurrent work.\n</goddard-boss-context>\n\n' +
       'strip the blocks from session titles'
     const result = reduceRuntimeEvent(
       session,
@@ -168,6 +170,20 @@ describe('promptSubmitted', () => {
     )
 
     expect(result.session.auto_title).toBe('strip the blocks from session titles')
+  })
+
+  test('context-only submissions leave the task unnamed', () => {
+    const session: AgentSession = { ...idleSession(), messages: [], turns: [] }
+    const result = reduceRuntimeEvent(
+      session,
+      event('promptSubmitted', {
+        ...SUBMISSION,
+        message: '<goddard-provider-context>\n<goddard-instruction-pins>\nNotes\n</goddard-instruction-pins>\n</goddard-provider-context>',
+      }),
+      clock,
+    )
+    expect(result.session.auto_title).toBe(session.auto_title)
+    expect(result.session.auto_title_is_prompt).toBe(session.auto_title_is_prompt)
   })
 
   test('a provider title carrying injected context is stripped or dropped', () => {
@@ -185,7 +201,7 @@ describe('promptSubmitted', () => {
     // A stored placeholder truncated inside the block leaves nothing usable.
     const truncated = reduceRuntimeEvent(
       session,
-      event('autoTitleUpdated', '<project-memory>\nThis project has persistent me'),
+      event('autoTitleUpdated', '<goddard-provider-context>\nTruncated context'),
       clock,
     )
     expect(truncated.session.auto_title).toBe(session.auto_title)

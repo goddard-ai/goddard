@@ -291,13 +291,17 @@ fn message_text(entry: &Map<String, Value>) -> Option<String> {
 }
 
 fn title_from_prompt(prompt: &str) -> Option<String> {
+    if prompt.trim().is_empty() {
+        return None;
+    }
+    let prompt = waku_protocol::model::strip_injected_prompt_blocks(prompt);
     let mut title = prompt
         .split_whitespace()
         .take(7)
         .collect::<Vec<_>>()
         .join(" ");
     if title.is_empty() {
-        return None;
+        return Some(waku_protocol::model::AgentSession::DEFAULT_TITLE.to_owned());
     }
     if title.chars().count() > 54 {
         title = format!("{}…", title.chars().take(53).collect::<String>());
