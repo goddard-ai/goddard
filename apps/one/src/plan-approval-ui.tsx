@@ -1,7 +1,9 @@
 import type { WakuClient } from '@waku/client'
 import { Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { createContext, useState, useRef, useLayoutEffect } from 'react'
+import { DesktopLanguage } from './desktop-language'
+import { promptText, shortLabel, suggestedPrompts } from './suggested-prompts'
+import { useContext, createContext, useState, useRef, useLayoutEffect } from 'react'
 import { createPlanApprovals, finalizePlan } from './plan-approval'
 import { usePlanDocument } from './plan-panel'
 import type { PlanDocument } from './plan-document'
@@ -74,6 +76,9 @@ export function PlanApprovalChip({
   error: string
   disabled: boolean
 }) {
+  const locale = useContext(DesktopLanguage)
+  const choices = useSnapshot(suggestedPrompts.state)
+  const label = promptText(locale, 'approve-plan', choices.overrides).label
   return (
     <div className={styles.row}>
       <Tooltip.Root>
@@ -90,7 +95,7 @@ export function PlanApprovalChip({
           >
             <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8z" />
           </svg>
-          Finalize plan
+          {shortLabel(label)}
           {shortcut && <span className={styles.hint}>⌘↩</span>}
         </Tooltip.Trigger>
         <Tooltip.Popup className={styles.tooltip} side="top" sideOffset={6}>

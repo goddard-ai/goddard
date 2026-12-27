@@ -1,5 +1,6 @@
 import { routingMode, type RoutingMode } from './routing-defaults'
 import { favoriteSlots, type FavoriteSlot } from './model-favorites'
+import { importedPrompts } from './suggested-prompts'
 import { importedSuggestions } from './suggestion-settings'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
@@ -14,6 +15,7 @@ export function readMacDesktopPreferences(): {
   titleRewrites: boolean
   routing: RoutingMode
   favorites: FavoriteSlot[]
+  prompts: ReturnType<typeof importedPrompts>
   suggestions: ReturnType<typeof importedSuggestions>
   autoFetchRemotes: boolean
   autoCommitReminderOnLand: boolean
@@ -60,6 +62,7 @@ export function readMacDesktopPreferences(): {
     titleRewrites: false,
     routing: 'show_in_model_picker' as const,
     favorites: [] as FavoriteSlot[],
+    prompts: importedPrompts({}),
     suggestions: importedSuggestions({}),
     autoFetchRemotes: true,
     autoCommitReminderOnLand: false,
@@ -180,6 +183,7 @@ export function readMacDesktopPreferences(): {
       titleRewrites: value.title_rewrites_enabled === true,
       routing: routingMode(settings),
       favorites: favoriteSlots(settings, Infinity),
+      prompts: importedPrompts(value),
       suggestions: importedSuggestions(value),
       autoFetchRemotes: value.auto_fetch_remotes !== false,
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,

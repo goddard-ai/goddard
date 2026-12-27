@@ -1,0 +1,1 @@
+- Edit and reset suggested prompt labels, messages and conditions in One’s Jev settings.

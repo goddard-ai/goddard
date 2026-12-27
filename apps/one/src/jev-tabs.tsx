@@ -10,6 +10,8 @@ import {
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { matchesJev, usageRows } from './jev-usage'
 import { suggestions, suggestionRows, actions } from './suggestion-settings'
+import { promptRows } from './suggested-prompts'
+import { SuggestedPromptSettings } from './suggested-prompt-settings'
 import { AutoPrompts, type PromptProps } from './auto-prompts'
 import { Zap } from './zap-icon'
 import styles from './jev-tabs.style'
@@ -42,7 +44,17 @@ export function jevSections(
   query: string,
   stats?: EvalUsageStats,
   rules: AutoPromptRule[] = [],
+  overrides: Parameters<typeof promptRows>[1] = {},
 ) {
+  const canned = promptRows(locale, overrides).filter((row) =>
+    matchesJev(
+      query,
+      desktopText(locale, 'jev.tab_suggestions'),
+      desktopText(locale, 'jev.group_prompts'),
+      row.title,
+      row.description,
+    ),
+  )
   const usage = usageRows(locale, stats, query)
   const group = desktopText(locale, 'jev.group_actions')
   const master = matchesJev(
@@ -85,7 +97,8 @@ export function jevSections(
     group,
     prompts,
     automation,
-    visible: master || !!ids.length || automation || !!usage.length,
+    canned,
+    visible: !!canned.length || master || !!ids.length || automation || !!usage.length,
   }
 }
 export function JevTabs({
@@ -133,6 +146,10 @@ export function JevTabs({
           ))}
         </div>
       )}
+      <SuggestedPromptSettings
+        visible={searching || tab === 'suggestions'}
+        rows={sections.canned}
+      />
       {(searching || tab === 'suggestions') && sections.ids.length > 0 && (
         <>
           <h2 className={shared.groupTitle}>{sections.group}</h2>

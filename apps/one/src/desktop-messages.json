@@ -344,6 +344,16 @@
     "ja": "通知",
     "zh-CN": "通知"
   },
+  "commands.save": {
+    "en": "Save",
+    "ja": "保存",
+    "zh-CN": "保存"
+  },
+  "commands.cancel": {
+    "en": "Cancel",
+    "ja": "キャンセル",
+    "zh-CN": "取消"
+  },
   "daemon.apply": {
     "en": "Apply",
     "ja": "適用",
@@ -2534,6 +2544,96 @@
     "ja": "ワークツリーのタスクで、Jev がコミットをベースブランチに取り込むことが次の操作として適切か判断します。",
     "zh-CN": "在工作树任务中，Jev 会判断下一步是否可能需要将提交合入基准分支。"
   },
+  "suggestions.edit_prompt": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "suggestions.reset_prompt": {
+    "en": "Reset",
+    "ja": "リセット",
+    "zh-CN": "重置"
+  },
+  "suggestions.prompt_text": {
+    "en": "Prompt",
+    "ja": "提案するプロンプトの本文",
+    "zh-CN": "建议提示词内容"
+  },
+  "suggestions.prompt_editor_description": {
+    "en": "Customize this suggestion. Existing eligibility rules still apply.",
+    "ja": "提案をクリックすると、この文が送信されます。",
+    "zh-CN": "点击建议后会发送此文本。"
+  },
+  "suggestions.label": {
+    "en": "Label",
+    "ja": "ラベル",
+    "zh-CN": "标签"
+  },
+  "suggestions.label_help": {
+    "en": "Text shown above the composer when this prompt is suggested.",
+    "ja": "このプロンプトが提案されたとき、コンポーザーの上に表示されるテキストです。",
+    "zh-CN": "推荐此提示时显示在输入框上方的文字。"
+  },
+  "suggestions.prompt_help": {
+    "en": "Text sent to the agent when you choose this suggestion.",
+    "ja": "この提案を選んだときにエージェントに送信されるテキストです。",
+    "zh-CN": "选择此建议时发送给智能体的文字。"
+  },
+  "suggestions.condition": {
+    "en": "Condition",
+    "ja": "条件",
+    "zh-CN": "条件"
+  },
+  "suggestions.condition_help": {
+    "en": "Instructions Jev uses to judge whether suggesting this prompt is appropriate.",
+    "ja": "このプロンプトを提案するかどうかを Jev が判断するための指示です。",
+    "zh-CN": "Jev 用来判断是否应推荐此提示的指令。"
+  },
+  "suggestions.workflow_condition_help": {
+    "en": "This suggestion is controlled by its workflow. Its condition is informational and is not evaluated by Jev.",
+    "ja": "この提案はワークフローによって制御されます。条件は参考情報で、Jev による評価は行われません。",
+    "zh-CN": "此建议由其工作流控制。条件仅供参考，Jev 不会评估它。"
+  },
+  "suggestions.fields_invalid": {
+    "en": "Enter a label of 1–96 characters and a condition of 1–2,000 characters.",
+    "ja": "ラベルは 1〜96 文字、条件は 1〜2,000 文字で入力してください。",
+    "zh-CN": "请输入 1–96 个字符的标签和 1–2,000 个字符的条件。"
+  },
+  "suggestions.prompt_invalid": {
+    "en": "Enter a prompt of at most 2,000 characters.",
+    "ja": "2,000文字以内のプロンプトを入力してください。",
+    "zh-CN": "请输入不超过 2,000 个字符的提示词。"
+  },
+  "suggestions.prompt_duplicate": {
+    "en": "Another suggested action already sends this prompt.",
+    "ja": "別の提案アクションが同じプロンプトを送信します。",
+    "zh-CN": "另一个建议操作已使用此提示词。"
+  },
+  "suggestions.do_that": {
+    "en": "Do that",
+    "ja": "それを実行して",
+    "zh-CN": "就这么做"
+  },
+  "suggestions.proceed": {
+    "en": "Yes, proceed.",
+    "ja": "はい、進めてください。",
+    "zh-CN": "好的，请继续。"
+  },
+  "suggestions.make_it_happen": {
+    "en": "Make it happen",
+    "ja": "作業を始めて",
+    "zh-CN": "开始实现"
+  },
+  "suggestions.keep_going": {
+    "en": "Continue",
+    "ja": "続ける",
+    "zh-CN": "继续"
+  },
+  "suggestions.done": {
+    "en": "Done — continue.",
+    "ja": "完了しました — 続けてください。",
+    "zh-CN": "已完成 — 请继续。"
+  },
   "suggestions.run_tests": {
     "en": "Run the tests",
     "ja": "テストを実行",
@@ -2568,6 +2668,36 @@
     "en": "Push and open a PR",
     "ja": "プッシュしてPRを作成",
     "zh-CN": "推送并创建 PR"
+  },
+  "suggestions.you_decide_prompt": {
+    "en": "Use your judgment and proceed.",
+    "ja": "あなたの判断で進めてください",
+    "zh-CN": "由你判断并继续"
+  },
+  "suggestions.implement_plan_prompt": {
+    "en": "Looks good — implement the plan.",
+    "ja": "いいですね — 計画を実装してください",
+    "zh-CN": "看起来不错——按计划实施"
+  },
+  "suggestions.diagnose_prompt": {
+    "en": "Diagnose why that failed and retry.",
+    "ja": "失敗した原因を調べて再試行してください",
+    "zh-CN": "诊断失败原因并重试"
+  },
+  "suggestions.whats_next_prompt": {
+    "en": "What should we do next?",
+    "ja": "次に何をすべきですか？",
+    "zh-CN": "我们接下来该做什么？"
+  },
+  "suggestions.address_review_prompt": {
+    "en": "Address the review comments on the PR",
+    "ja": "PRへのレビューコメントに対応してください",
+    "zh-CN": "处理 PR 上的评审意见"
+  },
+  "suggestions.fix_ci_prompt": {
+    "en": "Fix the failing checks",
+    "ja": "失敗しているチェックを修正してください",
+    "zh-CN": "修复失败的检查"
   },
   "suggestions.commit": {
     "en": "Commit",
@@ -4363,6 +4493,16 @@
     "en": "Employee transcript unavailable",
     "ja": "従業員のトランスクリプトは利用できません",
     "zh-CN": "员工聊天记录不可用"
+  },
+  "boss.plan_finalize": {
+    "en": "Finalize plan",
+    "ja": "計画を確定",
+    "zh-CN": "定稿计划"
+  },
+  "boss.plan_approve_prompt": {
+    "en": "The design is approved — finalize it and hand implementation to the boss.",
+    "ja": "設計は承認されました——確定して実装をボスに引き継ぎます。",
+    "zh-CN": "设计已获批准——定稿并把实现交给老板。"
   },
   "terminal.actions": {
     "en": "Terminal actions",

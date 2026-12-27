@@ -53,7 +53,8 @@ import { wireframeDestination, wireframeReveal } from './wireframe-requests'
 import { useWireframeRequests } from './use-wireframe-requests'
 import { canStageWireframeFeedback, stageWireframeFeedback } from './wireframe-feedback'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
-import { approvalPrompt, approvalSent } from './plan-approval'
+import { promptText, suggestedPrompts } from './suggested-prompts'
+import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
@@ -672,7 +673,8 @@ function DesktopWorkspace() {
   }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
-  const planPrompt = useRef(approvalPrompt(undefined))
+  const promptPreferences = useSnapshot(suggestedPrompts.state)
+  const planPrompt = promptText(desktopPreferences.locale, 'approve-plan', promptPreferences.overrides)
   const importedWorkspaceModes = useRef<ReturnType<typeof legacyWorkspaceModes> | undefined>(undefined)
   const importedWorkspaceBases = useRef<ReadonlyMap<string,string> | undefined>(undefined)
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
@@ -1176,6 +1178,7 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    suggestedPrompts.restore(desktopPreferencesOwner, preferences.prompts, browserComposerPreferenceStorage())
     suggestions.restore(desktopPreferencesOwner, preferences.suggestions, browserComposerPreferenceStorage())
     titleReviews.restore(desktopPreferencesOwner, preferences.titleRewrites, browserComposerPreferenceStorage())
     defaults.restore(browserComposerPreferenceStorage())
@@ -1695,7 +1698,6 @@ function DesktopWorkspace() {
         setModelWindows(rememberedWindows(legacy))
         const imported = (legacy as { recent_model_uses?: unknown } | null)?.recent_model_uses
         setRecentUses((items) => recentModels(items, imported))
-        planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
         importedWorkspaceModes.current = legacyWorkspaceModes(legacy)
         importedWorkspaceBases.current = legacyWorkspaceBases(legacy)
@@ -5858,7 +5860,7 @@ function DesktopWorkspace() {
     planningTask ? (remoteSelected ? remoteFinderClient ?? null : connectedClient) : null,
     planningTask?.id ?? null,
     planPath,
-    planPrompt.current,
+    planPrompt.prompt,
     () => {
       setPanelTabs(state => {
         const next = syncPlanTab(state, pageScope, planPath, true)
