@@ -1,0 +1,1 @@
+- Earlier request cards collapse in Boss Chat when you update a request. Expand them to see their details.

@@ -1,6 +1,6 @@
 use super::boss::QueuedCardPhase;
 use super::right_panel::{DiffRowStyle, render_diff_code_row};
-use super::transcript::{BOSS_CHAT_GROUP_GAP, BOSS_EVENT_GROUP};
+use super::transcript::{BOSS_CHAT_GROUP_GAP, BOSS_EVENT_GROUP, request_notice_kind};
 use super::transcript_window::TranscriptJump;
 use super::*;
 use crate::ui::ActivationExt;
@@ -5932,7 +5932,7 @@ impl Waku {
         id: Uuid,
         kind: TranscriptRowKind,
         tag: (&'static str, String),
-        label: String,
+        label: Option<String>,
         summary: &str,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -5943,6 +5943,10 @@ impl Waku {
         let focus = self.transcript_control_focus(control.clone(), cx);
         let arrow = if expanded { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" };
         let summary = crate::model::truncate_chars(summary.trim(), 160).replace(['\r', '\n'], " ");
+        let aria = match &label {
+            Some(label) => format!("{tag_label} · {label} · {summary}"),
+            None => format!("{tag_label} · {summary}"),
+        };
         div()
             .id(SharedString::from(control.clone()))
             .debug_selector(move || control.clone())
@@ -5962,7 +5966,7 @@ impl Waku {
             .cursor_pointer()
             .hover(|style| style.bg(theme.overlay_strong))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
-            .aria_label(format!("{tag_label} · {label} · {summary}"))
+            .aria_label(aria)
             .on_activation(cx, move |this, _, cx| {
                 this.pin_transcript_for_disclosure();
                 let cards = &mut this.boss_ui.chat_reading.expanded_cards;
@@ -5975,7 +5979,7 @@ impl Waku {
             .child(Self::boss_event_tag(
                 symbol, tag_label, theme.text_secondary, theme.event_background,
             ))
-            .child(div().flex_none().child(label))
+            .when_some(label, |row, label| row.child(div().flex_none().child(label)))
             .child(div().flex_1().min_w_0().truncate().child(summary))
             .child(icon(arrow, 14.0, theme.text_secondary).flex_none())
             .into_any_element()
@@ -5994,19 +5998,11 @@ impl Waku {
         let state = self.boss_ui.states.get(&key)?;
         let reader = &self.boss_ui.chat_reading;
         let request = reader.request_turns.get(&prompt.id).and_then(|&i| state.chat_requests.get(i));
-        let saved = state.chat_timeline.notices.get(&prompt.id);
-        let label = if let Some(notice) = saved {
-            match notice {
-                RequestNotice::Started => tr!("boss.request_started"),
-                RequestNotice::Resumed => tr!("boss.request_resumed"),
-                RequestNotice::Updated => tr!("boss.request_updated"),
-            }
-        } else if prompt.id == request?.id {
-            tr!("boss.request_started")
-        } else if request?.resumed_prompts.contains(&prompt.id) {
-            tr!("boss.request_resumed")
-        } else {
-            tr!("boss.request_updated")
+        let saved = state.chat_timeline.notices.get(&prompt.id).copied();
+        let label = match request_notice_kind(prompt, request, saved)? {
+            RequestNotice::Started => tr!("boss.request_started"),
+            RequestNotice::Resumed => tr!("boss.request_resumed"),
+            RequestNotice::Updated => tr!("boss.request_updated"),
         };
         let project =
             self.boss_chat_context_label(request.and_then(|r| r.project_id).or(prompt.project_id));
@@ -6056,12 +6052,14 @@ impl Waku {
             RequestStatus::Failed => tr!("sidebar.status_failed"),
             RequestStatus::Cancelled => tr!("session.stopped"),
         };
-        let header = if request.status == RequestStatus::Completed {
-            let completion = match request.employees.len() {
-                0 => tr!("boss.chat_completed"),
-                1 => tr!("boss.completed_one_employee"),
-                count => tr!("boss.completed_employees", count = count),
-            };
+        let header = if reader.settled_cards.contains(&prompt.id) {
+            let completion = (request.status == RequestStatus::Completed).then(|| {
+                match request.employees.len() {
+                    0 => tr!("boss.chat_completed"),
+                    1 => tr!("boss.completed_one_employee"),
+                    count => tr!("boss.completed_employees", count = count),
+                }
+            });
             let summary = match &project {
                 Some(project) => format!("{title} · {project}"),
                 None => title.clone(),
@@ -6309,7 +6307,7 @@ impl Waku {
                     ("icons/circle-help.svg", tr!("boss.chat_blocker"))
                 };
                 return Some(self.boss_card_disclosure(
-                    event.id, kind, tag, tr!("boss.chat_resolved"), summary, theme, cx,
+                    event.id, kind, tag, Some(tr!("boss.chat_resolved")), summary, theme, cx,
                 ));
             }
             EventContent::Blocker { urgent, .. } => {

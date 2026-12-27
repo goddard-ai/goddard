@@ -1,6 +1,6 @@
 use super::*;
 use waku_client::persistence::ToolCallVisibility;
-use waku_protocol::boss_chat::{Appearance, EventContent};
+use waku_protocol::boss_chat::{Appearance, EventContent, Prompt, Request, RequestNotice, Routing};
 
 #[derive(Default)]
 pub(super) struct BossChatRowPositions {
@@ -127,6 +127,68 @@ pub(super) fn working_indicator_label(
         "transcript.working_for",
         duration = format_working_elapsed(elapsed)
     )
+}
+
+pub(super) fn request_notice_kind(
+    prompt: &Prompt,
+    request: Option<&Request>,
+    saved: Option<RequestNotice>,
+) -> Option<RequestNotice> {
+    if !matches!(prompt.routing, Routing::Classified { .. } | Routing::Routed { .. }) {
+        return None;
+    }
+    saved.or_else(|| {
+        let request = request?;
+        Some(if prompt.id == request.id {
+            RequestNotice::Started
+        } else if request.resumed_prompts.contains(&prompt.id) {
+            RequestNotice::Resumed
+        } else {
+            RequestNotice::Updated
+        })
+    })
+}
+
+fn superseded_boss_request_cards(
+    notices: impl DoubleEndedIterator<Item = (usize, Uuid, RequestNotice)>,
+) -> impl Iterator<Item = Uuid> {
+    let mut updated = HashSet::new();
+    notices.rev().filter_map(move |(request, prompt, notice)| {
+        let superseded = match notice {
+            RequestNotice::Started => updated.contains(&request),
+            RequestNotice::Updated => !updated.insert(request),
+            RequestNotice::Resumed => false,
+        };
+        superseded.then_some(prompt)
+    })
+}
+
+#[test]
+fn boss_request_updates_collapse_earlier_started_and_updated_cards() {
+    use RequestNotice::{Resumed, Started, Updated};
+
+    let id = Uuid::from_u128;
+    let notices = [
+        (0, id(1), Started),
+        (1, id(2), Started),
+        (0, id(3), Updated),
+        (0, id(4), Resumed),
+        (0, id(5), Updated),
+        (2, id(6), Updated),
+        (0, id(7), Updated),
+    ];
+    let collapsed = |count| {
+        superseded_boss_request_cards(notices[..count].iter().copied()).collect::<Vec<_>>()
+    };
+    assert!(collapsed(2).is_empty());
+    assert_eq!(collapsed(3), [id(1)]);
+    assert_eq!(collapsed(4), [id(1)]);
+    assert_eq!(collapsed(6), [id(3), id(1)]);
+    assert_eq!(collapsed(7), [id(5), id(3), id(1)]);
+    assert_eq!(
+        superseded_boss_request_cards(notices[2..].iter().copied()).collect::<Vec<_>>(),
+        [id(5), id(3)],
+    );
 }
 
 fn started_boss_chat_outcomes(
@@ -675,6 +737,19 @@ impl Waku {
                 reader.settled_cards.insert(prompt);
             }
         }
+        // Prompt submission order stays chronological even when a reply is
+        // displayed next to an earlier event.
+        reader.settled_cards.extend(superseded_boss_request_cards(
+            state.chat_prompts.iter().filter_map(|prompt| {
+                let &index = reader.request_turns.get(&prompt.id)?;
+                let notice = request_notice_kind(
+                    prompt,
+                    state.chat_requests.get(index),
+                    state.chat_timeline.notices.get(&prompt.id).copied(),
+                )?;
+                Some((index, prompt.id, notice))
+            }),
+        ));
         reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
         reader.started_outcomes = started_boss_chat_outcomes(state);
         reader.incoming = Self::boss_incoming_events(state);
