@@ -56,6 +56,8 @@ fn sidebar_seam(theme: &Theme) -> Div {
         .rounded_tr(px(12.))
         .rounded_br(px(12.))
         .border_r(hairline())
+        .border_t(hairline())
+        .border_b(hairline())
         .border_color(theme.sidebar_border)
 }
 
