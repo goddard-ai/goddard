@@ -78,7 +78,11 @@ function fixture() {
 test('a stopped rebase can be retried as a merge after reopening the conflict', async () => {
   const { state, calls, run } = fixture()
   await run('sync')
-  expect(syncDetails(state.raw)).toEqual({ canMerge: true, detail: 'Conflict during rebase: a.ts' })
+  expect(syncDetails(state.raw)).toEqual({
+    canMerge: true,
+    conflict: { in_progress: 'rebase', files: ['a.ts'] },
+    detail: 'Conflict during rebase: a.ts',
+  })
   expect(state.raw).not.toContain('not-for-storage')
   state.conflict = null
   expect(await run('merge')).toBe('Sync completed.')
@@ -98,7 +102,11 @@ test('a merge conflict offers resolution without a second merge retry', async ()
   await run('sync')
   state.conflict = 'merge'
   await run('merge')
-  expect(syncDetails(state.raw)).toEqual({ canMerge: false, detail: 'Conflict during merge: a.ts' })
+  expect(syncDetails(state.raw)).toEqual({
+    canMerge: false,
+    conflict: { in_progress: 'merge', files: ['a.ts'] },
+    detail: 'Conflict during merge: a.ts',
+  })
   await expect(run('merge')).rejects.toThrow('stopped rebase')
 })
 test('never abort a different checked out branch or retry a legacy conflict without a target', async () => {

@@ -11,7 +11,7 @@ export async function gitRevealPath(
   return root === '/' ? '/' + path : root + '/' + path
 }
 
-function validGitPath(path: string) {
+export function validGitPath(path: string) {
   return (
     !!path &&
     !path.includes('\0') &&

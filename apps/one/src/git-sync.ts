@@ -58,6 +58,7 @@ export function syncDetails(raw: string | null) {
     ...(record && 'completedHead' in record
       ? { completed: true, canSave: !!record.completedHead }
       : {}),
+    conflict,
     canMerge: conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
     detail: conflict
       ? 'Conflict during ' +

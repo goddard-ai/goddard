@@ -1,3 +1,4 @@
+import { GitSyncConflict } from './git-sync-conflict'
 import { GitActionIcon } from './git-action-icon'
 import { gitPanelPrimary } from './git-panel-primary'
 import { createButton } from 'onyxia/pandacss'
@@ -924,6 +925,27 @@ function ReadyGitPanel({
             onWorkspaceChanged()
           }}
         />
+        {syncState && conflict?.conflict && !overview && (
+          <GitSyncConflict
+            key={syncState}
+            conflict={conflict.conflict}
+            destination={conflict.destination}
+            canMerge={conflict.canMerge}
+            disabled={pending || landingBusy}
+            onFile={(path) => {
+              if (!activeCheckout() || readSyncState() !== syncState) {
+                setSyncState(readSyncState())
+                setActionError('The pending sync changed. Check the checkout.')
+                return
+              }
+              setFileTarget({ source: 'worktree', path })
+            }}
+            onAction={(action) => {
+              if (action === 'resolve') void resolveInChat()
+              else void sync(action)
+            }}
+          />
+        )}
         {syncState && (
           <div role="alert">
             <p>
