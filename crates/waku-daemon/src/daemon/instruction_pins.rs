@@ -14,6 +14,10 @@ impl WakuBackend {
         message_id: Uuid,
     ) -> anyhow::Result<InstructionPinSource> {
         anyhow::ensure!(self.boss.is_boss(session_id), "source must be a Boss chat");
+        anyhow::ensure!(
+            self.boss.chat_stream_contains(message_id),
+            "source must still be visible in Boss Chat"
+        );
         let message = self.boss.accepted_chat_submission(message_id)
             .ok_or_else(|| anyhow!("source must be an accepted human message"))?.message;
         Ok(InstructionPinSource {
@@ -35,7 +39,8 @@ impl WakuBackend {
         );
         let project_id = match &action {
             InstructionPinOperation::Pin { project_id, .. }
-            | InstructionPinOperation::Edit { project_id, .. } => *project_id,
+            | InstructionPinOperation::Edit { project_id, .. }
+            | InstructionPinOperation::Activate { project_id, .. } => *project_id,
             _ => None,
         };
         if let Some(project_id) = project_id {
@@ -56,6 +61,14 @@ impl WakuBackend {
                     ..
                 } => match (source_session_id, source_message_id) {
                     (Some(session), Some(message)) => {
+                        if let (Some(_), Some(source_project)) =
+                            (caller, self.boss.instruction_source_project(*message))
+                        {
+                            anyhow::ensure!(
+                                project_id == Some(source_project),
+                                "ask the human to confirm a scope change for this project instruction"
+                            );
+                        }
                         Some(self.instruction_pin_source(*session, *message)?)
                     }
                     (None, None) if caller.is_none() => None,

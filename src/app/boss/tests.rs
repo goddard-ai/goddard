@@ -18,6 +18,40 @@ use super::*;
 use waku_client::boss::{BossDeliverable, BossResourcePolicy};
 
 #[test]
+fn instruction_views_keep_project_obligations_and_suggestions_separate() {
+    use super::instruction_pins::PinView;
+    use waku_protocol::instruction_pins::{InstructionPin, InstructionPinState};
+
+    let project = Uuid::new_v4();
+    let mut pin = InstructionPin {
+        id: Uuid::new_v4(),
+        revision: 1,
+        instruction: "Pause deployments".into(),
+        retire_when: "Human approves release".into(),
+        project_id: None,
+        retire_on: None,
+        source: None,
+        state: InstructionPinState::Candidate,
+        created_at: 1,
+        updated_at: 1,
+        resolution: None,
+    };
+    assert!(!PinView::default().includes(&pin, Some(project)));
+    assert!(PinView::Review.includes(&pin, Some(project)));
+    pin.state = InstructionPinState::Active;
+    assert!(PinView::Active.includes(&pin, Some(project)));
+    assert!(!PinView::Review.includes(&pin, Some(project)));
+    pin.project_id = Some(Uuid::new_v4());
+    assert!(!PinView::Active.includes(&pin, Some(project)));
+    assert!(PinView::Active.includes(&pin, None));
+    pin.project_id = Some(project);
+    assert!(PinView::Active.includes(&pin, Some(project)));
+    pin.state = InstructionPinState::Superseded;
+    assert!(!PinView::Active.includes(&pin, Some(project)));
+    assert!(PinView::History.includes(&pin, Some(project)));
+}
+
+#[test]
 fn employee_sidebar_details_follow_the_session_workspace_and_activity() {
     let now = 1_000;
     let mut employee = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);

@@ -211,6 +211,7 @@ pub(super) fn aggregate() -> Value {
                 "boss instructions show",
                 "boss instructions pin",
                 "boss instructions edit",
+                "boss instructions activate",
                 "boss instructions retire",
             ],
             "view" => &[

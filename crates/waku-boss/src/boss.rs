@@ -352,6 +352,17 @@ impl BossService {
         state
     }
 
+    pub(crate) fn active_instruction_pins_snapshot(
+        &self,
+    ) -> (Vec<waku_protocol::instruction_pins::InstructionPin>, bool) {
+        use waku_protocol::instruction_pins::InstructionPinState;
+        let state = self.state.lock();
+        let pins = state.instruction_pins.iter()
+            .filter(|pin| pin.state == InstructionPinState::Active)
+            .cloned().collect();
+        (pins, !state.instruction_pins.is_empty())
+    }
+
     /// Whether any outcome records exist — the scheduler's cheap check
     /// before it pays for a reminder pass.
     pub fn has_outcomes(&self) -> bool {
@@ -667,6 +678,24 @@ impl BossService {
         self.state.lock().chat_requests.iter()
             .find(|request| request.coordinator_session == Some(session))
             .map(|request| request.status)
+    }
+
+    pub fn chat_coordinator_project(&self, session: Uuid, input: Option<Uuid>) -> Option<Uuid> {
+        let state = self.state.lock();
+        let request = state.chat_requests.iter()
+            .find(|request| request.coordinator_session == Some(session))?;
+        let prompt_project = input.and_then(|id| {
+            let origin = crate::boss_chat::recovery_origin(&state, session, id).unwrap_or(id);
+            state.chat_prompts.iter().find(|prompt| prompt.id == origin)
+                .and_then(|prompt| prompt.project_id)
+        });
+        prompt_project.or(request.project_id)
+    }
+
+    pub fn instruction_source_project(&self, message: Uuid) -> Option<Uuid> {
+        self.state.lock().chat_prompts.iter()
+            .find(|prompt| prompt.id == message)
+            .and_then(|prompt| prompt.project_id)
     }
 
     pub fn is_chat_coordinator(&self, session: Uuid) -> bool {
@@ -1938,7 +1967,7 @@ impl BossService {
             )
         };
         let pin_guidance = if self.can_manage_instruction_pins(session) {
-            "\nTemporary user obligations: capture instructions governing future turns before acknowledging them, with a scope and retirement condition. Keep unknown release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
+            "\nTemporary user obligations: capture clear continuing obligations from an original human message. Choose explicit scope and an ending condition. If either is uncertain, leave the instruction for review and ask only when uncertainty affects the next action. After a successful direct capture, give a short receipt with the scope, ending condition, and an inspection link in the form `[Inspect pin](goddard://instruction-pin/PIN_ID)` using the returned pin ID. For changes to an active pin, show the current and proposed wording, scope, and ending condition and wait for human confirmation before editing. Keep unmet release conditions active; automatic outcome retirement must cover the entire release condition. Use `goddard-agent boss instructions --help` for pin management. Pins complement personas and memory; do not use them as task status bookkeeping.\n"
         } else {
             ""
         };

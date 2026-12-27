@@ -2211,12 +2211,12 @@ fn boss_prompts_carry_the_header_and_a_pending_verdict_upgrades_to_the_digest() 
     let automations = waku_protocol::automations::AutomationsState::default();
 
     // The first wrap spends the one-shot persona injection.
-    let _ = wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, "prime".into());
+    let _ = wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "prime".into());
 
     // Orientation and the current work brief ride every boss prompt — no
     // router verdict required. Only the digest needs a deferred verdict.
     let wrapped =
-        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, "hello".into());
+        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "hello".into());
     assert!(wrapped.contains("<goddard-boss-context>\nWork overview"));
     assert!(wrapped.contains("app: 1 task (1 active)"));
     assert!(!wrapped.contains("Fix login"));
@@ -2226,18 +2226,18 @@ fn boss_prompts_carry_the_header_and_a_pending_verdict_upgrades_to_the_digest() 
     // once, then the header resumes.
     boss.router_defer_context(boss_id);
     let wrapped =
-        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, "hello".into());
+        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "hello".into());
     assert!(wrapped.contains("## app — "));
     assert!(wrapped.contains("\"Fix login\""));
     assert!(!wrapped.contains("Work overview"));
     let wrapped =
-        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, "hello".into());
+        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "hello".into());
     assert!(wrapped.contains("Work overview"));
 
     // Idle historical tasks alone no longer attach a context block.
     task_state.lock().sessions[0].status = SessionStatus::Idle;
     let wrapped =
-        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, "hello".into());
+        wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "hello".into());
     assert!(!wrapped.contains("<goddard-boss-context>"));
 
     // Prompts to other sessions are never wrapped.
@@ -2246,6 +2246,7 @@ fn boss_prompts_carry_the_header_and_a_pending_verdict_upgrades_to_the_digest() 
         &automations,
         &boss,
         Uuid::new_v4(),
+        None,
         "hi".into(),
     );
     assert_eq!(untouched, "hi");

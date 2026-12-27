@@ -1007,6 +1007,7 @@ mod tests {
                     instruction: "A private user obligation".into(),
                     retire_when: "User releases it".into(),
                     project_id: None,
+                    all_projects: Some(true),
                     retire_on: None,
                     source_session_id: None,
                     source_message_id: None,

@@ -5501,6 +5501,9 @@ impl Waku {
     }
 
     pub(super) fn open_transcript_link(&mut self, target: &str, cx: &mut Context<Self>) -> bool {
+        if self.open_instruction_pin_link(target, cx) {
+            return true;
+        }
         // All transcript surfaces share this callback, including Boss history and
         // employee replies. Match before resolving a provider reference: its
         // original worktree may be gone, while the published copy survives.

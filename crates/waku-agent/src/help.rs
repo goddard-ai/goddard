@@ -183,7 +183,10 @@ fn purpose(path: &str) -> &str {
             "Preserve a user obligation until its release condition has evidence; complements memory and personas."
         }
         "boss instructions edit" => {
-            "Correct or activate a pin using its current revision, scope and release condition."
+            "Edit a pin at its current revision. Suggestions stay in review."
+        }
+        "boss instructions activate" => {
+            "Activate a reviewed suggestion with explicit scope. Requires human authority."
         }
         "boss instructions retire" => {
             "Retire or supersede a user obligation with recorded evidence."

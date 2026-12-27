@@ -113,6 +113,7 @@ impl WakuBackend {
             &self.automations.document(),
             &self.boss,
             session_id,
+            None,
             prompt,
         )
     }

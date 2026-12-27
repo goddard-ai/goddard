@@ -55,6 +55,23 @@ fn instruction_pins_preserve_human_provenance_and_survive_clear() {
             &sink,
         )
         .unwrap();
+    let unconfirmed = backend.boss_outbound_prompt(old, "Continue supervising.".into());
+    assert!(!unconfirmed.contains(human));
+    let activate = || Action::Activate {
+        id: pin.id,
+        expected_revision: 2,
+        instruction: human.into(),
+        retire_when: "The user confirms the daemon restart".into(),
+        project_id: None,
+        all_projects: Some(true),
+        retire_on: None,
+    };
+    assert!(backend.handle_boss_operation(
+        Some(old), BossOperation::InstructionPin { action: activate() }, &sink,
+    ).is_err());
+    backend.handle_boss_operation(
+        None, BossOperation::InstructionPin { action: activate() }, &sink,
+    ).unwrap();
     backend
         .boss
         .create_outcome(
@@ -90,6 +107,7 @@ fn instruction_pins_preserve_human_provenance_and_survive_clear() {
                         instruction: "Resume chains".into(),
                         retire_when: "When completed".into(),
                         project_id: None,
+                        all_projects: Some(true),
                         retire_on: None,
                         source_session_id: Some(old),
                         source_message_id: Some(forged_id),
@@ -120,13 +138,30 @@ fn instruction_pins_preserve_human_provenance_and_survive_clear() {
             .boss_outbound_prompt(cleared, "Continue.".into())
             .contains(human)
     );
+    assert!(
+        backend.handle_boss_operation(
+            Some(cleared),
+            BossOperation::InstructionPin {
+                action: Action::Pin {
+                    instruction: "Another pin using the cleared message".into(),
+                    retire_when: "The user releases it".into(),
+                    project_id: None,
+                    all_projects: Some(true),
+                    retire_on: None,
+                    source_session_id: Some(cleared),
+                    source_message_id: Some(message_id),
+                },
+            },
+            &sink,
+        ).is_err()
+    );
     backend
         .handle_boss_operation(
             None,
             BossOperation::InstructionPin {
                 action: Action::Retire {
                     id: pin.id,
-                    expected_revision: 2,
+                    expected_revision: 3,
                     evidence: "The user explicitly released the hold".into(),
                     superseded_by: None,
                 },
@@ -222,6 +257,7 @@ fn boss_chat_coordinator_can_pin_the_original_human_request_until_settlement() {
                     instruction: human.into(),
                     retire_when: "When the user changes this preference".into(),
                     project_id: None,
+                    all_projects: Some(true),
                     retire_on: None,
                     source_session_id: Some(source),
                     source_message_id: Some(id),

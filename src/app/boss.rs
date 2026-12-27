@@ -432,7 +432,12 @@ pub(super) struct BossUi {
     pub(super) counsel_review_expanded: HashMap<Uuid, u64>,
     pin_rows: HashMap<(DaemonKey, Uuid), waku_protocol::instruction_pins::InstructionPin>,
     pin_scope_labels: HashMap<(DaemonKey, Uuid), String>,
-    pin_history: HashSet<DaemonKey>,
+    pin_view: instruction_pins::PinView,
+    pin_project: Option<Uuid>,
+    pin_expanded: HashSet<(DaemonKey, Uuid)>,
+    pin_review_counts: HashMap<DaemonKey, usize>,
+    pin_verification: HashMap<DaemonKey, instruction_pins::PinVerification>,
+    pin_reveal: Option<(DaemonKey, Uuid)>,
     pin_editor: Option<instruction_pins::InstructionPinEditor>,
     pub(super) reply_jump: Option<(DaemonKey, waku_protocol::boss_chat::ReplyTarget)>,
     pub chat_page_loading: HashSet<DaemonKey>,
@@ -682,7 +687,12 @@ impl Default for BossUi {
             counsel_review_expanded: HashMap::new(),
             pin_rows: HashMap::new(),
             pin_scope_labels: HashMap::new(),
-            pin_history: HashSet::new(),
+            pin_view: Default::default(),
+            pin_project: None,
+            pin_expanded: HashSet::new(),
+            pin_review_counts: HashMap::new(),
+            pin_verification: HashMap::new(),
+            pin_reveal: None,
             pin_editor: None,
             reply_jump: None,
             chat_page_loading: HashSet::new(),
@@ -945,6 +955,7 @@ enum BossItem {
     InstructionPin {
         id: Uuid,
         revision: u64,
+        expanded: bool,
     },
     Employee(Uuid),
     Persona(Uuid),
@@ -990,7 +1001,6 @@ struct BossEditor {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum BossReply {
-    Instructions,
     InstructionsSaved,
     Open,
     List,
@@ -1317,6 +1327,12 @@ impl Waku {
             self.boss_ui
                 .pin_scope_labels
                 .retain(|(host, _), _| *host != key);
+            self.boss_ui.pin_review_counts.insert(
+                key,
+                state.instruction_pins.iter().filter(|pin| {
+                    pin.state == waku_protocol::instruction_pins::InstructionPinState::Candidate
+                }).count(),
+            );
             for pin in &state.instruction_pins {
                 self.boss_ui.pin_rows.insert((key, pin.id), pin.clone());
                 if let Some(project_id) = pin.project_id {
@@ -1810,29 +1826,26 @@ impl Waku {
         match tab {
             BossTab::Memory => unreachable!(),
             BossTab::Instructions => {
-                use waku_protocol::instruction_pins::InstructionPinState;
-                let history = self.boss_ui.pin_history.contains(&key);
                 let mut pins: Vec<_> = state
                     .instruction_pins
                     .iter()
-                    .filter(|pin| {
-                        let live = matches!(
-                            pin.state,
-                            InstructionPinState::Active | InstructionPinState::Candidate
-                        );
-                        live != history
-                    })
+                    .filter(|pin| self.boss_ui.pin_view.includes(pin, self.boss_ui.pin_project))
                     .collect();
-                pins.sort_by_key(|pin| {
-                    (
-                        pin.state != InstructionPinState::Candidate,
-                        std::cmp::Reverse(pin.updated_at),
-                    )
-                });
+                if self.boss_ui.pin_view == instruction_pins::PinView::Review {
+                    // Keep wording duplicates adjacent for review and preserve each source.
+                    pins.sort_by_cached_key(|pin| {
+                        let wording = pin.instruction.split_whitespace()
+                            .collect::<Vec<_>>().join(" ").to_lowercase();
+                        (wording, std::cmp::Reverse(pin.updated_at))
+                    });
+                } else {
+                    pins.sort_by_key(|pin| std::cmp::Reverse(pin.updated_at));
+                }
                 pins.into_iter()
                     .map(|pin| BossItem::InstructionPin {
                         id: pin.id,
                         revision: pin.revision,
+                        expanded: self.boss_ui.pin_expanded.contains(&(key, pin.id)),
                     })
                     .collect()
             }
@@ -2030,6 +2043,17 @@ impl Waku {
         if !self.state.boss_experiment_enabled {
             return;
         }
+        self.select_boss_page(key, tab, cx);
+        let focus = self
+            .boss_ui
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn select_boss_page(&mut self, key: DaemonKey, tab: BossTab, cx: &mut Context<Self>) {
         self.settings_page = None;
         self.projects_page = None;
         self.automations_page = false;
@@ -2040,6 +2064,16 @@ impl Waku {
             && tab != BossTab::Memory
         {
             self.commit_memory_note_editor(cx);
+        }
+        if tab == BossTab::Instructions && self.boss_ui.page != Some((key, tab)) {
+            self.boss_ui.pin_reveal = None;
+            self.boss_ui.pin_view = Default::default();
+            self.boss_ui.pin_project = self.state.selected_project.filter(|id| {
+                self.state.projects.iter().any(|project| {
+                    project.id == *id && self.daemons.project_owner(*id) == key
+                }) && self.boss_ui.states.get(&key).is_none_or(|boss| boss.identity.id != *id)
+            });
+            self.verify_instruction_pins(key, cx);
         }
         self.boss_ui.page = Some((key, tab));
         self.boss_ui.last_section.insert(key, tab);
@@ -2057,15 +2091,7 @@ impl Waku {
             // arm the lookup rather than showing an empty hit list.
             self.ensure_boss_history_search(key, cx);
         }
-        let focus = self
-            .boss_ui
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        window.focus(&focus, cx);
-        cx.notify();
     }
-
 
     pub(super) fn send_boss_chat_viewport(
         &mut self,
@@ -2429,7 +2455,9 @@ impl Waku {
                                     Some((id, instruction, condition, project_id, retire_on)),
                                 ) = (&mut this.boss_ui.pin_editor, &pin_saved)
                                 {
-                                    if editor.id == *id {
+                                    if editor.resolving && pins.iter().any(|pin| Some(pin.id) == *id && pin.resolution.is_some()) {
+                                        this.boss_ui.pin_editor = None;
+                                    } else if editor.id == *id {
                                         let accepted = pins.iter().find(|pin| {
                                             id.is_none_or(|id| pin.id == id)
                                                 && pin.instruction == instruction.trim()
@@ -2611,10 +2639,7 @@ impl Waku {
                             this.show_toast(tr!("boss.saved"));
                             this.refresh_boss_state_on(key, cx);
                         }
-                        if matches!(
-                            reply,
-                            BossReply::Instructions | BossReply::InstructionsSaved
-                        ) {
+                        if reply == BossReply::InstructionsSaved {
                             this.refresh_boss_state_on(key, cx);
                         }
                         if matches!(reply, BossReply::PersonaDefault) {
@@ -2672,6 +2697,9 @@ impl Waku {
                                 this.show_toast(tr!("boss.failed", error = error.clone()));
                             }
                         } else {
+                            if reply == BossReply::InstructionsSaved {
+                                this.refresh_boss_state_on(key, cx);
+                            }
                             this.show_toast(tr!("boss.failed", error = error.clone()));
                         }
                     }

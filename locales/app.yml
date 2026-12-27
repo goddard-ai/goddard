@@ -6631,13 +6631,55 @@ boss.pinned_instructions:
 boss.instructions_hint:
   en: Temporary user obligations survive chat refreshes and provider changes. They complement personas and memory. Review candidates before activating them; retire active instructions with evidence or an explicit release.
 boss.instructions_active:
-  en: Active and candidates
+  en: Active
 boss.instructions_history:
-  en: Retired
+  en: History
 boss.instructions_empty:
   en: No instructions here
 boss.instructions_empty_hint:
   en: Ongoing user instructions appear as review candidates. Add a pin with a scope and retirement condition when it needs to survive a chat refresh.
+boss.instructions_review_count:
+  en: Review (%{count})
+boss.instructions_suggestions_only:
+  en: Suggestions only
+boss.instructions_checking:
+  en: Verifying active pins…
+boss.instructions_unavailable:
+  en: Couldn’t verify active pins
+boss.instructions_retry:
+  en: Retry
+boss.instructions_project_empty:
+  en: No active pins for this project
+boss.instructions_active_empty:
+  en: No active pins
+boss.instructions_review_empty:
+  en: No suggestions to review
+boss.instructions_history_empty:
+  en: No pins in history
+boss.instruction_activate:
+  en: Activate
+boss.instruction_unavailable:
+  en: This instruction is unavailable
+boss.instruction_choose_scope:
+  en: Choose a scope
+boss.instruction_stale:
+  en: This pin changed. Review its current revision, then reopen the editor to make changes.
+boss.instruction_current:
+  en: Current
+boss.instruction_proposed:
+  en: Proposed
+boss.instruction_revision:
+  en: Revision %{revision}
+boss.instruction_hide_details:
+  en: Hide details
+boss.instruction_details:
+  en: Show details
+boss.instruction_no_replacement:
+  en: No replacement
+boss.instruction_unknown_replacement:
+  en: Replacement unavailable
+boss.instruction_replaced_by:
+  en: Replaced by %{instruction}
 boss.instruction_new:
   en: Add instruction
 boss.instruction_candidate:
@@ -6649,11 +6691,11 @@ boss.instruction_retired:
 boss.instruction_superseded:
   en: Superseded
 boss.instruction_review:
-  en: Review and activate
+  en: Edit suggestion
 boss.instruction_edit:
   en: Edit
 boss.instruction_retire:
-  en: Release instruction
+  en: Retire with evidence
 boss.instruction_dismiss:
   en: Dismiss candidate
 boss.instruction_text:
@@ -6664,6 +6706,10 @@ boss.instruction_scope:
   en: Applies to
 boss.instruction_evidence:
   en: Retirement evidence
+boss.instruction_dismiss_reason:
+  en: Reason for dismissing
+boss.instruction_open_source:
+  en: Open original message
 boss.instruction_source:
   en: Original user message
 boss.instruction_source_excerpt:
@@ -6679,7 +6725,7 @@ boss.instruction_auto_release:
 boss.instruction_release_hint:
   en: Outcome completion must satisfy the entire release condition. Choose manual review when other conditions must also hold.
 boss.instruction_save:
-  en: Save and activate
+  en: Save changes
 boss.instruction_saving:
   en: Wait for the current Boss request to finish, then save the instruction.
 boss.instruction_cancel:

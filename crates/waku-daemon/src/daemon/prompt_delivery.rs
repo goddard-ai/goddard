@@ -380,6 +380,7 @@ pub(super) fn deliver_agent_prompt(
         &automations.document(),
         boss,
         session_id,
+        entry.queued_id,
         prompt,
     );
     if attachments.is_empty() {
@@ -428,6 +429,7 @@ pub(super) fn wrap_boss_outbound_prompt(
     automations: &waku_protocol::automations::AutomationsState,
     boss: &crate::boss::BossService,
     session_id: Uuid,
+    input: Option<Uuid>,
     prompt: String,
 ) -> String {
     if session_id == waku_protocol::duo::session_id(boss.identity_and_session().0.id) {
@@ -444,9 +446,21 @@ pub(super) fn wrap_boss_outbound_prompt(
         return format!("{context}\n\n{prompt}");
     }
     if !boss.is_boss(session_id) && !boss.is_chat_coordinator(session_id) {
-        return prompt;
+        if !boss.is_employee(session_id) {
+            return prompt;
+        }
+        let project_id = task_state.lock().sessions.iter()
+            .find(|session| session.id == session_id)
+            .map(|session| session.project_id);
+        let constraints = boss.employee_instruction_constraints(project_id);
+        return if constraints.is_empty() {
+            prompt
+        } else {
+            format!("{}\n\n{prompt}", provider_context_block(&constraints))
+        };
     }
-    let pins = boss.instruction_pin_context(&task_state.lock().projects);
+    let project_id = boss.chat_coordinator_project(session_id, input);
+    let pins = boss.instruction_pin_context(&task_state.lock().projects, project_id);
     let prompt = if pins.is_empty() {
         prompt
     } else {

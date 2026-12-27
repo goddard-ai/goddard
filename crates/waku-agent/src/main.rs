@@ -400,10 +400,10 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             json!({"json":{"type":"instructionPins","pins":"one instruction with its saved source excerpt and retirement evidence; quoteTruncated identifies a shortened source"}}),
             "goddard-agent boss instructions show PIN_ID".to_owned(),
         ),
-        "boss instructions pin" | "boss instructions edit" => (
-            json!({"ID":{"positional":true,"requiredWhen":"editing","type":"pin UUID"},"--revision":{"requiredWhen":"editing","type":"current pin revision"},"--text|--file":{"required":true,"exactlyOne":true,"type":"instruction text (up to 2000 characters)"},"--retire-when":{"required":true,"type":"release condition (up to 1000 characters)"},"--project-id":{"optional":true,"type":"registered project UUID; omission applies to all projects"},"--retire-outcome":{"optional":true,"type":"outcome UUID","notes":"completed status is the entire automatic release condition; cancellation does not retire the pin; use manual evidence for compound conditions"},"--source-session":{"requiredWhen":"Boss creates a new pin","type":"Boss chat UUID"},"--source-message":{"requiredWhen":"Boss creates a new pin","type":"visible human message UUID"}}),
+        "boss instructions pin" | "boss instructions edit" | "boss instructions activate" => (
+            json!({"ID":{"positional":true,"requiredWhen":"editing","type":"pin UUID"},"--revision":{"requiredWhen":"editing","type":"current pin revision"},"--text|--file":{"required":true,"exactlyOne":true,"type":"instruction text (up to 2000 characters)"},"--retire-when":{"required":true,"type":"release condition (up to 1000 characters)"},"--project-id|--all-projects":{"required":true,"exactlyOne":true,"type":"registered project UUID or explicit all-project scope"},"--retire-outcome":{"optional":true,"type":"outcome UUID","notes":"completed status is the entire automatic release condition; cancellation does not retire the pin; use manual evidence for compound conditions"},"--source-session":{"requiredWhen":"Boss creates a new pin","type":"Boss chat UUID"},"--source-message":{"requiredWhen":"Boss creates a new pin","type":"visible human message UUID"}}),
             json!({"json":{"type":"instructionPins","pins":"the saved instruction, state and revision"}}),
-            "goddard-agent boss instructions edit PIN_ID --revision 1 --text 'Hold the paused chains' --retire-when 'The user confirms the daemon restart'".to_owned(),
+            "goddard-agent boss instructions edit PIN_ID --revision 1 --all-projects --text 'Hold the paused chains' --retire-when 'The user confirms the daemon restart'".to_owned(),
         ),
         "boss instructions retire" => (
             json!({"ID":{"positional":true,"required":true,"type":"pin UUID"},"--revision":{"required":true,"type":"current pin revision"},"--evidence":{"required":true,"type":"evidence that the condition was met, the user released it, or the candidate is inapplicable"},"--superseded-by":{"optional":true,"type":"replacement active pin UUID"}}),
@@ -1036,6 +1036,7 @@ fn schema() -> serde_json::Value {
         "boss instructions show",
         "boss instructions pin",
         "boss instructions edit",
+        "boss instructions activate",
         "boss instructions retire",
         "boss stop",
         "boss resume",
@@ -1714,6 +1715,7 @@ fn flags(
             if matches!(
                 key,
                 "all"
+                    | "all-projects"
                     | "new"
                     | "clear"
                     | "full"
