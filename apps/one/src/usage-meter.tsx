@@ -1,8 +1,9 @@
+import dialog from './archive-dialog.style'
 import { One } from 'one'
 import { useSnapshot, proxy } from 'onyxia/valtio'
-import { accountLinks, planMeter, resetLabel } from './plan-usage'
+import { creditSummary, accountLinks, planMeter, resetLabel } from './plan-usage'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { Popover, Tooltip } from 'one/ui'
+import { AlertDialog, Popover, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useEffect, useState } from 'react'
 import {
@@ -16,7 +17,7 @@ import type { LiveTranscript } from './live-transcript'
 import { contextDisplay, meterColor, ringPath, usageShortcut } from './usage-display'
 import styles from './usage-meter.style'
 
-const unavailable = proxy({ usage: null, loading: false, error: null })
+const unavailable = proxy({ redeeming: false, usage: null, loading: false, error: null })
 const Action = createButton(() => styles.action)
 
 function Bar({ percent }: { percent: number }) {
@@ -29,6 +30,7 @@ function Bar({ percent }: { percent: number }) {
 }
 
 export function UsageMeter({
+  allowAccountReset,
   client,
   task,
   live,
@@ -37,6 +39,7 @@ export function UsageMeter({
   restoreFocus,
   onError,
 }: {
+  allowAccountReset: boolean
   client: WakuClient | null
   task: AgentSession
   live: LiveTranscript | null
@@ -54,7 +57,14 @@ export function UsageMeter({
   const path = ringPath(percent)
   const provider = session.provider
   const meter = client ? planMeter(client, provider) : null
-  const { usage, loading, error } = useSnapshot(meter?.state ?? unavailable)
+  const { usage, loading, error, redeeming } = useSnapshot(meter?.state ?? unavailable)
+  const [confirmation, setConfirmation] = useState<typeof meter>(null)
+  const credits = provider === 'codex' && allowAccountReset && target ? usage?.resetCredits : null
+  const confirming =
+    !!confirmation && confirmation === meter && !!credits && credits.availableCount > 0 && !blocked
+  useEffect(() => {
+    if (!confirming) setConfirmation(null)
+  }, [confirming])
   const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000))
   const link = accountLinks[provider]
   const heading = 'Plan usage limits' + (usage?.planLabel ? ' · ' + usage.planLabel : '')
@@ -87,7 +97,7 @@ export function UsageMeter({
       : null
 
   useEffect(() => {
-    if (blocked) {
+    if (blocked || confirming) {
       setOpen(false)
       return
     }
@@ -99,7 +109,7 @@ export function UsageMeter({
     }
     document.addEventListener('keydown', toggle)
     return () => document.removeEventListener('keydown', toggle)
-  }, [blocked])
+  }, [blocked, confirming])
   useEffect(() => {
     if (!open || deadline == null) return
     setNow(performance.now())
@@ -137,7 +147,7 @@ export function UsageMeter({
         open={open}
         onOpenChange={setOpen}
         onOpenChangeComplete={(visible) => {
-          if (!visible && !blocked) restoreFocus()
+          if (!visible && !blocked && !confirming) restoreFocus()
         }}
       >
         <Tooltip.Root>
@@ -239,6 +249,33 @@ export function UsageMeter({
                   <Bar percent={item.percent} />
                 </div>
               ))}
+              {credits && credits.availableCount > 0 && (
+                <div className={styles.group}>
+                  <span className={styles.muted}>
+                    {creditSummary(credits.availableCount, credits.nextExpiresAt)}
+                  </span>
+                  <Tooltip.Root>
+                    <Tooltip.Trigger
+                      render={
+                        <Action
+                          type="button"
+                          disabled={redeeming}
+                          onClick={() => {
+                            setOpen(false)
+                            setConfirmation(meter)
+                          }}
+                        />
+                      }
+                    >
+                      <ResetIcon size={12} />
+                      Use reset
+                    </Tooltip.Trigger>
+                    <Tooltip.Popup className={styles.tooltip}>
+                      Spend a banked reset to clear the 5-hour and weekly limits
+                    </Tooltip.Popup>
+                  </Tooltip.Root>
+                </div>
+              )}
             </>
           ) : loading ? (
             <div className={styles.loading} role="status" aria-label="Loading plan usage limits">
@@ -262,6 +299,90 @@ export function UsageMeter({
           ) : null}
         </Popover.Popup>
       </Popover.Root>
+      {confirming && target && confirmation && (
+        <AlertDialog.Root
+          open
+          onOpenChange={(visible) => {
+            if (!visible) {
+              setConfirmation(null)
+              restoreFocus()
+            }
+          }}
+        >
+          <AlertDialog.Viewport>
+            <AlertDialog.Backdrop />
+            <AlertDialog.Popup className={dialog.dialog}>
+              <div className={dialog.header}>
+                <AlertDialog.Title className={dialog.title}>Use a reset credit?</AlertDialog.Title>
+                <AlertDialog.Description className={dialog.description}>
+                  This redeems one banked reset on your Codex account, clearing the current 5-hour
+                  and weekly limits. Your weekly reset date moves to a week from redemption. This
+                  cannot be undone.
+                </AlertDialog.Description>
+              </div>
+              <div className={dialog.buttons}>
+                <button
+                  type="button"
+                  autoFocus
+                  className={dialog.row}
+                  disabled={redeeming}
+                  onClick={() => {
+                    setConfirmation(null)
+                    restoreFocus()
+                    if (!target.current()) return
+                    void confirmation.redeem().then((message) => {
+                      if (message) target.notify(message)
+                    })
+                  }}
+                >
+                  <ResetIcon size={15} />
+                  Use reset
+                </button>
+                <button
+                  type="button"
+                  className={dialog.row}
+                  onClick={() => {
+                    setConfirmation(null)
+                    restoreFocus()
+                  }}
+                >
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    aria-hidden="true"
+                  >
+                    <path d="m6 6 12 12M18 6 6 18" />
+                  </svg>
+                  Cancel
+                </button>
+              </div>
+            </AlertDialog.Popup>
+          </AlertDialog.Viewport>
+        </AlertDialog.Root>
+      )}
     </div>
+  )
+}
+
+function ResetIcon({ size }: { size: number }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8 M21 3v5h-5" />
+    </svg>
   )
 }

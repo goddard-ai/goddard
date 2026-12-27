@@ -80,6 +80,7 @@ function EditableComposer({
   store,
   compact,
   fileTarget,
+  allowAccountReset = false,
   usageLive,
   goalState,
   onLand,
@@ -109,6 +110,7 @@ function EditableComposer({
   store: Store
   compact: CompactTarget | null
   fileTarget?: FileMentionTarget | null
+  allowAccountReset?: boolean
   usageLive?: LiveTranscript | null
   goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
@@ -1085,6 +1087,7 @@ function EditableComposer({
           key={task.id}
           task={task}
           client={client}
+          allowAccountReset={allowAccountReset}
           live={usageLive}
           target={client?.connected && compact?.client === client && compact.task.id === task.id ? compact : null}
           blocked={escapeBlocked || !!goalEditor || !!disclosure}

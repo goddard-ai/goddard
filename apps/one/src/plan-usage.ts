@@ -14,23 +14,31 @@ export const accountLinks: Partial<Record<ProviderKind, string>> = {
 
 function createPlanMeter(client: WakuClient, provider: ProviderKind) {
   const fetchable = !!accountLinks[provider] || provider === 'openCode' || provider === 'grok'
-  const state = proxy<{ usage: PlanUsage | null; error: string | null; loading: boolean }>({
+  const state = proxy<{
+    usage: PlanUsage | null
+    error: string | null
+    loading: boolean
+    redeeming: boolean
+  }>({
     usage: null,
     error: null,
     loading: fetchable,
+    redeeming: false,
   })
   let pending = false
   let stale = false
   let checked = -Infinity
   let revision = 0
+  let redemption = 0
 
   async function refresh() {
-    if (!fetchable || pending || !client.connected) return
+    if (!fetchable || state.redeeming || pending || !client.connected) return
     const interval = state.error ? 90000 : stale ? 30000 : provider === 'grok' ? 600000 : 300000
     if (performance.now() - checked < interval) return
     pending = true
     stale = false
     const start = revision
+    const beforeReset = redemption
     try {
       const settings = await client.request({ type: 'getSettings' })
       if (settings.type !== 'settings') throw new Error('Could not load provider settings.')
@@ -40,6 +48,7 @@ function createPlanMeter(client: WakuClient, provider: ProviderKind) {
         binaryOverride: settings.settings.provider_binary_overrides?.[provider] ?? null,
         cliVersion: null,
       })
+      if (beforeReset !== redemption) return
       if (result.type !== 'planUsage')
         throw new Error('The daemon returned an invalid plan usage response.')
       if (start === revision) state.usage = result.usage ? ref(result.usage) : null
@@ -51,7 +60,7 @@ function createPlanMeter(client: WakuClient, provider: ProviderKind) {
         state.error = error instanceof Error ? error.message : 'Could not refresh usage.'
     } finally {
       pending = false
-      checked = performance.now()
+      if (beforeReset === redemption) checked = performance.now()
       state.loading = false
     }
   }
@@ -60,6 +69,57 @@ function createPlanMeter(client: WakuClient, provider: ProviderKind) {
     refresh,
     invalidate() {
       stale = true
+    },
+    async redeem() {
+      if (
+        provider !== 'codex' ||
+        state.redeeming ||
+        !client.connected ||
+        !state.usage?.resetCredits ||
+        state.usage.resetCredits.availableCount <= 0
+      )
+        return
+      state.redeeming = true
+      redemption++
+      revision++
+      try {
+        const result = await client.request({
+          type: 'consumeCodexResetCredit',
+          redeemRequestId: crypto.randomUUID(),
+        })
+        if (result.type !== 'codexResetCredit')
+          throw new Error('The daemon returned an invalid reset-credit response.')
+        if (result.usage) {
+          state.usage = ref(result.usage)
+          state.error = null
+          checked = performance.now()
+        } else {
+          // Don't offer another spend from a balance the daemon couldn't confirm.
+          if (state.usage) state.usage = ref({ ...state.usage, resetCredits: null })
+          checked = -Infinity
+        }
+        switch (result.outcome) {
+          case 'reset':
+            return result.usage
+              ? 'Reset applied — your limits are cleared'
+              : 'Reset applied, but Codex could not confirm the new limits. Refresh the meter to check.'
+          case 'nothingToReset':
+            return 'Nothing to reset — your limits are already clear'
+          case 'noCredit':
+            return 'No reset credits remain on this account'
+          case 'alreadyRedeemed':
+            return 'That reset credit was already used'
+        }
+      } catch (error) {
+        if (state.usage) state.usage = ref({ ...state.usage, resetCredits: null })
+        checked = -Infinity
+        return (
+          'Codex could not apply the reset: ' +
+          (error instanceof Error ? error.message : String(error))
+        )
+      } finally {
+        state.redeeming = false
+      }
     },
     receive(usage: PlanUsage) {
       revision++
@@ -90,4 +150,25 @@ export function resetLabel(at: number, now: number) {
   const day = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][date.getDay()]
   const hour = date.getHours()
   return `Resets ${day} ${hour % 12 || 12}:${String(date.getMinutes()).padStart(2, '0')} ${hour >= 12 ? 'PM' : 'AM'}`
+}
+
+export function creditSummary(count: number, expiresAt: number | null) {
+  const summary = count === 1 ? '1 reset credit banked' : count + ' reset credits banked'
+  if (expiresAt == null) return summary
+  const date = new Date(expiresAt * 1000)
+  const month = [
+    'Jan',
+    'Feb',
+    'Mar',
+    'Apr',
+    'May',
+    'Jun',
+    'Jul',
+    'Aug',
+    'Sep',
+    'Oct',
+    'Nov',
+    'Dec',
+  ][date.getMonth()]
+  return summary + ' · expires ' + month + ' ' + date.getDate()
 }

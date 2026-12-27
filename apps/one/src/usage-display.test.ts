@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient, PlanUsage } from '@waku/client'
 import { contextDisplay, meterColor, ringPath, usageShortcut } from './usage-display'
-import { planMeter, resetLabel } from './plan-usage'
+import { creditSummary, planMeter, resetLabel } from './plan-usage'
 
 test('context figures distinguish unknown windows, measured zero, and overflow', () => {
   expect(contextDisplay(null)).toEqual({ percent: null, value: '0' })
@@ -93,4 +93,68 @@ test('failed refresh leaves cached limits visible and backs off even on reopen',
   expect(attempts).toBe(1)
   expect(meter.state.usage).toEqual(usage)
   expect(meter.state.error).toBe('offline')
+})
+
+test('only a funded Codex meter can redeem, once per confirmation, preserving the returned balance', async () => {
+  const commands: { type: string; redeemRequestId: string }[] = []
+  const client = {
+    connected: true,
+    request: async (command: (typeof commands)[number]) => {
+      commands.push(command)
+      return {
+        type: 'codexResetCredit',
+        outcome: 'reset',
+        usage: { ...usage, resetCredits: null, windows: [] },
+      }
+    },
+  } as unknown as WakuClient
+  const meter = planMeter(client, 'codex')
+  const other = planMeter(client, 'claude')
+  other.receive(usage)
+  await other.redeem()
+  await meter.redeem()
+  expect(commands).toHaveLength(0)
+  meter.receive(usage)
+  const result = meter.redeem()
+  expect(meter.state.redeeming).toBe(true)
+  expect(await meter.redeem()).toBeUndefined()
+  expect(await result).toBe('Reset applied — your limits are cleared')
+  expect(commands).toEqual([
+    { type: 'consumeCodexResetCredit', redeemRequestId: expect.any(String) },
+  ])
+  expect(meter.state.usage?.resetCredits).toBeNull()
+  expect(meter.state.usage?.windows).toEqual([])
+  expect(meter.state.redeeming).toBe(false)
+  expect(creditSummary(1, null)).toBe('1 reset credit banked')
+  expect(creditSummary(2, new Date(2027, 0, 2).getTime() / 1000)).toBe(
+    '2 reset credits banked · expires Jan 2',
+  )
+})
+test('an uncertain reset never repeats automatically or revives spent credits from a stale fetch', async () => {
+  let release!: () => void
+  let attempts = 0
+  const client = {
+    connected: true,
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings') return { type: 'settings', settings: {} }
+      if (command.type === 'fetchPlanUsage') {
+        await new Promise<void>((resolve) => {
+          release = resolve
+        })
+        return { type: 'planUsage', usage }
+      }
+      attempts++
+      throw new Error('disconnected')
+    },
+  } as unknown as WakuClient
+  const meter = planMeter(client, 'codex')
+  meter.receive(usage)
+  const refresh = meter.refresh()
+  await Promise.resolve()
+  expect(await meter.redeem()).toContain('disconnected')
+  release()
+  await refresh
+  expect(meter.state.usage?.resetCredits).toBeNull()
+  await meter.redeem()
+  expect(attempts).toBe(1)
 })
