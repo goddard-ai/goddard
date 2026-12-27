@@ -1,7 +1,6 @@
 package backend
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -63,18 +62,6 @@ func (e claudeEntry) content() (string, bool) {
 	return strings.Join(parts, "\n\n"), prompt && len(blocks) > 0
 }
 
-func scanClaude(ctx context.Context, reader io.Reader, visit func([]byte)) error {
-	scanner := bufio.NewScanner(reader)
-	scanner.Buffer(nil, 48<<20)
-	for scanner.Scan() {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		visit(scanner.Bytes())
-	}
-	return scanner.Err()
-}
-
 func claudeTitle(prompt string) string {
 	words := strings.Fields(prompt)
 	title := strings.Join(words[:min(7, len(words))], " ")
@@ -98,7 +85,7 @@ func claudeIndex(ctx context.Context, path string) (map[string]nativeSessionSumm
 	}
 	defer file.Close()
 	index := make(map[string]nativeSessionSummary)
-	err = scanClaude(ctx, file, func(line []byte) {
+	err = scanNativeLines(ctx, file, func(line []byte) {
 		var row struct {
 			SessionID, Display, Project string
 			Timestamp                   uint64
@@ -149,7 +136,7 @@ func (f claudeFile) summary(ctx context.Context) (nativeSessionSummary, bool) {
 	}
 	var custom, ai, prompt string
 	var seenPrompt, seenTime bool
-	err = scanClaude(ctx, input, func(line []byte) {
+	err = scanNativeLines(ctx, input, func(line []byte) {
 		var e claudeEntry
 		if json.Unmarshal(line, &e) != nil {
 			return
@@ -316,7 +303,7 @@ func loadClaudeSession(ctx context.Context, id string) (nativeHistory, error) {
 	}
 	nodes := map[string]node{}
 	var leaf *string
-	err = scanClaude(ctx, file, func(line []byte) {
+	err = scanNativeLines(ctx, file, func(line []byte) {
 		var e claudeEntry
 		if json.Unmarshal(line, &e) != nil || e.UUID == nil || e.IsSidechain {
 			return
@@ -367,36 +354,12 @@ func loadClaudeSession(ctx context.Context, id string) (nativeHistory, error) {
 		if n.role != "user" && n.role != "assistant" {
 			continue
 		}
-		if n.prompt {
-			uid, err := runtimeUUID()
-			if err != nil {
-				return h, err
-			}
-			h.Turns = append(h.Turns, nativeTurn{ID: uid, Number: len(h.Turns) + 1, Status: "completed", Started: true, Start: n.at, End: &n.at})
+		if strings.TrimSpace(n.text) == "" {
+			n.text = ""
 		}
-		if len(h.Turns) == 0 {
-			continue
-		}
-		t := &h.Turns[len(h.Turns)-1]
-		t.ResumeAt = key
-		end := max(*t.End, n.at)
-		t.End = &end
-		if len(h.Turns) <= turns-100 || strings.TrimSpace(n.text) == "" {
-			continue
-		}
-		if n.role == "assistant" && len(h.Messages) > 0 {
-			prev := &h.Messages[len(h.Messages)-1]
-			if prev.TurnID == t.ID && prev.Role == "assistant" {
-				prev.Content += "\n\n" + n.text
-				prev.Created = max(prev.Created, n.at)
-				continue
-			}
-		}
-		uid, err := runtimeUUID()
-		if err != nil {
+		if err := h.applyCompleted(nativeEvent{role: n.role, text: n.text, prompt: n.prompt, at: n.at, resume: &key}, turns); err != nil {
 			return h, err
 		}
-		h.Messages = append(h.Messages, nativeMessage{ID: uid, TurnID: t.ID, Role: n.role, Content: n.text, Created: n.at})
 	}
 	return h, nil
 }

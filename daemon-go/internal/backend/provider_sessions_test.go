@@ -21,11 +21,12 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(root, "sessions"))
 	t.Setenv("HOME", root)
 	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	t.Setenv("COPILOT_HOME", root)
 	t.Setenv("KIMI_CODE_HOME", filepath.Join(root, "kimi-home"))
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
 		if provider == "cursor" {
 			bin = "cursor-agent"
@@ -200,6 +201,31 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 		}
 	}
 
+	copilotDir := filepath.Join(root, "session-state", "cp-session")
+	if err := os.MkdirAll(copilotDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	events := fmt.Sprintf(`{"type":"session.start","data":{"context":{"cwd":%q}},"timestamp":"2024-01-01T01:02:01Z"}
+{"type":"user.message","id":"a","data":{"content":"  hello  "},"timestamp":"2024-01-01T01:02:02Z"}
+{"type":"assistant.message","id":"b","data":{"content":"first"},"timestamp":"2024-01-01T01:02:03Z"}
+{"type":"assistant.message","id":"c","agentId":null,"data":{"content":"hidden"},"timestamp":"2024-01-01T01:02:04Z"}
+{"type":"assistant.message","id":"d","data":{"content":"second"},"timestamp":"2024-01-01T01:02:05Z"}
+{"type":"session.title_changed","data":{"title":" CLI title "}}
+`, root)
+	if err := os.WriteFile(filepath.Join(copilotDir, "events.jsonl"), []byte(events), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "copilot", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "copilot", "sessionId": "cp-session"}, "cwd": root},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "copilot", "sessionId": "../cp-session"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3540+j, cmd), request(rustClient, 3540+j, cmd)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Copilot %d Go=%v Rust=%v", j, got, want)
+		}
+	}
+
 	const claudeID = "11111111-1111-4111-8111-111111111111"
 	dir := filepath.Join(root, "projects", "fixture")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -330,7 +356,7 @@ func TestClaudeReplayBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, err := loadClaudeSession(t.Context(), fixtureID)
-	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].Content != "prompt 2" || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[0].Start != 0 || h.Turns[100].ResumeAt != "101" {
+	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].Content != "prompt 2" || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[0].Start != 0 || h.Turns[100].ResumeAt == nil || *h.Turns[100].ResumeAt != "101" {
 		t.Fatalf("turn retention or resume marker mismatch: turns=%d messages=%d err=%v", len(h.Turns), len(h.Messages), err)
 	}
 	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"a","parentUuid":"a"}`), 0600); err != nil {
@@ -338,5 +364,24 @@ func TestClaudeReplayBounds(t *testing.T) {
 	}
 	if _, err := loadClaudeSession(t.Context(), fixtureID); err == nil {
 		t.Fatal("accepted cyclic Claude transcript")
+	}
+}
+
+func TestCopilotLocalReplayWithoutCLI(t *testing.T) {
+	b, _, root := nativeSessionFixture(t)
+	if err := os.Remove(filepath.Join(root, "copilot")); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, "session-state", "local")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events.jsonl"), []byte(`{"type":"user.message","data":{"content":"from disk"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"type": "loadProviderSession", "cursor": map[string]string{"provider": "copilot", "sessionId": "local"}, "cwd": root})
+	got, err := b.Handle(t.Context(), transport.Request{Command: raw}, "")
+	if err != nil || !strings.Contains(string(got), `"content":"from disk"`) {
+		t.Fatalf("local replay: %s %v", got, err)
 	}
 }
