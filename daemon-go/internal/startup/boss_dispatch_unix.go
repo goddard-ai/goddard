@@ -222,7 +222,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		err := json.Unmarshal(raw, &roster)
 		return roster.Employees, err
 	}
-	stopEmployee := func(ctx context.Context, caller, task string) error {
+	stopEmployeeIf := func(ctx context.Context, caller, task string, queuedOnly bool) error {
 		if caller != "" {
 			return errors.New("Boss stop requires a human client")
 		}
@@ -252,6 +252,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 				}
 				selected = &record
 			}
+		}
+		if queuedOnly && (selected == nil || selected.State != "queued") {
+			return nil
 		}
 		if selected == nil {
 			return errors.New("Boss employee is unavailable")
@@ -292,6 +295,28 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		err = lease.CompleteActiveEmployeeStop(ctx, conn, task, validate)
 		return errors.Join(err, conn.Close())
+	}
+	stopEmployee := func(ctx context.Context, caller, task string) error { return stopEmployeeIf(ctx, caller, task, false) }
+	runtime.StopRemovedEmployees = func(ctx context.Context, ids []string) {
+		raw, err := readState(ctx)
+		if err != nil || len(raw) == 0 {
+			return
+		}
+		records, err := readStopRecords(raw)
+		if err != nil {
+			return
+		}
+		removed := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			removed[id] = true
+		}
+		for _, r := range records {
+			if r.State == "queued" && removed[r.SessionID] {
+				if err := stopEmployeeIf(ctx, "", r.SessionID, true); err != nil {
+					fmt.Fprintf(stderr, "stop queued employee after project removal: %v\n", err)
+				}
+			}
+		}
 	}
 	var scheduler backend.BossSchedulerConfig
 	control := &backend.BossControlBackend{

@@ -19,9 +19,10 @@ type SessionRemoval struct {
 	snapshots []map[string]json.RawMessage
 }
 
-type projectlessRemoval struct {
-	store   *ProjectlessStore
-	project Project
+type projectRemovalPlan struct {
+	explicit bool
+	store    *ProjectlessStore
+	project  Project
 }
 
 // IDs returns a detached ordered list, with the parent before its descendants.
@@ -36,7 +37,7 @@ func (p *SessionRemoval) IDs() []string {
 
 // sessionTreeLocked indexes the current catalog once, preserving sibling order.
 // A visited set prevents malformed cyclic relationships from hanging removal.
-func (s *LiveSessions) sessionTreeLocked(root string) []string {
+func (s *LiveSessions) sessionTreeLocked(roots ...string) []string {
 	children := make(map[string][]string)
 	for _, id := range s.order {
 		var parent string
@@ -48,9 +49,12 @@ func (s *LiveSessions) sessionTreeLocked(root string) []string {
 			children[parent] = append(children[parent], id)
 		}
 	}
-	queue := []string{root}
+	queue := roots
 	result := []string{}
-	seen := map[string]bool{root: true}
+	seen := make(map[string]bool, len(roots))
+	for _, root := range roots {
+		seen[root] = true
+	}
 	for i := 0; i < len(queue); i++ {
 		if s.sessions[queue[i]] != nil {
 			result = append(result, queue[i])
@@ -75,6 +79,10 @@ func (s *LiveSessions) BeginSessionRemoval(ctx context.Context, key string) (*Se
 	s.mu.Lock()
 	ids := s.sessionTreeLocked(root)
 	s.mu.Unlock()
+	return s.trackRemoval(ctx, root, ids)
+}
+
+func (s *LiveSessions) trackRemoval(ctx context.Context, root string, ids []string) (*SessionRemoval, error) {
 	plan := &SessionRemoval{root: root}
 	for _, id := range ids {
 		snapshot, err := s.Get(id)
@@ -128,7 +136,7 @@ func (s *LiveSessions) CommitSessionRemovalWithProjectless(ctx context.Context, 
 	if len(plan.snapshots) == 0 || store == nil {
 		return "", s.CommitSessionRemoval(ctx, plan)
 	}
-	removal := &projectlessRemoval{store: store}
+	removal := &projectRemovalPlan{store: store}
 	if err := s.applySessionChangesWithTree(ctx, nil, plan.snapshots, nil, plan.root, false, removal, nil); err != nil {
 		return "", err
 	}
@@ -147,4 +155,67 @@ func (s *LiveSessions) SessionRemoved(key string) (bool, error) {
 	defer s.mu.Unlock()
 	_, removed := s.removed[id]
 	return removed, nil
+}
+
+// ProjectRemoval captures both project membership and descendant side chats.
+// An ordinary project removal detaches the catalog row, never its checkout.
+type ProjectRemoval struct {
+	project  Project
+	sessions *SessionRemoval
+}
+
+func (s *LiveSessions) projectTreeLocked(project string) []string {
+	var roots []string
+	for _, id := range s.order {
+		if jsonString(s.sessions[id]["project_id"]) == project {
+			roots = append(roots, id)
+		}
+	}
+	return s.sessionTreeLocked(roots...)
+}
+
+func (s *LiveSessions) BeginProjectRemoval(ctx context.Context, key string) (*ProjectRemoval, error) {
+	id, err := wireuuid.Normalize(key)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	var project Project
+	for _, p := range s.projects {
+		if p.ID == id {
+			project = cloneProject(p)
+			break
+		}
+	}
+	if project.ID == "" {
+		s.mu.Unlock()
+		return nil, nil
+	}
+	ids := s.projectTreeLocked(id)
+	s.mu.Unlock()
+	plan, err := s.trackRemoval(ctx, "", ids)
+	if err != nil {
+		return nil, err
+	}
+	return &ProjectRemoval{project, plan}, nil
+}
+
+func (p *ProjectRemoval) IDs() []string { return p.sessions.IDs() }
+
+func (p *ProjectRemoval) WorkspaceRoots() []string {
+	roots := []string{p.project.Path}
+	for _, row := range p.sessions.snapshots {
+		var w struct{ Kind, Path string }
+		if json.Unmarshal(row["workspace"], &w) == nil && w.Kind == "worktree" && w.Path != "" {
+			roots = append(roots, w.Path)
+		}
+	}
+	return roots
+}
+
+func (s *LiveSessions) CommitProjectRemoval(ctx context.Context, p *ProjectRemoval) error {
+	if p == nil || p.sessions == nil {
+		return errors.New("project removal plan is required")
+	}
+	return s.applySessionChangesWithTree(ctx, nil, p.sessions.snapshots, nil, "", false, &projectRemovalPlan{project: p.project, explicit: true}, nil)
 }

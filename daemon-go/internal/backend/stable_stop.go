@@ -38,7 +38,8 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
-	IdleGate *transport.IdleShutdownGate
+	StopRemovedEmployees func(context.Context, []string)
+	IdleGate             *transport.IdleShutdownGate
 	// One winner per session, goal and turn for the lifetime of this daemon.
 	goalClaims  sync.Map
 	Hub         *transport.Hub
@@ -269,6 +270,23 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		defer release()
 		if err := b.retireRuntimeSetMatching([]string{request.SessionID}, func() error { return nil }, true, runtime); err != nil {
+			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	}
+	if kind == "removeProject" {
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		fields, err := exactObject(request.Command, "type", "projectId")
+		if err != nil {
+			return nil, err
+		}
+		var project string
+		if err := json.Unmarshal(fields["projectId"], &project); err != nil {
+			return nil, err
+		}
+		if err := b.removeProject(ctx, project); err != nil {
 			return nil, err
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil

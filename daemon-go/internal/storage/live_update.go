@@ -425,7 +425,7 @@ func (s *LiveSessions) ApplyTaskMetadataChanges(ctx context.Context, changes []L
 	return s.applySessionChangesWithTree(ctx, changes, removals, nil, "", true, nil, nil)
 }
 
-func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectlessRemoval, stateCommit *taskStateCommit, tryWrite ...bool) error {
+func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes []LiveSessionChange, removals []map[string]json.RawMessage, beforeCommit func(context.Context, *sql.Conn) error, removalRoot string, archiveCascade bool, projectRemoval *projectRemovalPlan, stateCommit *taskStateCommit, tryWrite ...bool) error {
 	type item struct {
 		id       string
 		change   LiveSessionChange
@@ -490,7 +490,7 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		seen[id] = true
 		items = append(items, item{id: id, remove: true, change: LiveSessionChange{Expected: cloneSession(snapshot)}})
 	}
-	if len(items) == 0 && stateCommit == nil {
+	if len(items) == 0 && stateCommit == nil && projectRemoval == nil {
 		return nil
 	}
 	if len(tryWrite) > 1 {
@@ -569,6 +569,27 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 					s.mu.Unlock()
 					return ErrSessionWriteConflict
 				}
+			}
+		}
+	}
+	if projectRemoval != nil && projectRemoval.explicit {
+		project := projectRemoval.project
+		found := false
+		for _, current := range s.projects {
+			if current.ID == project.ID {
+				found = reflect.DeepEqual(current, project)
+				break
+			}
+		}
+		ids := s.projectTreeLocked(project.ID)
+		if !found || len(ids) != len(removals) {
+			s.mu.Unlock()
+			return ErrSessionWriteConflict
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				s.mu.Unlock()
+				return ErrSessionWriteConflict
 			}
 		}
 	}
@@ -697,14 +718,14 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 	if senderTrack != nil {
 		senderTrack.reserved = true
 	}
-	if removalRoot != "" || archiveCascade || stateCommit != nil {
+	if removalRoot != "" || archiveCascade || stateCommit != nil || projectRemoval != nil {
 		s.removalInProgress = true
 	}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if removalRoot != "" || archiveCascade || stateCommit != nil {
+		if removalRoot != "" || archiveCascade || stateCommit != nil || projectRemoval != nil {
 			s.removalInProgress = false
 		}
 		for _, v := range items {
@@ -939,6 +960,9 @@ func (s *LiveSessions) applySessionChangesWithTree(ctx context.Context, changes 
 		}
 	}
 	if projectRemoval != nil && projectRemoval.project.ID != "" {
+		if projectRemoval.explicit {
+			s.removedProjects[projectRemoval.project.ID] = struct{}{}
+		}
 		for i, project := range s.projects {
 			if project.ID == projectRemoval.project.ID {
 				s.projects = append(s.projects[:i], s.projects[i+1:]...)

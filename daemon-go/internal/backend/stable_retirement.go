@@ -289,3 +289,38 @@ func (b *StableRuntimeBackend) RemoveSessionTreeAndDetachRuntimes(ctx context.Co
 	}
 	return nil
 }
+
+func (b *StableRuntimeBackend) removeProject(ctx context.Context, project string) error {
+	if b.Sessions == nil {
+		return errors.New("session owner is not initialized")
+	}
+	plan, err := b.Sessions.BeginProjectRemoval(ctx, project)
+	if err != nil || plan == nil {
+		return err
+	}
+	ids := plan.IDs()
+	if err = b.RetireRuntimeSet(ids, func() error { return b.Sessions.CommitProjectRemoval(ctx, plan) }); err != nil {
+		return err
+	}
+	if b.StopRemovedEmployees != nil {
+		b.StopRemovedEmployees(ctx, ids)
+	}
+	roots := plan.WorkspaceRoots()
+	if b.RetireTerminals != nil {
+		for _, root := range roots {
+			if root != "" {
+				b.RetireTerminals(nil, root)
+			}
+		}
+	}
+	if b.Projectless != nil && b.Projectless.IsProjectlessCatalogPath(roots[0]) {
+		_ = b.Projectless.RemoveWorkspace(roots[0])
+	}
+	if b.Scratch != nil {
+		_ = b.Scratch.Drop(ids)
+	}
+	if b.Plans != nil {
+		_ = b.Plans.Cleanup(ids)
+	}
+	return nil
+}
