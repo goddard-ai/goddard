@@ -174,26 +174,44 @@ async function reviewTurn(
   const fresh = result.session
   if (!eligible(fresh) || !sameTask(task, fresh) || fresh.turns.at(-1)?.id !== turn.id) return false
   if ((fresh.auto_title ?? null) !== (task.auto_title ?? null)) return recheck(fresh)
-  // A list projection preserves the daemon's transcript and carries the
-  // metadata revision so a concurrent manual rename takes priority.
-  const next = {
-    ...fresh,
-    auto_title: nextTitle,
-    auto_title_is_prompt: false,
-    updated_at: Math.max(fresh.updated_at, Math.floor(Date.now() / 1000)),
-    detail_loaded: false,
-    messages: [],
-    turns: [],
-    transcript_blocks: [],
-    queued_messages: [],
-  }
-  const saved = await client.request({
-    type: 'saveTaskState',
-    projects: [],
-    sessions: [next],
-    sessionTails: [],
-    liveSessionIds: [task.id],
-  })
+  // A stable runtime owns the transcript. Use a conditional metadata edit
+  // when advertised, and never retry a rejected edit as a snapshot save.
+  const saved = client.checkedAutoTitleAvailable
+    ? await client.request({
+        type: 'updateTaskMetadata',
+        updates: [
+          {
+            session_id: fresh.id,
+            edit: {
+              type: 'rewriteAutoTitle',
+              metadata_revision: fresh.metadata_revision ?? 0,
+              history_generation: fresh.history_generation ?? 0,
+              turn_id: turn.id,
+              expected_auto_title: fresh.auto_title ?? null,
+              title: nextTitle,
+            },
+          },
+        ],
+      })
+    : await client.request({
+        type: 'saveTaskState',
+        projects: [],
+        sessions: [
+          {
+            ...fresh,
+            auto_title: nextTitle,
+            auto_title_is_prompt: false,
+            updated_at: Math.max(fresh.updated_at, Math.floor(Date.now() / 1000)),
+            detail_loaded: false,
+            messages: [],
+            turns: [],
+            transcript_blocks: [],
+            queued_messages: [],
+          },
+        ],
+        sessionTails: [],
+        liveSessionIds: [task.id],
+      })
   return (
     current() &&
     saved.type === 'taskStateSaved' &&

@@ -2009,6 +2009,52 @@ impl Backend for WakuBackend {
                 // Explicit edits apply to the resident row, never a client's
                 // stale copy of unrelated fields. Validate the whole batch first.
                 for update in &metadata_updates {
+                    if let waku_protocol::task_metadata::TaskMetadataEdit::RewriteAutoTitle {
+                        metadata_revision,
+                        history_generation,
+                        turn_id,
+                        expected_auto_title,
+                        title,
+                    } = &update.edit
+                    {
+                        // A generated title is conditional on exactly one reviewed turn.
+                        // No other edit in this batch can invalidate that precondition.
+                        anyhow::ensure!(
+                            agent.is_none() && metadata_updates.len() == 1,
+                            "automatic title cleanup requires a standalone desktop edit"
+                        );
+                        let session = state
+                            .sessions
+                            .iter_mut()
+                            .find(|s| s.id == update.session_id)
+                            .ok_or_else(|| anyhow!("task no longer exists"))?;
+                        anyhow::ensure!(
+                            session.metadata_revision == *metadata_revision
+                                && session.history_generation == *history_generation
+                                && session.title == AgentSession::DEFAULT_TITLE
+                                && session.auto_title == *expected_auto_title
+                                && session.status == crate::model::SessionStatus::Idle
+                                && session.archived_at.is_none()
+                                && !session.incognito
+                                && !session.boss_managed
+                                && !self.boss.is_managed(session.id)
+                                && self.boss.employee_including_retired(session.id).is_none(),
+                            "task changed during automatic title cleanup"
+                        );
+                        let cleaned = waku_protocol::model::strip_injected_prompt_blocks(title);
+                        anyhow::ensure!(
+                            !cleaned.is_empty() && cleaned != session.display_title(),
+                            "automatic title cleanup requires a new title"
+                        );
+                        self.task_store.hydrate(session)?;
+                        anyhow::ensure!(
+                            session.turns.last().is_some_and(|turn| {
+                                turn.id == *turn_id
+                                    && turn.status == crate::model::TurnStatus::Completed
+                            }),
+                            "reviewed turn is no longer the last completed turn"
+                        );
+                    }
                     let existing = state
                         .sessions
                         .iter()

@@ -142,6 +142,7 @@ fn purpose_cli_preserves_explicit_intent_and_classifies_existing_work() {
                             checked_rewind_available: false,
                             checked_response_fork_available: false,
                             response_fork_receipts_available: false,
+                            checked_auto_title_available: false,
                         })
                         .unwrap()
                         .into(),

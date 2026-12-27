@@ -83,6 +83,7 @@ fn chain_guide_create_and_revise_preserve_selectors_and_actionable_errors() {
                         checked_rewind_available: false,
                         checked_response_fork_available: false,
                         response_fork_receipts_available: false,
+                        checked_auto_title_available: false,
                     })
                     .unwrap()
                     .into(),

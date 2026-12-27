@@ -1,0 +1,1 @@
+- One can now save automatic titles for stable runtime tasks while preserving manual renames and newer turns on updated daemons.

@@ -32,6 +32,14 @@ pub enum TaskMetadataEdit {
     Rename {
         title: String,
     },
+    /// A background rewrite must never acquire ownership of the user's title.
+    RewriteAutoTitle {
+        metadata_revision: u64,
+        history_generation: u64,
+        turn_id: Uuid,
+        expected_auto_title: Option<String>,
+        title: String,
+    },
     Archive {
         archived_at: Option<u64>,
     },
@@ -72,7 +80,7 @@ impl TaskMetadataEdit {
         match self {
             Self::Configuration { .. } => TaskMetadataField::Configuration,
             Self::Workspace { .. } => TaskMetadataField::Workspace,
-            Self::Rename { .. } => TaskMetadataField::Title,
+            Self::Rename { .. } | Self::RewriteAutoTitle { .. } => TaskMetadataField::Title,
             Self::Archive { .. } => TaskMetadataField::Archive,
             Self::Placement { .. } => TaskMetadataField::Placement,
         }
@@ -110,6 +118,9 @@ impl TaskMetadataEdit {
             Self::Rename { title } => {
                 session.title = title.trim().to_owned();
                 session.agent_rename_allowed = false;
+            }
+            Self::RewriteAutoTitle { title, .. } => {
+                session.set_auto_title(Some(title.clone()));
             }
             Self::Archive { archived_at } => session.archived_at = *archived_at,
             Self::Placement {

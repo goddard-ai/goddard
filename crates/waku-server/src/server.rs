@@ -3863,6 +3863,7 @@ fn handle_connection(
             checked_rewind_available: true,
             checked_response_fork_available: true,
             response_fork_receipts_available: true,
+            checked_auto_title_available: true,
         },
     )?;
     socket.set_config(|config| {

@@ -89,6 +89,11 @@ function fixture() {
           return { type: 'workspace', result: { type: 'sessionTitle', title: state.title } }
         case 'hydrateSession':
           return { type: 'session', session: state.task }
+        case 'updateTaskMetadata':
+          return {
+            type: 'taskStateSaved',
+            sessions: [{ ...state.task, auto_title: command.updates[0].edit.title }],
+          }
         case 'saveTaskState':
           return { type: 'taskStateSaved', sessions: command.sessions }
         default:
@@ -299,4 +304,48 @@ test('a superseding provider title receives its own judgment and daemon refusal 
   })
   expect(await g.run()).toBe(false)
   expect(g.calls.some((c) => c.type === 'updateTaskMetadata')).toBe(false)
+})
+
+test('capable daemons receive only the checked automatic title edit, without a transcript', async () => {
+  const f = fixture()
+  Object.assign(f.client, { checkedAutoTitleAvailable: true })
+  f.task.history_generation = 3
+  expect(await f.run()).toBe(true)
+  expect(f.calls.at(-1)).toEqual({
+    type: 'updateTaskMetadata',
+    id: undefined,
+    updates: [
+      {
+        session_id: f.task.id,
+        edit: {
+          type: 'rewriteAutoTitle',
+          title: 'Better',
+          expected_auto_title: 'Old',
+          metadata_revision: 8,
+          history_generation: 3,
+          turn_id: 'turn',
+        },
+      },
+    ],
+  })
+  expect(f.calls.some((c) => c.type === 'saveTaskState')).toBe(false)
+})
+
+test('rejected automatic title edits never retry with weaker preconditions', async () => {
+  const f = fixture()
+  const request = f.client.request.bind(f.client)
+  let rejected = false
+  Object.assign(f.client, {
+    checkedAutoTitleAvailable: true,
+    request: (command: any, id?: string) => {
+      if (command.type === 'updateTaskMetadata') {
+        rejected = true
+        throw new Error('Reviewed turn changed.')
+      }
+      return request(command, id)
+    },
+  })
+  expect(await f.run()).toBe(false)
+  expect(rejected).toBe(true)
+  expect(f.calls.some((c) => c.type === 'saveTaskState')).toBe(false)
 })

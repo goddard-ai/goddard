@@ -25085,6 +25085,97 @@ fn worktree_moves_survive_stale_saves_and_reload() {
 }
 
 #[test]
+fn checked_auto_title_preserves_stable_history_and_rejects_late_results() {
+    use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
+
+    let root = std::env::temp_dir().join(format!("auto-title-{}", Uuid::new_v4()));
+    let (backend, id) = surface_test_backend(&root);
+    let link =
+        crate::persistence::StableLinkRow::admit("title", id, Uuid::new_v4(), Uuid::new_v4());
+    backend.task_store.stable_link_save(&link).unwrap();
+    let original = backend.task_store.load_session_detail(id).unwrap().unwrap();
+    let turn_id = original.turns.last().unwrap().id;
+    let rewrite =
+        |turn_id, metadata_revision, expected_auto_title| TaskMetadataEdit::RewriteAutoTitle {
+            metadata_revision,
+            history_generation: original.history_generation,
+            turn_id,
+            expected_auto_title,
+            title: "Reviewed title".into(),
+        };
+    let request = |edit, agent| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id: Uuid::nil(),
+                runtime_id: Uuid::nil(),
+                command: Command::UpdateTaskMetadata {
+                    updates: vec![TaskMetadataUpdate {
+                        session_id: id,
+                        edit,
+                    }],
+                },
+            },
+            EventSink::detached(),
+            agent,
+        )
+    };
+    let review = rewrite(
+        turn_id,
+        original.metadata_revision,
+        original.auto_title.clone(),
+    );
+    assert!(request(review.clone(), Some(id)).is_err());
+    assert!(
+        request(
+            rewrite(
+                Uuid::new_v4(),
+                original.metadata_revision,
+                original.auto_title.clone()
+            ),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        request(
+            rewrite(turn_id, original.metadata_revision, Some("Other".into())),
+            None
+        )
+        .is_err()
+    );
+    let ResponsePayload::TaskStateSaved { sessions } = request(review.clone(), None).unwrap()
+    else {
+        panic!("expected automatic title acknowledgement");
+    };
+    assert_eq!(sessions[0].auto_title.as_deref(), Some("Reviewed title"));
+    assert_eq!(
+        sessions[0].metadata_revision,
+        original.metadata_revision + 1
+    );
+    assert!(request(review.clone(), None).is_err());
+    let mut restored = backend.task_store.load().unwrap();
+    let saved = restored.sessions.iter_mut().find(|s| s.id == id).unwrap();
+    backend.task_store.hydrate(saved).unwrap();
+    assert_eq!(saved.title, AgentSession::DEFAULT_TITLE);
+    assert_eq!(saved.auto_title.as_deref(), Some("Reviewed title"));
+    assert!(!saved.auto_title_is_prompt);
+    assert_eq!(saved.messages[0].content, "seed");
+    assert_eq!(saved.turns.last().unwrap().id, turn_id);
+    assert_eq!(backend.task_store.stable_link(id).unwrap(), Some(link));
+    request(
+        TaskMetadataEdit::Rename {
+            title: "Manual".into(),
+        },
+        None,
+    )
+    .unwrap();
+    assert!(request(review, None).is_err());
+    assert_eq!(backend.task_state.lock().sessions[0].title, "Manual");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
 fn task_metadata_edits_survive_stale_saves_and_reload() {
     use waku_protocol::task_metadata::{TaskMetadataEdit, TaskMetadataUpdate};
     let root = std::env::temp_dir().join(format!("task-metadata-{}", Uuid::new_v4()));

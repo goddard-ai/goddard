@@ -1483,6 +1483,9 @@ pub enum ServerMessage {
         /// Supports recording and looking up response fork operation identities.
         #[serde(default)]
         response_fork_receipts_available: bool,
+        /// Supports automatic title edits guarded by the reviewed task and turn.
+        #[serde(default)]
+        checked_auto_title_available: bool,
     },
     Rejected {
         message: String,
@@ -2713,6 +2716,7 @@ mod checked_rewind_compat_tests {
                 checked_rewind_available: false,
                 checked_response_fork_available: false,
                 response_fork_receipts_available: false,
+                checked_auto_title_available: false,
                 ..
             }
         ));

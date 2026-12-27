@@ -82,6 +82,7 @@ fn boss_view_defaults_to_a_digest_and_serves_named_slices() {
                         checked_rewind_available: false,
                         checked_response_fork_available: false,
                         response_fork_receipts_available: false,
+                        checked_auto_title_available: false,
                         })
                         .unwrap()
                         .into(),

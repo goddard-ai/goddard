@@ -175,6 +175,7 @@ export class WakuClient {
   private supportsLandingQueue = false;
   private supportsLandingReceipts = false;
   private supportsTranscriptWindows = false;
+  private supportsCheckedAutoTitle = false;
   private supportsCheckedRewind = false;
   private supportsCheckedResponseFork = false;
   private supportsResponseForkReceipts = false;
@@ -221,6 +222,7 @@ export class WakuClient {
   get landingReceiptsAvailable(): boolean { return this.supportsLandingReceipts; }
 
   get transcriptWindowsAvailable(): boolean { return this.supportsTranscriptWindows; }
+  get checkedAutoTitleAvailable(): boolean { return this.supportsCheckedAutoTitle; }
   get checkedRewindAvailable(): boolean { return this.supportsCheckedRewind; }
   get checkedResponseForkAvailable(): boolean { return this.supportsCheckedResponseFork; }
   get responseForkReceiptsAvailable(): boolean { return this.supportsResponseForkReceipts; }
@@ -268,6 +270,7 @@ export class WakuClient {
 
     this.setConnectionState("connecting");
     this.supportsTranscriptWindows = false;
+    this.supportsCheckedAutoTitle = false;
     this.supportsCheckedRewind = false;
     this.supportsCheckedResponseFork = false;
     this.supportsResponseForkReceipts = false;
@@ -352,6 +355,7 @@ export class WakuClient {
             this.supportsLandingQueue = message.landingQueueAvailable ?? false;
             this.supportsLandingReceipts = message.landingReceiptsAvailable ?? false;
             this.supportsTranscriptWindows = message.transcriptWindowsAvailable ?? false;
+            this.supportsCheckedAutoTitle = message.checkedAutoTitleAvailable ?? false;
             this.supportsCheckedRewind = message.checkedRewindAvailable ?? false;
             this.supportsCheckedResponseFork = message.checkedResponseForkAvailable ?? false;
             this.supportsResponseForkReceipts = message.responseForkReceiptsAvailable ?? false;
