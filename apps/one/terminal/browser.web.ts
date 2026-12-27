@@ -107,7 +107,7 @@ document.addEventListener(
     if (localTerminal && openServerKey(event)) {
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (!event.repeat) send({ type: 'openServer' })
+      if (!event.repeat) send({ type: 'openServer', inTab: event.shiftKey })
       return
     }
     if (taskOwned && event.key === 'Escape' && event.altKey && !event.metaKey &&

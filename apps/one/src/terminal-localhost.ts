@@ -56,7 +56,6 @@ export function openServerKey(event: KeyboardEvent) {
   return (
     event.metaKey &&
     event.altKey &&
-    !event.shiftKey &&
     !event.ctrlKey &&
     !event.isComposing &&
     event.code === 'KeyO'

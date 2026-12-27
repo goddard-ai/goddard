@@ -5,6 +5,7 @@ import { TreeResize } from './tree-resize'
 import styles from './desktop-side-panel.style'
 
 export const DesktopSidePanelLayout = createContext<{
+  browserVisible?: boolean
   width: number | null
   gitWidth: number | null
   setGitWidth: (width: number) => void
@@ -14,17 +15,17 @@ export const DesktopSidePanelLayout = createContext<{
 
 export function DesktopSidePanel({
   children, className, style, surface = 'files', ...props
-}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' | 'review' }) {
+}: JSX.IntrinsicElements['aside'] & { surface?: 'files' | 'git' | 'review' | 'browser' }) {
   const layout = useContext(DesktopSidePanelLayout)
   const [resizedReview, setResizedReview] = useState(false)
   if (!layout) return <aside className={className} style={style} {...props}>{children}</aside>
   const width = surface === 'review'
     ? reviewPanelWidth(layout.width, resizedReview, layout.maximum)
     : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
-  const label = surface === 'review' ? 'Resize review panel'
+  const label = surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
     : surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'
   return (
-    <div className={styles.frame} style={{ width }}>
+    <div className={styles.frame} style={{ width, display: layout.browserVisible && surface !== 'browser' ? 'none' : undefined }}>
       <aside className={`${className ?? ''} ${styles.content}`} style={{ ...style, width: '100%', maxWidth: 'none' }} {...props}>
         {children}
       </aside>

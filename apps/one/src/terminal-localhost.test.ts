@@ -56,9 +56,9 @@ test('server notices coalesce per terminal while preserving queue order', () => 
   expect(queueServer(queue, named)).toBe(queue)
 })
 
-test('Cmd-Option-O uses the physical key and excludes Shift and composition', () => {
+test('Cmd-Option-O uses the physical key and allows Shift and excludes composition', () => {
   const event = { metaKey: true, altKey: true, code: 'KeyO', key: 'ø' } as KeyboardEvent
   expect(openServerKey(event)).toBe(true)
-  expect(openServerKey({ ...event, shiftKey: true } as KeyboardEvent)).toBe(false)
+  expect(openServerKey({ ...event, shiftKey: true } as KeyboardEvent)).toBe(true)
   expect(openServerKey({ ...event, isComposing: true } as KeyboardEvent)).toBe(false)
 })

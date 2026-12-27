@@ -28,6 +28,15 @@ export default {
     color: 'var(--text)',
   }),
   error: css({ color: 'var(--error, #d34d4d)' }),
+  tooltip: css({
+    padding: '6px 9px',
+    borderRadius: '8px',
+    border: '1px solid var(--hairline)',
+    background: 'var(--raised)',
+    color: 'var(--text)',
+    fontSize: '12px',
+    lineHeight: '16px',
+  }),
   undo: css({
     height: '22px',
     paddingInline: '8px',

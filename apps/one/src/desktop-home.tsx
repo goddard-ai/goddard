@@ -1,3 +1,5 @@
+import { BrowserPage } from './browser-panel.macos'
+import { addBrowserTab, closeBrowserTab, labelBrowserTab, type BrowserTabs } from './browser-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
 import type { TurnReviewRequest } from './workspace-review-data'
@@ -275,7 +277,16 @@ function DesktopWorkspace() {
   const transcriptBody = useRef<HTMLDivElement>(null)
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
-  const [taskPanel, setTaskPanel] = useState<TaskPanel | null>(null)
+  const [browserTabs, setBrowserTabs] = useState<BrowserTabs>({ tabs: [], selected: {} })
+  const renameBrowserTab = useCallback((id: string, label: string) => {
+    setBrowserTabs(state => labelBrowserTab(state, id, label))
+  }, [])
+  const [hiddenBrowsers, setHiddenBrowsers] = useState<Record<string, boolean>>({})
+  const [taskPanel, updateTaskPanel] = useState<TaskPanel | null>(null)
+  function setTaskPanel(next: Parameters<typeof updateTaskPanel>[0]) {
+    if (browserVisible) setHiddenBrowsers(current => ({ ...current, [pageScope]: true }))
+    updateTaskPanel(next)
+  }
   const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
   useEffect(() => {
     if (taskPanel && panelShortcutFocus.current) taskPanelElement()?.focus()
@@ -4484,9 +4495,34 @@ function DesktopWorkspace() {
   function dismissServer() {
     setServers(queue => queue.filter(item => item !== server))
   }
-  function openServer() {
+  const pageScope = selectedTerminalId ? `terminal:${selectedTerminalId}`
+    : remoteSelected ? `remote:${remoteSelected}`
+    : selectedTaskId ? `task:${selectedTaskId}` : 'workspace'
+  const browserVisible = !hiddenBrowsers[pageScope] && !!browserTabs.selected[pageScope]
+  const pageTabs = useMemo(() => browserTabs.tabs.filter(tab => tab.scope === pageScope), [browserTabs.tabs, pageScope])
+  useEffect(() => {
+    if (!browserTabs.tabs.length) return
+    const live = new Set(terminals.map(item => `terminal:${item.id}`))
+    if (taskState) {
+      for (const task of taskState.sessions) live.add(`task:${task.id}`)
+      for (const id of Object.keys(draftTasks)) live.add(`task:${id}`)
+    }
+    const stale = browserTabs.tabs.filter(tab =>
+      (tab.scope.startsWith('terminal:') || (taskState && tab.scope.startsWith('task:'))) &&
+      tab.scope !== pageScope && !live.has(tab.scope),
+    )
+    if (stale.length) setBrowserTabs(state => stale.reduce(closeBrowserTab, state))
+  }, [browserTabs.tabs, pageScope, terminals, taskState, draftTasks])
+  function openServer(inTab = false) {
     if (!server || !terminals.some(item => item.id === server.id)) return
     dismissServer()
+    if (inTab) {
+      setDaemonSettings(null)
+      const tab = { id: crypto.randomUUID(), url: server.url, scope: pageScope }
+      setBrowserTabs(state => addBrowserTab(state, tab))
+      setHiddenBrowsers(current => ({ ...current, [pageScope]: false }))
+      return
+    }
     if (!NSWorkspace.shared.open(server.url)) {
       setTaskToast(({ version }) => ({ message: 'Could not open URL.', version: version + 1, archive: false }))
     }
@@ -4497,12 +4533,11 @@ function DesktopWorkspace() {
       const event = raw as unknown as KeyboardEvent
       if (event.defaultPrevented || !openServerKey(event)) return
       event.preventDefault()
-      if (!event.repeat) openServer()
+      if (!event.repeat) openServer(event.shiftKey)
     }
     document.addEventListener('keydown', keyDown)
     return () => document.removeEventListener('keydown', keyDown)
-  }, [server, terminals])
-
+  }, [server, terminals, pageScope])
 
   function restoreMissingTerminal(terminal: DesktopTerminal) {
     const oldId = terminal.id
@@ -4835,6 +4870,10 @@ function DesktopWorkspace() {
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
   function toggleTaskPanel(next: TaskPanel) {
+    if (next === 'right' && pageTabs.length) {
+      setHiddenBrowsers(current => ({ ...current, [pageScope]: browserVisible }))
+      return
+    }
     const panel = taskPanelElement()
     const focused = panel?.contains(document.activeElement)
     setTurnReview(null)
@@ -4897,7 +4936,7 @@ function DesktopWorkspace() {
       if (event.altKey) {
         const panel = taskPanelShortcut(event, desktopPreferences.gitPanel)
         if (panel) {
-          if (!taskPanelAvailable || daemonSettings || fileFinderOpen || remoteFinderOpen ||
+          if ((!taskPanelAvailable && !(panel === 'right' && pageTabs.length)) || daemonSettings || fileFinderOpen || remoteFinderOpen ||
               document.querySelector('[role="dialog"], [role="menu"]')) return
           event.preventDefault()
           if (!event.repeat) toggleTaskPanel(panel)
@@ -5121,6 +5160,7 @@ function DesktopWorkspace() {
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
+        browserVisible,
         width: desktopFilesWidth,
         gitWidth: desktopGitWidth,
         setGitWidth: setDesktopGitWidth,
@@ -5683,7 +5723,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={taskPanel}
+            panel={browserVisible ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -5714,7 +5754,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={taskPanel} toggle={toggleTaskPanel} />
+            <TaskPanelToggles panel={browserVisible ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && (
             <button
@@ -6681,6 +6721,19 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
+      {browserTabs.tabs.map(tab => (
+        <BrowserPage
+          key={tab.id}
+          tab={tab}
+          active={browserVisible && tab.id === browserTabs.selected[pageScope]}
+          tabs={pageTabs}
+          rename={renameBrowserTab}
+          select={item => setBrowserTabs(state => ({
+            ...state, selected: { ...state.selected, [item.scope]: item.id },
+          }))}
+          close={item => setBrowserTabs(state => closeBrowserTab(state, item))}
+        />
+      ))}
       {!inboxOpen && !taskPanel && !projectFile && !selectedTerminalId && activePastedText && (
         <PastedTextPanel
           tabs={pastedTextTabs}
@@ -7076,7 +7129,7 @@ function DesktopWorkspace() {
         <TaskToast
           key={JSON.stringify(server)}
           message={`${server.url} is live`}
-          onOpen={openServer}
+          onOpen={() => openServer()}
           onDismiss={dismissServer}
         />
       )}
@@ -7166,7 +7219,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           rightPanel={taskPanelAvailable ? {
-            open: taskPanel === 'right',
+            open: browserVisible || taskPanel === 'right',
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}

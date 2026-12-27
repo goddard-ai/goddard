@@ -76,7 +76,7 @@ export function TerminalView({
   terminalActions: Map<string, TerminalActions>
   focusRequest: number
   onServer?: (url: string) => void
-  onOpenServer?: () => void
+  onOpenServer?: (inTab: boolean) => void
   onTitle: (title: string) => void
   onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
   onMissing: (directory: string) => void
@@ -324,7 +324,7 @@ export function TerminalView({
                     return
                   }
                   if (body.type === 'openServer') {
-                    callbacks.current.onOpenServer?.()
+                    callbacks.current.onOpenServer?.('inTab' in body && body.inTab === true)
                     return
                   }
                   if (body.type === 'fontSize' && 'action' in body) {

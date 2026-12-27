@@ -1,3 +1,4 @@
+import { Tooltip } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import styles from './task-toast.style'
 
@@ -56,15 +57,30 @@ export function TaskToast({
           </svg>
         )}
         <span role="status">{message}</span>
-        {(onUndo || onOpen) && (
+        {onOpen && (
+          <Tooltip.Root>
+            <Tooltip.Trigger
+              className={styles.undo}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              onClick={onOpen}
+            >
+              Open ⌘⌥O
+            </Tooltip.Trigger>
+            <Tooltip.Popup side="bottom" sideOffset={6} className={styles.tooltip}>
+              ⌘⌥⇧O opens it in a browser tab
+            </Tooltip.Popup>
+          </Tooltip.Root>
+        )}
+        {onUndo && (
           <button
             type="button"
             className={styles.undo}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
-            onClick={onOpen ?? onUndo}
+            onClick={onUndo}
           >
-            {onOpen ? 'Open' : 'Undo'}
+            Undo
           </button>
         )}
         {onDismiss && (
