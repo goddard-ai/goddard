@@ -1,3 +1,4 @@
+import { focusReviewTree } from './task-panel'
 import { TreeResize } from './tree-resize'
 import type { WorkspaceTreeState } from './workspace-tree-state'
 import { reviewTreeBounds } from './workspace-tree-width'
@@ -100,6 +101,10 @@ export function ReviewFiles({
   const rowHeight = commit ? 26 : 30
   const clicking = useRef(false)
   const tree = useRef<HTMLDivElement>(null)
+  const hasWorkspaceFiles = !commit && files.length > 0
+  useEffect(() => {
+    if (hasWorkspaceFiles) focusReviewTree(tree.current)
+  }, [hasWorkspaceFiles])
   const [cursor, setCursor] = useState<string | null>(null)
   const [focused, setFocused] = useState(false)
   useEffect(() => {

@@ -10,3 +10,16 @@ export function taskPanelShortcut(
   if (gitEnabled && (event.code === 'KeyG' || event.key.toLowerCase() === 'g')) return 'git'
   return null
 }
+
+export function taskPanelElement() {
+  return document.querySelector('aside[aria-label="Git"]') as HTMLElement | null
+}
+
+export function focusReviewTree(
+  tree: Pick<HTMLElement, 'closest' | 'focus'> | null,
+  active: Element | null = document.activeElement,
+) {
+  if (!tree) return
+  const panel = tree.closest('aside')
+  if (panel && active === panel) tree.focus()
+}

@@ -1,3 +1,4 @@
+import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import { GitPanelEnabled } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
@@ -78,24 +79,33 @@ export function GitPanel(props: GitPanelProps) {
       active = false
     }
   }, [waiting, checkout])
+  const focusScope = JSON.stringify([checkout, props.task.id])
+  const focus = useTaskPanelHandoff(focusScope, !!waiting)
   if (!waiting) return <ReadyGitPanel {...props} checkout={checkout} enabled={enabled} />
-  if (!enabled) return null
+  if (!enabled && !props.rightPanel) return null
   return (
-    <DesktopSidePanel surface="git" aria-label="Git" tabIndex={-1} className={styles.panel}>
-      <div className={styles.header}>
-        <strong>Git</strong>
-        <button type="button" disabled>
-          Review
-        </button>
-        <button type="button" disabled>
-          Refresh
-        </button>
-        <button type="button" onClick={props.onClose}>
-          Close
-        </button>
-      </div>
-      <p role="status">Loading changes…</p>
-    </DesktopSidePanel>
+    <WaitingTaskPanel focus={focus} scope={focusScope}>
+      <DesktopSidePanel
+        surface={enabled ? 'git' : 'review'}
+        aria-label="Git"
+        tabIndex={-1}
+        className={enabled ? styles.panel : styles.reviewPanel}
+      >
+        <div className={styles.header}>
+          <strong>{enabled ? 'Git' : 'Review'}</strong>
+          {enabled && (
+            <>
+              <button type="button" disabled>Review</button>
+              <button type="button" disabled>Refresh</button>
+            </>
+          )}
+          <button type="button" onClick={props.onClose}>
+            Close
+          </button>
+        </div>
+        <p role="status">Loading changes…</p>
+      </DesktopSidePanel>
+    </WaitingTaskPanel>
   )
 }
 

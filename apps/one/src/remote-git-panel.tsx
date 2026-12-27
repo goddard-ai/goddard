@@ -1,3 +1,4 @@
+import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { DesktopSidePanel } from './desktop-side-panel'
 import type { AgentSession } from '@waku/client'
@@ -80,34 +81,44 @@ export function RemoteGitPanel({
   const scope = useRemoteTreeScope(workspace.remotes, git?.hostId ?? null, git?.identity ?? null)
   const checkout = git ? JSON.stringify([git.target.daemon, git.target.cwd]) : null
   const owner = useRemoteGitOwner(checkout, scope)
-  if (!git) return null
+  const waiting = owner.state !== 'ready' || !owner.current()
+  const focusScope = git ? JSON.stringify([checkout, git.task.id, treeOwner(git.identity)]) : null
+  const focus = useTaskPanelHandoff(focusScope, waiting)
+  if (!git || !focusScope) return null
   const { hostId, task, client, target } = git
-  if (owner.state !== 'ready' || !owner.current())
+  if (waiting)
     return (
-      <DesktopSidePanel surface="git" aria-label="Git" tabIndex={-1} className={styles.panel}>
-        <div className={styles.header}>
-          <strong>Git</strong>
-          <button type="button" onClick={onClose}>
-            Close
-          </button>
-        </div>
-        <p role="status">
-          {owner.state === 'legacy'
-            ? 'A pending Git operation was saved before remote identity was recorded. Confirm this is the original remote before reviewing it.'
-            : owner.state === 'other'
-              ? 'A pending Git operation belongs to a different remote. Reconnect that remote to review it.'
-              : owner.state === 'switchable'
-                ? 'This checkout was previously used with a different remote. Confirm this remote before using Git.'
-                : owner.state === 'unavailable'
-                  ? 'Remote Git recovery storage is unavailable.'
-                  : 'Preparing remote Git recovery…'}
-        </p>
-        {(owner.state === 'legacy' || owner.state === 'switchable') && (
-          <button type="button" onClick={owner.adoptLegacy}>
-            Use this remote for Git recovery
-          </button>
-        )}
-      </DesktopSidePanel>
+      <WaitingTaskPanel focus={focus} scope={focusScope}>
+        <DesktopSidePanel
+          surface={rightPanel ? 'review' : 'git'}
+          aria-label="Git"
+          tabIndex={-1}
+          className={rightPanel ? styles.reviewPanel : styles.panel}
+        >
+          <div className={styles.header}>
+            <strong>{rightPanel ? 'Review' : 'Git'}</strong>
+            <button type="button" onClick={onClose}>
+              Close
+            </button>
+          </div>
+          <p role="status">
+            {owner.state === 'legacy'
+              ? 'A pending Git operation was saved before remote identity was recorded. Confirm this is the original remote before reviewing it.'
+              : owner.state === 'other'
+                ? 'A pending Git operation belongs to a different remote. Reconnect that remote to review it.'
+                : owner.state === 'switchable'
+                  ? 'This checkout was previously used with a different remote. Confirm this remote before using Git.'
+                  : owner.state === 'unavailable'
+                    ? 'Remote Git recovery storage is unavailable.'
+                    : 'Preparing remote Git recovery…'}
+          </p>
+          {(owner.state === 'legacy' || owner.state === 'switchable') && (
+            <button type="button" onClick={owner.adoptLegacy}>
+              Use this remote for Git recovery
+            </button>
+          )}
+        </DesktopSidePanel>
+      </WaitingTaskPanel>
     )
   const current = () => git.current() && owner.current()
   return (

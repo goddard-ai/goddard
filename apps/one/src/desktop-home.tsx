@@ -191,7 +191,7 @@ import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
-import { taskPanelShortcut, type TaskPanel } from './task-panel'
+import { taskPanelElement, taskPanelShortcut, type TaskPanel } from './task-panel'
 import { GitPanelEnabled, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
@@ -272,10 +272,9 @@ function DesktopWorkspace() {
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
   const [annotationError, setAnnotationError] = useState<{ taskId: string; message: string } | null>(null)
   const [taskPanel, setTaskPanel] = useState<TaskPanel | null>(null)
-  const panelShortcutFocus = useRef<HTMLElement | null>(null)
+  const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
   useEffect(() => {
-    if (taskPanel && panelShortcutFocus.current)
-      (document.querySelector('aside[aria-label="Git"]') as HTMLElement | null)?.focus()
+    if (taskPanel && panelShortcutFocus.current) taskPanelElement()?.focus()
     if (!taskPanel) panelShortcutFocus.current = null
   }, [taskPanel])
   const [turnReview, setTurnReview] = useState<TurnReviewRequest | null>(null)
@@ -4743,14 +4742,14 @@ function DesktopWorkspace() {
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
   function toggleTaskPanel(next: TaskPanel) {
-    const panel = document.querySelector('aside[aria-label="Git"]')
+    const panel = taskPanelElement()
     const focused = panel?.contains(document.activeElement)
     setTurnReview(null)
     setFileToOpen(null)
     setRemoteFileRequest(null)
     if (taskPanel === next) {
       if (focused) {
-        const previous = panelShortcutFocus.current
+        const previous = panelShortcutFocus.current?.previous
         if (previous && document.body?.contains(previous)) previous.focus()
         else if (remoteSelected) remoteFocus.current?.()
         else if (selectedTask) setComposerFocus((current) => ({
@@ -4760,7 +4759,8 @@ function DesktopWorkspace() {
       }
       setTaskPanel(null)
     } else {
-      if (!focused) panelShortcutFocus.current = document.activeElement as HTMLElement | null
+      if (!focused || !panelShortcutFocus.current)
+        panelShortcutFocus.current = { previous: focused ? null : document.activeElement as HTMLElement | null }
       setTaskPanel(next)
     }
   }
