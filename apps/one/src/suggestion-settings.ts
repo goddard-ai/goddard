@@ -23,12 +23,61 @@ export const actions = [
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem'> | null
 type Action = (typeof actions)[number][0]
+export const automaticActions = [
+  'do-that',
+  'run-tests',
+  'fix-errors',
+  'commit-changes',
+  'add-tests',
+  'review-changes',
+  'open-pr',
+  'you-decide',
+  'implement-plan',
+  'diagnose',
+  'whats-next',
+  'address-review',
+  'fix-ci',
+  'push',
+  'land',
+] as const
+export type AutomaticAction = (typeof automaticActions)[number]
+type Thresholds = Partial<Record<AutomaticAction, number>>
+function thresholds(raw: unknown) {
+  const result: Thresholds = {}
+  if (raw && typeof raw === 'object')
+    for (const id of automaticActions) {
+      const value = (raw as Record<string, unknown>)[id]
+      if (typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 255)
+        result[id] = Math.min(100, Math.max(80, value))
+    }
+  return result
+}
+export function automaticAllowed(
+  choices: { enabled: boolean; disabled: readonly string[]; automatic: Thresholds },
+  action: string,
+  probability: number,
+) {
+  const id = automaticActions.find((id) => id === action)
+  const threshold = id && choices.automatic[id]
+  return (
+    choices.enabled &&
+    !choices.disabled.includes(action) &&
+    threshold !== undefined &&
+    threshold >= 80 &&
+    threshold <= 100 &&
+    Number.isFinite(probability) &&
+    probability <= 1 &&
+    probability >= threshold / 100
+  )
+}
 export function importedSuggestions(settings: {
   move_fast_break_things?: unknown
+  automatic_suggested_actions?: unknown
   action_predictions_enabled?: unknown
   disabled_suggested_actions?: unknown
 }) {
   return {
+    automatic: thresholds(settings.automatic_suggested_actions),
     fast: settings.move_fast_break_things === true,
     enabled: settings.action_predictions_enabled !== false,
     disabled: Array.isArray(settings.disabled_suggested_actions)
@@ -37,7 +86,12 @@ export function importedSuggestions(settings: {
   }
 }
 export function createSuggestions() {
-  const state = proxy({ fast: false, enabled: false, disabled: [] as string[] })
+  const state = proxy({
+    automatic: {} as Thresholds,
+    fast: false,
+    enabled: false,
+    disabled: [] as string[],
+  })
   let key = ''
   function restore(
     profile: string,
@@ -54,36 +108,41 @@ export function createSuggestions() {
         value.disabled.every((id: unknown) => typeof id === 'string')
       )
         Object.assign(state, {
+          automatic:
+            value.automatic === undefined ? defaults.automatic : thresholds(value.automatic),
           fast: typeof value.fast === 'boolean' ? value.fast : defaults.fast,
           enabled: value.enabled,
           disabled: value.disabled,
         })
     } catch {}
   }
-  function toggle(storage: StorageLike, action?: Action | 'fast') {
+  function persist(storage: StorageLike, patch: Partial<ReturnType<typeof importedSuggestions>>) {
     if (!storage || !key) return false
-    const next = {
-      fast: action === 'fast' ? !state.fast : state.fast,
-      ...(action === 'fast'
-        ? { enabled: state.enabled, disabled: state.disabled }
-        : action
-          ? {
-              enabled: state.enabled,
-              disabled: state.disabled.includes(action)
-                ? state.disabled.filter((id) => id !== action)
-                : [...state.disabled, action],
-            }
-          : { enabled: !state.enabled, disabled: state.disabled }),
-    }
     try {
-      storage.setItem(key, JSON.stringify(next))
+      storage.setItem(key, JSON.stringify({ ...state, ...patch }))
     } catch {
       return false
     }
-    Object.assign(state, next)
+    Object.assign(state, patch)
     return true
   }
-  return { state, restore, toggle }
+  function toggle(storage: StorageLike, action?: Action | 'fast') {
+    if (!action) return persist(storage, { enabled: !state.enabled })
+    if (action === 'fast') return persist(storage, { fast: !state.fast })
+    return persist(storage, {
+      disabled: state.disabled.includes(action)
+        ? state.disabled.filter((id) => id !== action)
+        : [...state.disabled, action],
+    })
+  }
+  function setAutomatic(storage: StorageLike, id: AutomaticAction, value: number | null) {
+    const automatic = { ...state.automatic }
+    if (value === null) delete automatic[id]
+    else if (Number.isInteger(value)) automatic[id] = Math.max(80, Math.min(100, value))
+    else return false
+    return persist(storage, { automatic })
+  }
+  return { state, restore, toggle, setAutomatic }
 }
 export const suggestions = createSuggestions()
 export function suggestionRows(locale: DesktopLocale, disabled: readonly string[]) {

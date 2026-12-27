@@ -9,7 +9,7 @@ import {
 } from '@waku/client'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { matchesJev, usageRows } from './jev-usage'
-import { suggestions, suggestionRows, actions } from './suggestion-settings'
+import { automaticActions, suggestions, suggestionRows, actions } from './suggestion-settings'
 import { promptRows } from './suggested-prompts'
 import { SuggestedPromptSettings } from './suggested-prompt-settings'
 import { AutoPrompts, type PromptProps } from './auto-prompts'
@@ -45,7 +45,23 @@ export function jevSections(
   stats?: EvalUsageStats,
   rules: AutoPromptRule[] = [],
   overrides: Parameters<typeof promptRows>[1] = {},
+  disabled: readonly string[] = [],
 ) {
+  const automatic = automaticActions
+    .filter((id) => !disabled.includes(id))
+    .map((id) => {
+      const key = actions.find((entry) => entry[0] === id)?.[1] ?? 'suggestions.do_that'
+      return { id, title: desktopText(locale, key) }
+    })
+    .filter((row) =>
+      matchesJev(
+        query,
+        desktopText(locale, 'jev.tab_automation'),
+        desktopText(locale, 'jev.group_suggested_actions'),
+        row.title,
+        desktopText(locale, 'suggestions.automatic_action_description'),
+      ),
+    )
   const fast = matchesJev(
     query,
     desktopText(locale, 'jev.tab_suggestions'),
@@ -105,7 +121,15 @@ export function jevSections(
     automation,
     canned,
     fast,
-    visible: fast || !!canned.length || master || !!ids.length || automation || !!usage.length,
+    automatic,
+    visible:
+      !!automatic.length ||
+      fast ||
+      !!canned.length ||
+      master ||
+      !!ids.length ||
+      automation ||
+      !!usage.length,
   }
 }
 export function JevTabs({
@@ -239,6 +263,85 @@ export function JevTabs({
         visible={(searching || tab === 'automation') && sections.automation}
         rules={sections.prompts}
       />
+      {(searching || tab === 'automation') && (!searching || sections.automatic.length > 0) && (
+        <>
+          <h2 className={shared.groupTitle}>
+            {desktopText(locale, 'jev.group_suggested_actions')}
+          </h2>
+          <div className={page.card}>
+            {!sections.automatic.length && (
+              <div className={page.row}>{desktopText(locale, 'jev.no_enabled_actions')}</div>
+            )}
+            {sections.automatic.map(({ id, title }) => {
+              const threshold = choices.automatic[id]
+              const update = (value: number | null) =>
+                setFailed(!suggestions.setAutomatic(browserComposerPreferenceStorage(), id, value))
+              return (
+                <div key={id} className={page.row}>
+                  <Zap />
+                  <div className={shared.info}>
+                    <h3 className={shared.label}>{title}</h3>
+                    <div className={shared.description}>
+                      {desktopText(locale, 'suggestions.automatic_action_description')}
+                    </div>
+                  </div>
+                  <div className={styles.controls} role="group" aria-label={title}>
+                    <Button
+                      type="button"
+                      aria-pressed={threshold !== undefined}
+                      onClick={() => update(threshold === undefined ? 95 : null)}
+                    >
+                      {desktopText(
+                        locale,
+                        threshold === undefined ? 'auto_prompts.enable' : 'auto_prompts.disable',
+                      )}
+                    </Button>
+                    <Button
+                      type="button"
+                      aria-label={`Decrease threshold for ${title}`}
+                      disabled={threshold === undefined || threshold <= 80}
+                      onClick={() => update((threshold ?? 95) - 1)}
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      >
+                        <path d="M5 12h14" />
+                      </svg>
+                    </Button>
+                    <span aria-live="polite" className={styles.value}>
+                      {threshold ?? 95}%
+                    </span>
+                    <Button
+                      type="button"
+                      aria-label={`Increase threshold for ${title}`}
+                      disabled={threshold === undefined || threshold >= 100}
+                      onClick={() => update((threshold ?? 95) + 1)}
+                    >
+                      <svg
+                        aria-hidden="true"
+                        width="12"
+                        height="12"
+                        viewBox="0 0 24 24"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                      >
+                        <path d="M5 12h14M12 5v14" />
+                      </svg>
+                    </Button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </>
+      )}
       {(searching || tab === 'usage') && !!sections.usage.length && (
         <div className={page.card}>
           {sections.usage.map((row) => (

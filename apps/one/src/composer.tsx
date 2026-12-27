@@ -1,7 +1,7 @@
 import { checkoutSignals, suggestedGitAction } from './git-suggestions'
 import { pullRequestRevision } from './sidebar-pull-request'
 import { pendingGitOperation, watchGitOperation } from './git-operation'
-import { canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
+import { type AutomaticPick, type DispatchAutomatic, canSuggestPR, claimPrediction, predictionQueue, recordPrompt } from './next-action'
 import { promptText, shortLabel, suggestedPrompts } from './suggested-prompts'
 import { actionEnabled, suggestions } from './suggestion-settings'
 import { ComposerModelControls } from './model-options'
@@ -517,7 +517,7 @@ function EditableComposer({
     temporarySend, transitioning, sendBlocked, task.id, task.incognito,
     task.workspace, client, store, slot?.version,
   ])
-  async function submit(steer = false, canned = false) {
+  async function submit(steer = false, canned?: Exclude<AutomaticPick, 'push' | 'land'>) {
     const slot = store.drafts[draftTarget.id]
     if (
       transitioningRef.current ||
@@ -608,7 +608,7 @@ function EditableComposer({
           )
         : undefined
       const submissionId = await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
-      if (!task.incognito) recordPrompt(client, task.id, canned ? promptId : undefined)
+      if (!task.incognito) recordPrompt(client, task.id, canned)
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
       if (submissionId) await store.finishQueueSave(draftTarget, submissionId)
@@ -716,9 +716,17 @@ function EditableComposer({
   const templates = useSnapshot(suggestedPrompts.state)
   const canPredict = !!client?.connected && choices.enabled && !busy && !approval && !draftProjectId &&
     !task.incognito && !task.planning && task.status === 'idle' && !task.queued_messages?.length
+  const automatic = useRef<DispatchAutomatic | null>(null)
+  const visit = useMemo(() => ({}), [client, task.id, landCheckout])
+  const currentVisit = useRef(visit)
   useEffect(() => {
-    if (client && canPredict && ticket && !ticket.started) void claimPrediction(client, task.id)
-  }, [client, canPredict, task.id, ticket?.turn, ticket?.started])
+    if (!client || !canPredict || !ticket || ticket.started) return
+    let interrupted = !!landCheckout && !!pendingGitOperation(landCheckout)
+    const stop = landCheckout ? watchGitOperation(landCheckout, () => { interrupted = true }) : undefined
+    void claimPrediction(client, task.id, (action, turn) =>
+      !interrupted && currentVisit.current === visit && !!automatic.current?.(action, turn),
+    ).finally(stop)
+  }, [client, canPredict, task.id, ticket?.turn, ticket?.started, visit, landCheckout])
   const dispatchGit = useContext(GitSuggestionAction)
   const checkout = useSnapshot(checkoutSignals(client))[task.id]
   const changing = useSyncExternalStore(
@@ -733,7 +741,7 @@ function EditableComposer({
     matchesCheckout && (ticket.pick !== 'open-pr' || openPR) ? ticket.pick : undefined
   const gitAction = canPredict && !followUp && !changing && dispatchGit && landCheckout
     ? suggestedGitAction(checkout, choices.disabled, candidate) : undefined
-  const promptId = !gitAction && candidate !== 'commit' && candidate !== 'push' ? candidate : undefined
+  const promptId = !gitAction && candidate !== 'commit' && candidate !== 'push' && candidate !== 'land' ? candidate : undefined
   const canned = promptId ? promptText(locale, promptId, templates.overrides) : null
   const suggestion = followUp
     ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
@@ -750,10 +758,37 @@ function EditableComposer({
     displayedGit.current = gitOffer
     return () => { displayedPrompt.current = null; displayedGit.current = null }
   }, [canned, gitOffer])
-  function acceptSuggestion() {
+  function canAcceptSuggestion() {
     const field = input.current as HTMLTextAreaElement | null
-    if (!approvalShortcut || field?.value?.trim() !== '' || pickingRef.current ||
-      transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id])) return
+    return approvalShortcut && !store.sending[task.id] && !store.uncertain[task.id] &&
+      !store.queueRecoveryError && field?.value?.trim() === '' && !pickingRef.current &&
+      !transitioningRef.current && emptyApprovalDraft(store.drafts[draftTarget.id])
+  }
+  useLayoutEffect(() => {
+    currentVisit.current = visit
+    automatic.current = (action, turn) => {
+      if (!client?.connected || !canPredict || followUp || changing || !canAcceptSuggestion() ||
+          predictions[task.id]?.turn !== turn || predictions[task.id]?.pick !== action ||
+          (landCheckout && pendingGitOperation(landCheckout))) return false
+      if (action === 'push') {
+        return !!checkout && !!landCheckout && !!dispatchGit?.({
+          action, taskId: task.id, client, checkout: landCheckout, revision: checkout.revision,
+        })
+      }
+      if (action === 'land') {
+        if (landTurn?.turn !== turn || !landOffer?.()) return false
+        onLand(task, client)
+        return true
+      }
+      const text = promptText(locale, action, suggestedPrompts.state.overrides).prompt
+      store.edit(draftTarget, text)
+      void submit(false, action)
+      return true
+    }
+    return () => { automatic.current = null }
+  })
+  function acceptSuggestion() {
+    if (!canAcceptSuggestion()) return
     if (approval) approval.approve()
     else if (client && followUp) followUpAction?.(client, followUp)
     else if (gitOffer) {
@@ -763,7 +798,10 @@ function EditableComposer({
       if (gitOffer.action !== 'sync' && (latest?.pick !== gitOffer.action || latest.turn !== ticket?.turn)) return
       if (dispatchGit?.(gitOffer) && gitOffer.action !== 'sync') delete predictions[task.id]
     }
-    else if (!canned && client && landOffer?.()) onLand(task, client)
+    else if (!canned && client && landOffer?.()) {
+      delete predictions[task.id]
+      onLand(task, client)
+    }
     else if (client && promptId && canned && displayedPrompt.current === canned && predictions[task.id]?.turn === ticket?.turn &&
       predictions[task.id]?.pick === promptId && suggestions.state.enabled && !suggestions.state.disabled.includes(promptId)) {
       if (promptId === 'open-pr' && !canSuggestPR(client, task.id)) return
@@ -771,7 +809,7 @@ function EditableComposer({
       if (latest.label !== canned.label || latest.prompt !== canned.prompt) return
       delete predictions[task.id]
       store.edit(draftTarget, canned.prompt)
-      void submit(false, true)
+      void submit(false, promptId)
     }
   }
   return (

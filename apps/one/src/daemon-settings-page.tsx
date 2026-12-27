@@ -3,6 +3,7 @@ import type { CodingTerminals } from './coding-terminal'
 import { CodingProvidersCard } from './coding-providers-card'
 import { codingValues, matchingCoding, saveCodingProvider, type CodingEdit, type CodingValues } from './coding-providers'
 import { inferenceDraft, inferenceValues, matchingInference, saveInference, type InferenceEdit, type InferenceValues } from './inference-settings'
+import { suggestions } from './suggestion-settings'
 import { suggestedPrompts } from './suggested-prompts'
 import { useJevUsage, jevSections } from './jev-tabs'
 import { JevSettingsPage } from './jev-settings-page'
@@ -415,9 +416,10 @@ export function DaemonSettingsPage({
   const codingRows = matchingCoding(locale, query, switches.values?.coding)
   const inferenceRows = matchingInference(locale, query)
   const stats = useJevUsage(page === 'jev' || !!query.trim() ? client : undefined)
+  const actionChoices = useSnapshot(suggestions.state)
   const promptChoices = useSnapshot(suggestedPrompts.state)
-  const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides),
-    [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides])
+  const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled),
+    [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
   const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const [visitedProviders, setVisitedProviders] = useState(false)

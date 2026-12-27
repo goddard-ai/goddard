@@ -1,0 +1,1 @@
+- In One’s Jev settings, opt into individual automatic suggestions and adjust the probability required to run them.

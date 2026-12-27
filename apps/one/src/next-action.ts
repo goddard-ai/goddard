@@ -10,7 +10,7 @@ import { checkoutSignals } from './git-suggestions'
 import { hasOpenPullRequest } from './sidebar-pull-request'
 import { routingReady } from './auto-route'
 import { turnEvaluation } from './turn-evaluation'
-import { suggestions } from './suggestion-settings'
+import { automaticAllowed, suggestions } from './suggestion-settings'
 import { promptText, suggestedPrompts } from './suggested-prompts'
 import { proxy } from 'onyxia/valtio'
 
@@ -26,6 +26,7 @@ const candidates = [
   'fix-errors',
   'commit',
   'push',
+  'land',
 ] as const
 type PickId = (typeof candidates)[number]
 const momentum = new Set<PickId>([
@@ -37,6 +38,7 @@ const momentum = new Set<PickId>([
   'fix-errors',
   'commit',
   'push',
+  'land',
 ])
 export function nextPrompt(
   answer: EvalAnswer | undefined,
@@ -84,7 +86,7 @@ export function nextQuestions(
     'new-prompt': 'Write and send a prompt of their own — something not listed',
     other: null,
   }
-  function add(id: Exclude<PickId, 'commit' | 'push'>) {
+  function add(id: Exclude<PickId, 'commit' | 'push' | 'land'>) {
     criteria[id] = promptText('en', id, suggestedPrompts.state.overrides).condition
   }
   add('do-that')
@@ -159,6 +161,7 @@ export async function predictPrompt(
   )
     return
   const task = response.session
+  const owner = taskOwner(task)
   const tree = task.workspace?.kind === 'worktree' ? task.workspace : null
   let ahead: number | undefined
   if (tree) {
@@ -191,13 +194,27 @@ export async function predictPrompt(
     taskId,
   )
   if (!valid() || result.type !== 'evaluation') return
-  return nextPrompt(
-    result.evaluation.answers.nextAction,
+  const answer = result.evaluation.answers.nextAction
+  const pick = nextPrompt(
+    answer,
     questions.nextAction.criteria,
     suggestions.state.fast,
     suggestions.state.disabled,
   )
+  if (pick && answer?.type === 'choice')
+    return { pick, probability: answer.probabilities[pick] ?? 0, owner }
 }
+
+function taskOwner(task: AgentSession) {
+  return JSON.stringify([
+    task.project_id,
+    task.workspace,
+    task.history_generation ?? 0,
+    task.turns.at(-1)?.completed_at,
+  ])
+}
+export type AutomaticPick = Exclude<PickId, 'commit'>
+export type DispatchAutomatic = (action: AutomaticPick, turn: string) => boolean
 
 // Hold only turn IDs for background tasks. A selected composer claims a
 // witnessed completion once, even across remounts and rapid selection changes.
@@ -243,18 +260,25 @@ export function witnessTurn(client: WakuClient, task: AgentSession, settled: boo
   if (settled && queue[task.id]?.turn !== turn) queue[task.id] = { turn, started: false }
   else if (queue[task.id]?.turn !== turn) delete queue[task.id]
 }
-export async function claimPrediction(client: WakuClient, id: string) {
+export async function claimPrediction(
+  client: WakuClient,
+  id: string,
+  dispatch?: DispatchAutomatic,
+) {
   const queue = predictionQueue(client)
   const ticket = queue[id]
   if (!ticket || ticket.started) return
   ticket.started = true
   const checkout = checkoutSignals(client)[id]
+  const thresholds = { ...suggestions.state.automatic }
+  const templates = { ...suggestedPrompts.state.overrides }
   const current = () => queue[id] === ticket
   try {
-    const pick = await predictPrompt(client, id, ticket.turn, current)
-    if (!current()) return
+    const prediction = await predictPrompt(client, id, ticket.turn, current)
+    if (!prediction || !current()) return
+    const { pick, probability, owner } = prediction
     if (pick === 'open-pr' && !canSuggestPR(client, id)) return
-    if (pick === 'commit' || pick === 'push' || pick === 'open-pr') {
+    if (pick === 'commit' || pick === 'push' || pick === 'land' || pick === 'open-pr') {
       const latest = checkoutSignals(client)[id]
       if (checkout && (checkout.cwd !== latest?.cwd || checkout.branch !== latest.branch)) return
       if (latest) {
@@ -263,6 +287,40 @@ export async function claimPrediction(client: WakuClient, id: string) {
       }
     }
     ticket.pick = pick
+    // Only this evaluation can trigger an automatic dispatch. Never replay it
+    // on remount, when editing a threshold, or after another action intervenes.
+    if (
+      !dispatch ||
+      pick === 'commit' ||
+      thresholds[pick] !== suggestions.state.automatic[pick] ||
+      !automaticAllowed(suggestions.state, pick, probability)
+    )
+      return
+    const fresh = await client.request({ type: 'hydrateSession', sessionId: id })
+    if (!current() || !client.connected || fresh.type !== 'session') return
+    if (
+      fresh.session?.id !== id ||
+      eligible(fresh.session) !== ticket.turn ||
+      taskOwner(fresh.session) !== owner
+    ) {
+      delete queue[id]
+      return
+    }
+    if (
+      (pick !== 'land' &&
+        pick !== 'push' &&
+        templates[pick] !== suggestedPrompts.state.overrides[pick]) ||
+      !automaticAllowed(suggestions.state, pick, probability) ||
+      thresholds[pick] !== suggestions.state.automatic[pick]
+    )
+      return
+    if (pick === 'open-pr' && !canSuggestPR(client, id)) return
+    if (
+      (pick === 'push' || pick === 'land') &&
+      (!checkout || checkoutSignals(client)[id] !== checkout)
+    )
+      return
+    if (dispatch(pick, ticket.turn) && current()) delete queue[id]
   } catch {
     // Prediction failure never blocks manual input.
   }

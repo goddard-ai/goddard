@@ -9,13 +9,26 @@ import {
   recordPrompt,
   witnessTurn,
 } from './next-action'
-import { suggestions, importedSuggestions, createSuggestions } from './suggestion-settings'
+import { checkoutPublisher } from './git-suggestions'
+import type { BranchSnapshot } from '@waku/client'
+import {
+  automaticAllowed,
+  automaticActions,
+  suggestions,
+  importedSuggestions,
+  createSuggestions,
+} from './suggestion-settings'
 import { suggestedPrompts } from './suggested-prompts'
 
 function answer(choice: string, top: number, other: number): EvalAnswer {
   return { type: 'choice', choice, probabilities: { [choice]: top, other } }
 }
-function fixture() {
+function fixture(
+  pick = 'run-tests',
+  top = 0.8,
+  afterEvaluation?: (task: AgentSession) => void,
+  ahead = 1,
+) {
   const task = {
     id: 's',
     status: 'idle',
@@ -41,11 +54,18 @@ function fixture() {
       commands.push(c)
       if (c.type === 'getSettings') return { type: 'settings', settings }
       if (c.type === 'hydrateSession') return { type: 'session', session: task }
-      if (c.type === 'evaluate')
+      if (c.type === 'workspace' && c.operation.type === 'inspectGitPanel')
+        return {
+          type: 'workspace',
+          result: { type: 'gitPanel', snapshot: { land_target: { ahead } } },
+        }
+      if (c.type === 'evaluate') {
+        afterEvaluation?.(task)
         return {
           type: 'evaluation',
-          evaluation: { answers: { nextAction: answer('run-tests', 0.8, 0.2) } },
+          evaluation: { answers: { nextAction: answer(pick, top, 1 - top) } },
         }
+      }
       throw Error('Unexpected command')
     },
   } as unknown as WakuClient
@@ -146,4 +166,172 @@ test('the move fast setting survives restart and master toggles', () => {
   prefs.restore('profile', importedSuggestions({}), storage)
   expect(prefs.state.fast).toBe(true)
   expect(prefs.state.enabled).toBe(false)
+})
+
+test('automatic action opt-ins are profile scoped, bounded, and separate from chip visibility', () => {
+  const storageValues = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => storageValues.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      storageValues.set(key, value)
+    },
+  }
+  const prefs = createSuggestions()
+  const imported = importedSuggestions({
+    automatic_suggested_actions: { commit: 99, sync: 95, push: 104, land: 70, 'run-tests': '95' },
+  })
+  expect(imported.automatic).toEqual({ push: 100, land: 80 })
+  expect(automaticActions).toHaveLength(15)
+  prefs.restore('a', imported, storage)
+  expect(automaticAllowed(prefs.state, 'commit', 1)).toBe(false)
+  expect(automaticAllowed(prefs.state, 'land', 0.8)).toBe(true)
+  expect(automaticAllowed(prefs.state, 'land', 0.7999)).toBe(false)
+  expect(automaticAllowed(prefs.state, 'push', NaN)).toBe(false)
+  expect(automaticAllowed(prefs.state, 'push', Infinity)).toBe(false)
+  prefs.setAutomatic(storage, 'run-tests', 95)
+  prefs.toggle(storage, 'run-tests')
+  expect(automaticAllowed(prefs.state, 'run-tests', 1)).toBe(false)
+  prefs.restore('a', imported, storage)
+  prefs.toggle(storage, 'run-tests')
+  expect(automaticAllowed(prefs.state, 'run-tests', 0.95)).toBe(true)
+  prefs.toggle(storage)
+  expect(automaticAllowed(prefs.state, 'run-tests', 1)).toBe(false)
+  prefs.toggle(storage)
+  expect(
+    prefs.setAutomatic(
+      {
+        ...storage,
+        setItem() {
+          throw Error()
+        },
+      },
+      'land',
+      null,
+    ),
+  ).toBe(false)
+  expect(prefs.state.automatic.land).toBe(80)
+  prefs.setAutomatic(storage, 'land', null)
+  prefs.restore('a', imported, storage)
+  expect(prefs.state.automatic.land).toBeUndefined()
+  prefs.restore('b', imported, storage)
+  expect(prefs.state.automatic.land).toBe(80)
+  expect(prefs.state.automatic['run-tests']).toBeUndefined()
+})
+
+test('only a new confident suggestion can dispatch once, after rechecking the completed turn', async () => {
+  const { client, task, commands } = fixture('run-tests', 0.95)
+  suggestions.state.automatic = { 'run-tests': 95 }
+  witnessTurn(client, task, true)
+  const dispatched: string[] = []
+  const send = (pick: string, turn: string) => {
+    dispatched.push(pick + ':' + turn)
+    return true
+  }
+  await Promise.all([
+    claimPrediction(client, task.id, send),
+    claimPrediction(client, task.id, send),
+  ])
+  await claimPrediction(client, task.id, send)
+  expect(dispatched).toEqual(['run-tests:t'])
+  expect(commands.map((c) => c.type)).toEqual([
+    'getSettings',
+    'hydrateSession',
+    'evaluate',
+    'hydrateSession',
+  ])
+  expect(predictionQueue(client)[task.id]).toBeUndefined()
+})
+
+test('declining dispatch keeps a manual chip without replay on remount or threshold edits', async () => {
+  const { client, task } = fixture()
+  suggestions.state.automatic = { 'run-tests': 80 }
+  witnessTurn(client, task, true)
+  let called = 0
+  const decline = () => {
+    called++
+    return false
+  }
+  await claimPrediction(client, task.id, decline)
+  suggestions.state.automatic = { 'run-tests': 90 }
+  await claimPrediction(client, task.id, decline)
+  expect(called).toBe(1)
+  expect(predictionQueue(client)[task.id]?.pick).toBe('run-tests')
+})
+
+test('automatic actions fail closed on disabled, weak, private, stale, busy and queued results', async () => {
+  for (const mode of [
+    'disabled',
+    'low',
+    'private',
+    'turn',
+    'busy',
+    'queued',
+    'owner',
+    'manual',
+    'off',
+    'changed',
+    'template',
+  ]) {
+    const { client, task } = fixture('run-tests', 0.9, (t) => {
+      if (mode === 'template')
+        suggestedPrompts.state.overrides['run-tests'] = { prompt: 'different' }
+      if (mode === 'disabled') suggestions.state.disabled = ['run-tests']
+      if (mode === 'private') t.incognito = true
+      if (mode === 'busy') t.status = 'working'
+      if (mode === 'turn') t.turns[0]!.id = 'new'
+      if (mode === 'queued') t.queued_messages = [{} as never]
+      if (mode === 'owner') t.history_generation = 10
+      if (mode === 'manual') recordPrompt(client, t.id)
+      if (mode === 'off') suggestions.state.enabled = false
+      if (mode === 'changed') suggestions.state.automatic = { 'run-tests': 81 }
+    })
+    suggestions.restore(
+      'test',
+      importedSuggestions({
+        automatic_suggested_actions: { 'run-tests': mode === 'low' ? 95 : 80 },
+      }),
+      null,
+    )
+    witnessTurn(client, task, true)
+    let called = false
+    await claimPrediction(client, task.id, () => {
+      called = true
+      return true
+    })
+    expect({ mode, called }).toEqual({ mode, called: false })
+  }
+})
+test('automatic push requires a stable checkout and commit stays manual', async () => {
+  for (const mode of ['push', 'commit', 'moved', 'missing']) {
+    const { client, task } = fixture(mode === 'commit' ? 'commit' : 'push', 0.96, () => {
+      if (mode === 'moved') branch.publish({ current: 'other' } as BranchSnapshot)
+    })
+    const branch = checkoutPublisher(client, task.id, '/repo')
+    if (mode !== 'missing') branch.publish({ current: 'topic' } as BranchSnapshot)
+    suggestions.state.automatic = { push: 95 }
+    witnessTurn(client, task, true)
+    const calls: string[] = []
+    await claimPrediction(client, task.id, (pick) => {
+      calls.push(pick)
+      return true
+    })
+    expect(calls).toEqual(mode === 'push' ? ['push'] : [])
+  }
+})
+
+test('Land needs a worktree with unlanded commits and the selected completed turn', async () => {
+  for (const ahead of [0, 1]) {
+    const { client, task } = fixture('land', 0.99, undefined, ahead)
+    task.workspace = { kind: 'worktree', name: 'branch', path: '/worktree', baseBranch: 'main' }
+    const branch = checkoutPublisher(client, task.id, '/worktree')
+    branch.publish({ current: 'branch' } as BranchSnapshot)
+    suggestions.state.automatic = { land: 95 }
+    witnessTurn(client, task, true)
+    const calls: string[] = []
+    await claimPrediction(client, task.id, (action, turn) => {
+      calls.push(action + ':' + turn)
+      return true
+    })
+    expect(calls).toEqual(ahead ? ['land:t'] : [])
+  }
 })
