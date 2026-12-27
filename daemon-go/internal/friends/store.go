@@ -14,6 +14,7 @@ import (
 )
 
 type Store struct {
+	feeds            map[*sessionFeed]struct{}
 	gitMu            sync.Mutex
 	LinksDir         string
 	transfers        []transfer
@@ -186,6 +187,7 @@ func (s *Store) withDocuments(persist bool, change func(*document) error) (json.
 			if err = install(path, raw, false); err != nil {
 				return nil, err
 			}
+			s.revokeFeeds(d, p)
 		}
 	}
 	raw, err := json.Marshal(s.snapshot(d, p))

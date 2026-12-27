@@ -9,7 +9,12 @@ use tokio::{
     process::Command,
     sync::oneshot,
 };
-use waku_share::friends::{self, FriendStore, FriendsProtocol, RequestDecision};
+use uuid::Uuid;
+use waku_protocol::model::{AgentSession, ProviderKind};
+use waku_protocol::{SequencedEvent, WireDriverEvent};
+use waku_share::friends::{
+    self, FriendStore, FriendsMessage, FriendsProtocol, RequestDecision, SessionFeed,
+};
 
 #[tokio::test]
 async fn interoperates_with_rust_friends() -> Result<()> {
@@ -40,6 +45,18 @@ async fn exercise() -> Result<()> {
         .bind()
         .await?;
     let store = Arc::new(Mutex::new(FriendStore::default()));
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Claude);
+    session.title = "x".repeat(1024 * 1024 + 1);
+    let session_id = session.id;
+    let event = SequencedEvent {
+        session_id,
+        runtime_id: Uuid::new_v4(),
+        epoch: Uuid::new_v4(),
+        sequence: 9,
+        event: WireDriverEvent::new("turnStarted", json!({})),
+    };
+    let served = session.clone();
+    let replay = event.clone();
     let protocol = FriendsProtocol::new(
         Arc::new(|_, name| {
             let (tx, rx) = oneshot::channel();
@@ -56,6 +73,24 @@ async fn exercise() -> Result<()> {
         Arc::new(|_| {}),
         Arc::new(|_, _| {}),
         store.clone(),
+    )
+    .with_session_handlers(
+        Arc::new(|_, _| None),
+        Arc::new(move |_, _, id, _| {
+            if id != session_id {
+                return None;
+            }
+            let (tx, events) = tokio::sync::mpsc::channel(2);
+            tx.try_send(FriendsMessage::SessionEvent {
+                event: Box::new(replay.clone()),
+            })
+            .ok()?;
+            tx.try_send(FriendsMessage::SharingRevoked).ok()?;
+            Some(SessionFeed {
+                session: served.clone(),
+                events,
+            })
+        }),
     );
     let node = waku_share::ShareNode::on_endpoint(
         &dir.path().join("rust-peer"),
@@ -70,7 +105,7 @@ async fn exercise() -> Result<()> {
     let reply: Value = serde_json::from_str(&output.next_line().await?.context("reply")?)?;
     assert_eq!(reply["body"], json!({"FriendAccept":{"name":"Rust"}}));
     assert!(store.lock().is_friend(&secret.public()));
-    let requester = friends::send_friend_request(&ep, addr, "Rust", &store);
+    let requester = friends::send_friend_request(&ep, addr.clone(), "Rust", &store);
     let responder = async {
         let msg: Value = serde_json::from_str(&output.next_line().await?.context("request")?)?;
         assert_eq!(msg["peer"], ep.id().to_string());
@@ -120,6 +155,46 @@ async fn exercise() -> Result<()> {
             break;
         }
     }
+    let watch = json!({"op":"watch","id":5,"peer":ep.id(),"port":ep.bound_sockets()[0].port(),"body":{"SessionSubscribe":{"origin_url":"fixture","session_id":session_id,"resume":null}}});
+    input.write_all(format!("{watch}\n").as_bytes()).await?;
+    for op in ["snapshot", "sessionEvent", "revoked", "watchClosed"] {
+        let msg: Value = serde_json::from_str(&output.next_line().await?.context("watch")?)?;
+        assert_eq!(msg["op"], op);
+        if op == "snapshot" {
+            assert_eq!(msg["body"]["id"], json!(session_id));
+        }
+        if op == "sessionEvent" {
+            assert_eq!(msg["body"]["sequence"], 9);
+        }
+    }
+    let subscriber = async {
+        let (snapshot, _conn, mut recv) =
+            friends::subscribe_session(&ep, addr, "fixture", session_id, None).await?;
+        assert_eq!(snapshot.id, session_id);
+        assert!(
+            matches!(friends::read_session_frame(&mut recv).await?,FriendsMessage::SessionEvent{event} if event.sequence==9)
+        );
+        assert!(matches!(
+            friends::read_session_frame(&mut recv).await?,
+            FriendsMessage::SharingRevoked
+        ));
+        anyhow::Ok(())
+    };
+    let publisher = async {
+        let msg: Value = serde_json::from_str(&output.next_line().await?.context("feed")?)?;
+        assert_eq!(msg["op"], "feed");
+        assert_eq!(msg["peer"], ep.id().to_string());
+        for body in [
+            json!({"SessionSnapshot":{"session":session}}),
+            json!({"SessionEvent":{"event":event}}),
+            json!("SharingRevoked"),
+        ] {
+            let frame = json!({"op":"frame","id":msg["id"],"body":body});
+            input.write_all(format!("{frame}\n").as_bytes()).await?;
+        }
+        anyhow::Ok(())
+    };
+    tokio::try_join!(subscriber, publisher)?;
     drop(input);
     assert!(child.wait().await?.success());
     node.shutdown().await?;

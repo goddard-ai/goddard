@@ -31,7 +31,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "friendSyncNow", "friendSyncAlertAction", "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "watchFriendSession", "unwatchFriendSession", "friendSyncNow", "friendSyncAlertAction", "sendFileToFriend", "sendMessageToFriend", "cancelTransfer", "disableFriendSync", "enableFriendSync", "syncProjectWithFriend", "unshareProjectWithFriend", "shareProjectWithFriend", "setFriendSessionSharing", "getFriendSessions", "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -161,6 +161,35 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 			}
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "watchFriendSession", "unwatchFriendSession":
+		if b.Network == nil {
+			return nil, errors.New("friend transport unavailable")
+		}
+		keys := []string{"type", "sessionId"}
+		if kind == "watchFriendSession" {
+			keys = append(keys, "nodeId", "originUrl")
+		}
+		fields, err := exactObject(request.Command, keys...)
+		var id, peer, origin string
+		if err != nil || requiredWorkspaceString(fields, "sessionId", &id) != nil {
+			return nil, errors.New("invalid friend session")
+		}
+		id, err = wireuuid.Normalize(id)
+		if err != nil {
+			return nil, err
+		}
+		if kind == "unwatchFriendSession" {
+			b.Network.Unwatch(id)
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
+		if requiredWorkspaceString(fields, "nodeId", &peer) != nil || requiredWorkspaceString(fields, "originUrl", &origin) != nil {
+			return nil, errors.New("invalid friend session")
+		}
+		snapshot, err := b.Network.Watch(ctx, peer, origin, id)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "friendSession", "session": snapshot}})
 	case "getFriendSessions":
 		if b.Network == nil {
 			return nil, errors.New("friend transport unavailable")

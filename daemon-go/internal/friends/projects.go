@@ -152,6 +152,7 @@ func (n *Network) editProjects(peer string, announce bool, edit func(document, p
 	if err = install(path, data, false); err != nil {
 		return err
 	}
+	s.revokeFeeds(d, p)
 	if announce {
 		set := []sharedRepo{}
 		for _, o := range p.Outgoing {

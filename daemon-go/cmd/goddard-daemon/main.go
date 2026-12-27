@@ -235,6 +235,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	peers.DefaultBranch = backend.FriendDefaultBranch
 	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)
+	peers.SetSessionHub(hub, state.Live.Hydrate)
 	peers.StartSync(backend.FriendGit{Dir: friendStore.Dir})
 	workspaceFiles.NotifyPush = peers.NotifyPush
 	defer peers.Close()

@@ -8,6 +8,7 @@ use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::presets};
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot},
@@ -16,6 +17,7 @@ use tokio::{
 };
 use waku_share::friends::{ALPN_FRIENDS, FriendsMessage};
 
+const STREAM_LIMIT: usize = 256 * 1024 * 1024;
 const REQUEST_LIMIT: usize = 1024 * 1024;
 const REPLY_LIMIT: usize = 64 * 1024;
 const DEADLINE: Duration = Duration::from_secs(320);
@@ -23,6 +25,19 @@ const DEADLINE: Duration = Duration::from_secs(320);
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 enum Command {
+    Watch {
+        id: u64,
+        peer: String,
+        port: Option<u16>,
+        body: Value,
+    },
+    Unwatch {
+        id: u64,
+    },
+    Frame {
+        id: u64,
+        body: Option<Value>,
+    },
     Provide {
         id: u64,
         transfer: String,
@@ -55,6 +70,14 @@ enum Command {
 }
 
 enum Event {
+    Feed {
+        id: u64,
+        peer: EndpointId,
+        body: FriendsMessage,
+        frames: mpsc::Sender<Option<Value>>,
+    },
+    FeedClosed(u64),
+    WatchClosed(u64),
     Provided {
         id: u64,
         transfer: String,
@@ -75,12 +98,21 @@ async fn write(
     body: &FriendsMessage,
     max: usize,
 ) -> Result<()> {
+    write_frame(send, body, max).await?;
+    send.finish()?;
+    Ok(())
+}
+
+async fn write_frame(
+    send: &mut iroh::endpoint::SendStream,
+    body: &FriendsMessage,
+    max: usize,
+) -> Result<()> {
     let data = serde_json::to_vec(body)?;
     ensure!(data.len() <= max, "friends message too large");
     send.write_all(&u32::try_from(data.len())?.to_be_bytes())
         .await?;
     send.write_all(&data).await?;
-    send.finish()?;
     Ok(())
 }
 
@@ -112,16 +144,32 @@ impl ProtocolHandler for Handler {
         let Ok(_slot) = self.slots.try_acquire() else {
             return Ok(());
         };
-        timeout(DEADLINE, incoming(conn, self.tx.clone()))
+        incoming(conn, self.tx.clone())
             .await
-            .map_err(|e| AcceptError::from(std::io::Error::other(e)))?
             .map_err(|e| AcceptError::from(std::io::Error::other(e)))
     }
 }
 
 async fn incoming(conn: iroh::endpoint::Connection, events: mpsc::Sender<Event>) -> Result<()> {
-    let (mut send, mut recv) = conn.accept_bi().await?;
-    let body = read(&mut recv, REQUEST_LIMIT).await?;
+    let (mut send, mut recv) = timeout(DEADLINE, conn.accept_bi()).await??;
+    let body = timeout(DEADLINE, read(&mut recv, REQUEST_LIMIT)).await??;
+    if matches!(body, FriendsMessage::SessionSubscribe { .. }) {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (frames, rx) = mpsc::channel(256);
+        events
+            .send(Event::Feed {
+                id,
+                peer: conn.remote_id(),
+                body,
+                frames,
+            })
+            .await
+            .map_err(|_| anyhow::anyhow!("parent closed"))?;
+        let result = serve_feed(&conn, &mut send, rx).await;
+        let _ = events.send(Event::FeedClosed(id)).await;
+        return result;
+    }
     let limit = reply_limit(&body);
     let (reply, rx) = oneshot::channel();
     events
@@ -132,12 +180,99 @@ async fn incoming(conn: iroh::endpoint::Connection, events: mpsc::Sender<Event>)
         })
         .await
         .map_err(|_| anyhow::anyhow!("parent closed"))?;
-    if let Some(body) = rx.await? {
+    if let Some(body) = timeout(DEADLINE, rx).await?? {
         write(&mut send, &body, limit).await?;
     } else {
         send.finish()?;
     }
-    conn.closed().await;
+    let _ = timeout(DEADLINE, conn.closed()).await;
+    Ok(())
+}
+
+async fn serve_feed(
+    conn: &iroh::endpoint::Connection,
+    send: &mut iroh::endpoint::SendStream,
+    mut rx: mpsc::Receiver<Option<Value>>,
+) -> Result<()> {
+    let mut first = true;
+    loop {
+        let frame = tokio::select! {
+        _=conn.closed()=>return Ok(()),
+        _=tokio::time::sleep(DEADLINE),if first=>break,
+        frame=rx.recv()=>frame,
+        };
+        let Some(Some(value)) = frame else { break };
+        let body: FriendsMessage = serde_json::from_value(value)?;
+        let terminal = matches!(
+            body,
+            FriendsMessage::SharingRevoked | FriendsMessage::SessionDenied
+        );
+        ensure!(
+            terminal
+                || if first {
+                    matches!(body, FriendsMessage::SessionSnapshot { .. })
+                } else {
+                    matches!(body, FriendsMessage::SessionEvent { .. })
+                },
+            "invalid feed frame"
+        );
+        timeout(DEADLINE, write_frame(send, &body, STREAM_LIMIT)).await??;
+        first = false;
+        if terminal {
+            break;
+        }
+    }
+    send.finish()?;
+    let _ = timeout(DEADLINE, conn.closed()).await;
+    Ok(())
+}
+
+async fn watch(
+    endpoint: Endpoint,
+    id: u64,
+    peer: String,
+    port: Option<u16>,
+    body: Value,
+    tx: &mpsc::Sender<Event>,
+) -> Result<()> {
+    let FriendsMessage::SessionSubscribe {
+        origin_url,
+        session_id,
+        resume,
+    } = serde_json::from_value(body)?
+    else {
+        anyhow::bail!("expected subscription")
+    };
+    let mut addr = EndpointAddr::new(peer.parse()?);
+    if let Some(port) = port {
+        addr = addr.with_ip_addr(SocketAddr::from(([127, 0, 0, 1], port)))
+    }
+    let (snapshot, conn, mut recv) = timeout(
+        Duration::from_secs(60),
+        waku_share::friends::subscribe_session(&endpoint, addr, &origin_url, session_id, resume),
+    )
+    .await??;
+    ensure!(snapshot.id == session_id, "wrong session");
+    tx.send(Event::Output(
+        json!({"op":"snapshot","id":id,"body":snapshot}),
+    ))
+    .await
+    .map_err(|_| anyhow::anyhow!("parent closed"))?;
+    loop {
+        let frame = waku_share::friends::read_session_frame(&mut recv).await?;
+        let value = match frame {
+            FriendsMessage::SessionEvent { event } if event.session_id == session_id => {
+                json!({"op":"sessionEvent","id":id,"body":event})
+            }
+            FriendsMessage::SharingRevoked => json!({"op":"revoked","id":id}),
+            _ => break,
+        };
+        let revoked = value["op"] == "revoked";
+        if tx.send(Event::Output(value)).await.is_err() || revoked {
+            break;
+        }
+    }
+    conn.close(0u32.into(), b"done");
     Ok(())
 }
 
@@ -208,6 +343,8 @@ async fn main() -> Result<()> {
     emit(json!({"op":"ready","peer":ep.id(),"port":port})).await?;
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut pending = HashMap::new();
+    let mut feeds = HashMap::new();
+    let mut watches = HashMap::<u64, tokio::task::AbortHandle>::new();
     let mut next = 0u64;
     let mut tasks = JoinSet::new();
     loop {
@@ -215,6 +352,12 @@ async fn main() -> Result<()> {
             Some(_) = tasks.join_next() => {},
             Some(event) = events.recv() => match event {
                 Event::Output(value) => emit(value).await?,
+                Event::Feed{id,peer,body,frames}=>{
+                    feeds.insert(id,frames);
+                    emit(json!({"op":"feed","id":id,"peer":peer,"body":body})).await?;
+                }
+                Event::FeedClosed(id)=>{feeds.remove(&id);emit(json!({"op":"feedClosed","id":id})).await?;}
+                Event::WatchClosed(id)=>{watches.remove(&id);emit(json!({"op":"watchClosed","id":id})).await?;}
                 Event::Provided{id,transfer,ticket,size,tag}=>{
                     if transfers.remove(&transfer).is_some(){
                         pins.insert(transfer,tag);
@@ -231,6 +374,25 @@ async fn main() -> Result<()> {
             line = input.next_line() => {
                 let Some(line) = line? else {break};
                 match serde_json::from_str(&line)? {
+                    Command::Frame{id,body}=>{
+                        if let Some(feed)=feeds.get(&id) && feed.try_send(body).is_err(){feeds.remove(&id);}
+                    }
+                    Command::Unwatch{id}=>if let Some(handle)=watches.remove(&id){handle.abort();},
+                    Command::Watch{id,peer,port,body}=>{
+                        if tasks.len()>=160 || local!=port.is_some(){
+                            emit(json!({"op":"watchClosed","id":id})).await?;
+                            continue;
+                        }
+                        let tx=tx.clone();
+                        let endpoint=ep.clone();
+                        let handle=tasks.spawn(async move{
+                            if let Err(err)=watch(endpoint,id,peer,port,body,&tx).await && err.to_string()=="session sharing is off for that project" {
+                                let _=tx.send(Event::Output(json!({"op":"denied","id":id}))).await;
+                            }
+                            let _=tx.send(Event::WatchClosed(id)).await;
+                        });
+                        watches.insert(id,handle);
+                    }
                     Command::Reply{id,body} => if let Some(reply) = pending.remove(&id) {let _ = reply.send(body);},
                     Command::Parse{id,code} => match waku_share::identity::parse_friend_code(&code) {
                         Ok(peer) => emit(json!({"op":"result","id":id,"peer":peer})).await?,

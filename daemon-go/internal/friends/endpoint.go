@@ -39,7 +39,7 @@ type endpoint struct {
 
 var errDisconnected = errors.New("friend transport closed")
 
-func startEndpoint(ctx context.Context, binary, dir, peer string, local bool, handle func(context.Context, event) any) (*endpoint, error) {
+func startEndpoint(ctx context.Context, binary, dir, peer string, local bool, network *Network) (*endpoint, error) {
 	child, cancel := context.WithCancel(ctx)
 	args := []string{dir}
 	if local {
@@ -69,8 +69,9 @@ func startEndpoint(ctx context.Context, binary, dir, peer string, local bool, ha
 	go ep.write(stdin)
 	go func() {
 		defer close(ep.done)
-		ep.read(stdout, handle, &handlers)
+		ep.read(stdout, network, &handlers)
 		cancel()
+		network.closeWatches(ep)
 		_ = cmd.Wait()
 		handlers.Wait()
 	}()
@@ -105,9 +106,10 @@ func (e *endpoint) write(w io.WriteCloser) {
 	}
 }
 
-func (e *endpoint) read(r io.Reader, handle func(context.Context, event) any, handlers *sync.WaitGroup) {
+func (e *endpoint) read(r io.Reader, network *Network, handlers *sync.WaitGroup) {
 	scan := bufio.NewScanner(r)
-	scan.Buffer(nil, 8<<20)
+	scan.Buffer(nil, (256<<20)+4096)
+	feeds := map[uint64]context.CancelFunc{}
 	for scan.Scan() {
 		var msg event
 		if json.Unmarshal(scan.Bytes(), &msg) != nil {
@@ -116,11 +118,23 @@ func (e *endpoint) read(r io.Reader, handle func(context.Context, event) any, ha
 		switch msg.Op {
 		case "ready":
 			e.ready <- msg
+		case "feed":
+			ctx, cancel := context.WithCancel(e.ctx)
+			feeds[msg.ID] = cancel
+			handlers.Add(1)
+			go func() { defer handlers.Done(); defer cancel(); network.serveFeed(ctx, e, msg) }()
+		case "feedClosed":
+			if cancel := feeds[msg.ID]; cancel != nil {
+				cancel()
+				delete(feeds, msg.ID)
+			}
+		case "snapshot", "denied", "sessionEvent", "revoked", "watchClosed":
+			network.watchFrame(e, msg)
 		case "request":
 			handlers.Add(1)
 			go func() {
 				defer handlers.Done()
-				body := handle(e.ctx, msg)
+				body := network.receive(e.ctx, msg)
 				_ = e.post(e.ctx, row{"op": "reply", "id": msg.ID, "body": body})
 			}()
 		case "progress":

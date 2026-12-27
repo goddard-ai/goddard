@@ -11,6 +11,7 @@ import (
 )
 
 type Network struct {
+	sessions    sessionStreams
 	linkMu      sync.Mutex
 	linkSends   sync.WaitGroup
 	linkQueue   map[[2]string]bool
@@ -83,7 +84,7 @@ func (n *Network) endpoint() (*endpoint, error) {
 	if err != nil {
 		return nil, err
 	}
-	ep, err := startEndpoint(n.ctx, n.binary, n.store.Dir, strings.TrimPrefix(code, "gfr-"), n.loopback, n.receive)
+	ep, err := startEndpoint(n.ctx, n.binary, n.store.Dir, strings.TrimPrefix(code, "gfr-"), n.loopback, n)
 	if err != nil {
 		return nil, err
 	}

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
+	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 	"github.com/goddard-ai/goddard/db/migrations"
 )
 
@@ -60,6 +61,15 @@ func TestIrohFriendRequests(t *testing.T) {
 			}
 			return []SessionSummary{{ID: "00000000-0000-4000-8000-000000000001", Title: strings.Repeat("x", 70000), Status: "idle", CreatedAt: 123}}
 		}
+		hub, err := transport.NewHub()
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.SetSessionHub(hub, func(_ context.Context, id string) (map[string]json.RawMessage, error) {
+			var snapshot map[string]json.RawMessage
+			err := json.Unmarshal([]byte(`{"id":"`+id+`","title":"Shared session","project_id":"00000000-0000-4000-8000-000000000002","provider":"codex","status":"idle","runtime_mode":"auto","created_at":123,"updated_at":123}`), &snapshot)
+			return snapshot, err
+		})
 		n.loopback = true
 		n.portFor = func(id string) uint16 { return ports[id] }
 		t.Cleanup(n.Close)
@@ -215,9 +225,7 @@ func TestIrohFriendRequests(t *testing.T) {
 	if err != nil || len(sessions) != 1 || len(sessions[0].Title) != 70000 || sessions[0].CreatedAt != 123 {
 		t.Fatal("session list", err)
 	}
-	if err = b.SetSessionSharing(alice, origin, false); err != nil {
-		t.Fatal(err)
-	}
+	testSessionWatch(t, ctx, a, b, alice, bob, origin, sessions[0].ID)
 	if _, err = a.Sessions(ctx, bob, origin); err == nil {
 		t.Fatal("revoked sessions still listed")
 	}
@@ -253,8 +261,30 @@ func TestIrohFriendRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitShare(true)
+	if _, err := a.Watch(ctx, bob, origin, sessions[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	watcher, err := a.sessions.hub.Subscribe(transport.Admission{Primary: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.sessions.hub.Unsubscribe(watcher)
 	if err := b.store.Remove(alice); err != nil {
 		t.Fatal(err)
+	}
+	revoked := false
+	for !revoked {
+		select {
+		case msg := <-watcher.Messages:
+			if msg.Type == "friendSessionClosed" {
+				if !msg.Revoked || msg.SessionID != sessions[0].ID {
+					t.Fatal("incorrect removal reason")
+				}
+				revoked = true
+			}
+		case <-ctx.Done():
+			t.Fatal("contact removal left feed open")
+		}
 	}
 	if err := a.SendChat(ctx, bob, "after removal"); err == nil || live.SessionCount() != 3 {
 		t.Fatal("removed contact delivered a message")
@@ -445,3 +475,61 @@ func (g *recordGit) Reconcile(context.Context, Checkout, Stop) (bool, bool, erro
 }
 func (g *recordGit) Poll(context.Context, Checkout, *Tips, bool) (bool, error)   { return false, nil }
 func (g *recordGit) MergeInstead(context.Context, Checkout, Stop) (*Stop, error) { return nil, nil }
+
+func testSessionWatch(t *testing.T, ctx context.Context, a, b *Network, alice, bob, origin, id string) {
+	t.Helper()
+	const runtime = "00000000-0000-4000-8000-000000000003"
+	if _, err := a.Watch(ctx, bob, origin, runtime); err == nil || err.Error() != "session sharing is off for that project" {
+		t.Fatal("unlisted session", err)
+	}
+	viewer := a.sessions.hub
+	sub, err := viewer.Subscribe(transport.Admission{Primary: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer viewer.Unsubscribe(sub)
+	host := b.sessions.hub
+	host.BeginRuntime(id, runtime)
+	emit := func() {
+		host.Emit(id, runtime, transport.DriverEvent{Kind: "turnStarted", Payload: json.RawMessage(`{}`)}, true)
+	}
+	read := func(kind string, seq uint64, revoked bool) {
+		t.Helper()
+		select {
+		case m := <-sub.Messages:
+			if m.Type != kind || m.Sequence != seq || m.SessionID != id || m.Revoked != revoked || kind == "event" && (m.Event.Kind != "turnStarted" || m.RuntimeID != runtime) {
+				t.Fatal("unexpected feed message", m)
+			}
+		case <-ctx.Done():
+			t.Fatal("missing friend event", kind)
+		}
+	}
+	watch := func() {
+		t.Helper()
+		raw, err := a.Watch(ctx, bob, origin, id)
+		var s struct{ ID, Title string }
+		if err != nil || json.Unmarshal(raw, &s) != nil || s.ID != id || s.Title != "Shared session" {
+			t.Fatal("snapshot", err)
+		}
+	}
+	emit()
+	watch()
+	read("event", 1, false)
+	if _, err := a.Watch(ctx, bob, origin, id); err == nil {
+		t.Fatal("duplicate watch")
+	}
+	emit()
+	read("event", 2, false)
+	a.Unwatch(id)
+	read("friendSessionClosed", 0, false)
+	watch()
+	read("event", 1, false)
+	read("event", 2, false)
+	if err := b.SetSessionSharing(alice, origin, false); err != nil {
+		t.Fatal(err)
+	}
+	read("friendSessionClosed", 0, true)
+	if _, err := a.Watch(ctx, bob, origin, id); err == nil {
+		t.Fatal("revoked session reopened")
+	}
+}
