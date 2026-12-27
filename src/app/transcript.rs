@@ -605,9 +605,10 @@ impl Waku {
             || (prompt_id.is_some() && previous_prompt_id.is_some())
         {
             BOSS_CHAT_GROUP_GAP
-        } else if (prompt_id.is_some() && reply_to.is_none())
-            || (previous_id.is_some_and(|id| reader.events.contains_key(&id))
-                && current_id.is_some_and(|id| reader.events.contains_key(&id)))
+        } else if prompt_id.is_some() && reply_to.is_none() {
+            return FOLLOWUP_TURN_TOP_GAP;
+        } else if previous_id.is_some_and(|id| reader.events.contains_key(&id))
+            && current_id.is_some_and(|id| reader.events.contains_key(&id))
         {
             BOSS_CHAT_REQUEST_GAP
         } else {
