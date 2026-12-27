@@ -1,0 +1,1 @@
+- In One, Command-Option-1 through Command-Option-9 select saved favorite models in drafts and compatible tasks, including their reasoning effort and Fast mode.

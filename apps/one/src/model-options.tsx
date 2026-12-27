@@ -5,10 +5,22 @@ import { sidebarProviderModels } from './sidebar-model-detail'
 import type { CompactTarget } from './compact-context'
 import { chooseEffort, effortLocked, providerModels, selectedModel } from './model-settings'
 import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
-import { useContext, useEffect, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { DesktopFavorites, favoriteKeys, modelKey, resolveFavorite } from './model-favorites'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import styles from './model-options.style'
 
-type Patch = Pick<AgentSession, 'model' | 'reasoning_effort' | 'service_tier' | 'context_window'>
+type Patch = Pick<
+  AgentSession,
+  | 'model'
+  | 'reasoning_effort'
+  | 'service_tier'
+  | 'context_window'
+  | 'provider'
+  | 'agent_preset'
+  | 'auto_route'
+  | 'route_decision'
+>
 
 export function ModelOptions({
   client,
@@ -74,6 +86,102 @@ export function ModelOptions({
   }
   const efforts = effortOptions(locale, task, models)
   const locked = effortLocked(task.status) || (liveStatus !== undefined && effortLocked(liveStatus))
+  const { slots, windows } = useContext(DesktopFavorites)
+  const latest = useRef({ target, onChange, terminalFocused, saving })
+  useLayoutEffect(() => {
+    latest.current = { target, onChange, terminalFocused, saving }
+  })
+  useLayoutEffect(() => {
+    if (!slots.length || disabled || locked || target === null) return
+    const profile = favoriteKeys(desktopShortcutProfile())
+    let mounted = true
+    let pending = false
+    function down(raw: Event) {
+      const event = raw as KeyboardEvent
+      const owner = latest.current.target
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        latest.current.terminalFocused?.() ||
+        !client.connected ||
+        latest.current.saving ||
+        pending
+      ) {
+        profile.reset()
+        return
+      }
+      const slot = profile.match(event)
+      if (slot === null || (slot !== 'prefix' && !slots[slot])) return
+      if (
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        profile.reset()
+        return
+      }
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (slot === 'prefix') return
+      const favorite = slots[slot]
+      if (!favorite) return
+      if (favorite === 'auto') {
+        setError('Automatic model routing is unavailable in this preview.')
+        return
+      }
+      const current = () => mounted && (owner === undefined || !!owner?.current())
+      pending = true
+      setSaving(true)
+      setError(null)
+      void resolveFavorite(client, task, owner?.draft ?? true, favorite, windows, current)
+        .then(async (result) => {
+          if (!result || !current() || !client.connected) return
+          const { latest: session, patch } = result
+          if (session.model)
+            windows.set(modelKey(session.provider, session.model), session.context_window ?? null)
+          if (owner?.saveModelOptions) await owner.saveModelOptions({ ...session, ...patch })
+          else if (!owner) await latest.current.onChange?.(patch)
+        })
+        .catch((cause) => {
+          if (current())
+            setError(
+              cause instanceof Error ? cause.message : 'Could not choose the favorite model.',
+            )
+        })
+        .finally(() => {
+          pending = false
+          if (mounted) setSaving(false)
+        })
+    }
+    document.addEventListener('keydown', down, true)
+    window.addEventListener('blur', profile.reset)
+    return () => {
+      mounted = false
+      document.removeEventListener('keydown', down, true)
+      window.removeEventListener('blur', profile.reset)
+      if (pending) {
+        pending = false
+        setSaving(false)
+      }
+    }
+  }, [
+    slots,
+    windows,
+    client,
+    task.id,
+    task.provider,
+    task.model,
+    task.reasoning_effort,
+    task.service_tier,
+    task.context_window,
+    task.runtime_mode,
+    task.agent_preset,
+    task.auto_route,
+    task.project_id,
+    disabled,
+    locked,
+    target === null,
+  ])
   const picker = efforts.length > 0 && target !== null && (
     <KeyboardChoicePicker
       key={JSON.stringify([

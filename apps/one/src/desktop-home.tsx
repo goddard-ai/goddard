@@ -237,6 +237,7 @@ import { pickMacAttachments, pickMacProjectFolder } from './attachment-picker.ma
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
+import { DesktopFavorites, rememberedWindows, type FavoriteSlot } from './model-favorites'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { notificationOverrides, saveNotificationEdit, type NotificationEdit } from './notification-settings'
@@ -439,7 +440,9 @@ function DesktopWorkspace() {
     plannedBase?: string | null
     standalone?: boolean
   } | null>(null)
+  const [modelWindows, setModelWindows] = useState(() => new Map<string, string | null>())
   const [desktopPreferences, setDesktopPreferences] = useState({
+    favorites: [] as FavoriteSlot[],
     workspace: workspaceDefaults,
     locale: 'en' as DesktopLocale,
     autoFetchRemotes: false,
@@ -475,6 +478,10 @@ function DesktopWorkspace() {
     githubReferences: false,
     dormantAfterDays: 7 as number | null,
   })
+  const favorites = useMemo(
+    () => ({ slots: desktopPreferences.favorites, windows: modelWindows }),
+    [desktopPreferences.favorites, modelWindows],
+  )
   const githubInboxDelivery = useMemo(
     () => createMacGithubInboxDelivery(daemonIdentity),
     [daemonIdentity],
@@ -1621,6 +1628,7 @@ function DesktopWorkspace() {
     if (daemonConfig.kind === 'unconfigured') {
       try {
         legacy = readMacDesktopState()
+        setModelWindows(rememberedWindows(legacy))
         planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
         importedWorkspaceModes.current = legacyWorkspaceModes(legacy)
@@ -2648,8 +2656,14 @@ function DesktopWorkspace() {
         if (!selected || !sameSessionRuntimeOptions(selected, task))
           throw new Error('Task settings changed. Try again.')
         await changeModelSettings(client, next, {
+          provider: next.provider,
+          model: next.model,
           service_tier: next.service_tier,
           reasoning_effort: next.reasoning_effort,
+          context_window: next.context_window,
+          agent_preset: next.agent_preset,
+          auto_route: next.auto_route,
+          route_decision: next.route_decision,
         })
       },
       current: () => navigationVersion.current === navigation && connectedClientRef.current === client &&
@@ -6465,6 +6479,7 @@ function DesktopWorkspace() {
     !error
   return (
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
+    <DesktopFavorites.Provider value={favorites}>
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
     <GithubInboxProvider
@@ -8015,7 +8030,8 @@ function DesktopWorkspace() {
             terminalFocused={() => !!focusedTerminalId}
             liveStatus={activeLive?.session.status}
             disabled={
-              draftTask?.id === selectedTask.id && preparedDrafts.current.has(selectedTask.id)
+              draftTask?.id === selectedTask.id && (preparedDrafts.current.has(selectedTask.id) ||
+                movingDraft.current === selectedTask.id)
             }
             onChange={(patch) => changeModelSettings(connectedClient, selectedTask, patch)}
           />
@@ -9246,6 +9262,7 @@ function DesktopWorkspace() {
     </GithubInboxProvider>
     </WorkspaceCommandHost.Provider>
     </BranchCommandHost.Provider>
+    </DesktopFavorites.Provider>
     </DesktopLanguage.Provider>
   )
 }

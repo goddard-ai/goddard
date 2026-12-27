@@ -51,7 +51,7 @@ export function sidebarCatalogModel(
   return best
 }
 
-function suffixEffort(suffix: string, model: ProviderModel) {
+export function suffixEffort(suffix: string, model: ProviderModel) {
   const parts = suffix.split('-')
   const extraHigh = suffix.includes('extra-high') || parts.includes('xhigh')
   if (extraHigh) {

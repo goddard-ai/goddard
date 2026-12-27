@@ -1,3 +1,4 @@
+import { favoriteSlots, type FavoriteSlot } from './model-favorites'
 import { landSuggestionsEnabled } from './land-suggestion'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
@@ -9,6 +10,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  favorites: FavoriteSlot[]
   suggestLand: boolean
   autoFetchRemotes: boolean
   autoCommitReminderOnLand: boolean
@@ -52,6 +54,7 @@ export function readMacDesktopPreferences(): {
   const preferred = NSLocale.preferredLanguages[0]
   const defaults = {
     locale: desktopLocale('system', preferred),
+    favorites: [] as FavoriteSlot[],
     suggestLand: true,
     autoFetchRemotes: true,
     autoCommitReminderOnLand: false,
@@ -168,6 +171,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      favorites: favoriteSlots(settings),
       suggestLand: landSuggestionsEnabled(value),
       autoFetchRemotes: value.auto_fetch_remotes !== false,
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,
