@@ -12,6 +12,21 @@ const toggle = {
   _disabled: { opacity: 0.55 },
 } as const
 export default {
+  workspaceMode: css({ ...focus, width: '220px', flexShrink: 0 }),
+  workspaceBase: css({ ...focus, width: '160px', flexShrink: 0 }),
+  syncBranches: css({
+    ...focus,
+    display: 'flex',
+    width: '100%',
+    maxWidth: '360px',
+    height: '30px',
+    marginTop: '9px',
+    paddingInline: '9px',
+    borderRadius: '9px',
+    background: 'var(--selected)',
+    color: 'var(--text)',
+    fontSize: '13px',
+  }),
   strategy: css({ ...focus, width: '140px', flexShrink: 0 }),
   resolution: css({ ...focus, width: '200px', flexShrink: 0 }),
   page: css({

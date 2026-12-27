@@ -6,7 +6,7 @@ import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
-import { workspaceDefaults, type WorkspacePickerTarget } from './workspace-picker'
+import type { WorkspacePickerTarget } from './workspace-picker'
 import { UsageMeter } from './usage-meter'
 import type { LiveTranscript } from './live-transcript'
 import { SavedDraftControl } from './saved-draft-control'
@@ -165,14 +165,12 @@ function EditableComposer({
   const rewinding = state.sending[task.id] === 'rewind'
   const [sendError, setSendError] = useState<string | null>(null)
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
-  const [workspacePreferences, setWorkspacePreferences] = useState(workspaceDefaults)
   const [suggestLand, setSuggestLand] = useState(false)
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
     setSuggestLand(preferences.suggestLand)
     setPasteSubmitWords(preferences.pasteSubmitWords)
-    setWorkspacePreferences(preferences.workspace)
   }, [])
   const [stopping, setStopping] = useState(false)
   const [escapeArmed, setEscapeArmed] = useState(false)
@@ -1211,7 +1209,7 @@ function EditableComposer({
               client={client}
               task={task}
               target={workspaceTarget}
-              preferences={workspacePreferences}
+              preferences={workspaceTarget.preferences}
               blocked={escapeBlocked || !!goalEditor || !!disclosure || sending || !!uncertain || sendBlocked}
               restoreFocus={() => input.current?.focus()}
               onError={setSendError}

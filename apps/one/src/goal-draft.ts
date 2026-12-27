@@ -3,6 +3,7 @@ import type { CompactTarget } from './compact-context'
 import { createDraftWorktree } from './draft-workspace'
 
 export type GoalDraftOwner = {
+  worktreeOptions?: import('./draft-workspace').WorktreeOptions
   current: () => boolean
   created: (task: AgentSession) => void
   retainWorkspace: (workspace: AgentSession['workspace']) => void
@@ -63,7 +64,7 @@ export async function activateGoalDraft(
     if (existing.project_id === task.project_id) draftGoal.created(existing)
     throw new Error('The task was already saved. Check its goal before continuing.')
   }
-  const ready = await createDraftWorktree(client, prepared, cwd, check)
+  const ready = await createDraftWorktree(client, prepared, cwd, check, draftGoal.worktreeOptions)
   let saved: AgentSession
   try {
     check()

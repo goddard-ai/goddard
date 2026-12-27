@@ -299,6 +299,11 @@
     "ja": "一般",
     "zh-CN": "通用"
   },
+  "settings.group_sessions": {
+    "en": "Sessions",
+    "ja": "セッション",
+    "zh-CN": "会话"
+  },
   "settings.group_git": {
     "en": "Git",
     "ja": "Git",
@@ -393,6 +398,61 @@
     "en": "When a land reports the base already contains every commit, send the owning task's chat a commit reminder — unless its last message already names a commit",
     "ja": "ベースがすべてのコミットをすでに含んでいると取り込みが報告したとき、チェックアウトを所有するタスクのチャットへコミットのリマインダーを送信します — 最後のメッセージがすでにコミットを挙げている場合は送信しません",
     "zh-CN": "当合入报告基准分支已包含所有提交时，向拥有该检出的任务的聊天发送提交提醒 — 除非其最后一条消息已提及提交"
+  },
+  "settings.default_workspace": {
+    "en": "Default workspace",
+    "ja": "デフォルトのワークスペース",
+    "zh-CN": "默认工作区"
+  },
+  "settings.default_workspace_description": {
+    "en": "The workspace new tasks start in. \"Last used workspace\" reopens the workspace picked for each project; a different pick in the composer still applies to that task",
+    "ja": "新しいタスクを開始するワークスペース。「前回使用したワークスペース」はプロジェクトごとに最後に選んだワークスペースを開きます。コンポーザーで別のワークスペースを選ぶとそのタスクにはそちらが適用されます",
+    "zh-CN": "新任务启动时所在的工作区。“上次使用的工作区”会打开每个项目上次选择的工作区；在编辑器中另选工作区仍会对该任务生效"
+  },
+  "settings.default_workspace_last_used": {
+    "en": "Last used workspace",
+    "ja": "前回使用したワークスペース",
+    "zh-CN": "上次使用的工作区"
+  },
+  "settings.new_worktree_base": {
+    "en": "Base for new worktrees",
+    "ja": "新規ワークツリーのベース",
+    "zh-CN": "新工作树的基准分支"
+  },
+  "settings.new_worktree_base_description": {
+    "en": "The branch a new worktree forks from",
+    "ja": "新しいワークツリーの分岐元となるブランチ",
+    "zh-CN": "新工作树的分叉来源分支"
+  },
+  "settings.new_worktree_base_default": {
+    "en": "Default branch",
+    "ja": "デフォルトブランチ",
+    "zh-CN": "默认分支"
+  },
+  "settings.new_worktree_base_last_used": {
+    "en": "Last used base",
+    "ja": "最後に使ったベース",
+    "zh-CN": "上次使用的基准分支"
+  },
+  "settings.new_worktree_sync_default_branch": {
+    "en": "New worktrees update the default branch",
+    "ja": "新しいワークツリーはデフォルトブランチを更新",
+    "zh-CN": "新工作树更新默认分支"
+  },
+  "settings.new_worktree_sync_default_branch_description": {
+    "en": "Fetch the remote and fast-forward the local default branch to its tracked state before a new worktree is based on it",
+    "ja": "新規ワークツリーのベースにする前に、リモートをフェッチしてローカルのデフォルトブランチを追跡ブランチまで早送りします",
+    "zh-CN": "在基于默认分支创建新工作树之前，先拉取远程并将本地默认分支快进到其跟踪分支"
+  },
+  "settings.new_worktree_sync_branches": {
+    "en": "Also update these branches",
+    "ja": "次のブランチも更新",
+    "zh-CN": "同时更新以下分支"
+  },
+  "settings.new_worktree_sync_branches_placeholder": {
+    "en": "develop, release/1.2",
+    "ja": "develop, release/1.2",
+    "zh-CN": "develop, release/1.2"
   },
   "input.search_branches": {
     "en": "Search branches",

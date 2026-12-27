@@ -239,6 +239,7 @@ import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
+import { readWorkspaceOverrides, saveWorkspaceEdit, type WorkspaceEdit } from './workspace-settings'
 import { readGitOverrides, saveGitOverride, type GitPreference } from './git-experiments'
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
@@ -1044,6 +1045,7 @@ function DesktopWorkspace() {
   const preparedDrafts = useRef(
     new Map<string, ReturnType<typeof prepareNewTask> & {
       expectedProjectPath: string
+      worktreeOptions: WorkspacePreferences
       saved: boolean
       uncertain: boolean
     }>(),
@@ -1114,6 +1116,7 @@ function DesktopWorkspace() {
       preferences.friendsEnabled = friendsEnabled(
         localStorage.getItem(friendPreferenceKey(desktopPreferencesOwner)), preferences.friendsEnabled,
       )
+      Object.assign(preferences.workspace, readWorkspaceOverrides(desktopPreferencesOwner, localStorage))
       Object.assign(preferences, readGitOverrides(desktopPreferencesOwner, localStorage))
     } catch {
       // Retain the imported desktop preferences if local storage is unavailable.
@@ -2621,6 +2624,7 @@ function DesktopWorkspace() {
       client, task, cwd, notify, draft: task.id === draftTask?.id,
       goalChanged: followUps$.observeGoal,
       draftGoal: task.id === draftTask?.id ? {
+        worktreeOptions: desktopPreferences.workspace,
         current: () => selectedTaskRef.current === task && !preparedDrafts.current.has(task.id),
         created: (saved) => {
           if (connectedClientRef.current !== client) return
@@ -3244,6 +3248,7 @@ function DesktopWorkspace() {
     if (!project || task.planning || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)) return
     return {
       draft,
+      preferences: desktopPreferences.workspace,
       path: project.path,
       disabled: movingWorktree || preparedDrafts.current.has(task.id),
       choose: async (choice, preferences) => {
@@ -6282,6 +6287,18 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function changeWorkspacePreference(edit: WorkspaceEdit) {
+    try {
+      saveWorkspaceEdit(desktopPreferencesOwner, edit, localStorage)
+    } catch {
+      return false
+    }
+    setDesktopPreferences((current) => ({
+      ...current, workspace: { ...current.workspace, ...edit },
+    }))
+    return true
+  }
+
   function changeGitPreference(field: GitPreference, enabled: boolean) {
     try {
       saveGitOverride(desktopPreferencesOwner, field, enabled, localStorage)
@@ -8137,6 +8154,7 @@ function DesktopWorkspace() {
                   prepared = {
                     ...prepareNewTask(task, text, attachments, annotations),
                     expectedProjectPath: project.path,
+                    worktreeOptions: desktopPreferences.workspace,
                     saved: false,
                     uncertain: false,
                   }
@@ -8771,6 +8789,8 @@ function DesktopWorkspace() {
             setDesktopPreferences((current) => ({ ...current, friendsEnabled: enabled }))
             return true
           }}
+          workspacePreferences={desktopPreferences.workspace}
+          changeWorkspacePreference={changeWorkspacePreference}
           gitPreferences={desktopPreferences}
           changeGitPreference={changeGitPreference}
           client={connectedClient}

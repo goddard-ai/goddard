@@ -1,3 +1,5 @@
+import { workspaceSettings, workspaceModes, syncBranchNames, type WorkspaceEdit } from './workspace-settings'
+import type { WorkspacePreferences } from './workspace-picker'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { generalGitCards } from './general-git-settings'
 import { subscribe } from 'onyxia/valtio'
@@ -128,7 +130,22 @@ function SettingsSwitch({ switches, field }: {
   )
 }
 
-function SwitchCard({ label, description, icon, enabled, pending, toggle, retry, error, options, narrow }: {
+function SwitchCard({
+  label,
+  description,
+  icon,
+  enabled,
+  pending,
+  toggle,
+  retry,
+  error,
+  options,
+  narrow,
+  control,
+  children,
+}: {
+  control?: React.ReactNode
+  children?: React.ReactNode
   narrow?: boolean
   options?: string[]
   label: string
@@ -136,7 +153,7 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
   icon: string
   enabled?: boolean
   pending?: boolean
-  toggle(): void
+  toggle?(): void
   retry?: () => void
   error?: string
 }) {
@@ -156,29 +173,42 @@ function SwitchCard({ label, description, icon, enabled, pending, toggle, retry,
       <div className={styles.info}>
         <h2 className={styles.label}>{label}</h2>
         <div className={styles.description}>{description}</div>
+        {children}
         {retry && (
           <button type="button" className={styles.retry} onClick={retry}>
             {error ?? 'Could not load daemon settings. Retry'}
           </button>
         )}
       </div>
-      {options ? (
-        <select aria-label={label} value={enabled ? '1' : '0'}
-          className={narrow ? styles.strategy : styles.resolution}
-          onChange={event => { if ((event.target.value === '1') !== enabled) toggle() }}>
-          {options.map((option, index) => <option key={index} value={String(index)}>{option}</option>)}
-        </select>
-      ) : <button
-        type="button"
-        role="switch"
-        aria-label={label}
-        aria-checked={!!enabled}
-        disabled={pending || enabled === undefined}
-        className={enabled ? styles.on : styles.off}
-        onClick={toggle}
-      >
-        <span className={styles.thumb} />
-      </button>}
+      {control ??
+        (options ? (
+          <select
+            aria-label={label}
+            value={enabled ? '1' : '0'}
+            className={narrow ? styles.strategy : styles.resolution}
+            onChange={(event) => {
+              if ((event.target.value === '1') !== enabled) toggle?.()
+            }}
+          >
+            {options.map((option, index) => (
+              <option key={index} value={String(index)}>
+                {option}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button
+            type="button"
+            role="switch"
+            aria-label={label}
+            aria-checked={!!enabled}
+            disabled={pending || enabled === undefined}
+            className={enabled ? styles.on : styles.off}
+            onClick={toggle}
+          >
+            <span className={styles.thumb} />
+          </button>
+        ))}
     </section>
   )
 }
@@ -188,6 +218,8 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  workspacePreferences,
+  changeWorkspacePreference,
   gitPreferences,
   changeGitPreference,
   initialFriends,
@@ -206,6 +238,8 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  workspacePreferences: WorkspacePreferences
+  changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
   initialFriends: boolean
@@ -279,7 +313,22 @@ export function DaemonSettingsPage({
   const locale = useContext(DesktopLanguage)
   const general = desktopText(locale, 'settings.general')
   const generalCards = generalGitCards(locale, query)
-  const pages = { general: generalCards.length > 0, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const { mode, base, sync } = workspaceSettings(locale, query)
+  const syncInput = useRef<HTMLInputElement>(null)
+  const [syncText, setSyncText] = useState(() => workspacePreferences.syncBranches.join(', '))
+  const [failedWorkspace, setFailedWorkspace] = useState<
+    Partial<Record<keyof WorkspacePreferences, WorkspaceEdit>>
+  >({})
+  function applyWorkspace(edit: WorkspaceEdit) {
+    const field = Object.keys(edit)[0]!
+    const saved = changeWorkspacePreference(edit)
+    setFailedWorkspace((previous) => ({ ...previous, [field]: saved ? undefined : edit }))
+  }
+  function retryWorkspace(edit?: WorkspaceEdit) {
+    return edit ? () => applyWorkspace(edit) : undefined
+  }
+  const gitVisible = !!base || !!sync || generalCards.length > 0
+  const pages = { general: !!mode || gitVisible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -392,10 +441,96 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'general' ? general : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'general' && (
+              {active === 'general' && mode && (
+                <section className={styles.group}>
+                  <h2 className={styles.groupTitle}>
+                    {desktopText(locale, 'settings.group_sessions')}
+                  </h2>
+                  <div className={styles.cards}>
+                    <SwitchCard
+                      label={mode.label}
+                      description={mode.description}
+                      icon="M3 5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+                      retry={retryWorkspace(failedWorkspace.defaultWorkspace)}
+                      error="Could not save this setting. Retry"
+                      control={
+                        <select
+                          aria-label={mode.label}
+                          className={styles.workspaceMode}
+                          value={workspacePreferences.defaultWorkspace ?? 'last_used'}
+                          onChange={(event) => {
+                            const value = workspaceModes.find((item) => item === event.target.value)
+                            if (value) applyWorkspace({ defaultWorkspace: value })
+                          }}
+                        >
+                          {workspaceModes.map((value, index) => (
+                            <option key={value} value={value}>
+                              {mode.options[index]}
+                            </option>
+                          ))}
+                        </select>
+                      }
+                    />
+                  </div>
+                </section>
+              )}
+              {active === 'general' && gitVisible && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_git')}</h2>
                   <div className={styles.cards}>
+                    {base && (
+                      <SwitchCard
+                        label={base.label}
+                        description={base.description}
+                        icon="M6 3v12M18 9a9 9 0 0 1-9 9M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6"
+                        retry={retryWorkspace(failedWorkspace.defaultBase)}
+                        error="Could not save this setting. Retry"
+                        control={
+                          <select
+                            aria-label={base.label}
+                            className={styles.workspaceBase}
+                            value={workspacePreferences.defaultBase ? 'default' : 'last'}
+                            onChange={(event) =>
+                              applyWorkspace({ defaultBase: event.target.value === 'default' })
+                            }
+                          >
+                            <option value="default">{base.options[0]}</option>
+                            <option value="last">{base.options[1]}</option>
+                          </select>
+                        }
+                      />
+                    )}
+                    {sync && (
+                      <SwitchCard
+                        label={sync.label}
+                        description={sync.description}
+                        icon="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 2v6h-6"
+                        enabled={workspacePreferences.syncDefault}
+                        toggle={() =>
+                          applyWorkspace({ syncDefault: !workspacePreferences.syncDefault })
+                        }
+                        retry={retryWorkspace(
+                          failedWorkspace.syncBranches ?? failedWorkspace.syncDefault,
+                        )}
+                        error="Could not save this setting. Retry"
+                      >
+                        <Input
+                          className={styles.syncBranches}
+                          aria-label={desktopText(locale, 'settings.new_worktree_sync_branches')}
+                          placeholder={desktopText(
+                            locale,
+                            'settings.new_worktree_sync_branches_placeholder',
+                          )}
+                          ref={syncInput}
+                          onFocus={() => syncInput.current?.select()}
+                          value={syncText}
+                          onValueChange={(value) => {
+                            setSyncText(value)
+                            applyWorkspace({ syncBranches: syncBranchNames(value) })
+                          }}
+                        />
+                      </SwitchCard>
+                    )}
                     {generalCards.map(({field, label, description, icon, options}) => {
                       const enabled = gitPreferences[field]
                       const toggle = () => setFailedGitPreference(changeGitPreference(field, !enabled) ? null : field)

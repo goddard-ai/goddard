@@ -3,12 +3,14 @@ import type { AgentSession, WakuClient } from '@waku/client'
 export type MaterializedWorktree = Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
 export type MaterializedDraftWorktree = { workspace: MaterializedWorktree; projectPath: string }
 
+export type WorktreeOptions = { name?: string | null; syncDefault: boolean; syncBranches: string[] }
+
 export async function createDraftWorktree(
   client: WakuClient,
   task: AgentSession,
   projectPath: string,
   assertConnection?: () => void,
-  options?: { name: string | null; syncDefault: boolean; syncBranches: string[] },
+  options?: WorktreeOptions,
 ) {
   if (task.workspace?.kind === 'newWorktree') {
     const baseBranch = task.workspace.baseBranch ?? null

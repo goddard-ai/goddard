@@ -233,7 +233,7 @@ export function RemoteDraftComposer({
           task={draft}
           usageLive={null}
           workspaceTarget={client && !projectless ? {
-            path, draft: true, disabled: busy || moving || !!pending,
+            path, preferences: workspacePreferences, draft: true, disabled: busy || moving || !!pending,
             choose: async (choice, preferences) => {
               if (!current() || operation.current || submissionBusy.current) return
               operation.current = 'move'
@@ -359,6 +359,7 @@ export function RemoteDraftComposer({
                   setPending(record)
                 },
                 (checkout) => recovery.recordWorktree(record!, checkout),
+                workspacePreferences,
               )
               acknowledged = true
               await recovery.finish(record!, 'confirmed', version)

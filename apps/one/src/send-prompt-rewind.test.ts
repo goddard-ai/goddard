@@ -159,7 +159,10 @@ test('an acknowledged prompt cannot clear a newer workspace move', async () => {
 })
 
 test.each([false, true])('first-send retries reuse the same worktree when the first save was applied: %s', async (applied) => {
-  const prepared = prepareNewTask({ ...newTask('project'), workspace: { kind: 'newWorktree' } }, 'Start')
+  const prepared = {
+    ...prepareNewTask({ ...newTask('project'), workspace: { kind: 'newWorktree' } }, 'Start'),
+    worktreeOptions: { syncDefault: false, syncBranches: ['release'] },
+  }
   let current = prepared.task
   let creations = 0
   let saves = 0
@@ -170,6 +173,7 @@ test.each([false, true])('first-send retries reuse the same worktree when the fi
       if (command.type === 'loadTaskState')
         return { type: 'taskState', projects: [{ id: 'project', path: '/repo' }] }
       if (command.operation?.type === 'createWorktree') {
+        expect(command.operation).toMatchObject({ sync_default_branch: false, sync_branches: ['release'] })
         creations++
         return { type: 'workspace', result: { type: 'worktreeCreated', worktree: { path: '/copy', name: 'copy' } } }
       }
@@ -201,7 +205,7 @@ test('a replacement refuses changed checkout, cursor, settings or generation', a
   const changes: Array<(task: AgentSession) => AgentSession> = [
     (task) => ({ ...task, history_generation: 5 }),
     (task) => ({ ...task, metadata_revision: 3 }),
-    (task) => ({ ...task, workspace: { ...task.workspace!, kind: 'worktree', path: '/other' } }),
+    (task) => ({ ...task, workspace: { name: 'work', ...task.workspace!, kind: 'worktree', path: '/other' } }),
     (task) => ({ ...task, provider_cursor: { provider: 'codex', threadId: 'different' } }),
     (task) => ({ ...task, model: 'another-model' }),
   ]

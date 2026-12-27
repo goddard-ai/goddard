@@ -2,6 +2,8 @@ import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-s
 import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
 import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
 import { cleanupDraftCheckout } from '../src/draft-worktree-cleanup'
+import { createDraftWorktree } from '../src/draft-workspace'
+import { readWorkspaceOverrides, saveWorkspaceEdit, syncBranchNames } from '../src/workspace-settings'
 import { chooseDraftWorkspace, workspaceDefaults, listExistingWorktrees } from '../src/workspace-picker'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { projectDisplayNames } from '../src/project-display-names'
@@ -190,6 +192,43 @@ function fixtureStorage(): Storage {
     key: (index: number) => [...entries.keys()][index] ?? null,
     get length() { return entries.size },
   }
+}
+
+async function checkWorktreePreferences(client: WakuClient) {
+  const repo = join(data, 'worktree-settings')
+  const upstream = join(data, 'worktree-settings.git')
+  await createRepository(repo)
+  const project = await addProject(client, repo)
+  const original = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'init', '--bare', '-b', 'main', upstream)
+  git(repo, 'remote', 'add', 'origin', upstream)
+  git(repo, 'branch', 'release')
+  git(repo, 'branch', 'unlisted')
+  git(repo, 'push', '-u', 'origin', 'main', 'release', 'unlisted')
+  git(repo, 'remote', 'set-head', 'origin', 'main')
+  git(repo, 'switch', '-c', 'advance')
+  git(repo, 'commit', '--allow-empty', '-m', 'Advance only the upstream branches')
+  const advanced = git(repo, 'rev-parse', 'HEAD')
+  git(repo, 'push', 'origin', 'HEAD:main', 'HEAD:release', 'HEAD:unlisted')
+
+  const storage = fixtureStorage()
+  saveWorkspaceEdit('fixture', { syncDefault: true }, storage)
+  saveWorkspaceEdit('fixture', { syncBranches: syncBranchNames('release, release') }, storage)
+  const prefs = { ...workspaceDefaults, ...readWorkspaceOverrides('fixture', storage) }
+  for (const baseBranch of ['main', 'release', 'unlisted']) {
+    const draft = newTask(project.id)
+    draft.workspace = { kind: 'newWorktree', baseBranch }
+    const { workspace } = await createDraftWorktree(client, draft, project.path, undefined, prefs)
+    const expected = baseBranch === 'unlisted' ? original : advanced
+    if (
+      workspace?.kind !== 'worktree' ||
+      !workspace.path.startsWith((await realpath(data)) + '/') ||
+      git(workspace.path, 'rev-parse', 'HEAD') !== expected ||
+      git(repo, 'rev-parse', baseBranch) !== expected ||
+      git(repo, 'branch', '--show-current').trim() !== 'advance'
+    ) throw new Error('Unexpected worktree sync result for ' + baseBranch)
+  }
+  console.log('Bundled daemon updated the default and listed bases and left the unlisted branch unchanged.')
 }
 
 async function checkDraftCheckoutCleanup(client: WakuClient) {
@@ -2597,6 +2636,7 @@ async function runSmoke() {
     const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
     if (binary.source !== 'data:image/png;base64,AP+A')
       throw new Error('The binary workspace read did not preserve the original bytes.')
+    await checkWorktreePreferences(client)
     await checkDraftCheckoutCleanup(client)
     await checkProjectRelocation(client)
     await checkGithubFileLinks(client)

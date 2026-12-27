@@ -111,7 +111,9 @@ function fixture(
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
         case 'workspace':
           if (command.operation.type === 'createWorktree') {
-            expect(command.operation).toMatchObject({ base_ref: 'topic', project_path: '/repo' })
+            expect(command.operation).toMatchObject({
+              base_ref: 'topic', project_path: '/repo', sync_default_branch: true, sync_branches: ['topic'],
+            })
             return {
               type: 'workspace',
               result: { type: 'worktreeCreated', worktree: { path: '/linked', name: 'linked' } },
@@ -145,6 +147,7 @@ function fixture(
           claimed = true
         },
         worktreeCreated,
+        { syncDefault: true, syncBranches: ['topic'] },
       ),
     read: () => ({ claimed, saved, prompt }),
   }

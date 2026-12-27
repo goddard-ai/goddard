@@ -1,0 +1,1 @@
+- General settings in One now control the starting workspace, base branch, and branches to update when creating a worktree locally or over SSH.

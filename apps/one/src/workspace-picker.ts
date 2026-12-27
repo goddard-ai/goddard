@@ -41,6 +41,7 @@ export function workspacePreference(choice: WorkspaceChoice, next: SessionWorksp
 }
 
 export type WorkspacePickerTarget = {
+  preferences: WorkspacePreferences
   path: string
   draft: boolean
   disabled: boolean

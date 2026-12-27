@@ -115,8 +115,12 @@ test('goal notice truncates by code point and respects a human title', () => {
 test('failed saves retain a new worktree and retry without creating another', async () => {
   const { task, state, submit, calls, target } = fixture()
   task.workspace = { kind: 'newWorktree', baseBranch: 'dev' }
+  target.draftGoal!.worktreeOptions = { syncDefault: true, syncBranches: ['dev', 'test'] }
   state.fail = true
   await expect(submit('/goal test')).rejects.toThrow('lost connection')
+  expect(calls.find((call) => call.command.type === 'workspace').command.operation).toMatchObject({
+    sync_default_branch: true, sync_branches: ['dev', 'test'],
+  })
   expect(task.workspace).toMatchObject({ kind: 'worktree', path: '/wt', baseBranch: 'dev' })
   expect(calls.some((c) => c.command.type === 'goal')).toBe(false)
   state.fail = false

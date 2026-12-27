@@ -16,6 +16,7 @@ export async function startRemoteTask(
   annotations: AnnotationSubmission | undefined,
   claimed: (ids: { taskId: string; messageId: string; turnId: string }) => void,
   worktreeCreated?: (path: string) => void,
+  worktreeOptions?: import('./draft-workspace').WorktreeOptions,
 ) {
   function check() {
     if (!client.connected || !current()) throw new Error('The remote draft changed.')
@@ -57,6 +58,6 @@ export async function startRemoteTask(
     attachments,
     annotations,
     check,
-    { ...prepared, expectedProjectPath: path, worktreeCreated },
+    { ...prepared, expectedProjectPath: path, worktreeCreated, worktreeOptions },
   )
 }

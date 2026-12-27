@@ -66,6 +66,7 @@ export type BeforePrompt = (ids: {
 }) => void
 
 type PreparedPrompt = {
+  worktreeOptions?: import('./draft-workspace').WorktreeOptions
   expectedProjectPath?: string
   turnId: string
   messageId: string
@@ -245,7 +246,7 @@ async function submitPrompt(
   if (task.workspace?.kind === 'newWorktree') {
     task = prepared?.materializedWorktree
       ? { ...task, workspace: prepared.materializedWorktree.workspace }
-      : await createDraftWorktree(client, task, project.path, assertConnection)
+      : await createDraftWorktree(client, task, project.path, assertConnection, prepared?.worktreeOptions)
     if (task.workspace?.kind !== 'worktree') throw new Error('The worktree is unavailable.')
     const worktree = task.workspace
     if (prepared) prepared.materializedWorktree = { workspace: worktree, projectPath: project.path }
