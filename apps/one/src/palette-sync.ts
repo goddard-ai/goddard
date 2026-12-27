@@ -2,6 +2,7 @@ import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@w
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { isProjectlessPath } from './projectless'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
+import { pushReviewedBranch } from './git-push'
 import { runGitSync } from './git-sync'
 
 export type SyncScope = { daemon: string; client: WakuClient; cwd: string; current: () => boolean }
@@ -148,7 +149,7 @@ export async function syncCheckout(
       !visit.current()
     )
       throw new Error('The branch or upstream changed. Review the checkout before syncing.')
-    return await runGitSync(
+    const result = await runGitSync(
       client,
       cwd,
       null,
@@ -157,6 +158,27 @@ export async function syncCheckout(
       key,
       visit.current,
     )
+    if (result === null) return null
+
+    // Only the branch picker syncs in both directions. A pull can rewrite
+    // HEAD, so review the resulting branch before publishing its commits.
+    const canPublish = () => visit.current() && storage.getItem(key) === null
+    const changed = 'Pull completed but the checkout changed. Review the branch before pushing.'
+    if (!canPublish()) throw new Error(changed)
+    const after = await client.request({
+      type: 'workspace',
+      operation: { type: 'inspectGitPanel', cwd, base: null },
+    })
+    const pulled = after.type === 'workspace' && after.result.type === 'gitPanel'
+      ? after.result.snapshot : null
+    if (!canPublish() || !pulled || pulled.branch !== branch ||
+        pulled.origin_url !== snapshot.origin_url || pulled.upstream?.name !== upstream ||
+        pulled.upstream.behind !== 0) throw new Error(changed)
+    if (pulled.upstream.ahead > 0) {
+      if (!pulled.can_push || !pulled.head) throw new Error(changed)
+      await pushReviewedBranch(client, cwd, null, pulled, canPublish, 'sync')
+    }
+    return result
   } finally {
     visit.stop()
     finish()

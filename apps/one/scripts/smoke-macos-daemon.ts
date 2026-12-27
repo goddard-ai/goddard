@@ -21,6 +21,7 @@ import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
+import { syncCheckout } from '../src/palette-sync'
 import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
@@ -327,6 +328,28 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     git(worktree, 'rev-parse', 'HEAD') !== git(peer, 'rev-parse', 'HEAD') ||
     await readFile(join(worktree, 'upstream.txt'), 'utf8') !== 'from upstream\n'
   ) throw new Error('The clean sync did not fast-forward the worktree and clear recovery state.')
+
+  // Diverge on separate files. Sync branch must publish the rebased
+  // commit, not the original pre-pull HEAD, to this disposable remote.
+  await writeFile(join(worktree, 'outgoing.txt'), 'outgoing\n')
+  git(worktree, 'add', '--', 'outgoing.txt')
+  git(worktree, 'commit', '-m', 'Outgoing sync change')
+  const beforeSync = git(worktree, 'rev-parse', 'HEAD')
+  await writeFile(join(peer, 'incoming.txt'), 'incoming\n')
+  git(peer, 'add', '--', 'incoming.txt')
+  git(peer, 'commit', '-m', 'Incoming sync change')
+  git(peer, 'push', 'origin', 'smoke-worktree')
+  await syncCheckout(
+    { client, daemon: context.checkout, cwd: worktree, current: context.current },
+    { cwd: worktree, branch: 'smoke-worktree', upstream: 'origin/smoke-worktree', current: true },
+    false, storage,
+  )
+  const published = git(upstream, 'rev-parse', 'refs/heads/smoke-worktree')
+  if (published === beforeSync || published !== git(worktree, 'rev-parse', 'HEAD') ||
+      git(upstream, 'show', 'smoke-worktree:outgoing.txt') !== 'outgoing\n' ||
+      git(upstream, 'show', 'smoke-worktree:incoming.txt') !== 'incoming\n' || storage.length)
+    throw new Error('Sync branch did not publish the rebased commit to the selected remote.')
+  git(peer, 'pull', '--ff-only')
 
   await writeFile(stagedPath, 'local branch change\n')
   await mutateFile('stageFile', 'staged.txt')

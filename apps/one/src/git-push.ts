@@ -18,6 +18,7 @@ export async function pushReviewedBranch(
   base: string | null,
   reviewed: GitPanelSnapshot,
   current: () => boolean,
+  mode: 'standalone' | 'sync' = 'standalone',
 ) {
   const result = await client.request({
     type: 'workspace',
@@ -27,6 +28,8 @@ export async function pushReviewedBranch(
     result.type === 'workspace' && result.result.type === 'gitPanel' ? result.result.snapshot : null
   if (!current() || !next?.can_push || !samePushTarget(reviewed, next))
     throw new Error('Could not confirm the same push target. Review the branch and remote.')
+  if (mode === 'sync' && (!next.upstream || next.upstream.behind !== 0 || next.upstream.ahead < 1))
+    throw new Error('Upstream changed after the pull. Review the branch before pushing.')
   if (next.head !== reviewed.head)
     throw new Error('The branch commit changed after review. Review the latest commit before pushing.')
   try {

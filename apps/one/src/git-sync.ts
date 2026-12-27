@@ -365,6 +365,9 @@ export async function runGitSync(
     update(null)
     return 'Rebased onto ' + change.destination
   }
+  if (outcome !== 'clean' && !(typeof outcome === 'object' && 'upToDate' in outcome &&
+      'upstream' in target && outcome.upToDate.upstream === target.upstream))
+    throw new Error('The daemon did not confirm the expected upstream.')
   update(null)
   return 'Sync completed.'
 }

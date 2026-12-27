@@ -31,6 +31,13 @@ function fixture() {
     branch: 'topic',
     tracking: 'origin/topic',
     conflict: false,
+    pulled: false,
+    afterPull: () => {},
+    origin: 'example',
+    ahead: 2,
+    behind: 0,
+    upToDate: false,
+    rejectPush: false,
     inspect: () => {},
   }
   let listener: ((state: 'connected' | 'disconnected') => void) | undefined
@@ -44,7 +51,7 @@ function fixture() {
     async request({ operation }: any) {
       calls.push(operation)
       const result = (result: unknown) => ({ type: 'workspace', result })
-      const upstream = { name: state.tracking, ahead: 2, behind: 1 }
+      const upstream = { name: state.tracking, ahead: state.ahead, behind: state.pulled ? state.behind : 1 }
       switch (operation.type) {
         case 'listRepoBranches':
           return result({ type: 'repoBranches', entries: [branch] })
@@ -54,14 +61,23 @@ function fixture() {
           state.inspect()
           return result({
             type: 'gitPanel',
-            snapshot: { branch: state.branch, upstream, origin_url: 'example' },
+            snapshot: {
+              branch: state.branch, upstream, origin_url: state.origin,
+              head: state.pulled && !state.upToDate ? 'rebased' : 'original',
+              can_push: state.ahead > 0,
+            },
           })
+        case 'push':
+          if (state.rejectPush) throw new Error('Push rejected')
+          return result({ type: 'ack' })
         case 'pullUpstream':
+          state.pulled = true
+          state.afterPull()
           return result({
             type: 'pull',
             outcome: state.conflict
               ? { conflict: { in_progress: 'merge', files: ['file'] } }
-              : 'clean',
+              : state.upToDate ? { upToDate: { upstream: state.tracking } } : 'clean',
           })
         default:
           throw new Error(operation.type)
@@ -133,7 +149,8 @@ test('sync uses the chosen checkout, honors merge settings and releases operatio
   for (const merge of [true, false]) {
     const { scope, storage, calls, records } = fixture()
     await syncCheckout(scope, target, merge, storage)
-    expect(calls.at(-1)).toEqual({
+    expect(calls.at(-1)).toEqual({ type: 'push', cwd: '/linked' })
+    expect(calls.find((call) => call.type === 'pullUpstream')).toEqual({
       type: 'pullUpstream',
       cwd: '/linked',
       strategy: merge ? 'merge' : 'rebase',
@@ -178,4 +195,52 @@ test('remote picker scopes reject replacement host identities', () => {
   expect(remote!.current()).toBeTrue()
   identity = 'second'
   expect(remote!.current()).toBeFalse()
+})
+
+test('a branch already current with upstream publishes outgoing commits only when needed', async () => {
+  for (const ahead of [0, 1]) {
+    const { scope, state, storage, calls } = fixture()
+    state.ahead = ahead
+    state.upToDate = true
+    await syncCheckout(scope, target, false, storage)
+    expect(calls.filter((call) => call.type === 'push')).toHaveLength(ahead)
+  }
+})
+
+test('branch sync stops before publishing after a changed checkout, reconnect or new receipt', async () => {
+  for (const change of ['identity', 'origin', 'branch', 'upstream', 'behind', 'reconnect', 'receipt']) {
+    const { scope, state, storage, calls, records, reconnect } = fixture()
+    state.afterPull = () => {
+      if (change === 'identity') state.active = false
+      if (change === 'origin') state.origin = 'another'
+      if (change === 'branch') state.branch = 'another'
+      if (change === 'upstream') state.tracking = 'origin/another'
+      if (change === 'behind') state.behind = 1
+      if (change === 'reconnect') reconnect()
+      if (change === 'receipt')
+        records.set('goddard.one.pending-commit:' + JSON.stringify(['test', '/linked']), 'new')
+    }
+    await expect(syncCheckout(scope, target, false, storage)).rejects.toThrow('Pull completed')
+    expect(calls.some((call) => call.type === 'push')).toBe(false)
+  }
+})
+
+test('a rejected picker push reports the failure without replaying the successful pull', async () => {
+  const { scope, state, storage, calls, records } = fixture()
+  state.rejectPush = true
+  await expect(syncCheckout(scope, target, false, storage)).rejects.toThrow('Check the remote')
+  expect(calls.filter((call) => call.type === 'push')).toHaveLength(1)
+  expect(calls.filter((call) => call.type === 'pullUpstream')).toHaveLength(1)
+  expect(records.size).toBe(0)
+  expect(pendingGitOperation(JSON.stringify(['test', '/linked']))).toBeUndefined()
+})
+
+test('a fetch advancing the tracking ref during the final push check stops publication', async () => {
+  const { scope, state, storage, calls } = fixture()
+  let checks = 0
+  state.inspect = () => {
+    if (state.pulled && ++checks === 1) state.behind = 1
+  }
+  await expect(syncCheckout(scope, target, false, storage)).rejects.toThrow('Upstream changed')
+  expect(calls.some((call) => call.type === 'push')).toBe(false)
 })
