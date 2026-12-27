@@ -1,0 +1,142 @@
+import { ContextMenu, Popover } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
+import { opensRowMenu, rowMenuIndex } from './git-row-menu-keys'
+import styles from './git-row-menu.style'
+
+export type GitRowAction = {
+  label: string
+  run: () => void
+  disabled?: boolean
+  separatorBefore?: boolean
+  icon?: ReactNode
+}
+
+const Item = createButton(() => styles.keyboardItem)
+
+export function GitRowMenu({
+  children,
+  label,
+  actions,
+  onOpenChange,
+}: {
+  children: ReactElement
+  label: string
+  actions: GitRowAction[]
+  onOpenChange?: (visible: boolean) => void
+}) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const buttons = useRef<(HTMLButtonElement | null)[]>([])
+  const first = rowMenuIndex(actions, -1, 'Home')
+
+  function close(restore: boolean) {
+    setAnchor(null)
+    onOpenChange?.(false)
+    if (restore && anchor && document.body?.contains(anchor)) anchor.focus()
+  }
+
+  useEffect(() => {
+    if (!anchor || first === null) return
+    const frame = requestAnimationFrame(() => buttons.current[first]?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [anchor, first])
+
+  return (
+    <>
+      <div
+        className={styles.trigger}
+        onKeyDown={(event) => {
+          // One's web trigger handles this first. The native context menu only
+          // exposes pointer activation, so handle unclaimed keyboard requests here.
+          if (!opensRowMenu(event, event.nativeEvent.isComposing) || first === null) return
+          const target = (event.target as HTMLElement).closest('button')
+          if (!target || !event.currentTarget.contains(target)) return
+          event.preventDefault()
+          event.stopPropagation()
+          if (event.repeat || anchor) return
+          setAnchor(target)
+          onOpenChange?.(true)
+        }}
+      >
+        <ContextMenu.Root onOpenChange={onOpenChange}>
+          <ContextMenu.Trigger>{children}</ContextMenu.Trigger>
+          <ContextMenu.Popup className={styles.menu}>
+            {actions.map((action) => (
+              <Fragment key={action.label}>
+                {action.separatorBefore && <ContextMenu.Separator className={styles.separator} />}
+                <ContextMenu.Item
+                  className={styles.item}
+                  disabled={action.disabled}
+                  onClick={action.run}
+                >
+                  {action.icon}
+                  {action.label}
+                </ContextMenu.Item>
+              </Fragment>
+            ))}
+          </ContextMenu.Popup>
+        </ContextMenu.Root>
+      </div>
+      {anchor && (
+        <Popover.Root
+          open
+          anchor={anchor}
+          onOpenChange={(open, details) => {
+            if (!open) close(details.reason === 'escape-key')
+          }}
+        >
+          <Popover.Popup
+            role="menu"
+            aria-label={label}
+            className={styles.menu}
+            side="bottom"
+            align="start"
+            sideOffset={4}
+            onKeyDown={(event) => {
+              event.stopPropagation()
+              if (event.nativeEvent.isComposing) return
+              if (event.repeat && (event.key === 'Enter' || event.key === ' ')) {
+                event.preventDefault()
+                return
+              }
+              if (event.key === 'Escape' || event.key === 'Tab') {
+                event.preventDefault()
+                close(true)
+                return
+              }
+              const current = buttons.current.indexOf(event.target as HTMLButtonElement)
+              const next = rowMenuIndex(actions, current, event.key)
+              if (next !== null) {
+                event.preventDefault()
+                buttons.current[next]?.focus()
+              }
+            }}
+          >
+            {actions.map((action, index) => (
+              <Fragment key={action.label}>
+                {action.separatorBefore && <div role="separator" className={styles.separator} />}
+                <Item
+                  ref={(node) => {
+                    buttons.current[index] = node
+                  }}
+                  type="button"
+                  role="menuitem"
+                  tabIndex={-1}
+                  disabled={action.disabled}
+                  onClick={() => {
+                    if (action.disabled) return
+                    close(true)
+                    action.run()
+                  }}
+                >
+                  {action.icon}
+                  {action.label}
+                </Item>
+              </Fragment>
+            ))}
+          </Popover.Popup>
+        </Popover.Root>
+      )}
+    </>
+  )
+}

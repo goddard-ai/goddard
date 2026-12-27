@@ -1,0 +1,1 @@
+- Open Git file and commit menus from the keyboard in One with Shift+F10 or the context menu key.

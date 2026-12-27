@@ -1,6 +1,6 @@
 import type { CommitEntry } from '@waku/client'
 import { One } from 'one'
-import { ContextMenu, Tooltip } from 'one/ui'
+import { Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -10,7 +10,7 @@ import { sidebarAge } from './sidebar-age'
 import { commitBody, commitClipboardMessage } from './git-commit-text'
 import { commitAuthorAvatar } from './commit-author-avatar'
 import styles from './git-history-row.style'
-import gitStyles from './git-panel.style'
+import { GitRowMenu } from './git-row-menu'
 
 export type CommitLane = 'head' | 'worktree' | 'baseHead' | 'firstBase' | 'base'
 
@@ -98,13 +98,30 @@ export function GitHistoryRow({
     }
   }
   return (
-    <ContextMenu.Root
-      onOpenChange={(visible) => {
-        menuOpen.current = visible
-        if (visible) dismiss()
-      }}
-    >
-      <ContextMenu.Trigger>
+    <>
+      <GitRowMenu
+        label={commit.subject || commit.short_sha}
+        actions={[
+          {
+            label: desktopText(locale, 'git_panel.copy_commit_hash'),
+            run: () => void copy(commit.sha),
+          },
+          {
+            label: desktopText(locale, 'git_panel.copy_commit_message'),
+            run: () => void copy(commitClipboardMessage(commit)),
+          },
+          {
+            label: desktopText(locale, 'git_panel.open_commit_diff'),
+            run: () => {
+              if (row.current) openDiff(row.current)
+            },
+          },
+        ]}
+        onOpenChange={(visible) => {
+          menuOpen.current = visible
+          if (visible) dismiss()
+        }}
+      >
         <Row
           type="button"
           ref={row}
@@ -157,32 +174,13 @@ export function GitHistoryRow({
             </svg>
           )}
         </Row>
-      </ContextMenu.Trigger>
+      </GitRowMenu>
       {hovered &&
         anchor &&
         document.body &&
         createPortal(<CommitCard commit={commit} age={age} anchor={anchor} />, document.body)}
-      <ContextMenu.Popup className={gitStyles.fileMenu}>
-        <ContextMenu.Item className={gitStyles.fileMenuItem} onClick={() => void copy(commit.sha)}>
-          {desktopText(locale, 'git_panel.copy_commit_hash')}
-        </ContextMenu.Item>
-        <ContextMenu.Item
-          className={gitStyles.fileMenuItem}
-          onClick={() => void copy(commitClipboardMessage(commit))}
-        >
-          {desktopText(locale, 'git_panel.copy_commit_message')}
-        </ContextMenu.Item>
-        <ContextMenu.Item
-          className={gitStyles.fileMenuItem}
-          onClick={() => {
-            if (row.current) openDiff(row.current)
-          }}
-        >
-          {desktopText(locale, 'git_panel.open_commit_diff')}
-        </ContextMenu.Item>
-      </ContextMenu.Popup>
       {copyError && <p role="alert">Could not copy to clipboard.</p>}
-    </ContextMenu.Root>
+    </>
   )
 }
 

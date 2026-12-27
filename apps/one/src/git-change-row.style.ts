@@ -1,6 +1,12 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  fileMenuIcon: css({
+    width: '14px',
+    height: '14px',
+    marginRight: '8px',
+    verticalAlign: 'middle',
+  }),
   row: css({
     display: 'flex',
     alignItems: 'center',

@@ -167,30 +167,5 @@ export default {
     color: 'var(--text-tertiary)',
   }),
   file: css({ display: 'flex', alignItems: 'center' }),
-  fileMenu: css({
-    minWidth: '190px',
-    padding: '4px',
-    border: '1px solid var(--hairline)',
-    borderRadius: '8px',
-    background: 'var(--raised)',
-    color: 'var(--text)',
-  }),
-  fileMenuItem: css({
-    padding: '5px 8px',
-    borderRadius: '4px',
-    _hover: { background: 'var(--selected)' },
-    _focusVisible: { outline: '2px solid var(--accent)' },
-  }),
-  fileMenuSeparator: css({
-    height: '1px',
-    marginY: '4px',
-    background: 'var(--hairline)',
-  }),
-  fileMenuIcon: css({
-    width: '14px',
-    height: '14px',
-    marginRight: '8px',
-    verticalAlign: 'middle',
-  }),
   hiddenChanges: css({ display: 'none' }),
 }

@@ -51,7 +51,7 @@ export function GitFileHover({
   revision?: number
   loadDiff?: (path: string) => Promise<{ patch: string; completeContext: boolean }>
   lastScroll?: { current: number }
-  children: ReactNode
+  children: ReactNode | ((dismiss: () => void) => ReactNode)
 }) {
   const row = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
@@ -290,7 +290,7 @@ export function GitFileHover({
       onPointerLeave={leave}
       onClick={loadDiff ? close : undefined}
     >
-      {children}
+      {typeof children === 'function' ? children(close) : children}
       {popup}
     </div>
   )
