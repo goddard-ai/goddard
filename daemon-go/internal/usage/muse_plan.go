@@ -14,6 +14,8 @@ import (
 func flexibleNumber(raw any) (float64, bool) {
 	var text string
 	switch v := raw.(type) {
+	case float64:
+		return v, !math.IsNaN(v) && !math.IsInf(v, 0)
 	case json.Number:
 		text = v.String()
 	case string:

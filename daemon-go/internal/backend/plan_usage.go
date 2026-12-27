@@ -56,7 +56,7 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 			return nil, errors.New("provider environment unavailable")
 		}
 		plan, err = b.PlanProviders.ampPlan(ctx, override)
-	case "droid", "copilot":
+	case "droid", "copilot", "kimi":
 		if b.PlanProviders == nil {
 			return nil, errors.New("provider environment unavailable")
 		}
@@ -64,7 +64,16 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 		if e != nil {
 			return nil, e
 		}
-		if provider == "droid" {
+		if provider == "kimi" {
+			config := map[string]string{}
+			for _, entry := range env {
+				key, value, ok := strings.Cut(entry, "=")
+				if ok && (strings.HasPrefix(key, "KIMI_") || key == "kimi_auth_token") {
+					config[key] = value
+				}
+			}
+			plan, err = usage.FetchKimiPlan(ctx, config)
+		} else if provider == "droid" {
 			plan, err = usage.FetchDroidPlan(ctx, planEnvironment(env, "FACTORY_API_KEY"))
 		} else {
 			host, token := copilotAccount(ctx, env)
