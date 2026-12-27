@@ -3,6 +3,18 @@ import type { WakuClient } from '@waku/client'
 // A panel can unmount while its daemon request still owns the recovery journal.
 const operations = new Map<string, Promise<void>>()
 
+const observers = new Map<string, Set<() => void>>()
+
+export function watchGitOperation(checkout: string, listener: () => void) {
+  const listeners = observers.get(checkout) ?? new Set()
+  observers.set(checkout, listeners)
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+    if (!listeners.size) observers.delete(checkout)
+  }
+}
+
 export function pendingGitOperation(checkout: string) {
   return operations.get(checkout)
 }
@@ -14,10 +26,12 @@ export function beginGitOperation(checkout: string) {
     finish = resolve
   })
   operations.set(checkout, pending)
+  observers.get(checkout)?.forEach((listener) => listener())
   return () => {
     if (operations.get(checkout) !== pending) return
     operations.delete(checkout)
     finish()
+    observers.get(checkout)?.forEach((listener) => listener())
   }
 }
 

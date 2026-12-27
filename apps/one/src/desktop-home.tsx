@@ -1,3 +1,4 @@
+import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
 import { trackStandaloneTerminals } from './remote-terminals'
@@ -7533,6 +7534,8 @@ function DesktopWorkspace() {
             workspaceTarget={composerWorkspace(selectedTask, draftTask?.id === selectedTask.id)}
             allowAccountReset
             usageLive={activeLive}
+            landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
+            landTurn={landCandidate(selectedTask, activeLive?.session, savedTranscript as SavedTranscript | null)}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}

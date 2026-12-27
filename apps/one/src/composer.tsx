@@ -1,3 +1,5 @@
+import { LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
+import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
 import { ComposerWorkspace } from './composer-workspace'
 import footer from './composer-workspace.style'
@@ -87,6 +89,8 @@ function EditableComposer({
   workspaceTarget,
   allowAccountReset = false,
   usageLive,
+  landTurn,
+  landCheckout,
   goalState,
   onLand,
   onRename,
@@ -118,6 +122,8 @@ function EditableComposer({
   workspaceTarget?: WorkspacePickerTarget
   allowAccountReset?: boolean
   usageLive?: LiveTranscript | null
+  landTurn?: LandCandidate | null
+  landCheckout?: string
   goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
   onLand: (task: AgentSession, client: WakuClient) => void
@@ -154,9 +160,11 @@ function EditableComposer({
   const [sendError, setSendError] = useState<string | null>(null)
   const githubReferences = useSnapshot(composerWorkItemRevision).enabled
   const [workspacePreferences, setWorkspacePreferences] = useState(workspaceDefaults)
+  const [suggestLand, setSuggestLand] = useState(false)
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    setSuggestLand(preferences.suggestLand)
     setPasteSubmitWords(preferences.pasteSubmitWords)
     setWorkspacePreferences(preferences.workspace)
   }, [])
@@ -650,6 +658,17 @@ function EditableComposer({
   const approvalBlocked = !editable || !client?.connected || sendBlocked || sending || !!uncertain ||
     checkingDelivery || picking || !!state.queueRecoveryError || !!goalEditor || !!disclosure || escapeBlocked
   const approvalShortcut = !approvalBlocked && emptyApprovalDraft(slot)
+  const landOffer = useLandSuggestion(
+    client, landCheckout, suggestLand && client?.connected ? landTurn ?? null : null,
+  )
+  const showLand = !approval && approvalShortcut && !!landOffer
+  function acceptSuggestion() {
+    const field = input.current as HTMLTextAreaElement | null
+    if (!approvalShortcut || field?.value?.trim() !== '' || pickingRef.current ||
+      transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id])) return
+    if (approval) approval.approve()
+    else if (client && landOffer?.()) onLand(task, client)
+  }
   return (
     <div className={styles.root}>
       {disclosure && (
@@ -682,6 +701,7 @@ function EditableComposer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
+      {showLand && <LandSuggestionChip accept={acceptSuggestion} />}
       {approval && (
         <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
           error={approval.error} disabled={approvalBlocked} />
@@ -868,13 +888,8 @@ function EditableComposer({
             )
               return
             event.preventDefault()
-            if (approval && approvalShortcut && (event.metaKey || event.ctrlKey)) {
-              const latest = store.drafts[draftTarget.id]
-              const field = input.current as HTMLTextAreaElement | null
-              if (
-                !event.repeat && field?.value?.trim() === '' && emptyApprovalDraft(latest) &&
-                !pickingRef.current && !transitioningRef.current
-              ) approval.approve()
+            if ((approval || showLand) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
+              if (!event.repeat) acceptSuggestion()
               return
             }
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)

@@ -1,3 +1,4 @@
+import { landSuggestionsEnabled } from './land-suggestion'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { FileManager, ProcessInfo } from 'one/macos/Foundation'
@@ -6,6 +7,7 @@ import { githubReferencesEnabled } from './github-reference-preference'
 
 /** Read existing desktop preferences without changing their settings file. */
 export function readMacDesktopPreferences(): {
+  suggestLand: boolean
   autoCommitReminderOnLand: boolean
   autoResolveLandConflicts: boolean
   autoResolveInChat: boolean
@@ -44,6 +46,7 @@ export function readMacDesktopPreferences(): {
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const defaults = {
+    suggestLand: true,
     autoCommitReminderOnLand: false,
     autoResolveLandConflicts: false,
     autoResolveInChat: false,
@@ -96,6 +99,8 @@ export function readMacDesktopPreferences(): {
       local_workspace_accent?: unknown
       new_worktree_sync_default_branch?: unknown
       new_worktree_sync_branches?: unknown
+      action_predictions_enabled?: unknown
+      disabled_suggested_actions?: unknown
       auto_commit_reminder_on_land?: unknown
       auto_resolve_land_conflicts?: unknown
       auto_resolve_in_chat?: unknown
@@ -150,6 +155,7 @@ export function readMacDesktopPreferences(): {
         ? (theme as { light?: unknown; dark?: unknown })
         : {}
     return {
+      suggestLand: landSuggestionsEnabled(value),
       autoCommitReminderOnLand: value.auto_commit_reminder_on_land === true,
       autoResolveLandConflicts: value.auto_resolve_land_conflicts === true,
       autoResolveInChat: value.auto_resolve_in_chat === true,

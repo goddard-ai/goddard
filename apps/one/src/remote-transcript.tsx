@@ -1,3 +1,4 @@
+import { landCandidate } from './land-suggestion'
 import type { TaskPanel } from './task-panel'
 import type { TurnReviewRequest } from './workspace-review-data'
 import { One } from 'one'
@@ -743,6 +744,8 @@ export function RemoteTranscript({
           draftDirectory={directory}
           workspaceTarget={workspaceTarget}
           usageLive={activeLive}
+          landCheckout={landingCheckout ?? undefined}
+          landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}
           goalState={composerGoal(
             task as AgentSession,
             queue?.goals[sessionId],
