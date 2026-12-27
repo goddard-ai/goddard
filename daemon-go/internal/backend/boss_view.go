@@ -261,6 +261,10 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	if len(state) == 0 {
 		return nil, errors.New("Boss state is unavailable")
 	}
+	state, err = boss.ProjectComposerControls(state)
+	if err != nil {
+		return nil, err
+	}
 	if agent != "" {
 		state, err = boss.ProjectScopedView(state, agent)
 		if err != nil {

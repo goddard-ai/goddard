@@ -18,13 +18,17 @@ func TestScopedEmployeeViewFiltersBossRecords(t *testing.T) {
 		"outcomes":[{"id":"20000000-0000-4000-8000-000000000007","name":"visible-outcome"},{"id":"20000000-0000-4000-8000-000000000008","name":"hidden-outcome"}],
 		"completionReports":[{"employee":{"sessionId":"20000000-0000-4000-8000-000000000003"},"body":"hidden-report"}],
 		"outbox":[{"sessionId":"20000000-0000-4000-8000-000000000002","body":"visible-notice"}],
-		"chains":[{"name":"hidden-chain"}]
+		"employeePromptControls":{
+ "20000000-0000-4000-8000-000000000001":{"successorId":"20000000-0000-4000-8000-000000000003","reason":"replaced"},
+ "20000000-0000-4000-8000-000000000003":{"reason":"hidden-control"}
+ },
+ "chains":[{"name":"hidden-chain"}]
 	}`)
 	state, err := ProjectScopedView(raw, caller)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(state), "hidden-") {
+	if strings.Contains(string(state), "hidden-") || strings.Contains(string(state), "20000000-0000-4000-8000-000000000003") || !strings.Contains(string(state), "replaced") {
 		t.Fatalf("employee received unrelated records: %s", state)
 	}
 	for _, name := range []string{"visible-report", "visible-persona", "visible-outcome", "visible-notice"} {

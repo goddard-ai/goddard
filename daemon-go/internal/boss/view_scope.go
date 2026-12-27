@@ -133,6 +133,30 @@ func projectEmployeeView(state map[string]json.RawMessage, caller string, employ
 			return err
 		}
 	}
+	if raw := state["employeePromptControls"]; len(raw) > 0 {
+		var controls map[string]composerControl
+		if err := json.Unmarshal(raw, &controls); err != nil {
+			return err
+		}
+		for id, c := range controls {
+			if !visible[id] {
+				delete(controls, id)
+				continue
+			}
+			if c.Successor != nil && !visible[*c.Successor] {
+				c.Successor = nil
+				controls[id] = c
+			}
+		}
+		if len(controls) == 0 {
+			delete(state, "employeePromptControls")
+		} else {
+			state["employeePromptControls"], err = json.Marshal(controls)
+			if err != nil {
+				return err
+			}
+		}
+	}
 	for _, rule := range []struct {
 		group, key string
 		allowed    map[string]bool
