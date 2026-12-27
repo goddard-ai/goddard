@@ -1,4 +1,19 @@
 {
+  "menu.copy": {
+    "en": "Copy",
+    "ja": "コピー",
+    "zh-CN": "复制"
+  },
+  "menu.paste": {
+    "en": "Paste",
+    "ja": "ペースト",
+    "zh-CN": "粘贴"
+  },
+  "menu.select_all": {
+    "en": "Select All",
+    "ja": "すべてを選択",
+    "zh-CN": "全选"
+  },
   "file_finder.loading": {
     "en": "Loading files…",
     "ja": "ファイルを読み込み中…",
@@ -293,6 +308,11 @@
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",
     "ja": "このパスはデーモンホスト上にあるため、デスクトップアプリでは開けません",
     "zh-CN": "此路径属于守护进程主机，无法在桌面应用中打开"
+  },
+  "right_panel.terminal": {
+    "en": "Terminal",
+    "ja": "ターミナル",
+    "zh-CN": "终端"
   },
   "commit.message_placeholder": {
     "en": "Commit message (leave blank to generate)…",

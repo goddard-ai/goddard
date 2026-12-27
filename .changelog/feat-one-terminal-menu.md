@@ -1,0 +1,1 @@
+- Right-click a One terminal or press Shift+F10 to copy, paste, generate a command, or select all terminal output.

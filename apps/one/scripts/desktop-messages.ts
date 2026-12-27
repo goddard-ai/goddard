@@ -1,6 +1,10 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'menu.copy',
+  'menu.paste',
+  'menu.select_all',
+  'right_panel.terminal',
   'terminal_command.open',
   'terminal_command.placeholder',
   'terminal_command.generate',

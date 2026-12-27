@@ -22,6 +22,8 @@ declare global {
   interface Window {
     webkit: { messageHandlers: { terminal: { postMessage(value: unknown): void } } }
     terminalFind?: (text: string, step?: number) => void
+    terminalSelectAll?: () => void
+    terminalPreparePaste?: () => boolean
     terminalMode?: () => string
     terminalCommandContext?: () => string
     terminalRestore?: (text: string) => void
@@ -82,6 +84,11 @@ window.addEventListener('blur', () => {
 window.addEventListener('mouseup', (event) => {
   if (!selecting || !event.isTrusted || event.button !== 0) return
   selecting = false
+  const text = selectedOutput()
+  if (text) send({ type: 'copySelection', text })
+})
+
+function selectedOutput() {
   const grid = container.querySelector('.term-grid')
   const selection = window.getSelection()
   if (
@@ -90,10 +97,26 @@ window.addEventListener('mouseup', (event) => {
     !grid?.contains(selection.anchorNode) ||
     !grid.contains(selection.focusNode)
   )
-    return
-  const text = selection.toString()
-  if (text) send({ type: 'copySelection', text })
-})
+    return ''
+  return selection.toString()
+}
+
+window.terminalSelectAll = () => {
+  // Exclude the hidden input used for composition and clipboard events.
+  const grid = container.querySelector('.term-grid')
+  if (grid) window.getSelection()?.selectAllChildren(grid)
+}
+
+function openMenu(x: number, y: number) {
+  send({ type: 'terminalMenu', x, y, selection: selectedOutput() })
+}
+
+document.addEventListener('contextmenu', (event) => {
+  if (!event.isTrusted) return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  openMenu(event.clientX, event.clientY)
+}, true)
 
 function clearOutputSelection() {
   const selection = window.getSelection()
@@ -110,6 +133,13 @@ document.addEventListener('focusout', () => send({ type: 'focus', focused: false
 document.addEventListener(
   'keydown',
   (event) => {
+    if (event.isTrusted && !event.isComposing && !event.ctrlKey && !event.metaKey &&
+        !event.altKey && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (!event.repeat) openMenu(window.innerWidth / 2, window.innerHeight / 2)
+      return
+    }
     if (localTerminal && openServerKey(event)) {
       event.preventDefault()
       event.stopImmediatePropagation()
@@ -199,13 +229,9 @@ document.addEventListener(
       return
     }
     if (!event.shiftKey && key === 'a') {
-      // Exclude the hidden input used for composition and clipboard events.
-      const grid = container.querySelector('.term-grid')
-      const selection = window.getSelection()
-      if (!grid || !selection) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      selection.selectAllChildren(grid)
+      window.terminalSelectAll?.()
       return
     }
     const shortcut = terminalWindowShortcut(event)
@@ -284,6 +310,10 @@ void (async () => {
     }
 
     window.terminalFind = installTerminalFind(container, send)
+    window.terminalPreparePaste = () => {
+      clearOutputSelection()
+      return core.bracketedPaste()
+    }
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'
     const detector = new ServerDetector()

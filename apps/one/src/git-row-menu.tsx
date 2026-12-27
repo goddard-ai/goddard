@@ -10,6 +10,7 @@ export type GitRowAction = {
   disabled?: boolean
   separatorBefore?: boolean
   icon?: ReactNode
+  shortcut?: string
 }
 
 const Item = createButton(() => styles.keyboardItem)
@@ -157,6 +158,7 @@ export function KeyboardMenuPopup({
             >
               {action.icon}
               {action.label}
+              {action.shortcut && <span className={styles.shortcut}>{action.shortcut}</span>}
             </Item>
           </Fragment>
         ))}

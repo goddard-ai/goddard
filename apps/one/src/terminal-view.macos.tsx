@@ -1,3 +1,5 @@
+import { terminalMenu } from './terminal-menu'
+import { TerminalMenuPopup } from './terminal-menu-popup'
 import { createTerminalCommand } from './terminal-command'
 import { TerminalCommandBar } from './terminal-command-bar'
 import commandStyles from './terminal-command-bar.style'
@@ -9,7 +11,7 @@ import { One } from 'one'
 import type { AgentSession, CustomCommand, WakuClient } from '@waku/client'
 import { macOS } from 'one/macos'
 import { Bundle, FileManager, ProcessInfo } from 'one/macos/Foundation'
-import { NSApplication, type NSResponder } from 'one/macos/AppKit'
+import { NSApplication, NSPasteboard, NSPasteboard_PasteboardType, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
@@ -116,9 +118,14 @@ export function TerminalView({
   const [barFocus, setBarFocus] = useState(0)
   const commandOwner = useRef({ commandTask, savedDirectory, active, locale })
   commandOwner.current = { commandTask, savedDirectory, active, locale }
+  const [menu, setMenu] = useState<ReturnType<typeof terminalMenu>>(null)
+  const [menuFocus, setMenuFocus] = useState(0)
   const finding = find !== null || bar !== null
   useEffect(() => {
-    if (!active) setBar(null)
+    if (!active) {
+      setBar(null)
+      setMenu(null)
+    }
   }, [active])
   function search(text: string, step: number) {
     if (!step) setFind((previous) => previous?.query === text ? previous : { query: text })
@@ -221,10 +228,11 @@ export function TerminalView({
     return () => {
       cancelled = true
     }
-  }, [view, active, focusPane, focusRequest, finding])
+  }, [view, active, focusPane, focusRequest, finding, menuFocus])
 
   useEffect(() => {
     setView(null)
+    setMenu(null)
     setBar(null)
     setRendererReady(false)
     let disposed = false
@@ -364,26 +372,41 @@ export function TerminalView({
                     history?.cleared()
                     return
                   }
-                  if (body.type === 'commandOpen') {
-                    const input = bridge?.commandTarget(epoch)
-                    const owner = commandOwner.current
-                    if (!input || !owner.active) return
-                    const task = owner.commandTask()
-                    const directory = owner.savedDirectory || cwd
-                    setFind(null)
-                    void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
-                    setBarFocus(value => value + 1)
-                    setBar(previous => previous ?? createTerminalCommand({
-                      client, task, cwd: directory,
-                      shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
-                      current: () => !disposed && input.current() && commandOwner.current.active &&
-                        (commandOwner.current.savedDirectory || cwd) === directory &&
-                        commandOwner.current.commandTask()?.id === task?.id,
-                      context: () => webview.evaluateJavaScript('window.terminalCommandContext()'),
-                      mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
-                      insert: input.insert,
-                      close: () => setBar(null),
-                    }, owner.locale))
+                  if (body.type === 'commandOpen' || body.type === 'terminalMenu') {
+                    const input = bridge?.commandTarget(epoch) ?? null
+                    const generate = () => {
+                      const owner = commandOwner.current
+                      if (!input || !owner.active) return
+                      const task = owner.commandTask()
+                      const directory = owner.savedDirectory || cwd
+                      setFind(null)
+                      void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
+                      setBarFocus(value => value + 1)
+                      setBar(previous => previous ?? createTerminalCommand({
+                        client, task, cwd: directory,
+                        shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
+                        current: () => !disposed && input.current() && commandOwner.current.active &&
+                          (commandOwner.current.savedDirectory || cwd) === directory &&
+                          commandOwner.current.commandTask()?.id === task?.id,
+                        context: () => webview.evaluateJavaScript('window.terminalCommandContext()'),
+                        mode: () => input.mode(() => webview.evaluateJavaScript('window.terminalMode()')),
+                        insert: input.insert,
+                        close: () => setBar(null),
+                      }, owner.locale))
+                    }
+                    if (body.type === 'commandOpen') generate()
+                    else if (commandOwner.current.active) {
+                      setMenu(terminalMenu(body, commandOwner.current.locale, {
+                        input,
+                        active: () => !disposed && commandOwner.current.active,
+                        clipboard: () => NSPasteboard.general.string(NSPasteboard_PasteboardType.string),
+                        copy: text => One.Clipboard.setString(text),
+                        preparePaste: () => webview.evaluateJavaScript('window.terminalPreparePaste()'),
+                        selectAll: () => webview.evaluateJavaScript('window.terminalSelectAll()'),
+                        generate,
+                        error: message => callbacks.current.onError(message),
+                      }))
+                    }
                     return
                   }
                   if (body.type === 'findOpen') {
@@ -504,6 +527,15 @@ export function TerminalView({
       )}
       <div className={commandStyles.surface}>
         <macOS.AppKitView key="terminal" view={view} style={{ flex: 1 }} />
+        {menu && (
+          <TerminalMenuPopup
+            menu={menu}
+            close={restore => {
+              setMenu(null)
+              if (restore) setMenuFocus(value => value + 1)
+            }}
+          />
+        )}
         {bar && <TerminalCommandBar bar={bar} focus={barFocus} />}
       </div>
     </>

@@ -1,6 +1,7 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  shortcut: css({ marginLeft: 'auto', paddingLeft: '20px', color: 'var(--text-ghost)' }),
   trigger: css({ display: 'contents' }),
   keyboardItem: css({
     width: '100%',
