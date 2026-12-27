@@ -1732,6 +1732,19 @@ diff.file_count_one: 1 个文件
 diff.file_count: "%{count} 个文件"
 diff.status_added: 新增
 diff.status_deleted: 删除
+diff.pages: "差异分页"
+diff.previous_page: "上一页"
+diff.next_page: "下一页"
+diff.page_count: "第 %{page} 页，共 %{total} 页"
+diff.partial_context: "部分未修改的上下文不可用。"
+diff.omitted: "已省略其余差异行。"
+diff.partial_review: "差异较大 · 已省略部分行"
+diff.selected_missing: "所选文件已不在此审阅中。"
+diff.selected_only: "无法加载完整审阅。%{error} 仅显示所选文件。"
+diff.additions: "新增 %{count} 行"
+diff.deletions: "删除 %{count} 行"
+diff.workspace_changes: "工作区更改"
+diff.commit_changes: "提交更改"
 diff.rows_hidden_one: 还有 1 行 · 打开审阅查看完整更改
 diff.rows_hidden: "还有 %{count} 行 · 打开审阅查看完整更改"
 terminal.transport_failed: 终端传输失败

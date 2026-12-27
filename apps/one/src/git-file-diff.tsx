@@ -1,9 +1,10 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { measuredViewportTop, type ListRowBounds } from './list-viewport'
 import { DiffCodeRow } from './diff-code-row'
 import { ReviewFileLink } from './git-review-links'
 import { createButton } from 'onyxia/pandacss'
 import { Tooltip, VirtualList } from 'one/ui'
-import { useEffect, useState, useRef, useMemo } from 'react'
+import { useContext, useEffect, useState, useRef, useMemo } from 'react'
 import type { VirtualListHandle } from 'one'
 import {
   gapAction,
@@ -35,19 +36,50 @@ import toolbar from './workspace-review-toolbar.style'
 
 const PageButton = createButton(() => styles.pageButton)
 
+export function DiffPages({
+  page,
+  pages,
+  changePage,
+}: {
+  page: number
+  pages: number
+  changePage: (next: number) => void
+}) {
+  const locale = useContext(DesktopLanguage)
+  if (pages <= 1) return null
+  return (
+    <div className={styles.pages} aria-label={desktopText(locale, 'diff.pages')}>
+      <PageButton type="button" disabled={page === 0} onClick={() => changePage(page - 1)}>
+        {desktopText(locale, 'diff.previous_page')}
+      </PageButton>
+      <span>{desktopText(locale, 'diff.page_count', { page: page + 1, total: pages })}</span>
+      <PageButton type="button" disabled={page + 1 === pages} onClick={() => changePage(page + 1)}>
+        {desktopText(locale, 'diff.next_page')}
+      </PageButton>
+    </div>
+  )
+}
+
 function FileHeader({ file }: { file: DiffFile }) {
+  const locale = useContext(DesktopLanguage)
   const { label: path, change } = file
   return (
     <div className={styles.header}>
       <FileTypeIcon name={path.split('/').at(-1) ?? path} />
       <ReviewFileLink file={file} />
       {change?.additions != null && (
-        <span className={styles.additions} aria-label={`${change.additions} additions`}>
+        <span
+          className={styles.additions}
+          aria-label={desktopText(locale, 'diff.additions', { count: change.additions })}
+        >
           +{change.additions}
         </span>
       )}
       {change?.deletions != null && (
-        <span className={styles.deletions} aria-label={`${change.deletions} deletions`}>
+        <span
+          className={styles.deletions}
+          aria-label={desktopText(locale, 'diff.deletions', { count: change.deletions })}
+        >
           −{change.deletions}
         </span>
       )}
@@ -72,6 +104,7 @@ export function WorkspaceDiff({
   initialAnchor?: ReviewScrollAnchor | null
   onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [result, setResult] = useState<{
     source: readonly ReviewFile[]
     completeContext: boolean
@@ -107,7 +140,7 @@ export function WorkspaceDiff({
     }
   }, [files, completeContext, result, selected])
   if (!result || result.source !== files || result.completeContext !== completeContext)
-    return <p role="status">Loading diff…</p>
+    return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
   if (result.files[selected]?.truncated) {
     if (
       !selectedFile ||
@@ -115,7 +148,7 @@ export function WorkspaceDiff({
       selectedFile.completeContext !== completeContext ||
       selectedFile.index !== selected
     )
-      return <p role="status">Loading diff…</p>
+      return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
     return (
       <PagedWorkspaceRows
         key={`file:${selected}`}
@@ -179,23 +212,7 @@ function PagedWorkspaceRows({
   }
   return (
     <div className={styles.list}>
-      {prepared.pages > 1 && (
-        <div className={styles.pages} aria-label="Diff pages">
-          <PageButton type="button" disabled={page === 0} onClick={() => changePage(page - 1)}>
-            Previous
-          </PageButton>
-          <span>
-            Page {page + 1} of {prepared.pages}
-          </span>
-          <PageButton
-            type="button"
-            disabled={page + 1 === prepared.pages}
-            onClick={() => changePage(page + 1)}
-          >
-            Next
-          </PageButton>
-        </div>
-      )}
+      <DiffPages page={page} pages={prepared.pages} changePage={changePage} />
       <WorkspaceRows
         key={page}
         initial={initial}
@@ -230,6 +247,7 @@ function WorkspaceRows({
   initialAnchor?: ReviewScrollAnchor | null
   onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [files, setFiles] = useState(initial)
   const stack = useMemo(() => diffStack(files), [files])
   useEffect(() => {
@@ -272,7 +290,7 @@ function WorkspaceRows({
     setFiles((current) => expandDiffFile(current, index, gap.key, direction))
   }
   return (
-    <div className={styles.list} aria-label="Workspace changes">
+    <div className={styles.list} aria-label={desktopText(locale, 'diff.workspace_changes')}>
       <VirtualList
         ref={list}
         style={styles.virtualList}
@@ -326,6 +344,7 @@ export function DiffRow({
   row: ReviewRow
   expand: (gap: ReviewGap, direction: ExpansionDirection) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   function gapEvents(gap: ReviewGap, direction: Exclude<ExpansionDirection, 'all'>) {
     return {
       onClick: (event: React.MouseEvent) => expand(gap, gapAction(direction, event.shiftKey)),
@@ -340,10 +359,10 @@ export function DiffRow({
   function gapControl(gap: ReviewGap, direction: Exclude<ExpansionDirection, 'all'>) {
     const title =
       direction === 'start'
-        ? 'Show 100 lines below · Shift-click for all'
+        ? desktopText(locale, 'diff.expand_context_below')
         : direction === 'end'
-          ? 'Show 100 lines above · Shift-click for all'
-          : 'Expand unmodified lines · Shift-click for all'
+          ? desktopText(locale, 'diff.expand_context_above')
+          : desktopText(locale, 'diff.expand_context')
     return (
       <Tooltip.Root key={direction}>
         <Tooltip.Trigger
@@ -396,14 +415,16 @@ export function DiffRow({
           {!row.missing && directions.map((direction) => gapControl(row, direction))}
         </div>
         {row.missing ? (
-          <span className={styles.gapUnavailable}>{count} unmodified lines</span>
+          <span className={styles.gapUnavailable}>
+            {desktopText(locale, 'diff.unmodified_lines', { count })}
+          </span>
         ) : (
           <Tooltip.Root>
             <Tooltip.Trigger className={styles.gapLabel} {...gapEvents(row, 'both')}>
-              {count} unmodified lines
+              {desktopText(locale, 'diff.unmodified_lines', { count })}
             </Tooltip.Trigger>
             <Tooltip.Popup className={toolbar.tip} side="bottom">
-              Expand unmodified lines · Shift-click for all
+              {desktopText(locale, 'diff.expand_context')}
             </Tooltip.Popup>
           </Tooltip.Root>
         )}

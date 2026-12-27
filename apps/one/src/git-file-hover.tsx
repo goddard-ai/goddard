@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { reviewLanguages } from './git-attributes'
 import { DiffCodeRow } from './diff-code-row'
 import { ReviewFileLink } from './git-review-links'
@@ -7,7 +8,7 @@ import { previewLayout, previewRowLimit, quietDelay } from './git-preview-layout
 import type { WakuClient } from '@waku/client'
 import { VirtualList } from 'one/ui'
 import { createPortal } from 'react-dom'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { FileTypeIcon } from './file-type-icon-view'
 import { collapseReviewContext, type ReviewRow } from './git-review-context'
 import { parseGitReviewDiff } from './git-review-diff'
@@ -19,12 +20,7 @@ type PreviewItem = ReviewRow | { kind: 'note'; key: string; text: string }
 function previewRow(item: PreviewItem) {
   if (item.kind === 'note') return <div className={styles.note}>{item.text}</div>
   if (item.kind === 'gap')
-    return (
-      <DiffBreak
-        key={item.key}
-        label={(item.missing ?? item.end - item.start) + ' unmodified lines'}
-      />
-    )
+    return <DiffBreak key={item.key} count={item.missing ?? item.end - item.start} />
   if (item.line.kind === 'hunk') return <DiffBreak key={item.key} label={item.line.text} />
   return <DiffCodeRow key={item.key} line={item.line} markerFallback />
 }
@@ -53,6 +49,7 @@ export function GitFileHover({
   lastScroll?: { current: number }
   children: ReactNode | ((dismiss: () => void) => ReactNode)
 }) {
+  const locale = useContext(DesktopLanguage)
   const row = useRef<HTMLDivElement>(null)
   const card = useRef<HTMLDivElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -195,7 +192,7 @@ export function GitFileHover({
       ? result
       : null
   const items: PreviewItem[] = shown?.rows ?? []
-  const note = loadDiff ? hiddenDiffNote(items.length - previewRowLimit) : null
+  const note = loadDiff ? hiddenDiffNote(items.length - previewRowLimit, locale) : null
   const visible: PreviewItem[] = note
     ? [...items.slice(0, previewRowLimit), { kind: 'note', key: 'overflow', text: note }]
     : items
@@ -248,7 +245,7 @@ export function GitFileHover({
         </div>
         {!shown ? (
           <div role="status" className={styles.status}>
-            Loading changes…
+            {desktopText(locale, 'diff.loading')}
           </div>
         ) : shown.error ? (
           <div role="status" className={styles.status}>
@@ -259,7 +256,7 @@ export function GitFileHover({
             {shown.raw}
           </pre>
         ) : !shown.rows.length ? (
-          <div className={styles.status}>No changes</div>
+          <div className={styles.status}>{desktopText(locale, 'diff.no_changes')}</div>
         ) : (
           <div className={styles.body}>
             {visible.length * 20 < maxHeight ? (

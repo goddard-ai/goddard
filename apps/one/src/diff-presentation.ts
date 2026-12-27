@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import type { ActivityFileChange } from '@waku/client'
 import { diffHighlighter, type SyntaxToken } from './diff-highlight'
 export type DiffLineKind = 'hunk' | 'add' | 'remove' | 'context' | 'gap'
@@ -294,7 +295,10 @@ function isChange(line: DiffLine): boolean {
 
 // The provider already chose which context to send. Preserve every supplied
 // row, reserving space for file headers inside the same transcript budget.
-export function activityDiffRows(changes: readonly ActivityFileChange[]) {
+export function activityDiffRows(
+  changes: readonly ActivityFileChange[],
+  locale: DesktopLocale = 'en',
+) {
   const inputs = changes.filter((change) => change.diff != null)
   const showHeaders = inputs.length > 1
   const files: { change: ActivityFileChange; lines: DiffLine[] }[] = []
@@ -313,14 +317,14 @@ export function activityDiffRows(changes: readonly ActivityFileChange[]) {
     if (total >= MAX_PARSED_LINES) break
   }
   const hidden = Math.max(0, Math.min(total, MAX_PARSED_LINES) - MAX_DIFF_LINES)
-  const note = capped ? 'Additional diff lines omitted.' : hiddenDiffNote(hidden)
+  const note = capped ? desktopText(locale, 'diff.omitted') : hiddenDiffNote(hidden, locale)
   return { files, showHeaders, note }
 }
 
-export function hiddenDiffNote(hidden: number) {
+export function hiddenDiffNote(hidden: number, locale: DesktopLocale = 'en') {
   return hidden > 0
-    ? hidden +
-        (hidden === 1 ? ' more line' : ' more lines') +
-        ' · open Review to read the whole change'
+    ? desktopText(locale, hidden === 1 ? 'diff.rows_hidden_one' : 'diff.rows_hidden', {
+        count: hidden,
+      })
     : null
 }

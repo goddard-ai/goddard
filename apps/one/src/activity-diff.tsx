@@ -1,6 +1,7 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { DiffCodeRow } from './diff-code-row'
 import { activityFileChangeStats, type ActivityItem, type ActivityFileChange } from '@waku/client'
-import { useMemo } from 'react'
+import { useContext, useMemo } from 'react'
 import { Tooltip } from 'one/ui'
 import { activityDiffRows } from './diff-presentation'
 import { activityFileTarget } from './file-finder-links'
@@ -10,13 +11,14 @@ import transcript from './transcript-view.style'
 type FileActions = { root?: string | null; open?: (target: string) => void }
 
 function OpenFile({ path, root, open }: FileActions & { path: string }) {
+  const label = desktopText(useContext(DesktopLanguage), 'activity.open_file')
   const target = root && activityFileTarget(root, path)
   if (!target || !open) return null
   return (
     <Tooltip.Root>
       <Tooltip.Trigger
         className={styles.open}
-        aria-label={'Open file ' + path}
+        aria-label={label + ' ' + path}
         onClick={(event) => {
           event.stopPropagation()
           open(target)
@@ -37,7 +39,7 @@ function OpenFile({ path, root, open }: FileActions & { path: string }) {
         </svg>
       </Tooltip.Trigger>
       <Tooltip.Popup className={transcript.tooltip} side="top">
-        Open file
+        {label}
       </Tooltip.Popup>
     </Tooltip.Root>
   )
@@ -69,10 +71,18 @@ export function ActivityDiff({
   root,
   open,
 }: FileActions & { changes: ActivityFileChange[] }) {
-  const { files, showHeaders, note } = useMemo(() => activityDiffRows(changes), [changes])
+  const locale = useContext(DesktopLanguage)
+  const { files, showHeaders, note } = useMemo(
+    () => activityDiffRows(changes, locale),
+    [changes, locale],
+  )
   if (!files.length) return null
   return (
-    <div className={styles.body} tabIndex={0} aria-label="File changes">
+    <div
+      className={styles.body}
+      tabIndex={0}
+      aria-label={desktopText(locale, 'diff.changed_files')}
+    >
       {files.map(({ change, lines }, fileIndex) => {
         return (
           <div key={fileIndex}>
@@ -88,7 +98,9 @@ export function ActivityDiff({
               line.kind === 'gap' || line.kind === 'hunk' ? (
                 <DiffBreak
                   key={index}
-                  label={line.kind === 'gap' ? line.hiddenLines + ' unmodified lines' : line.text}
+                  {...(line.kind === 'gap'
+                    ? { count: line.hiddenLines ?? 0 }
+                    : { label: line.text })}
                 />
               ) : (
                 <DiffCodeRow key={index} line={line} markerFallback />
@@ -102,7 +114,12 @@ export function ActivityDiff({
   )
 }
 
-export function DiffBreak({ label }: { label: string }) {
+export function DiffBreak(props: { label: string } | { count: number }) {
+  const locale = useContext(DesktopLanguage)
+  const label =
+    'label' in props
+      ? props.label
+      : desktopText(locale, 'diff.unmodified_lines', { count: props.count })
   return (
     <div className={styles.separator}>
       <span className={styles.gutter} aria-hidden="true">

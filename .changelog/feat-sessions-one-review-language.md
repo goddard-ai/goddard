@@ -1,0 +1,1 @@
+- One now uses the desktop language for turn summaries, file previews and Git review controls, including the empty review state.

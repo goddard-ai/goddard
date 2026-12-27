@@ -46,6 +46,12 @@ export default {
   added: css({ color: 'var(--diff-add)' }),
   removed: css({ color: 'var(--diff-remove)' }),
   review: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '5px',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    fontWeight: 500,
+    '& svg': { color: 'var(--text-tertiary)' },
     minHeight: '28px',
     paddingInline: '10px',
     borderRadius: '9px',

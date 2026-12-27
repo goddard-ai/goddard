@@ -1,3 +1,5 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext } from 'react'
 import type { DiffLine } from './diff-presentation'
 import styles from './diff-code-row.style'
 
@@ -10,6 +12,7 @@ export function DiffCodeRow({
   openLine?: () => void
   markerFallback?: boolean
 }) {
+  const locale = useContext(DesktopLanguage)
   return (
     <div
       role={openLine ? 'link' : undefined}
@@ -47,13 +50,15 @@ export function DiffCodeRow({
         className={styles.text}
         aria-label={
           line.kind === 'add'
-            ? `Added: ${line.text}`
+            ? `${desktopText(locale, 'diff.status_added')}: ${line.text}`
             : line.kind === 'remove'
-              ? `Removed: ${line.text}`
+              ? `${desktopText(locale, 'diff.status_deleted')}: ${line.text}`
               : undefined
         }
       >
-        {line.kind === 'gap' ? `${line.hiddenLines ?? 0} unmodified lines` : diffText(line)}
+        {line.kind === 'gap'
+          ? desktopText(locale, 'diff.unmodified_lines', { count: line.hiddenLines ?? 0 })
+          : diffText(line)}
       </span>
     </div>
   )

@@ -6,7 +6,7 @@ import { Tooltip, VirtualList } from 'one/ui'
 import type { VirtualListHandle } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { FileTypeIcon } from './file-type-icon-view'
-import { DiffRow } from './git-file-diff'
+import { DiffPages, DiffRow } from './git-file-diff'
 import {
   diffFilePage,
   diffStack,
@@ -20,7 +20,6 @@ import diff from './git-file-diff.style'
 import styles from './git-commit-files.style'
 
 const Header = createButton(() => styles.header)
-const PageButton = createButton(() => diff.pageButton)
 export function CommitFiles({
   view,
   files,
@@ -30,6 +29,7 @@ export function CommitFiles({
   files: DiffFile[]
   dispatch: (action: Parameters<typeof commitView>[1]) => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const selectedFile = files[view.selected]
   const [prepared, setPrepared] = useState<{
     request: CommitView['request']
@@ -60,7 +60,7 @@ export function CommitFiles({
       prepared.request !== view.request ||
       prepared.completeContext !== view.completeContext
     )
-      return <p role="status">Loading diff…</p>
+      return <p role="status">{desktopText(locale, 'diff.preparing_review')}</p>
     return (
       <PagedCommitFiles
         key={view.selected}
@@ -93,23 +93,7 @@ function PagedCommitFiles({
   }
   return (
     <div className={diff.list}>
-      {prepared.pages > 1 && (
-        <div className={diff.pages} aria-label="Diff pages">
-          <PageButton type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>
-            Previous
-          </PageButton>
-          <span>
-            Page {page + 1} of {prepared.pages}
-          </span>
-          <PageButton
-            type="button"
-            disabled={page + 1 === prepared.pages}
-            onClick={() => setPage(page + 1)}
-          >
-            Next
-          </PageButton>
-        </div>
-      )}
+      <DiffPages page={page} pages={prepared.pages} changePage={setPage} />
       <CommitStack
         key={page}
         view={pagedView}
@@ -158,7 +142,9 @@ function CommitStack({
     [request],
   )
   const locale = useContext(DesktopLanguage)
-  const label = app ? desktopText(locale, 'git_panel.open_file_in', { app: app.label }) : desktopText(locale, 'git_panel.open_file')
+  const label = app
+    ? desktopText(locale, 'git_panel.open_file_in', { app: app.label })
+    : desktopText(locale, 'git_panel.open_file')
   async function open(path: string, line?: number) {
     const id = ++ticket.current
     const current = () => ticket.current === id
@@ -180,7 +166,7 @@ function CommitStack({
       list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 })
   }, [jump, headers, selected])
   return (
-    <div className={diff.list} aria-label="Commit changes">
+    <div className={diff.list} aria-label={desktopText(locale, 'diff.commit_changes')}>
       {error && <p role="alert">{error}</p>}
       <VirtualList
         ref={list}

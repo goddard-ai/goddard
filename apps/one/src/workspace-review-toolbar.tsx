@@ -1,4 +1,5 @@
-import { useMemo } from 'react'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { useContext, useMemo } from 'react'
 import { Menu, Tooltip } from 'one/ui'
 import {
   sameReviewSource,
@@ -27,11 +28,17 @@ export function ReviewToolbar({
   refresh: () => void
   close: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
+  const refreshLabel = desktopText(locale, 'diff.refresh')
+  const closeLabel = desktopText(locale, 'common.close')
   const { additions, deletions } = useMemo(() => reviewTotals(numstat), [numstat])
-  const label = reviewSourceLabel(source, latest)
+  const label = reviewSourceLabel(source, latest, locale)
   function option(value: WorkspaceReviewSource | null) {
     const selected = value !== null && sameReviewSource(value, source)
-    const name = typeof value === 'string' ? reviewSourceLabel(value, latest) : 'Last Turn'
+    const name =
+      typeof value === 'string'
+        ? reviewSourceLabel(value, latest, locale)
+        : desktopText(locale, 'diff.source_last_turn')
     return (
       <Menu.Item
         className={styles.item}
@@ -65,7 +72,7 @@ export function ReviewToolbar({
   return (
     <div className={styles.toolbar}>
       <Menu.Root>
-        <Menu.Trigger aria-label={'Review source, ' + label} className={styles.source}>
+        <Menu.Trigger aria-label={label} className={styles.source}>
           {label}
           <svg
             width="10"
@@ -92,20 +99,26 @@ export function ReviewToolbar({
           {option('branch')}
         </Menu.Popup>
       </Menu.Root>
-      <span className={styles.added} aria-label={additions + ' additions'}>
+      <span
+        className={styles.added}
+        aria-label={desktopText(locale, 'diff.additions', { count: additions })}
+      >
         +{additions}
       </span>
-      <span className={styles.removed} aria-label={deletions + ' deletions'}>
+      <span
+        className={styles.removed}
+        aria-label={desktopText(locale, 'diff.deletions', { count: deletions })}
+      >
         -{deletions}
       </span>
       {truncated && (
         <span role="status" className={styles.warning}>
-          Large diff · some lines omitted
+          {desktopText(locale, 'diff.partial_review')}
         </span>
       )}
       <div className={styles.spacer} />
       <Tooltip.Root>
-        <Tooltip.Trigger className={styles.action} aria-label="Refresh changes" onClick={refresh}>
+        <Tooltip.Trigger className={styles.action} aria-label={refreshLabel} onClick={refresh}>
           <svg
             className={loading ? styles.spinning : undefined}
             width="12"
@@ -125,11 +138,11 @@ export function ReviewToolbar({
           </svg>
         </Tooltip.Trigger>
         <Tooltip.Popup side="bottom" className={styles.tip}>
-          Refresh changes
+          {refreshLabel}
         </Tooltip.Popup>
       </Tooltip.Root>
       <Tooltip.Root>
-        <Tooltip.Trigger className={styles.action} aria-label="Close review" onClick={close}>
+        <Tooltip.Trigger className={styles.action} aria-label={closeLabel} onClick={close}>
           <svg
             width="14"
             height="14"
@@ -144,7 +157,7 @@ export function ReviewToolbar({
           </svg>
         </Tooltip.Trigger>
         <Tooltip.Popup side="bottom" className={styles.tip}>
-          Close review
+          {closeLabel}
         </Tooltip.Popup>
       </Tooltip.Root>
     </div>

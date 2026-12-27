@@ -1770,6 +1770,19 @@ diff.file_count_one: ファイル 1 件
 diff.file_count: "ファイル %{count} 件"
 diff.status_added: 追加
 diff.status_deleted: 削除
+diff.pages: "差分のページ"
+diff.previous_page: "前へ"
+diff.next_page: "次へ"
+diff.page_count: "%{page} / %{total} ページ"
+diff.partial_context: "変更のない行の一部を表示できません。"
+diff.omitted: "差分の残りの行を省略しました。"
+diff.partial_review: "大きな差分 · 一部の行を省略しました"
+diff.selected_missing: "選択したファイルはこのレビューに含まれなくなりました。"
+diff.selected_only: "レビュー全体を表示できません。%{error} 選択したファイルのみ表示しています。"
+diff.additions: "%{count} 行追加"
+diff.deletions: "%{count} 行削除"
+diff.workspace_changes: "ワークスペースの変更"
+diff.commit_changes: "コミットの変更"
 diff.rows_hidden_one: 残り 1 行 · レビューを開くと変更全体を読めます
 diff.rows_hidden: "残り %{count} 行 · レビューを開くと変更全体を読めます"
 terminal.transport_failed: ターミナル転送に失敗しました

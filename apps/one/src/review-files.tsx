@@ -1,4 +1,5 @@
 import { DesktopLanguage, desktopText } from './desktop-language'
+import reviewStyles from './workspace-review.style'
 import { focusReviewTree } from './task-panel'
 import { TreeResize } from './tree-resize'
 import type { WorkspaceTreeState } from './workspace-tree-state'
@@ -100,8 +101,12 @@ export function ReviewFiles({
   const [jump, setJump] = useState(0)
   const [filter, setFilter] = useState(() => {
     const savedFilter = initialFilter ?? ''
-    if (initialPath && files.some((file) => file.label === initialPath) &&
-        !initialPath.toLowerCase().includes(savedFilter.trim().toLowerCase())) return ''
+    if (
+      initialPath &&
+      files.some((file) => file.label === initialPath) &&
+      !initialPath.toLowerCase().includes(savedFilter.trim().toLowerCase())
+    )
+      return ''
     return savedFilter
   })
   const list = useRef<VirtualListHandle>(null)
@@ -157,7 +162,8 @@ export function ReviewFiles({
   const current = rows[cursorIndex]
   const [initialTreeIndex] = useState(() =>
     initialTreeOffset === undefined && current?.kind === 'file' && current.index === selectedIndex
-      ? cursorIndex : undefined,
+      ? cursorIndex
+      : undefined,
   )
   useEffect(() => {
     setCursor(current?.key ?? null)
@@ -193,10 +199,16 @@ export function ReviewFiles({
     event.stopPropagation()
     if (typeof target === 'number') focusRow(target)
   }
-  if (!files.length) return <p>No changes.</p>
+  if (commit && !files.length) return <p>{desktopText(locale, 'diff.no_changes')}</p>
   return (
     <div className={styles.content} ref={panel}>
-      {!onSelectFile && (
+      {!commit && !files.length && (
+        <div className={reviewStyles.empty} role="status">
+          <strong>{desktopText(locale, 'diff.no_changes')}</strong>
+          <span>{desktopText(locale, 'diff.no_changes_description')}</span>
+        </div>
+      )}
+      {hasWorkspaceFiles && (
         <div className={styles.diff}>
           <WorkspaceDiff
             onTruncated={onTruncated}
@@ -214,7 +226,7 @@ export function ReviewFiles({
       )}
       <TreePane state={treeState} panel={panel}>
         {initialPath && !files.some((item) => item.label === initialPath) && (
-          <p role="status">The selected file is no longer in this review.</p>
+          <p role="status">{desktopText(locale, 'diff.selected_missing')}</p>
         )}
         {!commit && (
           <div className={styles.filterBar}>
@@ -234,8 +246,8 @@ export function ReviewFiles({
               </svg>
               <Input
                 className={styles.filter}
-                aria-label="Filter files"
-                placeholder="Filter files…"
+                aria-label={desktopText(locale, 'diff.filter_files')}
+                placeholder={desktopText(locale, 'diff.filter_files')}
                 value={filter}
                 onValueChange={(value) => {
                   setFilter(value)
@@ -248,7 +260,11 @@ export function ReviewFiles({
         <div
           className={onSelectFile ? styles.files : styles.workspaceFiles}
           role="tree"
-          aria-label={commit ? desktopText(locale, 'git_panel.files') : 'Changed files'}
+          aria-label={
+            commit
+              ? desktopText(locale, 'git_panel.files')
+              : desktopText(locale, 'diff.changed_files')
+          }
           ref={tree}
           tabIndex={0}
           aria-activedescendant={
@@ -274,10 +290,14 @@ export function ReviewFiles({
               viewport.current.height = size.height
               restoreTree()
             }}
-            onContentLayout={onTreeScroll ? (size) => {
-              viewport.current.content = size.height
-              restoreTree()
-            } : undefined}
+            onContentLayout={
+              onTreeScroll
+                ? (size) => {
+                    viewport.current.content = size.height
+                    restoreTree()
+                  }
+                : undefined
+            }
             onScroll={(event) => {
               viewport.current.y = event.offset.y
               onTreeScroll?.(event.offset.y)
@@ -363,7 +383,7 @@ export function ReviewFiles({
             )}
           />
         </div>
-        {filter && !rows.length && <p>No matching files.</p>}
+        {filter && !rows.length && <p>{desktopText(locale, 'file_finder.no_results')}</p>}
       </TreePane>
     </div>
   )
@@ -395,6 +415,7 @@ function ReviewTreePane({
   panel: RefObject<HTMLDivElement | null>
   children: ReactNode
 }) {
+  const locale = useContext(DesktopLanguage)
   const [panelWidth, setPanelWidth] = useState(0)
   const { width } = useSyncExternalStore(state.subscribe, state.getSnapshot, state.getSnapshot)
   useEffect(() => {
@@ -410,7 +431,7 @@ function ReviewTreePane({
   return (
     <div className={styles.tree} style={{ width: bounds.width }}>
       <TreeResize
-        label="Resize diff file tree"
+        label={desktopText(locale, 'diff.resize_tree')}
         minimum={bounds.minimum}
         maximum={bounds.maximum}
         displayedWidth={bounds.width}

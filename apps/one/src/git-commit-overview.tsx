@@ -258,11 +258,11 @@ export function TaskOrCommit({
             <>
               {view.files.some((file) => file.truncated) && (
                 <p role="status" className={styles.status}>
-                  Large diff · some lines omitted
+                  {desktopText(locale, 'diff.partial_review')}
                 </p>
               )}
               {!view.completeContext && (
-                <p className={styles.status}>Some unchanged context is unavailable.</p>
+                <p className={styles.status}>{desktopText(locale, 'diff.partial_context')}</p>
               )}
               <CommitFiles view={view} files={view.files} dispatch={dispatch} />
             </>

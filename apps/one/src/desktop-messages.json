@@ -199,6 +199,11 @@
     "ja": "ファイルを読み込み中…",
     "zh-CN": "正在加载文件…"
   },
+  "file_finder.no_results": {
+    "en": "No matching files",
+    "ja": "一致するファイルはありません",
+    "zh-CN": "没有匹配的文件"
+  },
   "project_switcher.recently_used": {
     "en": "Recently used",
     "ja": "最近使用したプロジェクト",
@@ -548,6 +553,11 @@
     "en": "Cancel",
     "ja": "キャンセル",
     "zh-CN": "取消"
+  },
+  "activity.open_file": {
+    "en": "Open file",
+    "ja": "ファイルを開く",
+    "zh-CN": "打开文件"
   },
   "computer_use.allow_for_task": {
     "en": "Allow for task",
@@ -1319,10 +1329,100 @@
     "ja": "変更はありません",
     "zh-CN": "没有更改"
   },
+  "diff.no_changes_description": {
+    "en": "This source has no file changes to review",
+    "ja": "このソースにはレビューするファイル変更がありません",
+    "zh-CN": "此来源没有可审阅的文件更改"
+  },
+  "diff.filter_files": {
+    "en": "Filter files…",
+    "ja": "ファイルを絞り込む…",
+    "zh-CN": "筛选文件…"
+  },
+  "diff.source_last_turn": {
+    "en": "Last Turn",
+    "ja": "前回のターン",
+    "zh-CN": "上一轮"
+  },
+  "diff.source_turn": {
+    "en": "Turn %{turn}",
+    "ja": "ターン %{turn}",
+    "zh-CN": "第 %{turn} 轮"
+  },
+  "diff.source_uncommitted": {
+    "en": "Uncommitted",
+    "ja": "未コミット",
+    "zh-CN": "未提交"
+  },
+  "diff.source_unstaged": {
+    "en": "Unstaged",
+    "ja": "未ステージ",
+    "zh-CN": "未暂存"
+  },
+  "diff.source_staged": {
+    "en": "Staged",
+    "ja": "ステージ済み",
+    "zh-CN": "已暂存"
+  },
+  "diff.source_committed": {
+    "en": "Committed",
+    "ja": "コミット済み",
+    "zh-CN": "已提交"
+  },
+  "diff.source_branch": {
+    "en": "Branch",
+    "ja": "ブランチ",
+    "zh-CN": "分支"
+  },
+  "diff.source_commit": {
+    "en": "Commit",
+    "ja": "コミット",
+    "zh-CN": "提交"
+  },
   "diff.loading": {
     "en": "Loading changes…",
     "ja": "変更を読み込み中…",
     "zh-CN": "正在加载更改…"
+  },
+  "diff.preparing_review": {
+    "en": "Preparing review…",
+    "ja": "レビューを準備中…",
+    "zh-CN": "正在准备审阅…"
+  },
+  "diff.loading_description": {
+    "en": "Capturing a consistent Git snapshot for review",
+    "ja": "レビュー用に一貫した Git スナップショットを取得しています",
+    "zh-CN": "正在捕获一致的 Git 快照以供审阅"
+  },
+  "diff.unavailable": {
+    "en": "Changes unavailable",
+    "ja": "変更を利用できません",
+    "zh-CN": "无法查看更改"
+  },
+  "diff.refresh": {
+    "en": "Refresh changes",
+    "ja": "変更を更新",
+    "zh-CN": "刷新更改"
+  },
+  "diff.refresh_failed": {
+    "en": "Could not refresh changes: %{error}",
+    "ja": "変更を更新できませんでした：%{error}",
+    "zh-CN": "无法刷新更改：%{error}"
+  },
+  "diff.truncated": {
+    "en": "Large diff · showing first 50,000 lines",
+    "ja": "大きな差分 · 先頭 50,000 行を表示",
+    "zh-CN": "大型差异 · 仅显示前 50,000 行"
+  },
+  "diff.unmodified_lines": {
+    "en": "%{count} unmodified lines",
+    "ja": "未変更の行 %{count} 行",
+    "zh-CN": "%{count} 行未更改"
+  },
+  "diff.expand_all_context": {
+    "en": "Expand all unmodified lines",
+    "ja": "未変更の行をすべて展開",
+    "zh-CN": "展开所有未更改的行"
   },
   "diff.collapse_all_files": {
     "en": "Collapse all files",
@@ -1333,6 +1433,126 @@
     "en": "Expand all files",
     "ja": "すべてのファイルを展開",
     "zh-CN": "展开所有文件"
+  },
+  "diff.expand_context": {
+    "en": "Expand unmodified lines · Shift-click for all",
+    "ja": "未変更の行を展開 · Shift キーを押しながらクリックですべて展開",
+    "zh-CN": "展开未更改的行 · 按住 Shift 点击可全部展开"
+  },
+  "diff.expand_context_above": {
+    "en": "Show 100 lines above · Shift-click for all",
+    "ja": "上の 100 行を表示 · Shift キーを押しながらクリックですべて表示",
+    "zh-CN": "显示上方 100 行 · 按住 Shift 点击可全部展开"
+  },
+  "diff.expand_context_below": {
+    "en": "Show 100 lines below · Shift-click for all",
+    "ja": "下の 100 行を表示 · Shift キーを押しながらクリックですべて表示",
+    "zh-CN": "显示下方 100 行 · 按住 Shift 点击可全部展开"
+  },
+  "diff.resize_tree": {
+    "en": "Resize diff file tree",
+    "ja": "差分ファイルツリーの幅を変更",
+    "zh-CN": "调整差异文件树宽度"
+  },
+  "diff.changed_files": {
+    "en": "Changed files",
+    "ja": "変更されたファイル",
+    "zh-CN": "已更改的文件"
+  },
+  "diff.file_count_one": {
+    "en": "1 file",
+    "ja": "ファイル 1 件",
+    "zh-CN": "1 个文件"
+  },
+  "diff.file_count": {
+    "en": "%{count} files",
+    "ja": "ファイル %{count} 件",
+    "zh-CN": "%{count} 个文件"
+  },
+  "diff.status_added": {
+    "en": "Added",
+    "ja": "追加",
+    "zh-CN": "新增"
+  },
+  "diff.status_deleted": {
+    "en": "Deleted",
+    "ja": "削除",
+    "zh-CN": "删除"
+  },
+  "diff.pages": {
+    "en": "Diff pages",
+    "ja": "差分のページ",
+    "zh-CN": "差异分页"
+  },
+  "diff.previous_page": {
+    "en": "Previous",
+    "ja": "前へ",
+    "zh-CN": "上一页"
+  },
+  "diff.next_page": {
+    "en": "Next",
+    "ja": "次へ",
+    "zh-CN": "下一页"
+  },
+  "diff.page_count": {
+    "en": "Page %{page} of %{total}",
+    "ja": "%{page} / %{total} ページ",
+    "zh-CN": "第 %{page} 页，共 %{total} 页"
+  },
+  "diff.partial_context": {
+    "en": "Some unchanged context is unavailable.",
+    "ja": "変更のない行の一部を表示できません。",
+    "zh-CN": "部分未修改的上下文不可用。"
+  },
+  "diff.omitted": {
+    "en": "Additional diff lines omitted.",
+    "ja": "差分の残りの行を省略しました。",
+    "zh-CN": "已省略其余差异行。"
+  },
+  "diff.partial_review": {
+    "en": "Large diff · some lines omitted",
+    "ja": "大きな差分 · 一部の行を省略しました",
+    "zh-CN": "差异较大 · 已省略部分行"
+  },
+  "diff.selected_missing": {
+    "en": "The selected file is no longer in this review.",
+    "ja": "選択したファイルはこのレビューに含まれなくなりました。",
+    "zh-CN": "所选文件已不在此审阅中。"
+  },
+  "diff.selected_only": {
+    "en": "Full review unavailable: %{error} Showing the selected file only.",
+    "ja": "レビュー全体を表示できません。%{error} 選択したファイルのみ表示しています。",
+    "zh-CN": "无法加载完整审阅。%{error} 仅显示所选文件。"
+  },
+  "diff.additions": {
+    "en": "%{count} additions",
+    "ja": "%{count} 行追加",
+    "zh-CN": "新增 %{count} 行"
+  },
+  "diff.deletions": {
+    "en": "%{count} deletions",
+    "ja": "%{count} 行削除",
+    "zh-CN": "删除 %{count} 行"
+  },
+  "diff.workspace_changes": {
+    "en": "Workspace changes",
+    "ja": "ワークスペースの変更",
+    "zh-CN": "工作区更改"
+  },
+  "diff.commit_changes": {
+    "en": "Commit changes",
+    "ja": "コミットの変更",
+    "zh-CN": "提交更改"
+  },
+  "diff.rows_hidden_one": {
+    "en": "1 more line · open Review to read the whole change",
+    "ja": "残り 1 行 · レビューを開くと変更全体を読めます",
+    "zh-CN": "还有 1 行 · 打开审阅查看完整更改"
+  },
+  "diff.rows_hidden": {
+    "en": "%{count} more lines · open Review to read the whole change",
+    "ja": "残り %{count} 行 · レビューを開くと変更全体を読めます",
+    "zh-CN": "还有 %{count} 行 · 打开审阅查看完整更改"
   },
   "git_panel.sync_changes": {
     "en": "Sync changes",
@@ -1808,6 +2028,46 @@
     "en": "Copy %{name}",
     "ja": "%{name} をコピー",
     "zh-CN": "复制%{name}"
+  },
+  "transcript.checking_changes": {
+    "en": "Checking for changes…",
+    "ja": "変更を確認中…",
+    "zh-CN": "正在检查更改…"
+  },
+  "transcript.checking_changes_detail": {
+    "en": "Queued messages send when this finishes",
+    "ja": "キューに入ったメッセージは完了後に送信されます",
+    "zh-CN": "排队的消息将在此完成后发送"
+  },
+  "transcript.changed_file": {
+    "en": "Changed %{count} file",
+    "ja": "%{count} 個のファイルを変更",
+    "zh-CN": "更改了 %{count} 个文件"
+  },
+  "transcript.changed_files": {
+    "en": "Changed %{count} files",
+    "ja": "%{count} 個のファイルを変更",
+    "zh-CN": "更改了 %{count} 个文件"
+  },
+  "transcript.review_changes": {
+    "en": "Review",
+    "ja": "レビュー",
+    "zh-CN": "审阅"
+  },
+  "transcript.show_more_files": {
+    "en": "Show %{count} more files",
+    "ja": "さらに %{count} 個のファイルを表示",
+    "zh-CN": "再显示 %{count} 个文件"
+  },
+  "transcript.show_fewer_files": {
+    "en": "Show fewer files",
+    "ja": "表示するファイルを減らす",
+    "zh-CN": "收起文件列表"
+  },
+  "transcript.showing_first_files": {
+    "en": "Showing first %{count} of %{total}",
+    "ja": "%{total} 個中、先頭 %{count} 個を表示",
+    "zh-CN": "仅显示前 %{count}/%{total} 个"
   },
   "transcript.sent_by_agent": {
     "en": "Sent by agent",

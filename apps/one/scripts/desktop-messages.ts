@@ -161,10 +161,16 @@ const keys = [
   'files.preview_markdown',
   'files.preview_wireframe',
   'files.edit_markdown_source',
-  'diff.no_changes',
-  'diff.loading',
-  'diff.expand_all_files',
-  'diff.collapse_all_files',
+  'file_finder.no_results',
+  'activity.open_file',
+  'transcript.checking_changes',
+  'transcript.checking_changes_detail',
+  'transcript.changed_file',
+  'transcript.changed_files',
+  'transcript.review_changes',
+  'transcript.show_more_files',
+  'transcript.show_fewer_files',
+  'transcript.showing_first_files',
   'git_panel.files',
   'git_panel.view_on_github',
   'environment.changes',
@@ -328,7 +334,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !/^(boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
+      !/^(diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )

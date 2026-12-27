@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import type { SavedReviewSource } from './panel-tabs'
 import type { WorkspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
@@ -5,7 +6,7 @@ import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
 import type { ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
-import { useCallback, useEffect, useState } from 'react'
+import { useContext, useCallback, useEffect, useState } from 'react'
 import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
 import type { ReviewScrollAnchor } from './review-scroll'
 import { ReviewFiles } from './review-files'
@@ -56,6 +57,7 @@ export function WorkspaceReview({
   onClose: () => void
 }) {
   useWorkspaceTreePersistence(tree, treeScope, taskId, cwd, privateTask)
+  const locale = useContext(DesktopLanguage)
   const [source, setSource] = useState<WorkspaceReviewSource>(
     () => request?.source ?? target?.source ?? initialSource ?? navigation.source(),
   )
@@ -148,7 +150,11 @@ export function WorkspaceReview({
           try {
             const data = await readSelectedFileReview(client, cwd, routeTarget)
             const sections = await workspaceReviewFiles(
-              client, cwd, data.patch, () => active, routeTarget.path,
+              client,
+              cwd,
+              data.patch,
+              () => active,
+              routeTarget.path,
             )
             if (!active || !sections) return
             if (active)
@@ -160,7 +166,7 @@ export function WorkspaceReview({
                 files:
                   sections.length === 1 ? [{ ...sections[0]!, label: routeTarget.path }] : sections,
                 completeContext: data.completeContext,
-                notice: `Full review unavailable: ${reason} Showing the selected file only.`,
+                notice: reason,
               })
           } catch (fallback) {
             if (active)
@@ -185,7 +191,7 @@ export function WorkspaceReview({
     if (current) onReviewed(current.reviewed)
   }, [current, onReviewed])
   return (
-    <section className={styles.panel} aria-label="Review changes">
+    <section className={styles.panel} aria-label={desktopText(locale, 'transcript.review_changes')}>
       <ReviewToolbar
         source={source}
         latest={lastTurn}
@@ -212,21 +218,25 @@ export function WorkspaceReview({
         <p role="alert">
           {turnError}{' '}
           <button type="button" onClick={() => setTurnRetry((value) => value + 1)}>
-            Retry
+            {desktopText(locale, 'common.retry')}
           </button>
         </p>
       )}
-      {error && current && <p role="alert">Could not refresh changes: {error}</p>}
+      {error && current && (
+        <p role="alert">{desktopText(locale, 'diff.refresh_failed', { error })}</p>
+      )}
       {!current && (
         <div className={styles.empty} role={error ? 'alert' : 'status'}>
-          <strong>{error ? 'Changes unavailable' : 'Loading changes…'}</strong>
-          <span>{error ?? 'Capturing a consistent Git snapshot for review'}</span>
+          <strong>{desktopText(locale, error ? 'diff.unavailable' : 'diff.loading')}</strong>
+          <span>{error ?? desktopText(locale, 'diff.loading_description')}</span>
         </div>
       )}
       {current && !current.completeContext && (
-        <p className={styles.notice}>Some unchanged context is unavailable.</p>
+        <p className={styles.notice}>{desktopText(locale, 'diff.partial_context')}</p>
       )}
-      {current?.notice && <p role="status">{current.notice}</p>}
+      {current?.notice && (
+        <p role="status">{desktopText(locale, 'diff.selected_only', { error: current.notice })}</p>
+      )}
       {current && (
         <ReviewLinks key={JSON.stringify(source)} client={client} cwd={cwd} local={local}>
           <ReviewFiles
@@ -241,9 +251,13 @@ export function WorkspaceReview({
                     )
             }
             completeContext={current.completeContext}
-            initialPath={request && sameReviewSource(source, request.source)
-              ? request.path
-              : source === routeTarget?.source ? routeTarget.path : null}
+            initialPath={
+              request && sameReviewSource(source, request.source)
+                ? request.path
+                : source === routeTarget?.source
+                  ? routeTarget.path
+                  : null
+            }
             initialSelection={navigation.selection(source)}
             initialAnchor={navigation.anchor(source)}
             initialTree={navigation.tree(source)}

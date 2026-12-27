@@ -4862,6 +4862,32 @@ diff.status_added:
   en: Added
 diff.status_deleted:
   en: Deleted
+diff.pages:
+  en: "Diff pages"
+diff.previous_page:
+  en: "Previous"
+diff.next_page:
+  en: "Next"
+diff.page_count:
+  en: "Page %{page} of %{total}"
+diff.partial_context:
+  en: "Some unchanged context is unavailable."
+diff.omitted:
+  en: "Additional diff lines omitted."
+diff.partial_review:
+  en: "Large diff · some lines omitted"
+diff.selected_missing:
+  en: "The selected file is no longer in this review."
+diff.selected_only:
+  en: "Full review unavailable: %{error} Showing the selected file only."
+diff.additions:
+  en: "%{count} additions"
+diff.deletions:
+  en: "%{count} deletions"
+diff.workspace_changes:
+  en: "Workspace changes"
+diff.commit_changes:
+  en: "Commit changes"
 diff.rows_hidden_one:
   en: 1 more line · open Review to read the whole change
 diff.rows_hidden:
