@@ -513,6 +513,7 @@ export function RemoteTranscript({
             onReviewTurn={git ? (request) => {
               if (git.current()) onReviewTurn(request)
             } : undefined}
+            landingDaemon={gitOwner.state === 'ready' ? git?.target.daemon : undefined}
             landingCheckout={landingCheckout ?? undefined}
             landingCurrent={() => {
               try {

@@ -6899,6 +6899,7 @@ function DesktopWorkspace() {
                 )
               }
             }}
+            landingDaemon={daemonIdentity}
             landingCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
             landingCurrent={() => connectedClientRef.current === connectedClient &&
               selectedTaskRef.current?.id === selectedTask.id}

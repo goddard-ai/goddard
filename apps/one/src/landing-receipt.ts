@@ -1,5 +1,13 @@
+import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import { gitRoot } from './git-file-content'
-import type { AgentSession, LandOutcome, Project, WakuClient } from '@waku/client'
+import type {
+  AgentSession,
+  LandingJob,
+  LandOutcome,
+  Message,
+  Project,
+  WakuClient,
+} from '@waku/client'
 
 type Landed = Extract<LandOutcome, { landed: unknown }>['landed']
 type Owner = {
@@ -35,6 +43,8 @@ function linkedTasks(owner: Owner, catalog: LandingCatalog) {
   })
 }
 
+// A fast completion can arrive before the daemon acknowledges the initial row.
+const starting = new WeakMap<WakuClient, Map<string, Promise<boolean>>>()
 const saving = new WeakMap<WakuClient, Map<string, Promise<void>>>()
 
 /** Local acknowledgements keep their existing key; remote ones follow the transport. */
@@ -58,7 +68,10 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
   const live = new Map<string, Recipient[]>()
   function read() {
     const raw = journal?.getItem(scope)
-    const entries = new Map<string, { generation: number; linked: Recipient[] }>()
+    const entries = new Map<
+      string,
+      { generation: number; linked: Recipient[]; progress: boolean | 'saved' }
+    >()
     if (!raw) return entries
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
@@ -76,16 +89,19 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
               uuid.test(row.receiptId),
           )
         : []
-      entries.set(id, { generation, linked })
+      const flag = (parsed as Record<string, unknown>)['progress:' + id]
+      const progress = flag === 'saved' ? flag : flag === true
+      entries.set(id, { generation, linked, progress })
     }
     return entries
   }
   function write(entries: ReturnType<typeof read>) {
     if (!entries.size) return journal?.removeItem(scope)
     // Keep v1 job-to-generation entries readable by clients without linked notices.
-    const data: Record<string, number | Recipient[]> = {}
-    for (const [id, { generation, linked }] of entries) {
+    const data: Record<string, number | Recipient[] | boolean | 'saved'> = {}
+    for (const [id, { generation, linked, progress }] of entries) {
       data[id] = generation
+      if (progress) data['progress:' + id] = progress
       if (linked.length) data['linked:' + id] = linked
     }
     journal?.setItem(scope, JSON.stringify(data))
@@ -102,7 +118,7 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
     live.set(id, linked)
     if (!journal) throw new Error('Landing recovery storage unavailable.')
     const entries = read()
-    entries.set(id, { generation: historyGeneration, linked })
+    entries.set(id, { generation: historyGeneration, linked, progress: false })
     write(entries)
   }
   function forget(id: string, expected = historyGeneration) {
@@ -113,27 +129,60 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
     entries.delete(id)
     write(entries)
   }
-  async function send(client: WakuClient, id: string, landed: Landed, current: () => boolean) {
-    const receipt = {
-      id,
-      turn_id: null,
-      role: 'system' as const,
-      content: 'Landed on ' + landed.base,
-      notice: {
-        type: 'landed' as const,
-        base: landed.base,
-        commits: landed.commits,
-        ahead: landed.ahead,
-      },
-      created_at: Math.floor(Date.now() / 1000),
-      streaming: false,
-    }
+  function pendingProgress() {
+    return [...read()]
+      .filter(([, entry]) => entry.progress && entry.generation === historyGeneration)
+      .map(([id]) => id)
+  }
+  async function post(client: WakuClient, receipt: Message, settled: boolean) {
     const response = await client.request(
-      { type: 'saveLandingReceipt', historyGeneration, receipt, settled: false },
+      { type: 'saveLandingReceipt', historyGeneration, receipt, settled },
       taskId,
     )
     if (response.type !== 'ack')
       throw new Error('The daemon did not acknowledge the landing notice.')
+  }
+  function startProgress(client: WakuClient, receipt: Message) {
+    const entries = read()
+    const entry = entries.get(receipt.id)
+    if (!entry || entry.progress || entry.generation !== historyGeneration) return
+    entry.progress = true
+    write(entries)
+    let writes = starting.get(client)
+    if (!writes) starting.set(client, (writes = new Map()))
+    const key = JSON.stringify([scope, receipt.id, historyGeneration])
+    const pending = post(client, receipt, false)
+      .then(() => {
+        const latest = read()
+        const row = latest.get(receipt.id)
+        if (row?.generation === historyGeneration && row.progress === true) {
+          row.progress = 'saved'
+          write(latest)
+        }
+        return true
+      })
+      .catch(() => false)
+    writes.set(key, pending)
+    void pending.then(() => writes.delete(key))
+    return pending
+  }
+  async function send(client: WakuClient, receipt: Message, current: () => boolean) {
+    const id = receipt.id
+    const opening = starting.get(client)?.get(JSON.stringify([scope, id, historyGeneration]))
+    let progress
+    try {
+      progress = read().get(id)?.progress
+    } catch {
+      // A storage failure must not suppress the primary daemon receipt.
+    }
+    // Insertion is idempotent. On recovery the initial write may never have
+    // reached the daemon, while settlement alone cannot create a missing row.
+    if (progress !== 'saved' && (!opening || !(await opening))) await post(client, receipt, false)
+    if (progress) await post(client, receipt, true)
+    if (receipt.notice?.type !== 'landed') {
+      forget(id)
+      return
+    }
     const linked = live.get(id) ?? read().get(id)?.linked
     if (linked?.length) {
       // Never expand the admission snapshot on replay. A new or rewound chat
@@ -163,20 +212,46 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
     }
     forget(id)
   }
-  function save(client: WakuClient, id: string, landed: Landed, current = () => client.connected) {
+  function persist(client: WakuClient, receipt: Message, current: () => boolean) {
+    const id = receipt.id
     let writes = saving.get(client)
     if (!writes) saving.set(client, (writes = new Map()))
     const key = JSON.stringify([scope, id, historyGeneration])
     const pending = writes.get(key)
     if (pending) return pending
-    const operation = send(client, id, landed, current).finally(() => writes.delete(key))
+    const operation = send(client, receipt, current).finally(() => writes.delete(key))
     writes.set(key, operation)
     return operation
   }
-  async function recover(client: WakuClient, current: () => boolean) {
+  function save(client: WakuClient, id: string, landed: Landed, current = () => client.connected) {
+    return persist(client, landingOutcomeMessage(id, { landed }), current)
+  }
+  async function finishProgress(
+    client: WakuClient,
+    job: LandingJob,
+    current = () => client.connected,
+  ) {
+    if (
+      !pendingProgress().includes(job.id) ||
+      job.taskId !== taskId ||
+      job.kind !== 'land' ||
+      (job.state !== 'finished' && job.state !== 'canceled')
+    )
+      return false
+    const receipt = landingJobMessage(job)
+    if (!receipt) return false
+    await persist(client, receipt, current)
+    return true
+  }
+  async function recover(
+    client: WakuClient,
+    current: () => boolean,
+    onProgress?: (message: Message) => void,
+  ) {
     if (!journal || !client.landingReceiptsAvailable) return false
     let changed = false
-    for (const [id, { generation: recorded }] of read()) {
+    for (const [id, { generation: recorded, progress }] of read()) {
+      if (onProgress && !progress) continue
       if (!client.connected || !current()) break
       if (recorded !== historyGeneration) {
         if (recorded < historyGeneration) forget(id, recorded)
@@ -191,8 +266,16 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
       if (result.type !== 'workspace' || result.result.type !== 'landingJob')
         throw new Error('Could not recover the landing result.')
       const job = result.result.job
-      if (!job || job.state === 'canceled') {
-        forget(id)
+      if (!job) {
+        if (progress) {
+          const message = landingMessage(
+            id,
+            'Landing result expired or daemon restarted; inspect the worktree before retrying.',
+          )
+          await persist(client, message, current)
+          if (current()) onProgress?.(message)
+          changed = true
+        } else forget(id)
         continue
       }
       if (job.id !== id || job.kind !== 'land' || job.taskId !== taskId) continue
@@ -200,6 +283,16 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
         if ((await gitRoot(client, cwd)) !== job.cwd) continue
         if (!client.connected || !current() || read().get(id)?.generation !== historyGeneration)
           break
+      }
+      if (progress && (await finishProgress(client, job, current))) {
+        const message = landingJobMessage(job)
+        if (message && current()) onProgress?.(message)
+        changed = true
+        continue
+      }
+      if (job.state === 'canceled') {
+        forget(id)
+        continue
       }
       if (job.state !== 'finished' || !job.result) continue
       if (job.result.type === 'land' && 'landed' in job.result.outcome) {
@@ -209,5 +302,5 @@ export function landingReceipts(owner: Owner, storage: Storage | null) {
     }
     return changed
   }
-  return { remember, save, recover }
+  return { remember, save, recover, pendingProgress, startProgress, finishProgress }
 }

@@ -1,3 +1,4 @@
+import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import type { LandingResolution } from './auto-resolve-landing'
 import { landingCheckout, verifyLandingCheckout } from './git-landing-recovery'
 import {
@@ -156,22 +157,70 @@ export async function landTask(
     let outcome: LandOutcome
     if (client.landingQueueAvailable) {
       const store = landingStore(client)
+      const journal = landingReceipts(owner, storage)
+      let submitted: string | undefined
+      let started = false
+      let checkingRoot = false
       // An admission can join an existing job. Only follow a job owned by this task.
       const update = () => {
         const view = store.get(task.id, cwd)
         const job = view.job
-        if (!job || job.kind !== 'land' || job.taskId !== task.id || !landingCheckout(client, cwd, job)) return
+        if (!job || job.kind !== 'land' || job.taskId !== task.id) return
+        if (!landingCheckout(client, cwd, job)) {
+          if (!checkingRoot && (job.state === 'queued' || job.state === 'running')) {
+            checkingRoot = true
+            void verifyLandingCheckout(client, cwd, job)
+              .then((matches) => {
+                if (matches && unsubscribe && store.get(task.id, cwd).job?.id === job.id) update()
+              })
+              .catch(() => {})
+              .finally(() => {
+                checkingRoot = false
+              })
+          }
+          return
+        }
         id = job.id
-        if (view.phase === 'canceling') show('Canceling queued landing…')
-        else if (job.state === 'queued')
+        const message = landingJobMessage(job)
+        if (!message) return
+        if (view.phase === 'unavailable')
+          show('Landing status unavailable. Check Git before retrying.')
+        else if (view.phase === 'canceling') show('Canceling queued landing…')
+        else if (job.state === 'queued' || job.state === 'running') {
           show(
-            job.position === 1 ? 'Queued · next' : 'Queued · #' + (job.position ?? 1),
+            message.content,
             undefined,
-            () => {
-              if (store.get(task.id, cwd).job?.id === job.id) void store.cancel(task.id, cwd)
-            },
+            job.state === 'queued'
+              ? () => {
+                  if (client.connected && current() && store.get(task.id, cwd).job?.id === job.id)
+                    void store.cancel(task.id, cwd)
+                }
+              : null,
           )
-        else if (job.state === 'running') show(label)
+          if (
+            !started &&
+            submitted === job.id &&
+            client.landingReceiptsAvailable &&
+            !owner.incognito
+          ) {
+            started = true
+            try {
+              void journal.startProgress(client, message)?.then((saved) => {
+                if (!saved)
+                  warn('Could not save landing progress. Keep the app open until landing finishes.')
+              })
+            } catch {
+              warn('Could not save landing progress. Keep the app open until landing finishes.')
+            }
+          }
+        } else if (started && submitted === job.id && message.notice?.type !== 'landed') {
+          void journal
+            .finishProgress(client, job)
+            .then((saved) => {
+              if (saved) changed()
+            })
+            .catch(() => warn('Could not save the landing result. Reopen Git to check again.'))
+        }
       }
       unsubscribe = store.subscribe(task.id, cwd, update)
       show('Requesting landing…')
@@ -179,7 +228,6 @@ export async function landTask(
       if (existing.phase === 'unavailable')
         throw new Error('Landing status unavailable. Check Git before retrying.')
       if (existing.job?.state === 'queued' || existing.job?.state === 'running') update()
-      let submitted: string | undefined
       outcome = await submitQueuedLanding(
         client,
         owner,
@@ -196,8 +244,11 @@ export async function landTask(
         catalog.type === 'taskState' ? catalog : undefined,
       )
       const admitted = store.get(task.id, cwd).job
-      if (admitted?.taskId !== task.id || admitted.kind !== 'land' ||
-          !await verifyLandingCheckout(client, cwd, admitted)) {
+      if (
+        admitted?.taskId !== task.id ||
+        admitted.kind !== 'land' ||
+        !(await verifyLandingCheckout(client, cwd, admitted))
+      ) {
         progress.message = null
         progress.cancel = null
         warn('Another task owns this landing. Check Git for its result.')
@@ -211,16 +262,8 @@ export async function landTask(
       outcome = await legacyLand(client, owner, base, storage, stopped)
       if ('alreadyLanded' in outcome && current()) alreadyLanded?.()
     }
-    if ('landed' in outcome)
-      show('Landed on ' + outcome.landed.base, { type: 'landed', ...outcome.landed })
-    else if ('alreadyLanded' in outcome)
-      show(outcome.alreadyLanded.base + ' already contains every commit here')
-    else
-      show(
-        'Landing onto ' +
-          outcome.conflict.base +
-          ' stopped midway — the conflicts are still in the working tree.',
-      )
+    const result = landingOutcomeMessage(id, outcome)
+    show(result.content, result.notice)
     return 'conflict' in outcome
   } catch (cause) {
     if (cause instanceof LandingCanceledError) {
@@ -231,5 +274,118 @@ export async function landTask(
     throw cause
   } finally {
     unsubscribe?.()
+    unsubscribe = undefined
+  }
+}
+
+// Reattach only to an admitted transcript operation. A Git panel submission
+// can use the same checkout without having a progress row or a Cancel action here.
+export function resumeLandingProgress(
+  client: WakuClient,
+  task: AgentSession,
+  daemon: string,
+  storage: Storage,
+  current: () => boolean,
+  existingId?: string,
+) {
+  if (
+    !client.landingQueueAvailable ||
+    !client.landingReceiptsAvailable ||
+    task.incognito ||
+    task.workspace?.kind !== 'worktree' ||
+    task.workspace.adoptedBy
+  )
+    return
+  const cwd = task.workspace.path
+  const taskId = task.id
+  const journal = landingReceipts(
+    {
+      daemon,
+      cwd,
+      taskId,
+      historyGeneration: task.history_generation ?? 0,
+      incognito: false,
+    },
+    storage,
+  )
+  const ids = new Set(journal.pendingProgress())
+  if (existingId) ids.add(existingId)
+  if (!ids.size) return
+  const progress = landingProgress(client, task)
+  const store = landingStore(client)
+  let active = true
+  let revision = 0
+  let cancel: (() => void) | null = null
+  async function update() {
+    const version = ++revision
+    const view = store.get(taskId, cwd)
+    const job = view.job
+    const valid = () => active && current() && version === revision
+    if (progress.cancel === cancel) progress.cancel = null
+    if (!job || !valid() || !ids.has(job.id) || job.taskId !== taskId || job.kind !== 'land') return
+    if (view.phase === 'unavailable' || !client.connected) {
+      progress.message = landingMessage(
+        job.id,
+        'Landing status unavailable. Check Git before retrying.',
+      )
+      return
+    }
+    if (!(await verifyLandingCheckout(client, cwd, job)) || !valid()) return
+    const message = landingJobMessage(job)
+    if (!message) return
+    progress.message =
+      view.phase === 'canceling' ? landingMessage(job.id, 'Canceling queued landing…') : message
+    if (job.state === 'queued' && view.phase === 'known') {
+      cancel = () => {
+        if (valid() && client.connected && store.get(taskId, cwd).job?.id === job.id)
+          void store.cancel(taskId, cwd)
+      }
+      progress.cancel = cancel
+    }
+    if (job.state === 'finished' || job.state === 'canceled') {
+      if (job.id === existingId && !journal.pendingProgress().includes(job.id)) {
+        // A GPUI progress receipt predates the One journal. Settle only an
+        // existing system row, without adding notices to any other task.
+        const result = await client.request(
+          {
+            type: 'saveLandingReceipt',
+            historyGeneration: task.history_generation ?? 0,
+            receipt: message,
+            settled: true,
+          },
+          taskId,
+        )
+        if (result.type === 'ack') ids.delete(job.id)
+      } else if (await journal.finishProgress(client, job, () => active && current()))
+        ids.delete(job.id)
+    }
+  }
+  function refresh() {
+    void update().catch(() => {
+      // Keep the receipt journal for a later reconnect or explicit Git recovery.
+    })
+  }
+  const unsubscribe = store.subscribe(taskId, cwd, refresh)
+  refresh()
+  // A completed or expired job can have fallen out of the latest queue snapshot.
+  void journal
+    .recover(
+      client,
+      () => active && current(),
+      (message) => {
+        if (!ids.delete(message.id)) return
+        if (!progress.message || progress.message.id === message.id) {
+          progress.message = message
+          progress.cancel = null
+        }
+      },
+    )
+    .catch(() => {
+      // The next connection or Git panel visit can retry the original receipt.
+    })
+  return () => {
+    active = false
+    unsubscribe()
+    if (progress.cancel === cancel) progress.cancel = null
   }
 }

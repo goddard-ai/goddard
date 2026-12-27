@@ -1,7 +1,9 @@
+import { landingReceipts } from './landing-receipt'
+import { landingMessage } from './landing-message'
 import { prepareLandingResolution, type LandingResolution } from './auto-resolve-landing'
 import { test, expect } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { landTask, landingProgress } from './landing-command'
+import { landTask, landingProgress, resumeLandingProgress } from './landing-command'
 import { paletteGit } from './palette-git'
 import { legacyConflict } from './git-landing-recovery'
 
@@ -18,7 +20,8 @@ function fixture() {
     setItem: (key: string, value: string) => data.set(key, value),
     removeItem: (key: string) => data.delete(key),
   } as unknown as Storage
-  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, canceled: false, owner: task.id }
+  const state = { latest: task, cwd: '/wt', root: '/wt', active: true, already: false, conflict: false, queued: false, running: false, canceled: false, owner: task.id }
+  let notify = () => {}
   const related: AgentSession[] = []
   const writes: any[] = []
   const job = () => ({
@@ -30,9 +33,9 @@ function fixture() {
     cwd: state.cwd,
     base: 'main',
     strategy: 'rebase',
-    state: state.canceled ? 'canceled' : state.queued ? 'queued' : 'finished',
+    state: state.canceled ? 'canceled' : state.queued ? 'queued' : state.running ? 'running' : 'finished',
     position: 2,
-    result: state.queued
+    result: state.queued || state.running
       ? null
       : state.already
       ? { type: 'land', outcome: { alreadyLanded: { base: 'main' } } }
@@ -44,7 +47,9 @@ function fixture() {
     connected: true,
     landingQueueAvailable: true,
     landingReceiptsAvailable: true,
-    subscribeLandingQueue() {},
+    subscribeLandingQueue(listener: (queue: string, version: number) => void) {
+      notify = () => listener('queue', 3)
+    },
     subscribeConnectionState() { return () => {} },
     createOperationId: () => id,
     async request(payload: any, taskId?: string) {
@@ -58,6 +63,8 @@ function fixture() {
       switch (operation.type) {
         case 'inspectBranchMetadata':
           return reply({ type: 'branchMetadata', snapshot: { repository: state.root, current: null, detached_head: 'stopped' } })
+        case 'landingJob':
+          return reply({ type: 'landingJob', job: job() })
         case 'landingQueue':
         case 'landingSnapshot':
           return reply({
@@ -99,7 +106,7 @@ function fixture() {
       () => {},
       () => {},
     )
-  return { client, state, progress, run, writes, data, task, owner, storage, related }
+  return { client, state, progress, run, writes, data, task, owner, storage, related, notify: () => notify() }
 }
 test('palette landing uses one task-scoped id for queue admission and transcript receipt', async () => {
   const f = fixture()
@@ -145,7 +152,15 @@ test('queued transcript action cancels the admitted landing without producing a 
   expect(f.progress.cancel).toBeFunction()
   f.progress.cancel?.()
   expect(await pending).toBe(false)
-  expect(f.writes[1]).toEqual({ taskId: 'a', operation: { type: 'cancelQueuedLanding', id } })
+  await Bun.sleep(0)
+  expect(f.writes[1].payload).toMatchObject({
+    type: 'saveLandingReceipt', settled: false, receipt: { id, content: 'Queued · #2' },
+  })
+  expect(f.writes[2]).toEqual({ taskId: 'a', operation: { type: 'cancelQueuedLanding', id } })
+  expect(f.writes[3].payload).toMatchObject({
+    type: 'saveLandingReceipt', settled: true, receipt: { id, content: 'Landing canceled' },
+  })
+  expect(f.data.size).toBe(0)
   expect(f.progress.cancel).toBeNull()
   expect(f.progress.message?.content).toBe('Landing canceled')
 })
@@ -292,4 +307,110 @@ test('only the original already-landed submission can request a commit reminder'
       undefined, () => { reminders++ })
     expect(reminders).toBe(mode === 'legacy' || mode === 'queued' ? 1 : 0)
   }
+})
+
+async function reopened() {
+  const f = fixture()
+  f.state.queued = true
+  const journal = landingReceipts(
+    { daemon: 'east', taskId: 'a', cwd: '/wt', historyGeneration: 4, incognito: false },
+    f.storage,
+  )
+  journal.remember(id)
+  await journal.startProgress(f.owner, landingMessage(id, 'Queued · #2'))
+  const resume = (task = f.task) =>
+    resumeLandingProgress(f.owner, task, 'east', f.storage, () => f.state.active)
+  return { ...f, resume }
+}
+
+test('reopening a queued transcript restores cancellation without another admission', async () => {
+  const f = await reopened()
+  const stop = f.resume()
+  await Bun.sleep(0)
+  expect(f.progress.message?.content).toBe('Queued · #2')
+  expect(f.progress.cancel).toBeFunction()
+  f.progress.cancel?.()
+  await Bun.sleep(0)
+  expect(f.progress.cancel).toBeNull()
+  expect(f.progress.message?.content).toBe('Landing canceled')
+  expect(f.writes.map(row => row.operation?.type ?? row.payload.type)).toEqual([
+    'saveLandingReceipt', 'cancelQueuedLanding', 'saveLandingReceipt',
+  ])
+  expect(f.writes[2].payload.settled).toBeTrue()
+  expect(f.data.size).toBe(0)
+  stop?.()
+})
+
+test('a restored job replaces its original progress row on completion', async () => {
+  const f = await reopened()
+  const stop = f.resume()
+  await Bun.sleep(0)
+  const cancel = f.progress.cancel
+  f.state.queued = false
+  f.notify()
+  await Bun.sleep(0)
+  cancel?.()
+  expect(f.progress.message?.notice?.type).toBe('landed')
+  expect(f.progress.cancel).toBeNull()
+  expect(f.writes).toHaveLength(2)
+  expect(f.writes[1].payload).toMatchObject({
+    type: 'saveLandingReceipt', settled: true, receipt: { id, notice: { type: 'landed' } },
+  })
+  expect(f.data.size).toBe(0)
+  stop?.()
+})
+
+test('rewritten history, other tasks, checkout changes and stale callbacks cannot cancel', async () => {
+  for (const mode of ['rewind', 'task', 'checkout', 'leave', 'unmount']) {
+    const f = await reopened()
+    if (mode === 'task') f.state.owner = 'other'
+    if (mode === 'checkout') f.state.cwd = '/other'
+    const stop = f.resume(mode === 'rewind' ? { ...f.task, history_generation: 5 } : f.task)
+    await Bun.sleep(0)
+    const cancel = f.progress.cancel
+    if (mode === 'leave') f.state.active = false
+    else if (mode !== 'unmount') expect(cancel).toBeNull()
+    if (mode === 'unmount') stop?.()
+    cancel?.()
+    await Bun.sleep(0)
+    expect(f.writes).toHaveLength(1)
+    stop?.()
+  }
+})
+
+test('a GPUI progress message can be settled after migration without creating another receipt', async () => {
+  const f = fixture()
+  f.writes.push({ operation: { type: 'priorAdmission' } })
+  f.state.conflict = true
+  const stop = resumeLandingProgress(f.owner, f.task, 'east', f.storage, () => true, id)
+  await Bun.sleep(0)
+  expect(f.writes).toHaveLength(2)
+  expect(f.writes[1].payload).toMatchObject({ settled: true, receipt: { id } })
+  expect(f.progress.message?.content).toContain('stopped midway')
+  stop?.()
+})
+
+test('a queued checkout alias loses its cancel action when the daemon starts the job', async () => {
+  const f = await reopened()
+  f.state.root = f.state.cwd = '/canonical/wt'
+  const stop = f.resume()
+  await Bun.sleep(0)
+  const cancel = f.progress.cancel
+  expect(cancel).toBeFunction()
+  f.state.queued = false
+  f.state.running = true
+  f.notify()
+  await Bun.sleep(0)
+  expect(f.progress.message?.content).toBe('Landing onto main…')
+  expect(f.progress.cancel).toBeNull()
+  cancel?.()
+  expect(f.writes).toHaveLength(1)
+  f.state.running = false
+  f.state.already = true
+  f.notify()
+  await Bun.sleep(0)
+  expect(f.progress.message?.content).toBe('main already contains every commit here')
+  expect(f.writes[1].payload).toMatchObject({ settled: true, receipt: { id } })
+  expect(f.data.size).toBe(0)
+  stop?.()
 })

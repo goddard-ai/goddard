@@ -34,7 +34,7 @@ import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { AttachmentPreview } from './attachment-preview'
 import { PastedTextAttachment } from './pasted-text-attachment'
 import { ActivityDiff } from './activity-diff'
-import { landingProgress } from './landing-command'
+import { landingProgress, resumeLandingProgress } from './landing-command'
 import { useSnapshot } from 'onyxia/valtio'
 import { LandedNotice } from './landed-notice'
 import { ActivityImage } from './activity-image'
@@ -150,6 +150,7 @@ export function TranscriptView({
   workspacePath,
   referencePath,
   landingPath,
+  landingDaemon,
   landingCurrent,
   landingCheckout,
   task,
@@ -205,6 +206,7 @@ export function TranscriptView({
   workspacePath?: string | null
   referencePath?: string | null
   landingPath?: string | null
+  landingDaemon?: string
   landingCurrent?: () => boolean
   landingCheckout?: string
   task: AgentSession
@@ -231,8 +233,32 @@ export function TranscriptView({
   const referenceRevision = useSnapshot(composerWorkItemRevision).value
   const progress = useSnapshot(landingProgress(client, task))
   const landingMessage = progress.message
+  const sourceRows = useMemo(() => live ? liveTranscriptRows(live) : transcriptRows(data), [data, live])
+  const existingLanding = useMemo(() => sourceRows.findLast(row => row.kind === 'message' &&
+    row.message.role === 'system' && !row.message.notice && !row.message.turn_id &&
+    ['Requesting landing…', '正在请求合入…', '取り込みを申請中…'].includes(row.message.content)), [sourceRows])
+  const existingId = existingLanding?.kind === 'message' ? existingLanding.message.id : undefined
+  const landingCurrentRef = useRef(landingCurrent)
+  landingCurrentRef.current = landingCurrent
+  const worktreePath = task.workspace?.kind === 'worktree' && !task.workspace.adoptedBy
+    ? task.workspace.path : null
+  useEffect(() => {
+    if (!client || !worktreePath || !landingDaemon || !landingCurrentRef.current) return
+    let stop: (() => void) | undefined
+    const unsubscribe = client.subscribeConnectionState(state => {
+      if (state !== 'connected') return
+      stop?.()
+      try {
+        stop = resumeLandingProgress(client, task, landingDaemon, localStorage,
+          () => !!landingCurrentRef.current?.(), existingId)
+      } catch {
+        // Storage can be unavailable. The Git panel still exposes the daemon queue.
+      }
+    })
+    return () => { unsubscribe(); stop?.() }
+  }, [client, task.id, task.incognito, task.history_generation, worktreePath, landingDaemon, existingId])
   const rows = useMemo(() => {
-    const result = live ? liveTranscriptRows(live) : transcriptRows(data)
+    const result = sourceRows.slice()
     const ids = new Set(result.map((row) => row.key))
     for (const preview of steerPreviews) {
       const key = `message-${preview.id}`
@@ -255,7 +281,12 @@ export function TranscriptView({
         },
       })
     }
-    if (landingMessage && !ids.has('message-' + landingMessage.id))
+    if (landingMessage && ids.has('message-' + landingMessage.id)) {
+      const index = result.findIndex(row => row.key === 'message-' + landingMessage.id)
+      const row = result[index]
+      if (row?.kind === 'message' && row.message.role === 'system' && !row.message.notice)
+        result[index] = { ...row, message: landingMessage as import('@waku/client').Message }
+    } else if (landingMessage)
       result.push({
         kind: 'message',
         key: 'message-' + landingMessage.id,
@@ -263,7 +294,7 @@ export function TranscriptView({
         partial: false,
       })
     return result
-  }, [data, live, steerPreviews, landingMessage])
+  }, [sourceRows, steerPreviews, landingMessage])
   const keys = useMemo(() => rows.map((row) => row.key), [rows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)

@@ -1,3 +1,4 @@
+import { landingMessage } from './landing-message'
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import { landingAcknowledgementKey, landingReceipts, type LandingCatalog } from './landing-receipt'
@@ -248,4 +249,68 @@ test('a private source never journals or broadcasts its landing to linked tasks'
   await journal.save(f.client, id, landed)
   expect(f.written.map((row) => row.task)).toEqual(['task'])
   expect(f.data.size).toBe(0)
+})
+
+test('a fast result waits for the initial progress write and settles its exact row', async () => {
+  const f = fixture()
+  const journal = landingReceipts(owner, f.storage)
+  journal.remember(id)
+  const calls: { id: string; settled: boolean; content: string }[] = []
+  let acknowledge!: () => void
+  const pending = new Promise<void>((resolve) => {
+    acknowledge = resolve
+  })
+  const client = {
+    connected: true,
+    async request(command: any) {
+      calls.push({
+        id: command.receipt.id,
+        settled: command.settled,
+        content: command.receipt.content,
+      })
+      if (!command.settled) await pending
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const opening = journal.startProgress(client, landingMessage(id, 'Landing…'))
+  const saving = journal.save(client, id, landed)
+  await Promise.resolve()
+  expect(calls).toHaveLength(1)
+  acknowledge()
+  await Promise.all([opening, saving])
+  expect(calls).toEqual([
+    { id, settled: false, content: 'Landing…' },
+    { id, settled: true, content: 'Landed on dev' },
+  ])
+  expect(f.data.size).toBe(0)
+})
+
+test('an expired job settles its saved progress while an uncertain initial write also tries insertion', async () => {
+  for (const acknowledged of [true, false]) {
+    const f = fixture()
+    const journal = landingReceipts(owner, f.storage)
+    journal.remember(id)
+    const writes: boolean[] = []
+    const client = {
+      connected: true,
+      landingReceiptsAvailable: true,
+      async request(command: any) {
+        if (command.type === 'workspace')
+          return { type: 'workspace', result: { type: 'landingJob', job: null } }
+        writes.push(command.settled)
+        if (writes.length === 1 && !acknowledged) throw new Error('offline')
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient
+    await journal.startProgress(client, landingMessage(id, 'Landing…'))
+    const outcomes: string[] = []
+    await landingReceipts(owner, f.storage).recover(
+      client,
+      () => true,
+      (message) => outcomes.push(message.content),
+    )
+    expect(outcomes[0]).toContain('expired')
+    expect(writes).toEqual(acknowledged ? [false, true] : [false, false, true])
+    expect(f.data.size).toBe(0)
+  }
 })
