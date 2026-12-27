@@ -15,7 +15,9 @@ import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
 import { retargetDraft, transferProjectDraft, type ProjectDraftStore } from './project-draft'
 import { peekRemoteDraftState, saveRemoteDraftState } from './remote-draft-state'
-import { changeComposerBranch } from './branch-choice'
+import { DraftSyncNotice } from './draft-sync-notice'
+import { invalidateCheckout } from './workspace-invalidation'
+import { branchBusy, changeComposerBranch } from './branch-choice'
 import { chooseDraftWorkspace, workspaceDefaults, type WorkspaceChoice, type WorkspacePreferences, type WorkspacePickerTarget } from './workspace-picker'
 import { remindAfterLanding } from './landing-commit-reminder'
 import type { LandingOwner, OwnerDelivery } from './auto-resolve-landing'
@@ -3079,6 +3081,13 @@ function DesktopWorkspace() {
       !isProjectlessPath(project.path, catalog.projectlessRoot))
   }
 
+  const draftProject = selectedTask && draftTask?.id === selectedTask.id &&
+    daemonConfig.kind === 'unconfigured' && !remoteSelected && phase === 'connected' &&
+    !preparedDrafts.current.has(selectedTask.id) &&
+    !uncertainTaskIds.has(selectedTask.id) && !selectedTask.boss_managed && !branchBusy(selectedTask.status)
+      ? moveProjectFor(selectedTask) : null
+  const draftSyncCwd = draftProject && (selectedTask?.workspace?.kind === 'newWorktree' ? draftProject.path : gitCwd)
+
   async function changeDraftWorkspace(
     client: WakuClient, task: AgentSession, projectPath: string,
     choice: WorkspaceChoice, preferences: WorkspacePreferences,
@@ -4599,6 +4608,7 @@ function DesktopWorkspace() {
     remote?: DesktopTerminal['remote']
     command?: CustomCommand
     background?: boolean
+    syncCommand?: boolean
   }) {
     const { launchDirectory = cwd, command, background = false } = options ?? {}
     if (!background) setStandaloneDock(null)
@@ -4613,6 +4623,7 @@ function DesktopWorkspace() {
       customTitle: command?.name?.trim() || undefined,
       command,
       backgroundCommand: background,
+      syncCommand: options?.syncCommand,
       openedAt: Date.now(),
       error: null,
       exited: false,
@@ -7097,6 +7108,7 @@ function DesktopWorkspace() {
                   }
                   onShellEvent={(event) => {
                     if (event.type === 'command-exit' && terminal.backgroundCommand) {
+                      if (terminal.syncCommand) invalidateCheckout(client, terminal.cwd, terminal.owner)
                       const name = terminal.command?.name?.trim() || 'Command'
                       if (!remoteSelected && selectedTaskRef.current?.id === terminal.owner) {
                         setTaskToast(({ version }) => ({
@@ -7502,6 +7514,27 @@ function DesktopWorkspace() {
             ) : selectedTask && draftTask?.id === selectedTask.id ? (
               <>
                 <div className="empty-title">New task</div>
+                {draftSyncCwd && connectedClient && !movingWorktree && (
+                  <DraftSyncNotice
+                    key={JSON.stringify([selectedTask.id, draftSyncCwd, selectedTask.workspace])}
+                    client={connectedClient}
+                    cwd={draftSyncCwd}
+                    taskId={selectedTask.id}
+                    daemon={daemonIdentity}
+                    planned={selectedTask.workspace?.kind === 'newWorktree' ? selectedTask.workspace : undefined}
+                    autoFetch={desktopPreferences.autoFetchRemotes}
+                    merge={desktopPreferences.syncWithMerge}
+                    running={terminals.some(item => item.cwd === draftSyncCwd && item.syncCommand &&
+                      item.backgroundCommand && !item.exited && !item.error)}
+                    current={() => selectedTaskRef.current === selectedTask &&
+                      connectedClientRef.current === connectedClient && !movingDraft.current &&
+                      !preparedDrafts.current.has(selectedTask.id)}
+                    notify={pushNotice}
+                    run={command => createTerminal(draftSyncCwd, selectedTask.id, false, {
+                      command, background: true, syncCommand: true,
+                    })}
+                  />
+                )}
                 {uncertainTaskIds.has(selectedTask.id) && (
                   <button
                     type="button"

@@ -34,6 +34,7 @@ export type DesktopTerminal = {
   command?: CustomCommand
   commandTerminal?: boolean
   backgroundCommand?: boolean
+  syncCommand?: boolean
   detached?: DetachedTerminalReason
   resume?: boolean
   deferred?: boolean

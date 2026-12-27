@@ -1,3 +1,4 @@
+import { readDraftSync, draftSyncScript } from '../src/draft-sync'
 import { refreshUpstream } from '../src/upstream-refresh'
 import { watchLandedStatus } from '../src/landed-status'
 import { createTerminalCommand } from '../src/terminal-command'
@@ -714,6 +715,10 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   } finally {
     unwatch()
   }
+  const draftSync = await readDraftSync({ client, cwd: worktree })
+  if (draftSync?.behind !== 1 || draftSync.base !== 'smoke-worktree' ||
+    draftSyncScript(draftSync, false) !== 'git -c core.editor=true -c sequence.editor=true pull --rebase')
+    throw new Error('Draft sync did not offer a rebase pull for the peer commit.')
   const fetched = await loadCommitReview(context)
   if (
     !invalidated ||

@@ -260,17 +260,7 @@ export async function changeComposerBranch(
   const storage = journals ?? localStorage
   const checkout = JSON.stringify([daemon, cwd])
   const panel = gitPanelFor(checkout)
-  const clear = () => {
-    const landing = observedLanding(client, task.id, cwd)
-    return (
-      (!landing ||
-        (landing.phase === 'known' && (!landing.job || landing.job.state === 'finished'))) &&
-      !pendingLandingConflict(storage, landing, daemon, cwd, task.id, remoteScope, client) &&
-      ['pending-sync', 'pending-commit', 'legacy-landing'].every(
-        (key) => storage.getItem('goddard.one.' + key + ':' + checkout) === null,
-      )
-    )
-  }
+  const clear = () => checkoutJournalsClear(client, task.id, cwd, daemon, storage, remoteScope)
   const finish = (!panel || panel.available()) && clear() && beginGitOperation(checkout)
   if (!finish) throw new Error('Another Git operation needs attention.')
   let visit: ReturnType<typeof watchGitCheckout> | undefined
@@ -284,4 +274,24 @@ export async function changeComposerBranch(
     panel?.changing(false)
     invalidateCheckout(client, cwd, task.id)
   }
+}
+
+export function checkoutJournalsClear(
+  client: WakuClient,
+  taskId: string,
+  cwd: string,
+  daemon: string,
+  storage: Pick<Storage, 'getItem'>,
+  remoteScope?: string,
+) {
+  const checkout = JSON.stringify([daemon, cwd])
+  const landing = observedLanding(client, taskId, cwd)
+  return (
+    (!landing ||
+      (landing.phase === 'known' && (!landing.job || landing.job.state === 'finished'))) &&
+    !pendingLandingConflict(storage, landing, daemon, cwd, taskId, remoteScope, client) &&
+    ['pending-sync', 'pending-commit', 'legacy-landing'].every(
+      (key) => storage.getItem('goddard.one.' + key + ':' + checkout) === null,
+    )
+  )
 }

@@ -389,6 +389,31 @@
     "ja": "%{count} コミット進んでいます",
     "zh-CN": "领先 %{count} 个提交"
   },
+  "sync.pull": {
+    "en": "Pull changes",
+    "ja": "変更をプル",
+    "zh-CN": "拉取更改"
+  },
+  "sync.push": {
+    "en": "Push changes",
+    "ja": "変更をプッシュ",
+    "zh-CN": "推送更改"
+  },
+  "sync.command_hint": {
+    "en": "Runs %{command} in a terminal",
+    "ja": "ターミナルで %{command} を実行します",
+    "zh-CN": "在终端中运行 %{command}"
+  },
+  "sync.refreshing": {
+    "en": "Refreshing…",
+    "ja": "更新中…",
+    "zh-CN": "正在刷新…"
+  },
+  "sync.on_base": {
+    "en": "%{base} · %{summary}",
+    "ja": "%{base} · %{summary}",
+    "zh-CN": "%{base} · %{summary}"
+  },
   "errors.remote_host_path": {
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",
     "ja": "このパスはデーモンホスト上にあるため、デスクトップアプリでは開けません",

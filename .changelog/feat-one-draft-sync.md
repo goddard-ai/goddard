@@ -1,0 +1,1 @@
+- Show incoming and outgoing commits for the branch a new task will use in One, with terminal actions to pull or push.
