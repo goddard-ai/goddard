@@ -1,7 +1,14 @@
-import type { AgentSession, Project, WakuClient } from '@waku/client'
+import { loadComposerDrafts, type AgentSession, type Project, type WakuClient } from '@waku/client'
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { createComposerDraftStore } from '../src/composer-draft-store'
+import { restoreRewindDraft } from '../src/restore-rewind-draft'
+import {
+  createRewindWorkflow,
+  inspectRewindReplacement,
+  rewindMessageVersion,
+} from '../src/rewind-workflow'
 import { createForkRecovery } from '../src/fork-recovery'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { findRecordedFork, forkResponse } from '../src/response-fork'
@@ -210,7 +217,46 @@ export async function checkResponseFork(
     deepEqual(JSON.parse(await readFile(ledger, 'utf8')), { sourceTurns: 4, children: [2] })
   }
   await verify(client)
-  return verify
+  return async (observer: WakuClient) => {
+    await verify(observer)
+    const current = await observer.request({ type: 'getSettings' })
+    ok(current.type === 'settings')
+    const enabled = await observer.request({
+      type: 'updateSettings',
+      settings: {
+        ...current.settings,
+        composer_drafts_experiment_enabled: true,
+        provider_binary_overrides: { ...current.settings.provider_binary_overrides, codex: binary },
+      },
+    })
+    equal(enabled.type, 'ack')
+    try {
+      const checkRecovered = await checkProviderRewind(observer, source, cwd, peer, () =>
+        verify(observer),
+      )
+      async function verifyHistories(reader: WakuClient) {
+        await checkRecovered(reader)
+        if (reader.responseForkReceiptsAvailable)
+          equal((await findRecordedFork(reader, source.id, operationId))?.id, childId)
+        const child = await reader.request({ type: 'hydrateSession', sessionId: childId })
+        ok(child.type === 'session' && child.session)
+        deepEqual(child.session.provider_cursor, {
+          provider: 'codex',
+          threadId: 'independent-history',
+        })
+        equal(git(cwd, 'rev-parse', child.session.turns[1]!.checkpoint!.git_ref), commit)
+        deepEqual(JSON.parse(await readFile(ledger, 'utf8')), { sourceTurns: 4, children: [2, 2] })
+      }
+      await verifyHistories(observer)
+      return verifyHistories
+    } finally {
+      const restored = await observer.request({
+        type: 'updateSettings',
+        settings: current.settings,
+      })
+      equal(restored.type, 'ack')
+    }
+  }
 }
 
 async function waitForForkSignal(peer: string) {
@@ -218,5 +264,109 @@ async function waitForForkSignal(peer: string) {
   while (!(await Bun.file(join(peer, 'forked')).exists())) {
     if (Date.now() >= deadline) throw new Error('The provider did not reach the fork boundary.')
     await Bun.sleep(20)
+  }
+}
+
+// Rewind the third prompt using the checkpoint at the end of turn two.
+// The source and its previously forked sibling share the worktree.
+async function checkProviderRewind(
+  client: WakuClient,
+  source: AgentSession,
+  cwd: string,
+  peer: string,
+  verifyUnchanged: () => Promise<void>,
+) {
+  const records = new Map<string, string>()
+  const storage: Storage = {
+    getItem: (key: string) => records.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      records.set(key, value)
+    },
+    removeItem: (key: string) => {
+      records.delete(key)
+    },
+    get length() {
+      return records.size
+    },
+    key: (index: number) => Array.from(records.keys())[index] ?? null,
+    clear: () => records.clear(),
+  }
+  const message = source.messages[4]!
+  const target = {
+    taskId: source.id,
+    messageId: message.id,
+    turnId: source.turns[2]!.id,
+    turnCount: 3,
+    historyGeneration: source.history_generation ?? 0,
+    cwd,
+  }
+  const prompt = 'Revised question three'
+  const version = rewindMessageVersion(message)
+  const flow = createRewindWorkflow(storage, cwd)
+  let sends = 0
+  async function failSend() {
+    sends++
+    throw new Error('Fixture stopped before replacement submission.')
+  }
+  const execute = () => flow.execute(client, target, prompt, version, failSend)
+  const mode = join(peer, 'mode')
+  await writeFile(mode, 'rejected')
+  const refused = await execute()
+  ok(refused.kind === 'uncertain' && refused.phase === 'rewinding')
+  ok(
+    refused.message.includes('provider rewind') &&
+      refused.message.includes('original worktree was restored'),
+    refused.message,
+  )
+  equal(sends, 0)
+  const failed = flow.pending(source.id)
+  ok(failed && failed.prompt === prompt)
+  await rejects(execute(), /already pending/)
+  await verifyUnchanged()
+  flow.clearAfterInspection(source.id, failed)
+
+  await writeFile(mode, 'rewind')
+  const retry = await execute()
+  ok(retry.kind === 'uncertain' && retry.phase === 'sending', JSON.stringify(retry))
+  equal(sends, 1)
+  equal(await readFile(join(cwd, 'unstaged.txt'), 'utf8'), 'answer two\n')
+  async function loadRewound(reader: WakuClient) {
+    const loaded = await reader.request({ type: 'hydrateSession', sessionId: source.id })
+    ok(loaded.type === 'session' && loaded.session)
+    const task = loaded.session
+    // GPUI 0.18.0 predates history_generation. Check it again on the One
+    // daemon after the old daemon has opened and closed the same store.
+    if (reader.checkedRewindAvailable || task.history_generation !== undefined)
+      equal(task.history_generation, target.historyGeneration + 1)
+    deepEqual(task.provider_cursor, { provider: 'codex', threadId: 'rewound-history' })
+    deepEqual(
+      task.messages.map((m) => m.id),
+      source.messages.slice(0, 4).map((m) => m.id),
+    )
+    return task
+  }
+  const task = await loadRewound(client)
+  const resumed = createRewindWorkflow(storage, cwd)
+  const pending = resumed.pending(task.id)
+  ok(pending && pending.phase === 'sending')
+  equal(await inspectRewindReplacement(client, pending), 'not-observed')
+  const drafts = createComposerDraftStore(client)
+  try {
+    await drafts.load()
+    const restored = await resumed.restore(task.id, pending, (record) =>
+      restoreRewindDraft(drafts, task, record),
+    )
+    equal(restored, true)
+    await rejects(execute(), /already pending/)
+    resumed.clearAfterInspection(task.id, pending)
+    equal(resumed.pending(task.id), null)
+    equal(sends, 1)
+  } finally {
+    drafts.setClient(null)
+  }
+  return async (reader: WakuClient) => {
+    await loadRewound(reader)
+    const saved = await loadComposerDrafts(reader)
+    equal(saved.sessions?.[task.id]?.text, prompt)
   }
 }

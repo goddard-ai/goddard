@@ -59,7 +59,8 @@ for line in sys.stdin:
                 time.sleep(0.02)
         if mode == "lost":
             os._exit(0)
-        emit(request, {"thread": {"id": "independent-history"}})
+        child = "rewound-history" if mode == "rewind" else "independent-history"
+        emit(request, {"thread": {"id": child}})
     elif method in ("thread/revert", "thread/rollback"):
         ledger = json.loads(ledger_path.read_text())
         ledger["sourceTurns"] -= 1
