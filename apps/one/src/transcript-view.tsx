@@ -1,3 +1,4 @@
+import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
 import { ActivityGroupHeader, ActivityHeader } from './activity-header'
 import { CheckoutLinks, ReviewFileLink } from './git-review-links'
 import { activityDetailPath, earlierTranscriptReference, resolveTranscriptReference, transcriptReferencePath } from './file-finder-links'
@@ -667,9 +668,11 @@ export function TranscriptView({
                       {isOpen && (
                         <div>
                           {activity.reasoning?.content && (
-                            <div className="activity-detail">
-                              <pre>{activity.reasoning.content}</pre>
-                            </div>
+                            <ActivityReasoning
+                              source={activity.reasoning.content}
+                              live={row.liveReasoningId === activity.id}
+                              onLinkPress={onLinkPress && ((target) => openLink(target))}
+                            />
                           )}
                           {!activity.reasoning &&
                             reasoningPayload &&
@@ -685,21 +688,6 @@ export function TranscriptView({
                             ) : (
                               <div>Reasoning is unavailable.</div>
                             ))}
-                          {sections.map((section) => (
-                            <div className="activity-detail" key={section.kind}>
-                              {section.label && <div>{section.label}</div>}
-                              <pre>
-                                {section.kind === 'output' && outputFind?.entryId === activity.id ? (
-                                  <MatchedOutput
-                                    raw={activity.output ?? ''}
-                                    content={section.content}
-                                    find={outputFind}
-                                    reveal={outputReveal}
-                                  />
-                                ) : section.content}
-                              </pre>
-                            </div>
-                          ))}
                           {!!activity.file_changes?.length && (
                             <ActivityDiff
                               changes={activity.file_changes}
@@ -707,9 +695,30 @@ export function TranscriptView({
                               open={onLinkPress}
                             />
                           )}
-                          {activity.image_urls?.map((source, index) => (
-                            <ActivityImage key={index} client={client} source={source} />
-                          ))}
+                          {!activity.reasoning && (!!sections.length || !!activity.image_urls?.length) && (
+                            <ActivityDetails>
+                              {sections.map((section) => (
+                                <ActivitySection
+                                  key={section.kind}
+                                  section={section}
+                                  command={activity.kind === 'command'}
+                                  live={!activity.complete && outputFind?.entryId !== activity.id}
+                                >
+                                  {section.kind === 'output' && outputFind?.entryId === activity.id ? (
+                                    <MatchedOutput
+                                      raw={activity.output ?? ''}
+                                      content={section.content}
+                                      find={outputFind}
+                                      reveal={outputReveal}
+                                    />
+                                  ) : null}
+                                </ActivitySection>
+                              ))}
+                              {activity.image_urls?.map((source, index) => (
+                                <ActivityImage key={index} client={client} source={source} />
+                              ))}
+                            </ActivityDetails>
+                          )}
                           {payloads
                             .filter(
                               (payload) =>

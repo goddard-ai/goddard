@@ -345,13 +345,6 @@ pre {
   color: var(--text-secondary);
   font-size: calc(12.5px * var(--ui-font-scale, 1));
 }
-.activity-detail {
-  padding: 6px 0;
-}
-.activity-detail pre {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
 .message-copy svg {
   width: 14px;
   height: 14px;
