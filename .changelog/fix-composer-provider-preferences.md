@@ -1,0 +1,1 @@
+- Composer preferences now remember Copilot, Goose, and Muse across restarts.
