@@ -7,7 +7,7 @@ import type {
   WakuClient,
 } from '@waku/client'
 import { proxy, readonly } from 'onyxia/valtio'
-import { loadTaskDrafts, saveTaskDraft } from './composer-drafts'
+import { isEmptyComposerDraft, loadTaskDrafts, saveTaskDraft } from './composer-drafts'
 import type { QueueSaveEntry, QueueSaveJournal } from './queue-save-journal'
 
 type Task = Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string }
@@ -18,6 +18,7 @@ type Slot = {
   error: string | null
   version: number
   saveEpoch: number
+  localOnly: boolean
   incognito: boolean
 }
 type DraftState = {
@@ -242,10 +243,14 @@ export function createComposerDraftStore(
           error: null,
           version: ++nextVersion,
           saveEpoch: 0,
+          localOnly: false,
           incognito: false,
         }
       }
       for (const [id, slot] of Object.entries(state$.drafts)) {
+        // Clearing a draft created offline or with persistence disabled has
+        // no daemon-side effect until we have actually tried to save it.
+        if (slot.localOnly && !slot.incognito && isEmptyComposerDraft(slot.draft)) continue
         const previous = versions.get(id)
         if (
           slot.incognito ||
@@ -284,6 +289,7 @@ export function createComposerDraftStore(
         error: null,
         version: ++nextVersion,
         saveEpoch: 0,
+        localOnly: state$.status !== 'ready',
         incognito: Boolean(task.incognito),
       }
       state$.drafts[task.id] = slot
@@ -355,6 +361,8 @@ export function createComposerDraftStore(
         ) {
           const version = slot.version
           const draft = { ...slot.draft }
+          // A lost acknowledgement can still mean the daemon stored this draft.
+          slot.localOnly = false
           await saveTaskDraft(currentClient, task, draft)
           if (clientGeneration !== saveGeneration) return
           slot = state$.drafts[task.id]

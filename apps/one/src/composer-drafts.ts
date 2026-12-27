@@ -38,6 +38,10 @@ export async function loadTaskDrafts(
   }
 }
 
+export function isEmptyComposerDraft(draft: ComposerDraft) {
+  return !draft.text?.length && !draft.attachments?.length && !draft.annotations?.length
+}
+
 /** Persist a full draft after checking that draft synchronization is enabled. */
 export async function saveTaskDraft(
   client: WakuClient,
@@ -45,13 +49,12 @@ export async function saveTaskDraft(
   draft: ComposerDraft,
 ): Promise<void> {
   if (session.incognito) throw new Error('Incognito task drafts cannot be persisted.')
-  const empty = !draft.text?.length && !draft.attachments?.length && !draft.annotations?.length
   await applyComposerDraftChanges(client, [
     {
       target: session.draftProjectId
         ? { type: 'newSession', projectId: session.draftProjectId }
         : { type: 'session', sessionId: session.id },
-      draft: empty ? null : draft,
+      draft: isEmptyComposerDraft(draft) ? null : draft,
     },
   ])
 }

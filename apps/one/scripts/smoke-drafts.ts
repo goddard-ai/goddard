@@ -1,4 +1,5 @@
 import { loadComposerDrafts, type AgentSession, type WakuClient } from '@waku/client'
+import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget, saveTaskDraft } from '../src/composer-drafts'
 import { desktopDeepLink } from '../src/desktop-deep-link'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
@@ -6,16 +7,31 @@ import { bindRemoteDrafts } from '../src/remote-service-bindings'
 import { remoteDraftStore } from '../src/remote-composer'
 import { createRemoteDaemons, type RemoteLinkFactory } from '../src/remote-daemons'
 
-export async function enableFixtureDrafts(client: WakuClient) {
+export async function setFixtureDrafts(client: WakuClient, enabled: boolean) {
   const settings = await client.request({ type: 'getSettings' })
   if (settings.type !== 'settings') throw new Error('Could not read fixture daemon settings.')
-  if (!settings.settings.composer_drafts_experiment_enabled) {
+  if (settings.settings.composer_drafts_experiment_enabled !== enabled) {
     const updated = await client.request({
       type: 'updateSettings',
-      settings: { ...settings.settings, composer_drafts_experiment_enabled: true },
+      settings: { ...settings.settings, composer_drafts_experiment_enabled: enabled },
     })
-    if (updated.type !== 'ack') throw new Error('Could not enable drafts in the fixture daemon.')
+    if (updated.type !== 'ack') throw new Error('Could not change draft persistence in the fixture daemon.')
   }
+}
+
+export async function checkDisabledDraft(client: WakuClient, task: AgentSession) {
+  const store = createComposerDraftStore(client)
+  await setFixtureDrafts(client, false)
+  await store.load()
+  if (store.status !== 'disabled') throw new Error('The fixture did not disable draft persistence.')
+  store.edit(task, 'Temporary text')
+  store.edit(task, '')
+  await store.save(task)
+  await setFixtureDrafts(client, true)
+  await store.load()
+  const restored = store.drafts[task.id]?.draft
+  if (restored?.text !== 'Smoke test draft' || restored.attachments?.length !== 1)
+    throw new Error('Clearing a temporary edit replaced an unseen saved draft.')
 }
 
 export async function stageLinkedDraft(
@@ -25,7 +41,7 @@ export async function stageLinkedDraft(
 ) {
   const projectId = task.project_id
   const target = composerDraftTarget({ id: 'draft' }, projectId)
-  await enableFixtureDrafts(link.client)
+  await setFixtureDrafts(link.client, true)
   await saveTaskDraft(link.client, target, { text: 'Existing draft' })
   // The enclosing SSH fixture owns the connection through its reconnect check.
   const remotes = createRemoteDaemons(async () => ({ ...link, close() {} }))

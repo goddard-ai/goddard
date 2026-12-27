@@ -33,7 +33,7 @@ import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
 import { sendPrompt } from '../src/send-prompt'
 import { checkReclaimSpace } from './smoke-reclaim-space'
-import { enableFixtureDrafts } from './smoke-drafts'
+import { checkDisabledDraft, setFixtureDrafts } from './smoke-drafts'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
@@ -806,7 +806,7 @@ async function checkDirectRemote(address: string, task: AgentSession, project: P
   await mkdir(peerData)
   const peerDaemon = makeDaemon(peerData)
   const peer = await connect(peerDaemon)
-  await enableFixtureDrafts(peer)
+  await setFixtureDrafts(peer, true)
   const peerRepository = join(peerData, 'repository')
   const peerWorktree = join(peerData, 'worktree')
   await createRepository(peerRepository)
@@ -1210,7 +1210,7 @@ try {
     })
     if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
       throw new Error('The GPUI daemon did not save the upgrade fixture.')
-    await enableFixtureDrafts(previous)
+    await setFixtureDrafts(previous, true)
     await saveTaskDraft(previous, legacy.task, { text: legacyTaskDraft })
     await saveTaskDraft(previous, { id: 'new:' + project.id, draftProjectId: project.id }, {
       text: legacyProjectDraft,
@@ -1225,7 +1225,7 @@ try {
   if (legacy) {
     await checkUpgradeDrafts(first, legacy.task, legacyTaskDraft)
     await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })
-  } else await enableFixtureDrafts(first)
+  } else await setFixtureDrafts(first, true)
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
   if (catalog.type !== 'taskState' || (!legacy && catalog.sessions.length))
     throw new Error('The bundled daemon did not return the expected initial workspace.')
@@ -1289,6 +1289,7 @@ try {
     throw new Error('Pasted text did not use the expected UTF-8 size boundary.')
   const attachment = await importPastedText(first, large.text, large.bytes, () => first.connected)
   await saveTaskDraft(first, task, { text: 'Smoke test draft', attachments: [attachment] })
+  await checkDisabledDraft(first, task)
   const queue = createFollowUpStore(() => {}, async () => {}, async () => {})
   queue.setClient(first)
   const queuedId = await queue.enqueue(task, 'Unsent smoke test follow-up')

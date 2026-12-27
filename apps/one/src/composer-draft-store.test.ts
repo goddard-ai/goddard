@@ -297,3 +297,40 @@ test('reconnect keeps a pending edit and retries it on the new connection', asyn
   expect(writes[0]?.changes[0].draft.text).toBe('keep this')
   expect(snapshot(store).drafts.a?.dirty).toBe(false)
 })
+
+test('an empty edit made before the first enabled load cannot delete an unseen project draft', async () => {
+  let enabled = false
+  const writes: unknown[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: enabled } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { new_sessions: { repo: { text: 'Saved' } } } }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  const target = composerDraftTarget({ id: 'draft' }, 'repo')
+  await store.load()
+  store.edit(target, 'Temporary')
+  store.clearSubmitted(target, store.drafts[target.id]!.version)
+  await store.save(target)
+  enabled = true
+  await store.load()
+  expect(store.drafts[target.id]?.draft.text).toBe('Saved')
+  expect(writes).toEqual([])
+
+  // The saved text is now visible, so a later explicit clear must survive reconnect.
+  enabled = false
+  await store.load()
+  store.edit(target, '')
+  enabled = true
+  await store.load()
+  await store.save(target)
+  expect(writes).toEqual([{
+    type: 'applyComposerDraftChanges',
+    changes: [{ target: { type: 'newSession', projectId: 'repo' }, draft: null }],
+  }])
+})
