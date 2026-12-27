@@ -8148,22 +8148,25 @@ impl Waku {
             .relative()
             .w_full()
             .pb(px(SIDEBAR_SESSION_ROW_GAP))
-            // Paint behind the row so hover and selection stay on top. Bridge
-            // the gap only when the next row belongs to the same group.
+            .child(row)
+            // Keep the outline visible over selection and bridge only gaps within the group.
             .when(connects_above || connects_below, |element| {
                 element.child(
                     div()
-                        .debug_selector(|| format!("sidebar-related-task-background-{session_id}"))
+                        .debug_selector(|| format!("sidebar-related-task-outline-{session_id}"))
                         .absolute()
                         .inset_0()
-                        .bg(theme.text.opacity(0.035))
-                        .when(!connects_above, |bg| bg.rounded_t(px(12.0)))
-                        .when(!connects_below, |bg| {
-                            bg.bottom(px(SIDEBAR_SESSION_ROW_GAP)).rounded_b(px(12.0))
+                        .border_l_1()
+                        .border_r_1()
+                        .border_color(theme.text.opacity(0.16))
+                        .when(!connects_above, |edge| edge.border_t_1().rounded_t(px(9.0)))
+                        .when(!connects_below, |edge| {
+                            edge.bottom(px(SIDEBAR_SESSION_ROW_GAP))
+                                .border_b_1()
+                                .rounded_b(px(9.0))
                         }),
                 )
             })
-            .child(row)
             .when(
                 selected
                     && self

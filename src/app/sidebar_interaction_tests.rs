@@ -897,8 +897,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
     let (fixture, cx) = open_waku_fixture(cx);
     let child = fixture.sessions.today.id;
     let parent = fixture.sessions.yesterday.id;
-    let parent_background = leaked(format!("sidebar-related-task-background-{parent}"));
-    let child_background = leaked(format!("sidebar-related-task-background-{child}"));
+    let parent_outline = leaked(format!("sidebar-related-task-outline-{parent}"));
+    let child_outline = leaked(format!("sidebar-related-task-outline-{child}"));
     fixture.view.update(cx, |this, cx| {
         this.state.boss_experiment_enabled = false;
         this.state.sidebar_grouping = SidebarGrouping::Date;
@@ -916,8 +916,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds(child_background).is_none());
-    assert!(cx.debug_bounds(parent_background).is_none());
+    assert!(cx.debug_bounds(child_outline).is_none());
+    assert!(cx.debug_bounds(parent_outline).is_none());
 
     fixture.view.update(cx, |this, cx| {
         this.state.sidebar_group_related_tasks = true;
@@ -930,8 +930,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
             .windows(2)
             .any(|rows| { rows == [SidebarRow::Session(child), SidebarRow::Session(parent)] })
     );
-    let top = cx.debug_bounds(child_background).unwrap();
-    let bottom = cx.debug_bounds(parent_background).unwrap();
+    let top = cx.debug_bounds(child_outline).unwrap();
+    let bottom = cx.debug_bounds(parent_outline).unwrap();
     let child_row = bounds_of(cx, format!("session-row-{child}"));
     let parent_row = bounds_of(cx, format!("session-row-{parent}"));
     assert_eq!(top.origin, child_row.origin);
@@ -944,8 +944,8 @@ fn sidebar_related_tasks_only_group_when_enabled(cx: &mut gpui::TestAppContext) 
         cx.notify();
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds(child_background).is_none());
-    assert!(cx.debug_bounds(parent_background).is_none());
+    assert!(cx.debug_bounds(child_outline).is_none());
+    assert!(cx.debug_bounds(parent_outline).is_none());
 }
 
 fn engaged_alt(view: &Entity<Waku>, cx: &mut gpui::VisualTestContext) -> Option<SidebarGroupAlt> {
