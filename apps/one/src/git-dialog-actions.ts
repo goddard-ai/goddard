@@ -163,7 +163,7 @@ export async function runCommitAction(
       throw new Error('Check the checkout and pending Git operations.')
     const action = commitAction(requested, message)
     if (action === 'push') {
-      await pushReviewedBranch(client, cwd, base, reviewed, current)
+      await pushReviewedBranch(client, cwd, base, review, current)
       return { notice: 'Pushed changes' }
     }
     const head = action === 'generate' && review.historyHead === undefined

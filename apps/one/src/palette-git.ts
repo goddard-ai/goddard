@@ -2,6 +2,7 @@ import type { GitRecoveryPanel } from './task-panel'
 import { observedLanding } from '@waku/client'
 import { checkLandingQueue, pendingLandingConflict } from './git-landing-recovery'
 import { landTask } from './landing-command'
+import { readCommitHead } from './git-commit-journal'
 import { pushReviewedBranch } from './git-push'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { eligibleWorktree, baseChoices } from './git-base'
@@ -317,7 +318,9 @@ export async function runPaletteGit(
       : null
   if (!snapshot || !active()) throw new Error('Could not confirm the selected checkout.')
   if (action === 'push') {
-    await pushReviewedBranch(client, cwd, base, snapshot, active)
+    const historyHead = snapshot.head ? undefined : await readCommitHead(client, cwd)
+    if (!active()) throw new Error('Could not confirm the selected checkout.')
+    await pushReviewedBranch(client, cwd, base, { reviewed: snapshot, historyHead }, active)
     return 'Push completed.'
   }
   if (!snapshot.upstream) throw new Error('This branch has no upstream.')

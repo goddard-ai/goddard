@@ -21,7 +21,7 @@ test('push checks branch ownership and never stages edits or retries an uncertai
       throw new Error('lost acknowledgement')
     },
   } as unknown as WakuClient
-  const push = (active = true) => pushReviewedBranch(client, '/repo', null, reviewed, () => active)
+  const push = (active = true) => pushReviewedBranch(client, '/repo', null, { reviewed, historyHead: undefined }, () => active)
   for (const change of [{ branch: 'other' }, { origin_url: 'other' }, { can_push: false }]) {
     snapshot = { ...reviewed, ...change }
     await expect(push()).rejects.toThrow('push target')

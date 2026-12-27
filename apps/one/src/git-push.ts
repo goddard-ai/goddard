@@ -1,4 +1,6 @@
 import type { GitPanelSnapshot, WakuClient } from '@waku/client'
+import type { CommitBaseline } from './git-commit-baseline'
+import { readCommitHead } from './git-commit-journal'
 
 type PushTarget = Pick<GitPanelSnapshot, 'branch' | 'origin_url' | 'upstream' | 'can_push'>
 
@@ -16,7 +18,7 @@ export async function pushReviewedBranch(
   client: WakuClient,
   cwd: string,
   base: string | null,
-  reviewed: GitPanelSnapshot,
+  { reviewed, historyHead }: Pick<CommitBaseline, 'reviewed' | 'historyHead'>,
   current: () => boolean,
   mode: 'standalone' | 'sync' = 'standalone',
 ) {
@@ -30,7 +32,14 @@ export async function pushReviewedBranch(
     throw new Error('Could not confirm the same push target. Review the branch and remote.')
   if (mode === 'sync' && (!next.upstream || next.upstream.behind !== 0 || next.upstream.ahead < 1))
     throw new Error('Upstream changed after the pull. Review the branch before pushing.')
-  if (next.head !== reviewed.head)
+  // Legacy snapshots omit HEAD even on a clean branch with outgoing commits.
+  const expected = reviewed.head || historyHead
+  if (!expected)
+    throw new Error('Could not confirm the reviewed commit. Refresh before pushing.')
+  const head = reviewed.head ? next.head : await readCommitHead(client, cwd)
+  if (!current() || !head)
+    throw new Error('Could not confirm the current commit. Refresh before pushing.')
+  if (next.head !== reviewed.head || head !== expected)
     throw new Error('The branch commit changed after review. Review the latest commit before pushing.')
   try {
     const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })

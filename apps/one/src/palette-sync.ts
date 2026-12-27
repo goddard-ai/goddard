@@ -257,7 +257,9 @@ export async function syncCheckout(
         pulled.upstream.behind !== 0) throw new Error(changed)
     if (pulled.upstream.ahead > 0) {
       if (!pulled.can_push || !pulled.head) throw new Error(changed)
-      await pushReviewedBranch(client, cwd, null, pulled, canPublish, 'sync')
+      await pushReviewedBranch(
+        client, cwd, null, { reviewed: pulled, historyHead: undefined }, canPublish, 'sync',
+      )
     }
     return result
   } finally {

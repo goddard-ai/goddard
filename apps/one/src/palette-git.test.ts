@@ -24,6 +24,8 @@ function fixture() {
               origin_url: 'origin',
             },
           })
+        case 'listCommits':
+          return reply({ type: 'commits', entries: [{ sha: state.head }] })
         case 'push':
           return reply({ type: 'ack' })
         case 'pullUpstream':
@@ -205,4 +207,16 @@ test('a changed detached HEAD cannot send pull conflict instructions to chat', a
   await resolve()
   expect(drafts).toHaveLength(1)
   expect(drafts[0]).toContain('git pull --rebase')
+})
+
+test('standalone palette push stops if legacy history moves during reinspection', async () => {
+  const { run, calls, state } = fixture()
+  let inspections = 0
+  state.inspect = () => {
+    if (++inspections === 2) state.head = 'replaced'
+  }
+  await expect(run('push')).rejects.toThrow('commit changed')
+  expect(calls.map(call => call.type)).toEqual([
+    'inspectGitPanel', 'listCommits', 'inspectGitPanel', 'listCommits',
+  ])
 })

@@ -331,19 +331,25 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     throw new Error('Unstaged edits must take priority over pushing ahead commits.')
   await writeFile(join(worktree, 'unstaged.txt'), 'original\n')
   const cleanAhead = await loadCommitReview(context)
+  const legacyAhead = await loadCommitReview(legacyContext)
+  if (!legacyAhead.historyHead) throw new Error('Clean legacy push review has no HEAD.')
   if (gitPanelPrimary(cleanAhead.reviewed) !== 'push')
     throw new Error('A clean ahead checkout should offer Push changes.')
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Moved HEAD after push review')
   const expectedHead = git(worktree, 'rev-parse', 'HEAD')
   await rejects(
-    pushReviewedBranch(client, worktree, 'main', pushReview.reviewed, context.current),
+    pushReviewedBranch(client, worktree, 'main', pushReview, context.current),
+    /commit changed after review/,
+  )
+  await rejects(
+    pushReviewedBranch(legacyContext.client, worktree, 'main', legacyAhead, context.current),
     /commit changed after review/,
   )
   if (git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== base)
     throw new Error('A stale push review published the new commit.')
   const readyToPush = await loadCommitReview(context)
-  await pushReviewedBranch(client, worktree, 'main', readyToPush.reviewed, context.current)
+  await pushReviewedBranch(client, worktree, 'main', readyToPush, context.current)
   if (
     git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== expectedHead ||
     git(worktree, 'diff', '--cached', '--name-only') ||
@@ -428,7 +434,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   if (gitPanelPrimary(staleUpstream.reviewed) !== 'push')
     throw new Error('The local branch should appear pushable before fetching the competing commit.')
   await rejects(
-    pushReviewedBranch(client, worktree, 'main', staleUpstream.reviewed, context.current),
+    pushReviewedBranch(client, worktree, 'main', staleUpstream, context.current),
     /Check the remote before retrying/,
   )
   if (

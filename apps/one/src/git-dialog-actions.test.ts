@@ -23,6 +23,7 @@ function fixture() {
   } as unknown as GitPanelSnapshot
   const state = {
     next: reviewed,
+    staged: true,
     unstaged: false,
     patch: '-old\n+one\n' as string | null,
     afterPatch: () => {},
@@ -60,7 +61,7 @@ function fixture() {
           return reply({
             type: 'commitSnapshot',
             snapshot: {
-              branch: 'topic', has_staged: true, has_unstaged: state.unstaged, can_push: true,
+              branch: 'topic', has_staged: state.staged, has_unstaged: state.unstaged, can_push: true,
               staged_additions: 1, additions: 3,
             },
           })
@@ -497,4 +498,38 @@ test('legacy staged and working patch reads never hold the same index lock concu
   await runCommitAction(context, review, 'commit', 'message', true, f.storage)
   expect(sources).toEqual(['staged', 'unstaged', 'staged', 'unstaged'])
   expect(f.calls.at(-1)).toMatchObject({ type: 'commit', include_unstaged: true })
+})
+
+test('legacy clean push checks the reviewed tip and ignores subsequent file edits', async () => {
+  const f = legacyIndex()
+  const edited = f.state.next
+  f.state.staged = false
+  f.state.next = { ...edited, staged: [], unstaged: [] }
+  const review = await loadCommitReview(f.context)
+  expect(review.historyHead).toBe('abc')
+  const push = () => runCommitAction(f.context, review, 'push', '', false, f.storage)
+  f.state.tip.sha = 'new'
+  await expect(push()).rejects.toThrow('commit changed')
+  f.state.tip.sha = 'abc'
+  f.state.afterHead = f.reconnect
+  await expect(push()).rejects.toThrow('current commit')
+  f.state.afterHead = () => {}
+  f.state.next = edited
+  await push()
+  expect(f.calls.filter(op => op.type === 'push')).toHaveLength(1)
+  expect(f.calls.some(op => op.type === 'collectReviewDiff')).toBe(false)
+  expect(f.values.size).toBe(0)
+})
+
+test('legacy push cannot use missing history as evidence of an unchanged commit', async () => {
+  for (const unavailable of ['review', 'dispatch']) {
+    const f = legacyIndex()
+    const fail = () => { throw new Error('history unavailable') }
+    if (unavailable === 'review') f.state.afterHead = fail
+    const review = await loadCommitReview(f.context)
+    f.state.afterHead = unavailable === 'dispatch' ? fail : () => {}
+    await expect(runCommitAction(f.context, review, 'push', '', false, f.storage))
+      .rejects.toThrow('Could not confirm')
+    expect(f.calls.some(op => op.type === 'push')).toBe(false)
+  }
 })

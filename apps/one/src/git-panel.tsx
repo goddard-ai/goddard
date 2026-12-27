@@ -457,7 +457,7 @@ function ReadyGitPanel({
       loading ||
       uncertain ||
       syncState ||
-      !snapshot?.can_push ||
+      !baseline?.reviewed.can_push ||
       confirmAll
     )
       return
@@ -470,7 +470,7 @@ function ReadyGitPanel({
     setNotice(null)
     const visit = watchGitCheckout(client, activeCheckout)
     try {
-      await pushReviewedBranch(client, cwd, base, snapshot, visit.current)
+      await pushReviewedBranch(client, cwd, base, baseline, visit.current)
       setNotice('Push completed.')
     } catch (cause) {
       reportGitIssue(

@@ -23,7 +23,7 @@ export async function captureCommitBaseline(
           () => null,
         )
       : null,
-    !reviewed.head && (reviewed.staged.length || reviewed.unstaged.length)
+    !reviewed.head && (reviewed.can_push || reviewed.staged.length || reviewed.unstaged.length)
       ? readCommitHead(client, cwd)
       : undefined,
   ])
