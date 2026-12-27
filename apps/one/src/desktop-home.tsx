@@ -144,6 +144,8 @@ import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { createTaskNotifications } from './task-notifications.macos'
+import { readGithubOverrides, saveGithubOverride, type GithubExperiment } from './github-experiments'
+import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
@@ -355,6 +357,7 @@ function DesktopWorkspace() {
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
     githubInbox: false,
+    githubReferences: false,
     dormantAfterDays: 7 as number | null,
   })
   const githubInboxDelivery = useMemo(
@@ -831,6 +834,12 @@ function DesktopWorkspace() {
 
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
+    try {
+      Object.assign(preferences, readGithubOverrides(desktopPreferencesOwner, localStorage))
+    } catch {
+      // Retain the imported desktop preferences if local storage is unavailable.
+    }
+    setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
     const disposeFonts = installFontShortcuts(preferences)
     const sidebar = readMacSidebarPreferences()
@@ -4861,6 +4870,21 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function changeGithubExperiment(field: GithubExperiment, enabled: boolean) {
+    try {
+      saveGithubOverride(desktopPreferencesOwner, field, enabled, localStorage)
+    } catch {
+      return false
+    }
+    if (field === 'githubReferences') setGithubReferences(enabled)
+    if (field === 'githubInbox' && !enabled) {
+      inboxReturnFocus.current = null
+      setInboxOpen(false)
+    }
+    setDesktopPreferences((current) => ({ ...current, [field]: enabled }))
+    return true
+  }
+
   const inboxReturnFocus = useRef<HTMLElement | null>(null)
   function closeInbox() {
     setInboxOpen(false)
@@ -6900,6 +6924,8 @@ function DesktopWorkspace() {
       )}
       {daemonSettings && workspaceCatalogs.current && (
         <DaemonSettingsPage
+          github={desktopPreferences}
+          changeGithub={changeGithubExperiment}
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}

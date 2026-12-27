@@ -118,8 +118,16 @@ export async function searchComposerWorkItems(
   }
 }
 
-const workspaces = new WeakMap<WakuClient, Map<string, Map<number, ComposerWorkItem>>>()
-export const composerWorkItemRevision = proxy({ value: 0 })
+let workspaces = new WeakMap<WakuClient, Map<string, Map<number, ComposerWorkItem>>>()
+export const composerWorkItemRevision = proxy({ value: 0, enabled: false })
+
+export function setGithubReferences(enabled: boolean) {
+  composerWorkItemRevision.enabled = enabled
+  if (!enabled) {
+    workspaces = new WeakMap()
+    composerWorkItemRevision.value++
+  }
+}
 
 export function rememberComposerWorkItems(
   client: WakuClient,

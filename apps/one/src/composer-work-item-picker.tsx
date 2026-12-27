@@ -4,6 +4,7 @@ import type { FileMentionTarget } from './composer-file-picker'
 import { fileFinderMatchRanges } from './file-finder-search'
 import {
   insertWorkItemMention,
+  composerWorkItemRevision,
   rememberComposerWorkItems,
   searchComposerWorkItems,
   workItemMentionTrigger,
@@ -73,9 +74,13 @@ export function useWorkItemMentionPicker(
     setDismissed(false)
   }, [scope, trigger?.start, trigger?.query])
   useEffect(() => {
-    if (!target || !scope || !trigger || !target.current()) return
+    if (!target) {
+      setResults(null)
+      return
+    }
+    if (!scope || !trigger || !target.current()) return
     let active = true
-    const current = () => active && target.current() && target.client.connected
+    const current = () => active && composerWorkItemRevision.enabled && target.current() && target.client.connected
     const query = trigger.query
     const timer = setTimeout(() => {
       void searchComposerWorkItems(target.client, target.cwd, query, current).then((result) => {

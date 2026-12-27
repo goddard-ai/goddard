@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { readGithubOverrides, saveGithubOverride } from './github-experiments'
 import type { WakuClient } from '@waku/client'
 import {
   buildLabel,
@@ -7,6 +8,7 @@ import {
   daemonSwitch,
   experimentsAcknowledged,
   sessionExperiments,
+  gitExperiments,
   listenerRows,
 } from './daemon-settings'
 
@@ -115,4 +117,30 @@ test('the composer drafts switch preserves unrelated settings and skips redundan
   expect(await daemonSwitch(field, client, false)).toBe(false)
   expect(await daemonSwitch(field, client, true)).toBe(true)
   expect(writes).toEqual([{ type: 'updateSettings', settings: { ...settings, [field]: true } }])
+})
+
+test('GitHub switches respect the experiments warning, group and individual search terms', () => {
+  expect(gitExperiments('GitHub', false)).toEqual([])
+  expect(gitExperiments('Git & review', true)).toEqual([
+    'githubReferences', 'sidebarPullRequests', 'githubInbox',
+  ])
+  expect(gitExperiments('GitHub inbox', true)).toEqual(['githubInbox'])
+  expect(gitExperiments('review comments', true)).toEqual(['sidebarPullRequests'])
+  expect(gitExperiments('agent prompts', true)).toEqual(['githubReferences'])
+})
+
+test('GitHub overrides follow the desktop profile and only replace explicit preferences', () => {
+  const values = new Map<string, string>()
+  const storage = {
+    setItem(key: string, value: string) { values.set(key, value) },
+    getItem(key: string) { return values.get(key) ?? null },
+  }
+  saveGithubOverride('local', 'githubReferences', false, storage)
+  saveGithubOverride('local', 'githubInbox', true, storage)
+  saveGithubOverride('other', 'sidebarPullRequests', false, storage)
+  expect(readGithubOverrides('other', storage)).toEqual({ sidebarPullRequests: false })
+  const legacy = { githubReferences: true, sidebarPullRequests: true, githubInbox: false }
+  expect({ ...legacy, ...readGithubOverrides('local', storage) }).toEqual({
+    githubReferences: false, sidebarPullRequests: true, githubInbox: true,
+  })
 })

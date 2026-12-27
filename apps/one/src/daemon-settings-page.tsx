@@ -8,7 +8,8 @@ import type { WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
-import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
+import { daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
+import { githubCards, githubIcon, type GithubExperiment, type GithubPreferences } from './github-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
 
@@ -88,6 +89,29 @@ function SettingsSwitch({ switches, field }: {
   const { values, pending, failed, update } = switches
   const enabled = values?.[field]
   return (
+    <SwitchCard
+      label={label}
+      description={description}
+      icon={icon}
+      enabled={enabled}
+      pending={pending}
+      toggle={() => void update(field)}
+      retry={failed === 'load' || failed === field ? () => void update() : undefined}
+    />
+  )
+}
+
+function SwitchCard({ label, description, icon, enabled, pending, toggle, retry, error }: {
+  label: string
+  description: string
+  icon: string
+  enabled?: boolean
+  pending?: boolean
+  toggle(): void
+  retry?: () => void
+  error?: string
+}) {
+  return (
     <section className={styles.card}>
       <svg
         width="16"
@@ -103,9 +127,9 @@ function SettingsSwitch({ switches, field }: {
       <div className={styles.info}>
         <h2 className={styles.label}>{label}</h2>
         <div className={styles.description}>{description}</div>
-        {(failed === 'load' || failed === field) && (
-          <button type="button" className={styles.retry} onClick={() => void update()}>
-            Could not load daemon settings. Retry
+        {retry && (
+          <button type="button" className={styles.retry} onClick={retry}>
+            {error ?? 'Could not load daemon settings. Retry'}
           </button>
         )}
       </div>
@@ -116,7 +140,7 @@ function SettingsSwitch({ switches, field }: {
         aria-checked={!!enabled}
         disabled={pending || enabled === undefined}
         className={enabled ? styles.on : styles.off}
-        onClick={() => void update(field)}
+        onClick={toggle}
       >
         <span className={styles.thumb} />
       </button>
@@ -125,6 +149,8 @@ function SettingsSwitch({ switches, field }: {
 }
 
 export function DaemonSettingsPage({
+  github,
+  changeGithub,
   initialExperiments,
   catalogs,
   client,
@@ -134,6 +160,8 @@ export function DaemonSettingsPage({
   onCustomCommands,
   close,
 }: {
+  github: GithubPreferences
+  changeGithub(field: GithubExperiment, enabled: boolean): boolean
   initialExperiments: boolean
   catalogs: WorkspaceCatalogs
   client: WakuClient | null
@@ -184,7 +212,9 @@ export function DaemonSettingsPage({
     (!!listener && Object.values(rows).some(Boolean))
   const switches = useDaemonSwitches(client)
   const sessionCards = sessionExperiments(query, acknowledged)
-  const experimentsVisible = !query.trim() || sessionCards.length > 0
+  const gitCards = gitExperiments(query, acknowledged)
+  const [failedGithub, setFailedGithub] = useState<GithubExperiment | null>(null)
+  const experimentsVisible = !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const showExperimentsPage = experimentsVisible && (experiments || !visible)
   return (
     <AlertDialog.Root
@@ -282,14 +312,37 @@ export function DaemonSettingsPage({
                       and can be turned off at any time.
                     </div>
                   )}
-                  <section className={styles.group}>
-                    <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
-                    <div className={styles.cards}>
-                      {sessionCards.map((field) => (
-                        <SettingsSwitch key={field} switches={switches} field={field} />
-                      ))}
-                    </div>
-                  </section>
+                  {sessionCards.length > 0 && (
+                    <section className={styles.group}>
+                      <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
+                      <div className={styles.cards}>
+                        {sessionCards.map((field) => (
+                          <SettingsSwitch key={field} switches={switches} field={field} />
+                        ))}
+                      </div>
+                    </section>
+                  )}
+                  {gitCards.length > 0 && (
+                    <section className={styles.group}>
+                      <h2 className={styles.groupTitle}>Git &amp; review</h2>
+                      <div className={styles.cards}>
+                        {gitCards.map((field) => {
+                          const toggle = () => setFailedGithub(changeGithub(field, !github[field]) ? null : field)
+                          return (
+                            <SwitchCard
+                              key={field}
+                              {...githubCards[field]}
+                              icon={githubIcon}
+                              enabled={github[field]}
+                              toggle={toggle}
+                              retry={failedGithub === field ? toggle : undefined}
+                              error="Could not save this setting. Retry"
+                            />
+                          )
+                        })}
+                      </div>
+                    </section>
+                  )}
                 </>
               )}
               <div hidden={showExperimentsPage || !visible} className={styles.daemonCards}>

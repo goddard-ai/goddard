@@ -1,3 +1,4 @@
+import { githubCards, githubFields } from './github-experiments'
 import type { WakuClient } from '@waku/client'
 
 export const switchCards = {
@@ -21,15 +22,20 @@ export const switchCards = {
 export type DaemonSwitch = keyof typeof switchCards
 const sessionFields = ['subagents_enabled', 'composer_drafts_experiment_enabled'] as const
 
+function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
+  const page = 'experiments experimental beta preview unfinished opt in early'
+  const text = [page, group, card.label, card.description].join(' ').toLowerCase()
+  return query.trim().toLowerCase().split(/\s+/).every((term) => text.includes(term))
+}
+
 export function sessionExperiments(query: string, acknowledged: boolean) {
   if (!acknowledged) return []
-  const terms = query.trim().toLowerCase().split(/\s+/)
-  const page = 'experiments experimental beta preview unfinished opt in early sessions & agents'
-  return sessionFields.filter((field) => {
-    const { label, description } = switchCards[field]
-    const text = [page, label, description].join(' ').toLowerCase()
-    return terms.every((term) => text.includes(term))
-  })
+  return sessionFields.filter((field) => matchesExperiment(query, 'Sessions & agents', switchCards[field]))
+}
+
+export function gitExperiments(query: string, acknowledged: boolean) {
+  if (!acknowledged) return []
+  return githubFields.filter((field) => matchesExperiment(query, 'Git & review', githubCards[field]))
 }
 
 export async function daemonSwitch(

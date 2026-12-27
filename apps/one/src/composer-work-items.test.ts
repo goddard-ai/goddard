@@ -3,6 +3,8 @@ import type { WakuClient } from '@waku/client'
 import { githubReferencesEnabled } from './github-reference-preference'
 import {
   expandComposerWorkItems,
+  expandKnownComposerWorkItems,
+  setGithubReferences,
   copyComposerWorkItems,
   knownComposerWorkItems,
   insertWorkItemMention,
@@ -120,4 +122,17 @@ test('the reference experiment honors explicit and legacy settings before build 
   expect(githubReferencesEnabled({ github_enabled: true }, false)).toBe(true)
   expect(githubReferencesEnabled({}, false)).toBe(false)
   expect(githubReferencesEnabled({}, true)).toBe(true)
+})
+
+test('turning off GitHub references clears transcript chips and prompt expansion across worktrees', () => {
+  const client = {} as WakuClient
+  setGithubReferences(true)
+  rememberComposerWorkItems(client, '/repo', [{
+    kind: 'issue', number: 42, title: issue.title, url: issue.url, state: 'open',
+  }])
+  copyComposerWorkItems(client, '/repo', '/worktree')
+  expect(expandKnownComposerWorkItems(client, '/repo', '#42')).toContain(issue.url)
+  setGithubReferences(false)
+  expect(knownComposerWorkItems(client, '/repo', '#42')).toEqual([])
+  expect(expandKnownComposerWorkItems(client, '/worktree', 'Fix #42')).toBe('Fix #42')
 })

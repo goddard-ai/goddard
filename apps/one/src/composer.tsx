@@ -9,6 +9,7 @@ import styles from './composer.style'
 import type { AgentSession, ComposerDraft, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { useCommandPicker } from './composer-command-picker'
 import { useFileMentionPicker, type FileMentionTarget } from './composer-file-picker'
+import { composerWorkItemRevision } from './composer-work-items'
 import { useWorkItemMentionPicker } from './composer-work-item-picker'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } from './compact-context'
@@ -118,11 +119,10 @@ export function Composer({
   const state = useSnapshot(store)
   const sending = Boolean(state.sending[task.id])
   const [sendError, setSendError] = useState<string | null>(null)
-  const [githubReferences, setGithubReferences] = useState(false)
+  const githubReferences = useSnapshot(composerWorkItemRevision).enabled
   const [pasteSubmitWords, setPasteSubmitWords] = useState<string | null>(null)
   useEffect(() => {
     const preferences = readMacDesktopPreferences()
-    setGithubReferences(preferences.githubReferences)
     setPasteSubmitWords(preferences.pasteSubmitWords)
   }, [])
   const [stopping, setStopping] = useState(false)
