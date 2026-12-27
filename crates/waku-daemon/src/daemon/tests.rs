@@ -1759,7 +1759,7 @@ fn project_map_paths_must_stay_inside_the_workspace() {
 pub(super) struct CaptureDriver {
     pub(super) prompts: Mutex<Vec<String>>,
     pub(super) prompt_attachments: Mutex<Vec<crate::model::MessageAttachment>>,
-    steers: Mutex<Vec<String>>,
+    pub(super) steers: Mutex<Vec<String>>,
     shutdowns: Mutex<u32>,
     cancels: Mutex<u32>,
     /// Options the driver took via `apply_options` — empty when the
@@ -4151,7 +4151,7 @@ pub(super) fn runtime_generation_entry(
     }
 }
 
-fn runtime_generation_forward(
+pub(super) fn runtime_generation_forward(
     backend: &WakuBackend,
     session_id: Uuid,
     runtime_id: Uuid,

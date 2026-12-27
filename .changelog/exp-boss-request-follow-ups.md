@@ -1,0 +1,1 @@
+- Text follow-ups in Boss Chat steer the active request immediately when the provider supports steering.

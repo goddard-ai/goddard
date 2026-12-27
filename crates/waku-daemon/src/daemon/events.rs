@@ -1098,21 +1098,19 @@ pub(super) fn forward_driver_events(
                         state.sessions.iter().find(|session| session.id == session_id)
                             .and_then(|session| {
                                 let turn = session.turns.last()?;
-                                let prompt = session.messages.iter().find(|message| {
-                                    message.turn_id == Some(turn.id) && message.role == crate::model::MessageRole::User
-                                })?;
+                                let prompts = super::boss_chat_routing::chat_turn_prompts(session, turn.id);
                                 let text =
                                     super::boss_chat_routing::chat_turn_response(session, turn.id);
                                 Some((
                                     turn.id,
-                                    prompt.id,
+                                    prompts,
                                     turn.completed_at.unwrap_or(turn.started_at),
                                     text,
                                 ))
                             })
                     };
-                    if let Some((turn, prompt, at, text)) = reply
-                        && boss.settle_chat_coordinator_turn(session_id, turn, prompt, at, *success, text).is_err()
+                    if let Some((turn, prompts, at, text)) = reply
+                        && boss.settle_chat_coordinator_inputs(session_id, turn, &prompts, at, *success, text).is_err()
                     {
                         eprintln!("could not record Boss Chat coordinator result {turn}");
                     }

@@ -293,7 +293,11 @@ impl WakuBackend {
             } else {
                 routing
             };
-            (target, queued, delivered_routing)
+            // Keep the durable mirror until the provider acknowledges the steer.
+            // A rejection restores the same input for ordinary delivery.
+            let steered = matches!(intent, Intent::FollowUp | Intent::Decision)
+                && self.steer_chat_follow_up(target, &queued)?;
+            (target, (!steered).then_some(queued), delivered_routing)
         };
         if self.boss.is_chat_coordinator(target) {
             self.route_boss_prompt(target, &prompt.text);
@@ -302,8 +306,49 @@ impl WakuBackend {
                 self.boss_prompt_subscribers.lock().insert(target, subscriber);
             }
         }
-        self.queue_agent_message(target, queued, events)?;
+        if let Some(queued) = queued {
+            self.queue_agent_message(target, queued, events)?;
+        }
         Ok(delivered_routing)
+    }
+
+    fn steer_chat_follow_up(
+        &self,
+        target: Uuid,
+        message: &crate::model::QueuedMessage,
+    ) -> anyhow::Result<bool> {
+        if self.agent.queued_steer_pending(target, message.id) {
+            return Ok(true);
+        }
+        if !message.attachments.is_empty()
+            || self.agent.user_stopped(target)
+            || self.boss.employee(target).is_some_and(|employee| employee.workspace_transition)
+            || matches!(self.boss.employee_lifecycle(target), Some(
+                waku_protocol::boss::EmployeeLifecycle::Queued
+                | waku_protocol::boss::EmployeeLifecycle::Dispatching
+            ))
+        {
+            return Ok(false);
+        }
+        let Some(driver) = self.steerable_driver(target) else {
+            return Ok(false);
+        };
+        let _admission = self.idle_shutdown.enter()?;
+        self.boss.require_active(target)?;
+        let entry = crate::agent::AgentPrompt {
+            prompt: message.content.clone(),
+            transport: None,
+            sender: None,
+            queued_id: Some(message.id),
+            submission_id: None,
+            context: None,
+            hidden: false,
+            report_trigger: None,
+        };
+        if self.agent.record_pending_steer(target, entry) {
+            driver.steer(message.content.clone());
+        }
+        Ok(true)
     }
 
     fn accept_chat_input(
@@ -852,6 +897,7 @@ impl WakuBackend {
             Missing,
             Unconfirmed,
             Settled {
+                prompts: Vec<Uuid>,
                 turn: Uuid,
                 at: u64,
                 success: bool,
@@ -882,6 +928,7 @@ impl WakuBackend {
                     let success = turn.status == TurnStatus::Completed;
                     let text = chat_turn_response(session, turn.id);
                     Recovery::Settled {
+                        prompts: chat_turn_prompts(session, turn.id),
                         turn: turn.id,
                         at: turn.completed_at.unwrap_or(turn.started_at),
                         success,
@@ -923,10 +970,10 @@ impl WakuBackend {
                 id,
                 waku_protocol::model::unix_time(),
             ),
-            (Recovery::Settled { turn, at, success, text }, _) => self.boss.settle_chat_coordinator_turn(
+            (Recovery::Settled { prompts, turn, at, success, text }, _) => self.boss.settle_chat_coordinator_inputs(
                 coordinator,
                 turn,
-                id,
+                &prompts,
                 at,
                 success,
                 text,
@@ -1152,6 +1199,13 @@ fn chat_reply_employee(
         .chain(state.retired_employees.iter())
         .any(|entry| entry.session_id == employee)
         .then_some(employee)
+}
+
+pub(super) fn chat_turn_prompts(session: &crate::model::AgentSession, turn: Uuid) -> Vec<Uuid> {
+    session.messages.iter()
+        .filter(|message| message.turn_id == Some(turn) && message.role == crate::model::MessageRole::User)
+        .map(|message| message.id)
+        .collect()
 }
 
 pub(super) fn chat_turn_response(
@@ -1811,6 +1865,57 @@ mod tests {
             assert!(!session.messages.iter().any(|message| message.id == id));
             assert!(state.chat_timeline.messages.contains_key(&id));
         }
+
+        // A retry while the provider owes an echo must neither steer twice
+        // nor leave a second turn waiting behind the first.
+        use crate::model::DriverEvent;
+        let mut follow_up = Prompt {
+            id: Uuid::new_v4(),
+            text: "Include the migration guide too".into(),
+            submitted_at: 0,
+            project_id: None,
+            reply_to: Some(id),
+            reply_appearance: Some(id),
+            routing: Routing::Pending,
+        };
+        // Replies to investigations normally go through Jev. Supply its decision
+        // explicitly so this test exercises delivery with evaluation disabled.
+        backend.accept_chat_input(&mut follow_up, None, Vec::new()).unwrap();
+        backend.boss.route_chat_prompt(
+            follow_up.id, Routing::Classified { request_id: id, intent: Intent::FollowUp },
+        ).unwrap();
+        for _ in 0..2 {
+            let routing = backend.submit_chat_prompt(
+                follow_up.clone(), None, Vec::new(), &EventSink::detached(),
+            ).unwrap();
+            assert_eq!(routing, Routing::Classified { request_id: id, intent: Intent::FollowUp });
+        }
+        let steers = capture.steers.lock().clone();
+        assert_eq!(steers.len(), 1);
+        assert!(steers[0].ends_with(&follow_up.text));
+        let (tx, rx) = crossbeam_channel::unbounded();
+        tx.send(DriverEvent::SteerAccepted {
+            submission_id: None,
+            message: steers[0].clone(),
+            sent_by_task: None,
+            hidden: false,
+            report_trigger: None,
+        }).unwrap();
+        tx.send(DriverEvent::TurnFinished {
+            success: true,
+            summary: None,
+            summary_i18n: None,
+        }).unwrap();
+        drop(tx);
+        let driver = backend.sessions.lock()[&coordinator].driver.clone();
+        super::super::tests::runtime_generation_forward(
+            &backend, coordinator, runtime_id, rx, EventSink::detached(), driver,
+        );
+        let state = backend.boss.document();
+        let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
+        assert_eq!(request.coordinator_turns[&id], Some(true));
+        assert_eq!(request.coordinator_turns[&follow_up.id], Some(true));
+        assert_eq!(capture.prompts.lock().len(), 1);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2582,6 +2687,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("boss-chat-direct-restart-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
         let settings_path = root.join("settings.json");
         let settings = DaemonSettingsStore::open(settings_path.clone()).unwrap();
         let mut config = settings.get();
@@ -2603,7 +2709,7 @@ mod tests {
         backend.chat_request_coordinator(original.id, source, None).unwrap();
         let employee = backend.boss.prepare_employee(
             source, None, "Release reviewer".into(), None, false,
-            waku_protocol::boss::EmployeeGoal::Errand, None,
+            waku_protocol::boss::EmployeeGoal::Assistant, None,
         ).unwrap();
         let employee_id = employee.session_id;
         backend.boss.add_employee(employee).unwrap();

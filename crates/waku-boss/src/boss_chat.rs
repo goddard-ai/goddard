@@ -846,8 +846,36 @@ impl BossService {
         success: bool,
         text: Option<String>,
     ) -> anyhow::Result<()> {
+        self.settle_chat_coordinator_inputs(
+            coordinator, turn_id, &[prompt_id], completed_at, success, text,
+        )
+    }
+
+    /// One provider turn can answer its opening prompt and several accepted
+    /// steers. Settle them atomically and publish only one answer.
+    pub fn settle_chat_coordinator_inputs(
+        &self,
+        coordinator: Uuid,
+        turn_id: Uuid,
+        inputs: &[Uuid],
+        completed_at: u64,
+        success: bool,
+        text: Option<String>,
+    ) -> anyhow::Result<()> {
         let viewport = self.live_chat_viewport();
         self.update_with_answer(turn_id, |state| {
+            let Some(request) = state.chat_requests.iter().find(|request| {
+                request.coordinator_session == Some(coordinator)
+            }) else {
+                return Ok(());
+            };
+            // A background notification may have opened the turn.
+            let Some(prompt_id) = inputs.iter().copied()
+                .find(|id| request.coordinator_turns.contains_key(id))
+                .or_else(|| inputs.first().copied())
+            else {
+                return Ok(());
+            };
             let origin = recovery_origin(state, coordinator, prompt_id);
             let parent = origin.unwrap_or(prompt_id);
             let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == parent) else {
@@ -888,7 +916,11 @@ impl BossService {
                 });
             let success = success && (origin.is_none() || delegated
                 || text.as_ref().is_some_and(|answer| !answer.trim().is_empty()));
-            request.set_coordinator_turn(prompt_id, CoordinatorTurn::Settled(success));
+            for &id in inputs {
+                if id == prompt_id || request.coordinator_turns.contains_key(&id) {
+                    request.set_coordinator_turn(id, CoordinatorTurn::Settled(success));
+                }
+            }
             let text = if success {
                 text.filter(|_| !delegated)
             } else {
