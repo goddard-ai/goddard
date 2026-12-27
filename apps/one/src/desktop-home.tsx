@@ -22,6 +22,7 @@ import {
   appendDeepLinkPrompt,
   desktopDeepLink,
   enqueueDesktopLink,
+  linkedDraftReadiness,
   listenForDesktopLinks,
   waitForLinkedTask,
 } from './desktop-deep-link'
@@ -3229,6 +3230,9 @@ function DesktopWorkspace() {
     ? remoteWorkspace?.catalogs.selectedRemoteProject()
     : null
 
+  const localDraftProjectId = focusedProject?.id ?? selectedTask?.project_id ??
+    (remoteSelected ? undefined : lastDesktopProjectId ?? undefined)
+
   function newTaskFromSelection(linkedPrompt?: string, incognito = false) {
     if (remoteDestination) {
       const { hostId, identity, projectId } = remoteDestination
@@ -3237,9 +3241,7 @@ function DesktopWorkspace() {
       else remoteFocus.current?.()
       return
     }
-    const project =
-      focusedProject ?? projects.find((item) => item.id ===
-        (selectedTask?.project_id ?? (remoteSelected ? null : lastDesktopProjectId)))
+    const project = focusedProject ?? projects.find((item) => item.id === localDraftProjectId)
     if (project && (!isProjectlessPath(project.path, taskState?.projectlessRoot) ||
         (linkedPrompt && draftTask?.project_id === project.id &&
           !preparedDrafts.current.has(draftTask.id) && !remoteSelected)))
@@ -3267,7 +3269,7 @@ function DesktopWorkspace() {
   >([])
   const linkDrafts = remoteDestination ? remoteDraftStore(remoteDestination.identity) : drafts$
   const draftLoadStatus = useSnapshot(linkDrafts).status
-  const linkProjectId = remoteDestination?.projectId
+  const linkProjectId = remoteDestination?.projectId ?? localDraftProjectId
   const waitingDraft = useRef<{ store: typeof linkDrafts; projectId?: string } | null>(null)
   const handleDesktopURL = useCallback((target?: string) => {
     const link = target && desktopDeepLink(target)
@@ -3288,14 +3290,17 @@ function DesktopWorkspace() {
     if (!pendingDesktopLink || processingDesktopLink.current === pendingDesktopLink ||
         !taskState || !connectedClient || projectlessPending) return
     if (pendingDesktopLink.kind === 'new-task' && pendingDesktopLink.prompt) {
-      const waiting = waitingDraft.current
-      if (waiting && (waiting.store !== linkDrafts || waiting.projectId !== linkProjectId)) {
-        setWorkspaceError('The draft destination changed. Open the link again in the intended project.')
-        setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
+      const destination = { store: linkDrafts, projectId: linkProjectId }
+      const readiness = linkedDraftReadiness(waitingDraft.current, destination, draftLoadStatus)
+      if (readiness === 'wait') {
+        waitingDraft.current = destination
         return
       }
-      if (draftLoadStatus !== 'ready' && draftLoadStatus !== 'disabled') {
-        waitingDraft.current = { store: linkDrafts, projectId: linkProjectId }
+      if (readiness !== 'ready') {
+        setWorkspaceError(readiness === 'changed'
+          ? 'The draft destination changed. Open the link again in the intended project.'
+          : 'Could not load drafts. Open the link again when drafts are available.')
+        setPendingDesktopLinks((pending) => pending[0] === pendingDesktopLink ? pending.slice(1) : pending)
         return
       }
     }

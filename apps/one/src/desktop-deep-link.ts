@@ -1,4 +1,5 @@
 import { subscribe } from 'onyxia/valtio'
+import type { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { transcriptTaskLink } from './transcript-task-link'
 
@@ -37,6 +38,19 @@ export function enqueueDesktopLink(pending: DesktopLink[], link: DesktopLink) {
   return link.kind === 'task' && link.taskId && pending.at(-1)?.kind === 'task'
     ? [...pending.slice(0, -1), link]
     : [...pending, link]
+}
+
+type DraftDestination = { store: object; projectId?: string }
+
+export function linkedDraftReadiness(
+  waiting: DraftDestination | null,
+  destination: DraftDestination,
+  status: ReturnType<typeof createComposerDraftStore>['status'],
+) {
+  if (waiting && (waiting.store !== destination.store || waiting.projectId !== destination.projectId))
+    return 'changed'
+  if (status === 'error' || status === 'offline') return 'unavailable'
+  return status === 'ready' || status === 'disabled' ? 'ready' : 'wait'
 }
 
 export function appendDeepLinkPrompt(existing: string, prompt: string) {

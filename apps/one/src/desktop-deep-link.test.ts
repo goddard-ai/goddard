@@ -4,6 +4,7 @@ import {
   createDesktopLinkListener,
   desktopDeepLink,
   enqueueDesktopLink,
+  linkedDraftReadiness,
 } from './desktop-deep-link'
 
 test('dispatches preview and production desktop links', () => {
@@ -87,4 +88,16 @@ test('a newer task supersedes delayed navigation without changing a queued draft
   expect(enqueueDesktopLink([slow, draft], local)).toEqual([slow, draft, local])
   expect(enqueueDesktopLink([draft, slow], local)).toEqual([draft, local])
   expect(enqueueDesktopLink([draft], draft)).toEqual([draft, draft])
+})
+
+test('a linked prompt waits only for its original draft and releases the queue on load failure', () => {
+  const original = { store: {}, projectId: 'repo' }
+  expect(linkedDraftReadiness(null, original, 'idle')).toBe('wait')
+  expect(linkedDraftReadiness(original, original, 'loading')).toBe('wait')
+  expect(linkedDraftReadiness(original, original, 'error')).toBe('unavailable')
+  expect(linkedDraftReadiness(original, original, 'offline')).toBe('unavailable')
+  expect(linkedDraftReadiness(original, { ...original, projectId: 'other' }, 'ready')).toBe('changed')
+  expect(linkedDraftReadiness(original, { ...original, store: {} }, 'ready')).toBe('changed')
+  expect(linkedDraftReadiness(original, original, 'ready')).toBe('ready')
+  expect(linkedDraftReadiness(original, original, 'disabled')).toBe('ready')
 })
