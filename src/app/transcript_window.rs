@@ -746,6 +746,13 @@ fn splice_history_page_rows(
     boss_chat: bool,
 ) {
     let mut scroll = rows.logical_scroll_top();
+    // Pinning a short bottom-aligned page records the empty space above
+    // its first row as a negative offset. Keeping it after a prepend would
+    // leave that space blank even though older rows are now available.
+    let fill_from_tail = scroll.item_ix == 0
+        && scroll.offset_in_item < Pixels::ZERO
+        && previous.first() == Some(&HistoryPageRow::Other(TranscriptRowKind::HistoryBoundary))
+        && previous.last() != Some(&HistoryPageRow::Other(TranscriptRowKind::FutureBoundary));
     // The loading row stays at the top across pages. Anchor its next content
     // row instead, retaining that row's screen position even at the hard edge.
     if matches!(
@@ -771,7 +778,9 @@ fn splice_history_page_rows(
             super::transcript::remeasure_chat_splice_neighbors(rows, start, count);
         }
     }
-    if let Some(item_ix) = anchor {
+    if fill_from_tail {
+        rows.scroll_to_end();
+    } else if let Some(item_ix) = anchor {
         rows.scroll_to(ListOffset {
             item_ix,
             offset_in_item: scroll.offset_in_item,
@@ -1546,6 +1555,36 @@ mod tests {
                 false,
                 Pixels::ZERO
             ));
+        });
+    }
+
+    #[gpui::test]
+    fn prepending_history_fills_a_short_restored_tail(cx: &mut gpui::TestAppContext) {
+        let boundary = HistoryPageRow::Other(TranscriptRowKind::HistoryBoundary);
+        let message = |id| HistoryPageRow::Message(Uuid::from_u128(id));
+        let previous = [boundary, message(8)];
+        let next = (1..=8).map(message).collect::<Vec<_>>();
+        let (view, cx) = cx.add_window_view(|_, _| HistoryViewportHarness {
+            rows: ListState::new(previous.len(), ListAlignment::Bottom, px(2048.0)),
+            height: px(575.0),
+        });
+        cx.run_until_parked();
+        view.update(cx, |view, cx| {
+            // A restored position can settle at the implicit bottom. Pinning
+            // the two rows above the 40px inset leaves 335px of leading space.
+            view.rows.scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(-335.0),
+            });
+            splice_history_page_rows(&view.rows, &previous, &next, true, false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            let rows = &view.read(cx).rows;
+            // Six rows should now cover the 535px content area at the tail.
+            assert_eq!(rows.logical_scroll_top().item_ix, next.len());
+            assert_eq!(rows.measured_heights(2..8), vec![Some(px(100.0)); 6]);
         });
     }
 
