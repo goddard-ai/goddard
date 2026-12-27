@@ -1,3 +1,4 @@
+import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
 import { existsSync } from 'node:fs'
@@ -8,13 +9,11 @@ import { fileURLToPath } from 'node:url'
 import { previewLinkScheme } from '../src/desktop-deep-link'
 import { daemonBuildProfile } from './daemon-build-profile'
 
-const [output, ...profileArgs] = process.argv.slice(2)
+const verifyExisting = process.argv[2] === '--verify'
+const [output, ...profileArgs] = process.argv.slice(verifyExisting ? 3 : 2)
 if (process.platform !== 'darwin' || !output)
-  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts <preview.zip> [--release]')
+  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts [--verify] <preview.zip> [--release]')
 const { directory: profile } = daemonBuildProfile(profileArgs)
-
-const archive = resolve(output)
-if (existsSync(archive)) throw new Error('Choose a new preview archive path.')
 
 const bundle = fileURLToPath(new URL('../.one/native/macos/Goddard.app', import.meta.url))
 const fixture = await mkdtemp(join(tmpdir(), 'goddard-one-preview-'))
@@ -64,8 +63,7 @@ async function checkRuntimeHost() {
   }
 }
 
-try {
-  await run('/usr/bin/ditto', '-c', '-k', '--keepParent', bundle, archive)
+async function verifyPreview(archive: string) {
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
   if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== profile)
     throw new Error(`Expected a ${profile}-profile daemon in the preview.`)
@@ -111,7 +109,7 @@ try {
     const path = join(app, 'Contents', executable)
     const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
     if (result.exitCode !== 0)
-      throw new Error(`The preview executable ${executable} is missing a ${architecture} slice.`)
+      throw new Error(`The preview executable ${executable} is missing the ${architecture} slice.`)
     await run('/usr/bin/codesign', '--verify', '--strict', path)
   }
   if (existsSync(sandbox)) {
@@ -147,6 +145,14 @@ try {
     throw new Error('The relocated preview is missing its SSH bootstrap.')
   await checkRuntimeHost()
   await run(process.execPath, fileURLToPath(new URL('smoke-macos-daemon.ts', import.meta.url)), app)
+}
+
+try {
+  if (verifyExisting) await verifyPreview(resolve(output))
+  else await publishPreview(resolve(output), async (archive) => {
+    await run('/usr/bin/ditto', '-c', '-k', '--keepParent', bundle, archive)
+    await verifyPreview(archive)
+  })
 } finally {
   await rm(fixture, { recursive: true, force: true })
 }

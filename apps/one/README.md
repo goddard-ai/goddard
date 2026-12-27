@@ -69,7 +69,10 @@ new zip path and run from the repository root:
 GODDARD_ONE_SMOKE_SSH=1 bun apps/one/scripts/smoke-macos-preview.ts ./Goddard-One-preview.zip
 ```
 
-This starts a temporary loopback SSH server with fixture keys and data.
+The ZIP appears at the requested path only after verification passes. If
+another file appears there during the checks, the script leaves it intact.
+
+The SSH test starts a temporary loopback server with fixture keys and data.
 It checks release installation, checksum rejection, bundled-daemon upload
 fallback, passphrase prompts, reconnect, and cleanup. It also repeats the
 archive, landing, and cancellation checks over the SSH connection.
@@ -117,7 +120,24 @@ bun run --filter @waku/one build:release
 ```
 
 This builds and signs a local preview at the same app path as the development
-build. To obtain a verified archive from CI, enable `release_profile` when
+build. Pass `--release` when packaging that build. If you set
+`GODDARD_BUILD_NUMBER` during the build, keep it set to the same value
+for verification.
+
+```sh
+bun apps/one/scripts/smoke-macos-preview.ts ./Goddard-One-release.zip --release
+```
+
+To retest an existing ZIP from a trusted build, check out its source revision
+and run the following command. The verifier executes the bundled helpers
+and daemon in a temporary directory and leaves the ZIP unchanged. Omit
+`--release` for a debug-profile daemon.
+
+```sh
+bun apps/one/scripts/smoke-macos-preview.ts --verify ./Goddard-One-release.zip --release
+```
+
+To obtain a verified archive from CI, enable `release_profile` when
 dispatching the **One desktop** workflow. Launch either preview with
 `GODDARD_DEV_DATA_DIR` pointing to isolated preview data. Release distribution
 and notarization use a separate release process.
