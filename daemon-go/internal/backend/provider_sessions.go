@@ -154,6 +154,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "openCode":
+			history, err = loadOpenCodeSession(ctx, *nativeID)
 		case "muse":
 			history, err = b.loadMuseSession(ctx, binary, *nativeID)
 		case "amp":
@@ -200,6 +202,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "openCode":
+		items, err = listOpenCodeSessions(ctx, int(min(*limit, 500)))
 	case "muse":
 		items, err = b.listMuseSessions(ctx, binary, int(min(*limit, 500)))
 	case "amp":
@@ -265,6 +269,7 @@ func scanNativeLines(ctx context.Context, reader io.Reader, visit func([]byte)) 
 
 type nativeEvent struct {
 	keepFirstTimestamp bool
+	separateMessage    bool
 	role, text         string
 	resume             *string
 	prompt             bool
@@ -293,7 +298,7 @@ func (h *nativeHistory) applyCompleted(n nativeEvent, turns int) error {
 	if len(h.Turns) <= turns-100 || n.text == "" {
 		return nil
 	}
-	if n.role == "assistant" && len(h.Messages) > 0 {
+	if n.role == "assistant" && !n.separateMessage && len(h.Messages) > 0 {
 		prev := &h.Messages[len(h.Messages)-1]
 		if prev.TurnID != nil && *prev.TurnID == t.ID && prev.Role == "assistant" {
 			prev.Content += "\n\n" + n.text

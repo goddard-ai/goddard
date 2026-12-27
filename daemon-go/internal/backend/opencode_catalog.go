@@ -76,22 +76,28 @@ func readOpenCodeRegistration() *openCodeRegistration {
 	return nil
 }
 
-// discoverOpenCodeCatalog attaches read-only; it never launches the service.
-// Only loopback URLs are accepted so a stale or forged registration cannot
-// send the service credential to a remote host.
-func discoverOpenCodeCatalog(ctx context.Context, tr providers.Translate) ([]providers.Model, []providers.AgentPreset) {
+// Attach read-only and verify the registered process before sending
+// requests. Never forward credentials beyond the registered loopback host.
+type openCodeReader struct {
+	get   func(string, int64) ([]byte, bool)
+	close func()
+}
+
+const openCodeCatalogLimit = 4 << 20
+
+func attachOpenCode(ctx context.Context) *openCodeReader {
 	reg := readOpenCodeRegistration()
 	if reg == nil {
-		return nil, nil
+		return nil
 	}
 	u, err := url.Parse(*reg.URL)
 	if err != nil || u.Scheme != "http" || u.User != nil {
-		return nil, nil
+		return nil
 	}
 	host := u.Hostname()
 	ip := net.ParseIP(host)
 	if host != "localhost" && (ip == nil || !ip.IsLoopback()) {
-		return nil, nil
+		return nil
 	}
 	port := u.Port()
 	if port == "" {
@@ -99,8 +105,8 @@ func discoverOpenCodeCatalog(ctx context.Context, tr providers.Translate) ([]pro
 	}
 	base := "http://" + net.JoinHostPort(host, port)
 	client := &http.Client{Transport: &http.Transport{Proxy: nil}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer client.CloseIdleConnections()
-	get := func(path string) ([]byte, bool) {
+
+	get := func(path string, limit int64) ([]byte, bool) {
 		callCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
 		request, err := http.NewRequestWithContext(callCtx, "GET", base+path, nil)
@@ -116,29 +122,43 @@ func discoverOpenCodeCatalog(ctx context.Context, tr providers.Translate) ([]pro
 		if response.StatusCode < 200 || response.StatusCode >= 300 {
 			return nil, false
 		}
-		raw, err := io.ReadAll(io.LimitReader(response.Body, 4*1024*1024+1))
-		if err != nil || len(raw) > 4*1024*1024 || !providers.ValidCatalogJSON(raw) {
+		raw, err := io.ReadAll(io.LimitReader(response.Body, limit+1))
+		if err != nil || int64(len(raw)) > limit || !providers.ValidCatalogJSON(raw) {
 			return nil, false
 		}
 		return raw, true
 	}
-	info, ok := get("/api/info")
+	info, ok := get("/api/info", openCodeCatalogLimit)
 	if !ok {
-		return nil, nil
+		client.CloseIdleConnections()
+		return nil
 	}
 	var identity struct {
 		PID     *uint32 `json:"pid"`
 		Version *string `json:"version"`
 	}
 	if json.Unmarshal(info, &identity) != nil || identity.PID == nil || identity.Version == nil || *identity.PID != *reg.PID || reg.Version != nil && *identity.Version != *reg.Version {
+		client.CloseIdleConnections()
+		return nil
+	}
+	return &openCodeReader{get, client.CloseIdleConnections}
+}
+
+// discoverOpenCodeCatalog attaches read-only; it never launches the service.
+// Only loopback URLs are accepted so a stale or forged registration cannot
+// send the service credential to a remote host.
+func discoverOpenCodeCatalog(ctx context.Context, tr providers.Translate) ([]providers.Model, []providers.AgentPreset) {
+	reader := attachOpenCode(ctx)
+	if reader == nil {
 		return nil, nil
 	}
+	defer reader.close()
 	var models []providers.Model
 	var presets []providers.AgentPreset
-	if raw, ok := get("/api/model"); ok {
+	if raw, ok := reader.get("/api/model", openCodeCatalogLimit); ok {
 		models, _ = providers.ParseOpenCodeModels(raw, tr)
 	}
-	if raw, ok := get("/api/agent"); ok {
+	if raw, ok := reader.get("/api/agent", openCodeCatalogLimit); ok {
 		if values, valid := providers.ParseOpenCodePresets(raw); valid {
 			presets = values
 		}

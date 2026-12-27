@@ -3,6 +3,8 @@ package backend
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -26,8 +28,11 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"muse", "amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"openCode", "muse", "amp", "codex", "copilot", "claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
+		if provider == "openCode" {
+			bin = "opencode"
+		}
 		if provider == "cursor" {
 			bin = "cursor-agent"
 		}
@@ -169,6 +174,7 @@ func TestNativeReplayAndCatalogVisibility(t *testing.T) {
 
 func TestNativeSessionsMatchRust(t *testing.T) {
 	b, path, root := nativeSessionFixture(t)
+	setupOpenCodeSessions(t, root)
 	goClient, rustClient := worktreeOracleClientsWithBackend(t, b)
 	request := func(client *websocket.Conn, index int, command map[string]any) map[string]any {
 		t.Helper()
@@ -217,6 +223,29 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 			if !reflect.DeepEqual(got, want) {
 				t.Fatalf("%s Go=%v Rust=%v", provider, got, want)
 			}
+		}
+	}
+
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "openCode", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "openCode", "sessionId": "ses_native"}, "cwd": root},
+	} {
+		got, want := request(goClient, 3515+j, cmd), request(rustClient, 3515+j, cmd)
+		for _, payload := range []map[string]any{got, want} {
+			if j == 1 {
+				msgs := payload["history"].(map[string]any)["messages"].([]any)
+				if len(msgs) != 4 {
+					t.Fatalf("OpenCode messages missing: %v", payload)
+				}
+				for _, msg := range msgs {
+					delete(msg.(map[string]any), "created_at")
+				}
+			} else if len(payload["sessions"].([]any)) != 1 {
+				t.Fatalf("OpenCode missing catalog: %v", payload)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("OpenCode %d Go=%v Rust=%v", j, got, want)
 		}
 	}
 
@@ -514,5 +543,60 @@ func TestMuseInlineView(t *testing.T) {
 	h, err := b.loadMuseSession(t.Context(), filepath.Join(root, "muse"), "inline")
 	if err != nil || len(h.Turns) != 2 || len(h.Messages) != 1 || h.Messages[0].Content != "inline" || h.Messages[0].TurnID == nil || *h.Messages[0].TurnID != h.Turns[0].ID {
 		t.Fatalf("incorrect inline history: %+v %v", h, err)
+	}
+}
+
+func setupOpenCodeSessions(t *testing.T, root string) {
+	t.Helper()
+	state := filepath.Join(root, "state")
+	t.Setenv("XDG_STATE_HOME", state)
+	dir := filepath.Join(state, "opencode")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const info = `{"id":"ses_native","projectID":"p","cost":0,"tokens":{"input":0,"output":0,"reasoning":0,"cache":{"read":0,"write":0}},"time":{"created":1704164646000,"updated":1704164647000},"location":{"directory":" / "}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, pw, ok := r.BasicAuth()
+		if !ok || user != "opencode" || pw != "fixture" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/info":
+			fmt.Fprint(w, `{"pid":1234,"version":"test"}`)
+		case "/api/session":
+			q := r.URL.Query()
+			if q.Get("parentID") != "null" || q.Get("limit") != "10" {
+				w.WriteHeader(400)
+				return
+			}
+			if q.Get("order") == "desc" && !q.Has("cursor") {
+				fmt.Fprint(w, `{"data":[`+info+`],"cursor":{"next":"page 2"}}`)
+			} else if q.Get("cursor") == "page 2" && !q.Has("order") {
+				fmt.Fprint(w, `{"data":[],"cursor":{"next":"unused"}}`)
+			} else {
+				w.WriteHeader(400)
+			}
+		case "/api/experimental/session/ses_native/export":
+			if r.URL.Query().Get("sanitize") != "false" {
+				w.WriteHeader(400)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"info":`+info+`,"messages":[
+ {"type":"user","id":"u","text":"one","time":{"created":1}},
+ {"type":"assistant","id":"a","agent":"build","model":{"id":"m","providerID":"opencode","variant":"default"},"content":[{"type":"reasoning","text":"private"},{"type":"text","state":{"private":true},"text":"answer"},{"type":"text","text":"more"}],"time":{"created":2,"completed":5}},
+ {"type":"user","id":"u2","text":"steer","time":{"created":3}},
+ {"type":"idle","id":"i"},
+ {"type":"user","id":"u3","text":"two","time":{"created":7}}
+ ]}}`)
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	t.Cleanup(server.Close)
+	data, _ := json.Marshal(map[string]any{"id": "test", "url": server.URL, "pid": 1234, "version": "test", "password": "fixture"})
+	if err := os.WriteFile(filepath.Join(dir, "service.json"), data, 0600); err != nil {
+		t.Fatal(err)
 	}
 }
