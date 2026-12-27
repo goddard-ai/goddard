@@ -16,7 +16,9 @@ import { compactContext, consumeCompact, hasCompactPath, type CompactTarget } fr
 import { consumeLandSubmission } from './landing-submission'
 import { TextArea, Tooltip } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
-import { useEffect, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useRef, useState, type ComponentProps, type RefObject } from 'react'
+import { approvalPrompt, approvalSent, emptyApprovalDraft } from './plan-approval'
+import { PlanApprovalChip, PlanApprovalContext, SealedPlan } from './plan-approval-ui'
 import { createButton } from 'onyxia/pandacss'
 import type { createComposerDraftStore } from './composer-draft-store'
 import { AttachmentPreview } from './attachment-preview'
@@ -51,7 +53,23 @@ export type ComposerPromptHandle = {
   stopFromTerminal(): void
 }
 
-export function Composer({
+export function Composer(props: ComponentProps<typeof EditableComposer>) {
+  const context = useContext(PlanApprovalContext)
+  const { task, client } = props
+  if (task.planning) {
+    const approval = context && context.client === client && context.session === task.id &&
+      context.path === task.planning.planFile ? context : null
+    const finalized = task.planning.finalizedAt != null || !!approval?.finalized
+    if (finalized || approval?.pending || approvalSent(task, context?.prompt ?? approvalPrompt(undefined))) {
+      return <div className={styles.root}><SealedPlan finalized={finalized} /></div>
+    }
+    return <EditableComposer {...props} approval={approval} />
+  }
+  return <EditableComposer {...props} />
+}
+
+function EditableComposer({
+  approval,
   sendBlocked = false,
   draftOwner,
   draftDirectory,
@@ -79,6 +97,7 @@ export function Composer({
   openPastedText,
   revealLocalAttachments = false,
 }: {
+  approval?: React.ContextType<typeof PlanApprovalContext>
   task: AgentSession
   sendBlocked?: boolean
   draftOwner: string
@@ -601,6 +620,9 @@ export function Composer({
     void store.save(draftTarget).catch(() => {})
     input.current?.focus()
   }
+  const approvalBlocked = !editable || !client?.connected || sendBlocked || sending || !!uncertain ||
+    checkingDelivery || picking || !!state.queueRecoveryError || !!goalEditor || !!disclosure || escapeBlocked
+  const approvalShortcut = !approvalBlocked && emptyApprovalDraft(slot)
   return (
     <div className={styles.root}>
       {disclosure && (
@@ -633,6 +655,10 @@ export function Composer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
+      {approval && (
+        <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
+          error={approval.error} disabled={approvalBlocked} />
+      )}
       <div className={styles.surface}>
         {rich && slot && (
           <div className={styles.annotationChip}>
@@ -815,6 +841,15 @@ export function Composer({
             )
               return
             event.preventDefault()
+            if (approval && approvalShortcut && (event.metaKey || event.ctrlKey)) {
+              const latest = store.drafts[draftTarget.id]
+              const field = input.current as HTMLTextAreaElement | null
+              if (
+                !event.repeat && field?.value?.trim() === '' && emptyApprovalDraft(latest) &&
+                !pickingRef.current && !transitioningRef.current
+              ) approval.approve()
+              return
+            }
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
           onValueChange={(text) => {

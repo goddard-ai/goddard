@@ -3,7 +3,9 @@ import {
 } from './panel-layout'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import { planHasContent } from './plan-document'
-import { PlanPanel, usePlanDocument } from './plan-panel'
+import { PlanPanel } from './plan-panel'
+import { approvalPrompt } from './plan-approval'
+import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BrowserPage } from './browser-panel.macos'
 import {
   openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
@@ -502,6 +504,7 @@ function DesktopWorkspace() {
   }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
+  const planPrompt = useRef(approvalPrompt(undefined))
   const legacyPanels = useRef<Record<string, unknown> | undefined>(undefined)
   const [terminalStorage, setTerminalStorage] = useState<Storage | null | undefined>(undefined)
   const [terminalsExpanded, setTerminalsExpanded] = useState(false)
@@ -1415,6 +1418,7 @@ function DesktopWorkspace() {
     if (daemonConfig.kind === 'unconfigured') {
       try {
         legacy = readMacDesktopState()
+        planPrompt.current = approvalPrompt(legacy)
         legacyPanels.current = legacyPanelSessions(legacy)
         if (legacy !== undefined) {
           const result = importLegacySavedDrafts(
@@ -4955,10 +4959,19 @@ function DesktopWorkspace() {
     panelTask.planning?.finalizedAt == null && panelTask.planning?.planFile &&
     (!remoteSelected || remoteRow?.target.identity === panelIdentity) ? panelTask : null
   const planPath = planningTask?.planning?.planFile ?? null
-  const planDocument = usePlanDocument(
+  const { document: planDocument, displayed, approval } = usePlanApproval(
     planningTask ? (remoteSelected ? remoteFinderClient ?? null : connectedClient) : null,
     planningTask?.id ?? null,
     planPath,
+    planPrompt.current,
+    () => {
+      setPanelTabs(state => {
+        const next = syncPlanTab(state, pageScope, planPath, true)
+        return { ...next, selected: { ...next.selected, [pageScope]: 'plan:' + pageScope } }
+      })
+      setProjectFile(null)
+      setMode(undefined)
+    },
   )
   const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
   useEffect(() => {
@@ -5968,6 +5981,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
+      <PlanApprovalContext.Provider value={approval}>
       <SurfaceActions.Provider value={{
         editorScope: panelCwd && (!remoteSelected || panelIdentity) ? {
           daemon: remoteSelected && panelIdentity ? remoteFinderEditorOwner(panelIdentity) : daemonIdentity,
@@ -7033,7 +7047,7 @@ function DesktopWorkspace() {
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
       {planVisible && activeTab.path === planPath && (
-        <PlanPanel key={activeTab.id} document={planDocument} />
+        <PlanPanel key={activeTab.id} document={planDocument} displayed={displayed} />
       )}
       {!!pastedTextTabs.length && (
         <PastedTextPanel
@@ -7193,6 +7207,7 @@ function DesktopWorkspace() {
           </DesktopSidePanel>
         )}
       </SurfaceActions.Provider>
+      </PlanApprovalContext.Provider>
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}

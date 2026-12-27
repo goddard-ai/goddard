@@ -11,11 +11,13 @@ export function usePlanDocument(
   client: WakuClient | null,
   session: string | null,
   path: string | null,
+  refresh: number,
 ) {
   const [loaded, setLoaded] = useState<{
     client: WakuClient
     session: string
     path: string
+    refresh: number
     document: PlanDocument
   } | null>(null)
   useEffect(() => {
@@ -25,7 +27,12 @@ export function usePlanDocument(
     }
     return watchPlanDocument(client, session, (document) => {
       setLoaded((previous) => {
-        if (previous?.client === client && previous.session === session && previous.path === path) {
+        if (
+          previous?.client === client &&
+          previous.session === session &&
+          previous.path === path &&
+          previous.refresh === refresh
+        ) {
           const old = previous.document
           if ('error' in document && 'error' in old && old.error === document.error) return previous
           if (
@@ -37,16 +44,29 @@ export function usePlanDocument(
           )
             return previous
         }
-        return { client, session, path, document }
+        return { client, session, path, refresh, document }
       })
     })
-  }, [client, session, path])
-  return loaded && loaded.client === client && loaded.session === session && loaded.path === path
+  }, [client, session, path, refresh])
+  return loaded &&
+    loaded.client === client &&
+    loaded.session === session &&
+    loaded.path === path &&
+    loaded.refresh === refresh
     ? loaded.document
     : null
 }
 
-export function PlanPanel({ document }: { document: PlanDocument | null }) {
+export function PlanPanel({
+  document,
+  displayed,
+}: {
+  document: PlanDocument | null
+  displayed: { current: PlanDocument | null }
+}) {
+  useEffect(() => {
+    displayed.current = document
+  }, [document, displayed])
   const [linkError, setLinkError] = useState(false)
   return (
     <DesktopSidePanel surface="plan" tabIndex={-1} aria-label="Plan" className={styles.panel}>
