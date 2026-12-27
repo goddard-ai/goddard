@@ -1,10 +1,11 @@
 import { bossListFiles, bossReadFile, type WakuClient } from '@waku/client'
 import { watchBossDocument } from './plan-document'
+import { parseHtmlWireframe, type HtmlWireframe } from './html-wireframe'
 import { parseWireframe, type Wireframe } from './wireframe'
 
 export type PlanCompanion =
   | { type: 'json'; path: string; document: Wireframe }
-  | { type: 'html'; path: string; untrustedSource: string }
+  | { type: 'html'; path: string; document: HtmlWireframe }
 
 export async function readPlanCompanion(
   client: WakuClient,
@@ -34,7 +35,7 @@ export async function readPlanCompanion(
     throw error
   }
   return path === html
-    ? { type: 'html', path, untrustedSource: source }
+    ? { type: 'html', path, document: await parseHtmlWireframe(source) }
     : { type: 'json', path, document: parseWireframe(source) }
 }
 

@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { writeSshResource } from './ssh-resource'
+import { writeWireframeResource } from './wireframe-resource'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
 const appPackage = JSON.parse(readFileSync(join(appDirectory, 'package.json'), 'utf8')) as {
@@ -48,10 +49,17 @@ const runtimeEnv =
         GODDARD_ONE_TERMINAL_ASSETS: fileURLToPath(
           new URL('../../../temp/one-terminal', import.meta.url),
         ),
+        GODDARD_ONE_WIREFRAME_ASSETS: fileURLToPath(
+          new URL('../../../temp/one-wireframe', import.meta.url),
+        ),
         GODDARD_ONE_SSH_ASSETS: fileURLToPath(new URL('../../../temp/one-ssh', import.meta.url)),
       }
     : env
 if (command === 'dev') {
+  writeWireframeResource(
+    fileURLToPath(new URL('../../../', import.meta.url)),
+    runtimeEnv.GODDARD_ONE_WIREFRAME_ASSETS!,
+  )
   const version = writeSshResource(
     fileURLToPath(new URL('../../../', import.meta.url)),
     runtimeEnv.GODDARD_ONE_SSH_ASSETS!,

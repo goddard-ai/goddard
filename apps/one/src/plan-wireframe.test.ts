@@ -62,14 +62,10 @@ test('disabled or unrelated plans perform no file reads', () => {
   expect(f.calls).toEqual([])
 })
 
-test('exact sibling HTML wins over JSON and remains untrusted source', async () => {
+test('invalid sibling HTML reports an error without falling back to JSON', async () => {
   const f = fixture([json, html])
   f.state.read = async () => '<invalid>'
-  expect(await readPlanCompanion(f.client, plan)).toEqual({
-    type: 'html',
-    path: html,
-    untrustedSource: '<invalid>',
-  })
+  await expect(readPlanCompanion(f.client, plan)).rejects.toThrow('goddard-wireframe-version')
   expect(f.calls).toEqual(['listFiles plans/sub', 'readFile ' + html])
   f.state.paths = ['other/ui.wireframe.json']
   expect(await readPlanCompanion(f.client, plan)).toBeNull()

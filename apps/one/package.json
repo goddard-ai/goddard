@@ -22,6 +22,7 @@
     "micromark-extension-gfm": "^3.0.0",
     "one": "3.10.0",
     "onyxia": "1.0.0-beta.6",
+    "parse5": "6.0.1",
     "re2js": "2.11.0",
     "toqr": "0.1.1",
     "valtio": "^2.3.2"
@@ -29,6 +30,7 @@
   "devDependencies": {
     "@pandacss/dev": "^2.7.0",
     "@pandacss/preset-base": "^2.7.0",
-    "@pandacss/preset-panda": "^2.7.0"
+    "@pandacss/preset-panda": "^2.7.0",
+    "@types/parse5": "6.0.3"
   }
 }

@@ -81,6 +81,7 @@
         "micromark-extension-gfm": "^3.0.0",
         "one": "3.10.0",
         "onyxia": "1.0.0-beta.6",
+        "parse5": "6.0.1",
         "re2js": "2.11.0",
         "toqr": "0.1.1",
         "valtio": "^2.3.2",
@@ -89,6 +90,7 @@
         "@pandacss/dev": "^2.7.0",
         "@pandacss/preset-base": "^2.7.0",
         "@pandacss/preset-panda": "^2.7.0",
+        "@types/parse5": "6.0.3",
       },
     },
     "apps/web": {
@@ -992,6 +994,8 @@
     "@types/ms": ["@types/ms@2.1.0", "", {}, "sha512-GsCCIZDE/p3i96vtEqx+7dBUGXrc7zeSK3wwPHIaRThS+9OhWIXRqzs4d6k1SVU8g91DrNRWxWUGhp5KXQb2VA=="],
 
     "@types/node": ["@types/node@22.20.1", "", { "dependencies": { "undici-types": "~6.21.0" } }, "sha512-EANqOCF9QFyra+4pfxUcX9STKJpCLjMbObVzljIJomAWSnuSIEAvyzEU53GaajbXJEgdh0iEcPL+DGvpUd4k1Q=="],
+
+    "@types/parse5": ["@types/parse5@6.0.3", "", {}, "sha512-SuT16Q1K51EAVPz1K29DJ/sXjhSQ0zjvsypYJ6tlwVsRV9jwW5Adq2ch8Dq8kDBCkYnELS7N7VNCSB5nC56t/g=="],
 
     "@types/react": ["@types/react@19.2.18", "", { "dependencies": { "csstype": "^3.2.2" } }, "sha512-AnzbBERsrLKtk2XSfTbYRLjQPdy116Sty4q+T+Bp3IC4l6jNBvreVPAHmpq9qhXQM7CXZPjLVmGMw9sy+hxQ3w=="],
 

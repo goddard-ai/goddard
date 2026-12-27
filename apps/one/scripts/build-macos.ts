@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { previewLinkScheme } from '../src/desktop-deep-link'
 import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
+import { writeWireframeResource } from './wireframe-resource'
 import { bundleExecutables, bundleSandboxRunner } from './bundle-executables'
 
 const appDirectory = fileURLToPath(new URL('../', import.meta.url))
@@ -65,6 +66,7 @@ run('/usr/bin/plutil', [
 // A relocated debug daemon would otherwise default to the checkout path
 // embedded at compile time. Give the app the profile before signing.
 writeFileSync(join(bundle, 'Contents/Resources/goddard-daemon-profile'), profile.directory)
+writeWireframeResource(repository, join(bundle, 'Contents/Resources/wireframe'))
 writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
 const terminalResources = join(bundle, 'Contents/Resources/terminal')
 mkdirSync(terminalResources, { recursive: true })
