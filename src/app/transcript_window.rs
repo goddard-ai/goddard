@@ -1011,6 +1011,12 @@ impl Waku {
     /// Prefetch from measured layout, including on a tail-pinned fresh open.
     /// Failed reads wait for an explicit retry instead of looping every frame.
     pub(super) fn load_transcript_history_at_top(&mut self, cx: &mut Context<Self>) {
+        // Boss Chat pages its own event stream. Its viewport cannot locate
+        // a coordinator transcript entry, and recovering an invalid task
+        // cursor could reset the reader to the tail.
+        if self.transcript_boss_chat_key().is_some() {
+            return;
+        }
         let Some(session_id) = self.transcript_session_id() else {
             return;
         };

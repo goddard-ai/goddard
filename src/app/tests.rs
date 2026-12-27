@@ -16182,6 +16182,7 @@ mod live_employee_approvals {
             let mut state = daemon.boss.lock();
             let boundary = state.chat_appearances.iter().position(|row| row.id == visible_tail).unwrap() + 1;
             for (index, id) in blockers.into_iter().enumerate() {
+                state.chat_timeline.events.insert(id);
                 state.chat_events.push(Event {
                     id,
                     request_id,
@@ -16217,6 +16218,70 @@ mod live_employee_approvals {
             assert_eq!(position.offset_in_item, offset);
             assert_eq!(waku.composer.read(cx).content(cx), "Draft reply");
         });
+    }
+
+    #[gpui::test]
+    fn boss_chat_backward_scroll_keeps_moving_through_an_older_page(cx: &mut gpui::TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events: Vec<_> = (0..140).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Outcome { text: format!("Result {index}") },
+        }).collect();
+        let reference = TranscriptRowKind::BossChatContext(events[101].id);
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        vcx.run_until_parked();
+
+        // Leave the full history on the fake daemon. The first wheel event near
+        // the loaded edge should fetch the missing page at the same revision.
+        update_app(vcx, &view, |waku, _, cx| {
+            let key = waku.transcript_boss_chat_key().unwrap();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            state.chat_appearances.drain(..100);
+            state.chat_events.drain(..100);
+            waku.index_boss_chat_rows();
+            waku.sync_transcript_rows();
+            waku.pin_transcript_for_disclosure();
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: 0,
+                offset_in_item: px(44.),
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let position = |vcx: &mut VisualTestContext| read_app(vcx, &view, |waku| {
+            let rows = waku.transcript_row_kinds.borrow();
+            let index = rows.iter().position(|row| *row == reference).unwrap();
+            waku.active_transcript_rows().bounds_for_item(index).unwrap().top()
+        });
+        let start = position(vcx);
+        let center = update_app(vcx, &view, |waku, _, _| {
+            let key = waku.transcript_boss_chat_key().unwrap();
+            waku.boss_ui.states.get_mut(&key).unwrap().chat_timeline.has_older = true;
+            waku.active_transcript_rows().viewport_bounds().center()
+        });
+        for step in 1..=8 {
+            vcx.simulate_event(ScrollEvent {
+                position: center,
+                delta: ScrollDelta::Pixels(point(Pixels::ZERO, px(16.))),
+                ..Default::default()
+            });
+            vcx.run_until_parked();
+            if step == 1 {
+                wait_for(vcx, &view, |waku| waku.active_transcript_rows().item_count() >= 140);
+            }
+            let movement = position(vcx) - start;
+            assert!((movement - px(16. * step as f32)).abs() < px(1.), "step {step} moved {movement:?}");
+        }
     }
 
     #[gpui::test]
@@ -16388,7 +16453,7 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_chat_reopens_at_an_unread_event_before_the_latest_page(cx: &mut gpui::TestAppContext) {
+    fn boss_chat_opens_unread_history_without_paging_the_coordinator_transcript(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
         use waku_protocol::transcript::{TranscriptWindow, TranscriptWindowTarget};
 
@@ -16404,36 +16469,27 @@ mod live_employee_approvals {
         let session_id = session.id;
         let unread = session.messages[1].id;
         let latest_entry = session.messages[2].id;
-        let header = session.list_projection();
-        let page = |range: std::ops::Range<usize>, more_before: bool| -> TranscriptWindow {
-            let turns = if more_before { &session.turns[1..] } else { &session.turns[..1] };
-            let entries: Vec<_> = range.clone().map(|index| {
-                let message = &session.messages[index];
-                serde_json::json!({
-                    "seq": index,
-                    "turnId": message.turn_id,
-                    "afterMessage": index,
-                    "revision": 1,
-                    "data": {"kind": "message", "message": message, "payloads": []},
-                })
-            }).collect();
-            serde_json::from_value(serde_json::json!({
-                "sessionId": session_id,
+        let latest: TranscriptWindow = serde_json::from_value(serde_json::json!({
+            "sessionId": session_id,
+            "revision": 1,
+            "sessionHeader": session.list_projection(),
+            "messageBase": 2,
+            "messageCount": 3,
+            "entryCount": 3,
+            "hasMoreBefore": true,
+            "hasMoreAfter": false,
+            "previous": {"seq": 2, "entryId": latest_entry},
+            "entries": [{
+                "seq": 2,
+                "turnId": session.messages[2].turn_id,
+                "afterMessage": 2,
                 "revision": 1,
-                "sessionHeader": header,
-                "messageBase": range.start,
-                "messageCount": 3,
-                "entryCount": 3,
-                "hasMoreBefore": more_before,
-                "hasMoreAfter": false,
-                "previous": more_before.then_some(serde_json::json!({"seq": 2, "entryId": latest_entry})),
-                "entries": entries,
-                "turns": turns,
-            })).unwrap()
-        };
-        let earlier = page(0..2, false);
-        let latest = page(2..3, true);
+                "data": {"kind": "message", "message": session.messages[2], "payloads": []},
+            }],
+            "turns": &session.turns[1..],
+        })).unwrap();
         let mut boss = boss_state(Some(session_id), Vec::new());
+        boss.chat_timeline.events.insert(unread);
         boss.chat_events.push(Event {
             id: unread,
             request_id: Uuid::new_v4(),
@@ -16457,9 +16513,6 @@ mod live_employee_approvals {
             let Command::ReadTranscriptWindow { request } = command else { return None; };
             let window = match request.target {
                 TranscriptWindowTarget::Latest => latest.clone(),
-                TranscriptWindowTarget::Before { cursor } if cursor.entry_id == latest_entry => {
-                    earlier.clone()
-                }
                 TranscriptWindowTarget::Navigation => {
                     let mut window = latest.clone();
                     window.entries.clear();
@@ -16478,6 +16531,7 @@ mod live_employee_approvals {
         });
         let delay = waku_client::persistence::TaskReadDelay::TwoSeconds;
         update_app(vcx, &view, |waku, window, cx| {
+            waku.state.boss_experiment_enabled = true;
             waku.state.task_read_delay = delay;
             waku.state.unseen_completions.insert(session_id, unix_time());
             window.activate_window();
@@ -16488,7 +16542,12 @@ mod live_employee_approvals {
                 && waku.boss_ui.chat_reading.opening_landing.is_none()
                 && waku.transcript_row_kinds.borrow().contains(&TranscriptRowKind::BossUnreadDivider(unread))
         });
-        assert!(daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.load_transcript_history_at_top(cx);
+            assert!(!waku.transcript_views[&session_id].loading_before);
+        });
+        assert!(!daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
             command,
             Command::ReadTranscriptWindow { request }
                 if request.session_id == session_id

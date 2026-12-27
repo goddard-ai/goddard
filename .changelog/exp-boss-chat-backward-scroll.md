@@ -1,0 +1,1 @@
+- Fixed a jump in Boss Chat when scrolling back as older messages load.
