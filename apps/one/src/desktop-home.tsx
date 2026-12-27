@@ -2,9 +2,11 @@ import {
   encodePanelLayout, legacyPanelSessions, panelLayoutKey, panelTaskEligible, readPanelLayout, restorePanelTabs, type PanelOwner,
 } from './panel-layout'
 import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
+import { planHasContent } from './plan-document'
+import { PlanPanel, usePlanDocument } from './plan-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  openPanelTab, closePanelTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -676,6 +678,7 @@ function DesktopWorkspace() {
   const mode = panelModes[pageScope]
   const activeTab = mode === undefined ? selectedTab : undefined
   const browserVisible = activeTab?.kind === 'browser'
+  const planVisible = activeTab?.kind === 'plan' && !inboxOpen && !projectFile && !selectedTerminalId
   const pastedTextTabs = pageTabs.filter(tab => tab.kind === 'paste').filter(tab => tab.current())
   const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
   useEffect(() => {
@@ -724,9 +727,9 @@ function DesktopWorkspace() {
   }, [])
   const panelShortcutFocus = useRef<{ previous: HTMLElement | null } | null>(null)
   useEffect(() => {
-    if (taskPanel && panelShortcutFocus.current) taskPanelElement()?.focus()
-    if (!taskPanel) panelShortcutFocus.current = null
-  }, [taskPanel])
+    if ((taskPanel || planVisible) && panelShortcutFocus.current) taskPanelElement()?.focus()
+    if (!taskPanel && !planVisible) panelShortcutFocus.current = null
+  }, [taskPanel, planVisible])
   useEffect(() => setTurnReview(null), [selectedTaskId, remoteSelected])
   useEffect(
     () =>
@@ -4576,7 +4579,7 @@ function DesktopWorkspace() {
       (tab.scope.startsWith('terminal:') || (taskState && tab.scope.startsWith('task:'))) &&
       tab.scope !== pageScope && !live.has(tab.scope),
     )
-    if (stale.length) setPanelTabs(state => stale.reduce(closePanelTab, state))
+    if (stale.length) setPanelTabs(state => stale.reduce(removePanelTab, state))
   }, [panelTabs.tabs, pageScope, terminals, taskState, draftTasks])
   function openBrowserTab(url = '') {
     setDaemonSettings(null)
@@ -4948,6 +4951,20 @@ function DesktopWorkspace() {
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
   const panelTask = remoteSelected ? remoteRow?.task : selectedTask
+  const planningTask = !selectedTerminalId && panelTask?.boss_managed && panelTask.archived_at == null &&
+    panelTask.planning?.finalizedAt == null && panelTask.planning?.planFile &&
+    (!remoteSelected || remoteRow?.target.identity === panelIdentity) ? panelTask : null
+  const planPath = planningTask?.planning?.planFile ?? null
+  const planDocument = usePlanDocument(
+    planningTask ? (remoteSelected ? remoteFinderClient ?? null : connectedClient) : null,
+    planningTask?.id ?? null,
+    planPath,
+  )
+  const planReady = useMemo(() => planHasContent(planDocument), [planDocument])
+  useEffect(() => {
+    if (panelTask && (planReady || pageTabs.some(tab => tab.kind === 'plan')))
+      setPanelTabs(state => syncPlanTab(state, pageScope, planPath, planReady))
+  }, [pageScope, panelTask?.id, planPath, planReady])
   const panelCwd = remoteSelected ? paletteRemoteTarget?.cwd : gitCwd
   const panelTreeScope = remoteSelected ? paletteRemoteScope : primaryTreeScope
   const panelStorageScope = remoteSelected ? paletteRemoteScope : selectionScope
@@ -5149,7 +5166,7 @@ function DesktopWorkspace() {
         return
       case 'hide': setMode(null); break
       case 'tab':
-        if (!selectedTab) return
+        if (!selectedTab || selectedTab.kind === 'plan') return
         closeTab(selectedTab)
         if (pageTabs.length > 1 || selectedTab.kind === 'terminal' || selectedTab.kind === 'paste') return
         break
@@ -6004,7 +6021,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
+            panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -6035,7 +6052,7 @@ function DesktopWorkspace() {
               />
             )}
           {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
+            <TaskPanelToggles panel={browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && (
             <button
@@ -7015,6 +7032,9 @@ function DesktopWorkspace() {
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
       ))}
+      {planVisible && activeTab.path === planPath && (
+        <PlanPanel key={activeTab.id} document={planDocument} />
+      )}
       {!!pastedTextTabs.length && (
         <PastedTextPanel
           tabs={pastedTextTabs}
@@ -7480,7 +7500,7 @@ function DesktopWorkspace() {
           compact={compactTarget()}
           git={paletteGitCommands()}
           rightPanel={taskPanelAvailable ? {
-            open: browserVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
+            open: browserVisible || planVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}

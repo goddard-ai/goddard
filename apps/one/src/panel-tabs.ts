@@ -23,7 +23,12 @@ export type PanelTab = {
   reviewSource?: SavedReviewSource
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
-} & (PastedTextTab | { kind: 'browser'; url: string } | { kind: Exclude<PanelChoice, 'browser'> })
+} & (
+  | { kind: 'plan'; path: string }
+  | PastedTextTab
+  | { kind: 'browser'; url: string }
+  | { kind: Exclude<PanelChoice, 'browser'> }
+)
 
 export type PanelTabs = { tabs: PanelTab[]; selected: Record<string, string> }
 
@@ -69,7 +74,37 @@ export function labelPanelTab(state: PanelTabs, id: string, label: string): Pane
   return { ...state, tabs: state.tabs.map((tab) => (tab === current ? { ...tab, label } : tab)) }
 }
 
+// A plan belongs to the session. Only the owning session can remove it.
+export function syncPlanTab(
+  state: PanelTabs,
+  scope: string,
+  path: string | null,
+  ready: boolean,
+): PanelTabs {
+  const current = state.tabs.find((tab) => tab.scope === scope && tab.kind === 'plan')
+  if (current?.kind === 'plan' && current.path === path) return state
+  if (current) state = removePanelTab(state, current)
+  if (!path || !ready) return state
+  const tab: PanelTab = {
+    scope,
+    kind: 'plan',
+    id: 'plan:' + scope,
+    path,
+    label: path.split('/').pop() || path,
+  }
+  return {
+    tabs: [tab, ...state.tabs],
+    selected: state.tabs.some((item) => item.scope === scope)
+      ? state.selected
+      : { ...state.selected, [scope]: tab.id },
+  }
+}
+
 export function closePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
+  return tab.kind === 'plan' ? state : removePanelTab(state, tab)
+}
+
+export function removePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
   const siblings = state.tabs.filter((item) => item.scope === tab.scope)
   const index = siblings.findIndex((item) => item.id === tab.id)
   if (index < 0) return state
