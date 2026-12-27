@@ -34,6 +34,7 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
+import { composerListEdit, composerListKey } from './composer-list'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
@@ -629,6 +630,13 @@ function EditableComposer({
       void store.save(draftTarget).catch(() => {})
     }, 500)
   }
+  function applyTextEdit(field: HTMLTextAreaElement, edit: { value: string; cursor: number }) {
+    editText(edit.value)
+    setTimeout(() => {
+      if (input.current === field && field.value === edit.value)
+        field.setSelectionRange(edit.cursor, edit.cursor)
+    }, 0)
+  }
   function attachPasted(
     load: (client: WakuClient, current: () => boolean) => Promise<MessageAttachment[]>,
   ) {
@@ -872,11 +880,7 @@ function EditableComposer({
               return
             }
             if (paste.kind === 'insert') {
-              editText(paste.value)
-              setTimeout(() => {
-                if (input.current === field && field.value === paste.value)
-                  field.setSelectionRange(paste.cursor, paste.cursor)
-              }, 0)
+              applyTextEdit(field, paste)
               if (!paste.submit) return
             }
             const advance = capturePasteAdvance?.()
@@ -886,13 +890,31 @@ function EditableComposer({
           }}
           onKeyDown={(event) => {
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
-            if (
-              event.key !== 'Enter' ||
-              event.shiftKey ||
-              event.altKey ||
-              event.nativeEvent.isComposing
-            )
+            if (event.nativeEvent.isComposing) return
+            const action = composerListKey(event, process.env.ONE_PLATFORM === 'macos')
+            if (action) {
+              const field = input.current as HTMLTextAreaElement | null
+              if (!editable || !field) return
+              const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+              if (field.value !== value) return
+              const start = field.selectionStart ?? value.length
+              const end = field.selectionEnd ?? start
+              const edit = start === end ? composerListEdit(value, start, action) : null
+              if (edit) {
+                event.preventDefault()
+                event.stopPropagation()
+                if (edit.value !== value) applyTextEdit(field, edit)
+              } else if (action === 'newline' && event.ctrlKey) {
+                // Control-Return is a literal newline on macOS, even outside a list.
+                event.preventDefault()
+                applyTextEdit(field, {
+                  value: value.slice(0, start) + '\n' + value.slice(end),
+                  cursor: start + 1,
+                })
+              }
               return
+            }
+            if (event.key !== 'Enter' || event.shiftKey || event.altKey) return
             event.preventDefault()
             if ((approval || showSuggestion) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
               if (!event.repeat) acceptSuggestion()
