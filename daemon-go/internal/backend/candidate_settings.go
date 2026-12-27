@@ -41,6 +41,12 @@ func (b *CandidateSettingsBackend) Handle(ctx context.Context, request transport
 	if err := json.Unmarshal(fields["type"], &kind); err != nil {
 		return nil, err
 	}
+	if kind == "probeComputerPermissions" {
+		if agent != "" {
+			return nil, errors.New("computer permissions require user authority")
+		}
+		return b.probeComputerPermissions(ctx, request.Command)
+	}
 	if kind == "routeTask" {
 		if agent != "" {
 			return nil, errors.New("task routing requires user authority")

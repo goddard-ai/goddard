@@ -159,6 +159,7 @@ func testCandidate(t *testing.T, host string) {
 	}
 	ws, shutdown := connect()
 	if host == "" {
+		checkCandidateComputerPermissionsDisabled(t, ws)
 		checkCandidateIntegrationCatalog(t, ws, home)
 	}
 	checkStats := func(restarted bool) {
@@ -1191,5 +1192,33 @@ func checkCandidateIntegrationCatalog(t *testing.T, ws *websocket.Conn, home str
 			}
 		}
 		t.Fatal("catalog did not report the saved GitHub configuration")
+	}
+}
+
+func checkCandidateComputerPermissionsDisabled(t *testing.T, ws *websocket.Conn) {
+	t.Helper()
+	const id = "20000000-0000-4000-8000-000000000803"
+	const nilID = "00000000-0000-0000-0000-000000000000"
+	if err := ws.WriteJSON(map[string]any{
+		"type": "request", "requestId": id, "sessionId": nilID, "runtimeId": nilID,
+		"command": map[string]any{"type": "probeComputerPermissions", "prompt": false},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		var reply struct {
+			RequestID string
+			Outcome   json.RawMessage
+		}
+		if err := ws.ReadJSON(&reply); err != nil {
+			t.Fatal(err)
+		}
+		if reply.RequestID != id {
+			continue
+		}
+		if !strings.Contains(string(reply.Outcome), "Goddard Computer Use is not enabled in this daemon's settings") {
+			t.Fatalf("unexpected permission response: %s", reply.Outcome)
+		}
+		return
 	}
 }
