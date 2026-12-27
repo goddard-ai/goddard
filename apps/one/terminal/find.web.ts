@@ -127,12 +127,14 @@ export function installTerminalFind(container: HTMLElement, send: (message: unkn
       instance.onmessage = ({ data }) => {
         if (worker === instance) receive(data)
       }
-      instance.onerror = () => {
+      const fallback = () => {
         if (worker !== instance) return
         stopWorker()
         workerFailed = true
         schedule()
       }
+      instance.onerror = fallback
+      instance.onmessageerror = fallback
       return instance
     } finally {
       URL.revokeObjectURL(url)
