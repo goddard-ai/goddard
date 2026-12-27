@@ -185,3 +185,78 @@ test('automatic recovery stops if the old folder comes back before the write', a
   expect(f.calls).not.toContain('saveTaskState')
   expect(f.calls).not.toContain('repairWorktrees')
 })
+
+test('a lost repair reply keeps the original location discoverable for the next scan', async () => {
+  const f = fixture()
+  let drop = true
+  const client = {
+    connected: true,
+    async request(command: Parameters<WakuClient['request']>[0]) {
+      const reply = await f.client.request(command)
+      if (drop && command.type === 'workspace' && command.operation.type === 'repairWorktrees') {
+        drop = false
+        throw new Error('lost repair reply')
+      }
+      return reply
+    },
+  } as unknown as WakuClient
+  const events: string[] = []
+  const scan = () =>
+    scanProjectFolders(
+      client,
+      files,
+      () => true,
+      (_project, missing) => events.push(missing ? 'missing' : 'present'),
+      () => events.push('moved'),
+      () => events.push('failed'),
+    )
+  await scan()
+  expect(f.calls).not.toContain('saveTaskState')
+  expect(f.catalog.projects[0]?.path).toBe(project.path)
+  expect(f.catalog.sessions[0]?.workspace).toEqual(f.task.workspace)
+  await scan()
+  expect(f.calls.filter((call) => call === 'repairWorktrees')).toHaveLength(2)
+  expect(f.calls.filter((call) => call === 'saveTaskState')).toHaveLength(1)
+  expect(f.catalog.projects[0]?.path).toBe(moved)
+  expect(events).toEqual(['missing', 'failed', 'moved', 'present'])
+})
+
+test('a task reassigned during Git repair is never overwritten by a stale project save', async () => {
+  const f = fixture()
+  const client = {
+    connected: true,
+    async request(command: Parameters<WakuClient['request']>[0]) {
+      const reply = await f.client.request(command)
+      if (command.type === 'workspace' && command.operation.type === 'repairWorktrees')
+        f.catalog.sessions = [{ ...f.task, workspace: { kind: 'local' } }]
+      return reply
+    },
+  } as unknown as WakuClient
+  await expect(relocateProject(client, project, moved, files, () => true)).rejects.toThrow(
+    'changed',
+  )
+  expect(f.calls).toContain('repairWorktrees')
+  expect(f.calls).not.toContain('saveTaskState')
+})
+
+test('a moved folder without tasks repairs Git registrations only when it is a repository', async () => {
+  for (const git of [true, false]) {
+    const f = fixture()
+    f.catalog.sessions = []
+    const client = {
+      connected: true,
+      async request(command: Parameters<WakuClient['request']>[0]) {
+        if (command.type === 'workspace' && command.operation.type === 'inspectBranchMetadata')
+          return {
+            type: 'workspace',
+            result: { type: 'branchMetadata', snapshot: git ? { repository: moved } : null },
+          }
+        return f.client.request(command)
+      },
+    } as unknown as WakuClient
+    await relocateProject(client, project, moved, files, () => true)
+    expect(f.calls.includes('repairWorktrees')).toBe(git)
+    expect(f.repairs()).toEqual([])
+    expect(f.catalog.projects[0]?.path).toBe(moved)
+  }
+})

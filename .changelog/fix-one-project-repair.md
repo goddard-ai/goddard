@@ -1,0 +1,1 @@
+- Keep local project moves retryable after interrupted Git repair in One and reconnect sibling worktrees even when no task is attached.

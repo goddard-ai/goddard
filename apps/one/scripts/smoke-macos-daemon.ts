@@ -203,6 +203,22 @@ async function checkProjectRelocation(client: WakuClient) {
   await rename(before, after)
   const moved = join(after, 'repo')
   const files = { directory: existsSync, bookmark: () => undefined, resolve: () => undefined }
+  const interrupted = {
+    connected: true,
+    async request(command: Parameters<WakuClient['request']>[0]) {
+      const reply = await client.request(command)
+      if (command.type === 'workspace' && command.operation.type === 'repairWorktrees')
+        throw new Error('Lost Git repair reply')
+      return reply
+    },
+  } as unknown as WakuClient
+  await rejects(
+    () => relocateProject(interrupted, project, moved, files, () => client.connected),
+    /Lost Git repair reply/,
+  )
+  const pending = await client.request({ type: 'loadTaskState' })
+  if (pending.type !== 'taskState' || !pending.projects.some(row => row.id === project.id && row.path === repo))
+    throw new Error('Unconfirmed worktree repair lost the original project location.')
   await relocateProject(client, project, moved, files, () => client.connected)
   const renamed = join(after, 'renamed')
   await rename(moved, renamed)
@@ -216,7 +232,17 @@ async function checkProjectRelocation(client: WakuClient) {
       await readFile(join(target, 'unstaged.txt'), 'utf8') !== 'keep these edits' ||
       existsSync(before))
     throw new Error('Project relocation lost the task, Git link or working edits.')
-  console.log('Bundled daemon preserved linked worktrees through a parent move and project rename.')
+  const standalone = join(data, 'standalone')
+  const sibling = join(data, 'standalone-sibling')
+  const destination = join(data, 'standalone-renamed')
+  await createRepository(standalone)
+  git(standalone, 'worktree', 'add', '-b', 'independent', sibling)
+  const extra = await addProject(client, standalone)
+  await rename(standalone, destination)
+  await relocateProject(client, extra, destination, files, () => client.connected)
+  if (git(sibling, 'branch', '--show-current').trim() !== 'independent')
+    throw new Error('A sibling worktree without a task lost its Git link.')
+  console.log('Bundled daemon preserved linked worktrees across a lost repair reply, parent move and repository renames.')
 }
 
 async function checkPagedHistory(client: WakuClient) {

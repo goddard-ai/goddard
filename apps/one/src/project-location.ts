@@ -117,18 +117,16 @@ export async function relocateProject(
           throw new Error('A worktree is busy or changed. Check the task before relocating.')
         moved.push({ ...task, workspace: { ...task.workspace, path: mapped.path } })
       }
-      // Repeat the catalog read after hydration so edits and removed rows win.
-      const latest = moved.length ? await catalog() : state
-      const original = latest.projects.find((item) => item.id === project.id)
-      if (
-        !original ||
-        original.path !== project.path ||
-        latest.projects.some((item) => item.id !== project.id && item.path === path) ||
-        !files.directory(path)
-      )
-        throw new Error('The project folder changed.')
-      const rows = new Map(latest.sessions.map((row) => [row.id, row]))
-      if (moved.length) {
+      const validate = (latest: typeof state) => {
+        const original = latest.projects.find((item) => item.id === project.id)
+        if (
+          !original ||
+          original.path !== project.path ||
+          latest.projects.some((item) => item.id !== project.id && item.path === path) ||
+          !files.directory(path)
+        )
+          throw new Error('The project folder changed.')
+        const rows = new Map(latest.sessions.map((row) => [row.id, row]))
         const siblings = latest.sessions.filter((row) => row.project_id === project.id)
         if (
           siblings.length !== tasks.length ||
@@ -141,23 +139,52 @@ export async function relocateProject(
           })
         )
           throw new Error('Project worktrees changed during relocation.')
+        for (const task of moved) {
+          const row = rows.get(task.id)
+          if (
+            !row ||
+            row.project_id !== project.id ||
+            row.workspace?.kind !== 'worktree' ||
+            row.status !== task.status ||
+            row.metadata_revision !== task.metadata_revision ||
+            row.history_generation !== task.history_generation ||
+            row.updated_at !== task.updated_at ||
+            files.directory(row.workspace.path) ||
+            task.workspace?.kind !== 'worktree' ||
+            remapWorktree(project.path, path, row.workspace.path)?.path !== task.workspace.path
+          )
+            throw new Error('A worktree changed during relocation.')
+        }
+        return { original, rows }
       }
-      for (const task of moved) {
-        const row = rows.get(task.id)
-        if (
-          !row ||
-          row.project_id !== project.id ||
-          row.workspace?.kind !== 'worktree' ||
-          row.status !== task.status ||
-          row.metadata_revision !== task.metadata_revision ||
-          row.history_generation !== task.history_generation ||
-          row.updated_at !== task.updated_at ||
-          files.directory(row.workspace.path) ||
-          task.workspace?.kind !== 'worktree' ||
-          remapWorktree(project.path, path, row.workspace.path)?.path !== task.workspace.path
-        )
-          throw new Error('A worktree changed during relocation.')
+
+      // A Git repository may own sibling worktrees even if none of its
+      // tasks have a managed checkout in the current catalog.
+      let repair = roots.size > 0
+      if (!repair) {
+        check()
+        const identity = await client.request({
+          type: 'workspace',
+          operation: { type: 'inspectBranchMetadata', cwd: path, identity_only: true },
+        })
+        if (identity.type !== 'workspace' || identity.result.type !== 'branchMetadata')
+          throw new Error('Could not check the new project folder.')
+        repair = !!identity.result.snapshot?.repository
       }
+
+      // Keep the old location discoverable until repair is acknowledged.
+      // Git repair can safely repeat after a lost reply or failed save.
+      check()
+      if (repair) {
+        validate(await catalog())
+        const repaired = await client.request({
+          type: 'workspace',
+          operation: { type: 'repairWorktrees', cwd: path, paths: [...roots] },
+        })
+        if (repaired.type !== 'workspace' || repaired.result.type !== 'ack')
+          throw new Error('Could not confirm Git worktree repair.')
+      }
+      const { original, rows } = validate(await catalog())
       const updated = {
         ...original,
         path,
@@ -188,14 +215,6 @@ export async function relocateProject(
         })
       )
         throw new Error('Check the saved project and worktree locations before continuing.')
-      if (roots.size) {
-        const repaired = await client.request({
-          type: 'workspace',
-          operation: { type: 'repairWorktrees', cwd: path, paths: [...roots] },
-        })
-        if (repaired.type !== 'workspace' || repaired.result.type !== 'ack')
-          throw new Error('Could not confirm Git worktree repair.')
-      }
     },
   )
   if (!reserved) throw new Error('A task is using the project workspace.')
