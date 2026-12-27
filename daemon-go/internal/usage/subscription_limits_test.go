@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestClaudePlanWindowsAndProfile(t *testing.T) {
@@ -175,5 +176,25 @@ func TestCopilotPlanQuotas(t *testing.T) {
 	plan, err = copilotPlan(object{"quota_snapshots": object{"chat": object{"remaining": "0", "entitlement": "0", "percent_remaining": "1"}}, "monthly_quotas": object{"chat": "10"}, "limited_user_quotas": object{"chat": "3"}})
 	if err != nil || plan["windows"].([]object)[0]["percent"] != 70.0 {
 		t.Fatal(plan, err)
+	}
+}
+
+func TestAmpPlanBalancesAndResetDates(t *testing.T) {
+	now := time.Date(2028, 1, 31, 12, 0, 0, 0, time.UTC)
+	plan, err := AmpPlan("**Amp Free:** $7.00 / $10.00 remaining (replenishes +$0.48 / hour)\nSubscription Pro: 75% other usage and 83% orb usage remaining renewal in 1 month", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := plan["windows"].([]object)
+	if len(rows) != 3 || rows[0]["percent"] != 30.0 || rows[0]["resetsAt"] != now.Unix()+22500 || rows[1]["resetsAt"] != now.AddDate(0, 0, 29).Unix() || rows[2]["percent"] != 17.0 {
+		t.Fatal(plan)
+	}
+	now = time.Date(2026, 3, 8, 1, 0, 0, 0, time.UTC)
+	plan, err = AmpPlan("Amp Free: 74% remaining today (resets daily)", now)
+	if err != nil || plan["windows"].([]object)[0]["resetsAt"] != now.Add(23*time.Hour).Unix() {
+		t.Fatal(plan, err)
+	}
+	if _, err = AmpPlan("Balance: $125", now); err == nil {
+		t.Fatal("balance became quota")
 	}
 }

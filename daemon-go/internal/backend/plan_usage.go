@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"strconv"
 	"strings"
 	"time"
 
@@ -50,6 +51,11 @@ func (b *CandidateSettingsBackend) planUsage(ctx context.Context, kind string, c
 	}
 	var plan map[string]any
 	switch provider {
+	case "amp":
+		if b.PlanProviders == nil {
+			return nil, errors.New("provider environment unavailable")
+		}
+		plan, err = b.PlanProviders.ampPlan(ctx, override)
 	case "copilot":
 		if b.PlanProviders == nil {
 			return nil, errors.New("provider environment unavailable")
@@ -172,4 +178,60 @@ func copilotAccount(ctx context.Context, env []string) (string, string) {
 		return api, ""
 	}
 	return api, strings.TrimSpace(out.buf.String())
+}
+
+func (b *FixtureProviderProbeBackend) ampPlan(ctx context.Context, override *string) (map[string]any, error) {
+	env, err := b.nativeEnvironment(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if key := planEnvironment(env, "AMP_API_KEY"); key != "" {
+		return usage.FetchAmpPlan(ctx, key)
+	}
+	binary, err := b.ResolveProviderBinary(ctx, "amp", override)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, nil
+	}
+	probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probe, binary, "usage")
+	cmd.Env = append(env, "NO_COLOR=1")
+	cmd.WaitDelay = time.Second
+	prepareProjectCommand(cmd)
+	stdout, stderr := helperOutput{limit: 1 << 20}, helperOutput{limit: 1 << 20}
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err = cmd.Run()
+	fail := func(reason string) error {
+		return &usage.PlanError{Key: "usage_error.probe_failed", Args: map[string]string{"provider": "Amp", "error": reason}}
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if probe.Err() != nil {
+		return nil, fail("timeout")
+	}
+	if cmd.ProcessState == nil {
+		return nil, fail("spawn")
+	}
+	if stdout.overflow || stderr.overflow {
+		return nil, fail("output too large")
+	}
+	text := strings.TrimSpace(stdout.buf.String())
+	if text == "" {
+		text = strings.TrimSpace(stderr.buf.String())
+	}
+	if text == "" {
+		return nil, fail("empty output")
+	}
+	if err != nil {
+		lower := strings.ToLower(text)
+		if strings.Contains(lower, "sign in") || strings.Contains(lower, "log in") {
+			return nil, &usage.PlanError{Key: "usage_error.signin_required", Args: map[string]string{"provider": "Amp"}}
+		}
+		return nil, fail("exit " + strconv.Itoa(cmd.ProcessState.ExitCode()))
+	}
+	return usage.AmpPlan(text, time.Now())
 }

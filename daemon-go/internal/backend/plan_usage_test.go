@@ -174,3 +174,29 @@ func TestCopilotPlanAccount(t *testing.T) {
 		t.Fatal("failed to read synthetic CLI account")
 	}
 }
+
+func TestAmpPlanAgainstRust(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	t.Setenv("AMP_API_KEY", "")
+	t.Setenv("SHELL", "/bin/sh")
+	binary := filepath.Join(t.TempDir(), "amp")
+	if err := os.WriteFile(binary, []byte(`#!/bin/sh
+set -eu
+test "$1" = usage
+test "$NO_COLOR" = 1
+echo 'Amp Free: 74% remaining today' >&2
+echo 'Amp Pro Tier: agent usage $42.50 of $100.00 remaining' >&2
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b := &CandidateSettingsBackend{Usage: &usage.Scanner{}, PlanProviders: &FixtureProviderProbeBackend{}}
+	goClient, rustClient := worktreeOracleClientsWithBackend(t, b)
+	request := nativeRequester(t)
+	cmd := map[string]any{"type": "fetchPlanUsage", "provider": "amp", "binaryOverride": binary}
+	got, want := request(goClient, 6221, cmd), request(rustClient, 6221, cmd)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Go %v Rust %v", got, want)
+	}
+}
