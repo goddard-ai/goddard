@@ -174,7 +174,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		return err == nil && json.Unmarshal(raw, &settings) == nil && settings.Enabled
 	}
-	search := &backend.AgentSearchBackend{DB: state.DB, Sessions: state.Live, Fallback: assets, ToolsEnabled: toolsEnabled}
+	wireframes := &backend.WireframeBackend{DB: state.DB, Sessions: state.Live, Hub: hub, Root: root, ReadSettings: readSettings, Fallback: assets}
+	search := &backend.AgentSearchBackend{DB: state.DB, Sessions: state.Live, Fallback: wireframes, ToolsEnabled: toolsEnabled}
 	history := &backend.AgentHistoryBackend{DB: state.DB, Sessions: state.Live, ToolsEnabled: toolsEnabled, Fallback: search}
 	agentReads := &backend.AgentReadBackend{DB: state.DB, Sessions: state.Live, Fallback: history, ToolsEnabled: toolsEnabled}
 	drafts := &backend.ComposerDraftBackend{

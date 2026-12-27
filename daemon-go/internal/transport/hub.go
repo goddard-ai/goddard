@@ -50,7 +50,7 @@ type HubMessage struct {
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
 	switch m.Type {
-	case "bossSpeechRequested", "bossBrowseRequested":
+	case "bossSpeechRequested", "bossBrowseRequested", "wireframePreviewRequested", "wireframeCommentsChanged":
 		return json.Marshal(m.liveRequest)
 	case "event":
 		return json.Marshal(struct {
@@ -943,4 +943,13 @@ func (h *Hub) EmitTerminal(session, runtime string, event DriverEvent) {
 	item := h.sequenceEvent(key, event)
 	h.recordUnreplayed(key, item.Sequence)
 	h.deliver(owner, item)
+}
+
+func (h *Hub) BroadcastWireframePreview(session, path string) {
+	const kind = "wireframePreviewRequested"
+	h.broadcastDesktop(HubMessage{Type: kind, liveRequest: map[string]string{"type": kind, "sessionId": session, "path": path}})
+}
+func (h *Hub) BroadcastWireframeComments(session, document string) {
+	const kind = "wireframeCommentsChanged"
+	h.broadcastDesktop(HubMessage{Type: kind, liveRequest: map[string]string{"type": kind, "sessionId": session, "document": document}})
 }
