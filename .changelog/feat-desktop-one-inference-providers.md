@@ -1,0 +1,1 @@
+- In One, manage hosted inference credentials under Settings → Providers and test pending Jev credentials before applying them.

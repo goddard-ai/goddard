@@ -17,7 +17,7 @@ export function routingReady(settings: Settings) {
   const entry = settings.inference?.[provider]
   return (
     !!entry?.credentialConfigured &&
-    (provider !== 'cloudflare' || !!entry.config.account_id?.trim())
+    (provider !== 'cloudflare' || !!entry.config?.account_id?.trim())
   )
 }
 

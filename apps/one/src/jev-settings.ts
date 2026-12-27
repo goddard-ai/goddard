@@ -1,3 +1,4 @@
+import { inferenceProviders, type InferenceDraft } from './inference-settings'
 import type {
   DaemonSettings,
   ProviderKind,
@@ -12,23 +13,26 @@ import type { FavoriteSlot, ModelFavorite } from './model-favorites'
 import { providers } from './sidebar-model-detail'
 
 export const backends = {
-  typeSafe: 'TypeSafe',
-  vercelGateway: 'Vercel AI Gateway',
-  cloudflare: 'Cloudflare Workers AI',
+  typeSafe: inferenceProviders.typeSafe.name,
+  vercelGateway: inferenceProviders.vercelGateway.name,
+  cloudflare: inferenceProviders.cloudflare.name,
 }
 export type Backend = keyof typeof backends
 export const classes = ['easy', 'medium', 'hard'] as const
 export type Rule = { tier: TaskClass; scope?: ProviderKind }
 export type JevEdit = { backend: Backend } | (Rule & { target: RouteClassTarget | null })
 
-function evaluation(provider: Backend) {
+function evaluation(provider: Backend, draft?: InferenceDraft) {
+  const entry = draft?.field(provider)
+  const key = entry?.key?.trim() || null
+  const config = entry?.config?.trim() || null
   return {
     provider,
-    typesafeApiKey: null,
-    vercelApiKey: null,
-    vercelTeamId: null,
-    cloudflareAccountId: null,
-    cloudflareApiToken: null,
+    typesafeApiKey: provider === 'typeSafe' ? key : null,
+    vercelApiKey: provider === 'vercelGateway' ? key : null,
+    vercelTeamId: provider === 'vercelGateway' ? config : null,
+    cloudflareAccountId: provider === 'cloudflare' ? config : null,
+    cloudflareApiToken: provider === 'cloudflare' ? key : null,
   }
 }
 
@@ -98,8 +102,11 @@ export async function saveJev(
   return jevValues(settings)
 }
 
-export async function testJev(client: WakuClient, provider: Backend) {
-  const reply = await client.request({ type: 'testEvalConnection', settings: evaluation(provider) })
+export async function testJev(client: WakuClient, provider: Backend, draft?: InferenceDraft) {
+  const reply = await client.request({
+    type: 'testEvalConnection',
+    settings: evaluation(provider, draft),
+  })
   if (reply.type !== 'evaluation') throw new Error('Unexpected response.')
   return { model: reply.evaluation.model, latency: reply.evaluation.latencyMs }
 }

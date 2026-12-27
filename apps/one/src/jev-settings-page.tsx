@@ -1,3 +1,4 @@
+import type { InferenceDraft } from './inference-settings'
 import menu from './access-picker.style'
 import { useContext, useState, useEffect, useRef, useMemo } from 'react'
 import { Menu, Popover, Input, VirtualList } from 'one/ui'
@@ -238,6 +239,7 @@ function ClassPicker({
 }
 
 export function JevSettingsPage({
+  staged,
   client,
   values,
   change,
@@ -246,6 +248,7 @@ export function JevSettingsPage({
   setMode,
   searching,
 }: {
+  staged: InferenceDraft
   client: WakuClient
   values: JevValues
   change: (edit: JevEdit) => void
@@ -293,7 +296,7 @@ export function JevSettingsPage({
     setTesting(true)
     setProbe(desktopText(locale, 'routing.testing'))
     try {
-      const result = await testJev(client, values.backend)
+      const result = await testJev(client, values.backend, staged)
       if (id === generation.current) setProbe(desktopText(locale, 'routing.connection_ok', result))
     } catch {
       if (id === generation.current)

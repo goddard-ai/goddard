@@ -304,6 +304,11 @@
     "ja": "一般",
     "zh-CN": "通用"
   },
+  "settings.providers": {
+    "en": "Providers",
+    "ja": "プロバイダー",
+    "zh-CN": "服务商"
+  },
   "settings.terminal": {
     "en": "Terminal",
     "ja": "ターミナル",
@@ -338,6 +343,11 @@
     "en": "Notifications",
     "ja": "通知",
     "zh-CN": "通知"
+  },
+  "daemon.apply": {
+    "en": "Apply",
+    "ja": "適用",
+    "zh-CN": "应用"
   },
   "experiments.open_jev_settings": {
     "en": "Open Jev settings",
@@ -378,6 +388,51 @@
     "en": "Missing",
     "ja": "未設定",
     "zh-CN": "缺少"
+  },
+  "routing.typesafe_key_placeholder": {
+    "en": "ts_…",
+    "ja": "ts_…",
+    "zh-CN": "ts_…"
+  },
+  "routing.vercel_key_placeholder": {
+    "en": "vck_… or OIDC token",
+    "ja": "vck_… または OIDC トークン",
+    "zh-CN": "vck_… 或 OIDC 令牌"
+  },
+  "routing.vercel_team": {
+    "en": "Team ID (optional)",
+    "ja": "チーム ID（任意）",
+    "zh-CN": "团队 ID（可选）"
+  },
+  "routing.vercel_team_description": {
+    "en": "Sent as x-vercel-ai-gateway-team when your gateway is scoped to a Vercel team.",
+    "ja": "ゲートウェイが Vercel チームにスコープされている場合、x-vercel-ai-gateway-team として送信されます。",
+    "zh-CN": "当你的网关限定在 Vercel 团队时，作为 x-vercel-ai-gateway-team 发送。"
+  },
+  "routing.optional": {
+    "en": "Optional",
+    "ja": "任意",
+    "zh-CN": "可选"
+  },
+  "routing.cloudflare_account": {
+    "en": "Account ID",
+    "ja": "アカウント ID",
+    "zh-CN": "账户 ID"
+  },
+  "routing.cloudflare_account_description": {
+    "en": "The Cloudflare account owning the Workers AI evaluation binding.",
+    "ja": "Workers AI の評価バインディングを所有する Cloudflare アカウントです。",
+    "zh-CN": "拥有 Workers AI 评估绑定的 Cloudflare 账户。"
+  },
+  "routing.cloudflare_account_placeholder": {
+    "en": "Cloudflare account id",
+    "ja": "Cloudflare アカウント ID",
+    "zh-CN": "Cloudflare 账户 ID"
+  },
+  "routing.cloudflare_token_placeholder": {
+    "en": "Cloudflare API token",
+    "ja": "Cloudflare API トークン",
+    "zh-CN": "Cloudflare API 令牌"
   },
   "routing.test_connection": {
     "en": "Test connection",
@@ -773,6 +828,86 @@
     "en": "Retry",
     "ja": "再試行",
     "zh-CN": "重试"
+  },
+  "inference.providers": {
+    "en": "Inference providers",
+    "ja": "推論プロバイダー",
+    "zh-CN": "推理服务商"
+  },
+  "inference.description": {
+    "en": "API credentials for hosted inference — evaluation, text, and speech — shared by every feature that calls them",
+    "ja": "ホスト型推論サービスの API 認証情報 — 評価、テキスト、音声に使われ、利用するすべての機能で共有されます",
+    "zh-CN": "托管式推理服务的 API 凭据 — 用于评估、文本和语音，由所有使用它们的功能共享"
+  },
+  "inference.configured": {
+    "en": "Configured",
+    "ja": "設定済み",
+    "zh-CN": "已配置"
+  },
+  "inference.not_configured": {
+    "en": "Not configured",
+    "ja": "未設定",
+    "zh-CN": "未配置"
+  },
+  "inference.key_configured": {
+    "en": "key configured",
+    "ja": "キー設定済み",
+    "zh-CN": "已配置密钥"
+  },
+  "inference.no_key": {
+    "en": "no key",
+    "ja": "キーなし",
+    "zh-CN": "无密钥"
+  },
+  "inference.api_key": {
+    "en": "API key",
+    "ja": "API キー",
+    "zh-CN": "API 密钥"
+  },
+  "inference.api_key_description": {
+    "en": "Paste a key, then Apply or press Return. Keys are stored in the system keychain — never in settings files.",
+    "ja": "キーを貼り付けて「適用」をクリックするか、Return キーを押します。キーはシステムキーチェーンに保存され、設定ファイルには保存されません。",
+    "zh-CN": "粘贴密钥后点击“应用”或按 Return。密钥保存在系统钥匙串中，绝不会存入设置文件。"
+  },
+  "inference.api_key_stored_description": {
+    "en": "A key is stored. Type a new one to replace it; the stored value is never shown.",
+    "ja": "キーが保存されています。新しいキーを入力すると置き換わります。保存済みの値は表示されません。",
+    "zh-CN": "已保存密钥。输入新密钥即可替换；保存的值不会显示。"
+  },
+  "inference.openrouter_key_placeholder": {
+    "en": "sk-or-…",
+    "ja": "sk-or-…",
+    "zh-CN": "sk-or-…"
+  },
+  "inference.get_key": {
+    "en": "Get a key",
+    "ja": "キーを取得",
+    "zh-CN": "获取密钥"
+  },
+  "inference.remove_key": {
+    "en": "Remove stored key",
+    "ja": "保存済みのキーを削除",
+    "zh-CN": "移除已保存的密钥"
+  },
+  "inference.apply_hint": {
+    "en": "or press Return in a field",
+    "ja": "または入力欄で Return キーを押す",
+    "zh-CN": "或在输入框中按 Return"
+  },
+  "inference.context_eval": {
+    "en": "evaluation",
+    "ja": "評価",
+    "zh-CN": "评估"
+  },
+  "inference.context_text": {
+    "en": "text",
+    "ja": "テキスト",
+    "zh-CN": "文本"
+  },
+  "inference.context_speech": {
+    "en": "speech",
+    "ja": "音声",
+    "zh-CN": "语音"
   },
   "session.incognito": {
     "en": "Temporary",

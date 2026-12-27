@@ -1,3 +1,5 @@
+import { InferenceSettingsCard } from './inference-settings-card'
+import { inferenceDraft, inferenceValues, matchingInference, saveInference, type InferenceEdit, type InferenceValues } from './inference-settings'
 import { JevSettingsPage } from './jev-settings-page'
 import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './jev-settings'
 import type { RoutingMode } from './routing-defaults'
@@ -22,7 +24,7 @@ import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
@@ -43,6 +45,7 @@ const appBuild = buildLabel(
 const warningKey = 'goddard.one.experiments-warning.v1'
 
 type SwitchValues = Record<DaemonSwitch, boolean> & {
+  inference: InferenceValues
   jev: JevValues
   computer: ReturnType<typeof computerValues>
   owner: WakuClient | null
@@ -51,11 +54,12 @@ type SwitchValues = Record<DaemonSwitch, boolean> & {
 function useDaemonSwitches(client: WakuClient | null) {
   const [values, setValues] = useState<SwitchValues | null>(null)
   const [pending, setPending] = useState(false)
-  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | null>(null)
+  const [failed, setFailed] = useState<DaemonSwitch | 'load' | 'computer' | 'jev' | 'inference' | null>(null)
+  const [inferenceRevision, setInferenceRevision] = useState(0)
   const generation = useRef(0)
   const broadcasts = useRef(0)
   const busy = useRef(false)
-  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit) {
+  async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
     const revision = broadcasts.current
@@ -66,6 +70,16 @@ function useDaemonSwitches(client: WakuClient | null) {
     try {
       if (typeof field === 'object') {
         if (values?.owner !== client) return
+        if ('draft' in field) {
+          await saveInference(client, values.inference, field, current)
+          if (generation.current !== request) return
+          setInferenceRevision(version => version + 1)
+          if (!current()) return
+          const refreshed = await client.request({ type: 'getSettings' })
+          if (refreshed.type !== 'settings') throw new Error('Could not refresh inference providers.')
+          if (current()) publish(refreshed.settings)
+          return
+        }
         if ('backend' in field || 'tier' in field) {
           const jev = await saveJev(client, values.jev, field, current)
           if (current()) setValues(previous => previous && { ...previous, jev })
@@ -88,7 +102,10 @@ function useDaemonSwitches(client: WakuClient | null) {
         if (current()) publish(response.settings)
       }
     } catch {
-      if (current()) setFailed(typeof field === 'object' ? ('backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
+      if (generation.current === request && typeof field === 'object' && 'draft' in field)
+        setFailed('inference')
+      else if (current())
+        setFailed(typeof field === 'object' ? ('backend' in field || 'tier' in field ? 'jev' : 'computer') : field ?? 'load')
     } finally {
       if (generation.current === request) {
         busy.current = false
@@ -99,6 +116,7 @@ function useDaemonSwitches(client: WakuClient | null) {
   function publish(settings: DaemonSettings) {
     setValues({
       owner: client,
+      inference: inferenceValues(settings),
       jev: jevValues(settings),
       computer: computerValues(settings),
       computer_use_experiment_enabled: settings.computer_use_experiment_enabled === true,
@@ -124,7 +142,7 @@ function useDaemonSwitches(client: WakuClient | null) {
       generation.current++
     }
   }, [client])
-  return { values: values?.owner === client ? values : null, pending, failed, update }
+  return { inferenceRevision, values: values?.owner === client ? values : null, pending, failed, update }
 }
 
 function SettingsSwitch({ switches, field }: {
@@ -284,7 +302,7 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'jev' | 'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
+  const [page, setPage] = useState<'providers' | 'jev' | 'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
     initialJev ? 'jev' : initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
@@ -325,6 +343,8 @@ export function DaemonSettingsPage({
     Object.values(sections).some(Boolean) ||
     (!!listener && Object.values(rows).some(Boolean))
   const switches = useDaemonSwitches(client)
+  const staged = useMemo(() => inferenceDraft(), [client])
+  useEffect(() => () => staged.clear(), [staged])
   const sessionCards = sessionExperiments(query, acknowledged)
   const gitCards = gitExperiments(query, acknowledged)
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
@@ -372,7 +392,8 @@ export function DaemonSettingsPage({
       setTerminalError(edit)
     }
   }
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const inferenceRows = matchingInference(locale, query)
+  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: inferenceRows.length > 0, jev: jevMatches(locale,query), daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
@@ -418,6 +439,14 @@ export function DaemonSettingsPage({
                   <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
                 </svg>
                 {general}
+              </button>
+            )}
+            {pages.providers && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'providers' ? 'page' : undefined}
+                onClick={() => { setPage('providers'); setQuery('') }}>
+                <AccessIcon icon="server" size={16}/>
+                {desktopText(locale, 'settings.providers')}
               </button>
             )}
             {pages.jev && (
@@ -502,8 +531,22 @@ export function DaemonSettingsPage({
           <div className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
-                {active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+                {active === 'providers' ? desktopText(locale, 'settings.providers') : active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
+              {active === 'providers' && (
+                <>
+                  {(switches.failed === 'inference' || switches.failed === 'load') && (
+                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+                      Could not confirm provider settings. Reload
+                    </button>
+                  )}
+                  {client && switches.values ? (
+                    <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
+                      draft={staged} save={remove => void switches.update({ draft: staged, remove })}
+                      pending={switches.pending} revision={switches.inferenceRevision}/>
+                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
+                </>
+              )}
               {active === 'jev' && (
                 <>
                   {(switches.failed === 'jev' || switches.failed === 'load') && (
@@ -512,7 +555,7 @@ export function DaemonSettingsPage({
                     </button>
                   )}
                   {client && switches.values ? (
-                    <JevSettingsPage client={client} values={switches.values.jev}
+                    <JevSettingsPage staged={staged} client={client} values={switches.values.jev}
                       change={edit => void switches.update(edit)} pending={switches.pending}
                       mode={routingMode} setMode={changeRoutingMode} searching={!!query.trim()}/>
                   ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
