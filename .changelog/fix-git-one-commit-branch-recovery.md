@@ -1,0 +1,1 @@
+- One warns when a pending commit belongs to another branch and keeps its message and unstaged changes out of the new branch’s commit draft.

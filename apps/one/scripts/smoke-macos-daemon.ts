@@ -22,6 +22,7 @@ import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
+import { commitBranchWarning } from '../src/git-commit-journal'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
@@ -197,6 +198,47 @@ async function checkFirstCommit(client: WakuClient) {
   }
 }
 
+async function checkCommitBranchRecovery(context: CommitContext, storage: Storage) {
+  const { cwd, checkout, client } = context
+  const owner = {
+    ...context,
+    task: context.task ?? prepareNewTask(newTask(crypto.randomUUID()), 'Branch recovery').task,
+  }
+  const review = await loadCommitReview(owner)
+  const branch = review.reviewed.branch
+  const before = git(cwd, 'rev-parse', 'HEAD')
+  const status = git(cwd, 'status', '--porcelain')
+  const interrupted = {
+    get connected() { return client.connected },
+    subscribeConnectionState: client.subscribeConnectionState.bind(client),
+    async request(...args: Parameters<WakuClient['request']>) {
+      if (args[0].type === 'workspace' && args[0].operation.type === 'commit')
+        throw new Error('Fixture disconnected before commit dispatch.')
+      return client.request(...args)
+    },
+  } as WakuClient
+  await rejects(
+    runCommitAction({ ...owner, client: interrupted }, review, 'commit', 'Original branch only', true, storage),
+    /before commit dispatch/,
+  )
+  const receipt = storage.getItem('goddard.one.pending-commit:' + checkout)
+  if (!receipt) throw new Error('Interrupted commit lost its receipt.')
+  // Rename only this disposable fixture branch, leaving HEAD and both diffs identical.
+  git(cwd, 'branch', '-m', 'renamed-for-recovery')
+  try {
+    const recovery = await loadCommitRecovery(owner, receipt, storage)
+    if (recovery.intent?.branchBefore !== branch || recovery.head !== before.trim() ||
+        !commitBranchWarning(recovery.intent, recovery.branch))
+      throw new Error('Recovery missed a same-HEAD branch change.')
+    const resumed = await resumeCommitReview(owner, recovery, storage, receipt)
+    if (resumed.message || resumed.include || storage.length || git(cwd, 'rev-parse', 'HEAD') !== before ||
+        git(cwd, 'status', '--porcelain') !== status)
+      throw new Error('Branch recovery reused the previous draft or changed the worktree.')
+  } finally {
+    git(cwd, 'branch', '-m', branch)
+  }
+}
+
 async function checkRejectedCommitPush(context: CommitContext, upstream: string, storage: Storage) {
   const { cwd, checkout } = context
   const branch = 'refs/heads/smoke-worktree'
@@ -363,6 +405,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     storage.length !== 0
   ) throw new Error('Rejecting a stale review changed the index, HEAD, or commit recovery state.')
 
+  await checkCommitBranchRecovery(context, storage)
   const fresh = await loadCommitReview(context)
   // The two panel snapshots can verify HEAD without a history reply.
   // Lose the commit acknowledgement too, after the real commit succeeds.

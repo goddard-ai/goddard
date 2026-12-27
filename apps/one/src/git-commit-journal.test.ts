@@ -3,6 +3,7 @@ import { beginGitOperation } from './git-operation'
 import type { WakuClient } from '@waku/client'
 import {
   acknowledgeCommit,
+  commitBranchWarning,
   readPendingCommit,
   clearCommitIntent,
   parseCommitIntent,
@@ -57,6 +58,26 @@ test('a recovered subject follows the reviewed parent, including a confirmed fir
   expect(recoverCommitDraft({ ...intent, taskId: undefined }, task, null).message).toBe('')
 })
 
+test('branch-bound draft recovery requires the reviewed branch even before the first commit', () => {
+  const task = { id: 'owner', incognito: false }
+  const intent = {
+    version: 1 as const,
+    taskId: task.id,
+    message: 'Initial work',
+    includeUnstaged: true,
+    headBefore: null,
+    branchBefore: 'work',
+  }
+  expect(recoverCommitDraft(intent, task, null, 'work').message).toBe('Initial work')
+  for (const branch of [undefined, 'other'])
+    expect(recoverCommitDraft(intent, task, null, branch)).toEqual({ message: '', include: false })
+  expect(commitBranchWarning(intent, 'work')).toBeUndefined()
+  expect(commitBranchWarning(intent, 'other')).toContain('work')
+  expect(commitBranchWarning(intent, 'other')).toContain('other')
+  for (const branchBefore of ['', null, 42])
+    expect(parseCommitIntent(JSON.stringify({ ...intent, branchBefore }), task.id)).toBeNull()
+})
+
 test('recovers a pending commit message without persisting incognito text', () => {
   const data = new Map<string, string>()
   const storage = {
@@ -84,7 +105,7 @@ test('recovers a pending commit message without persisting incognito text', () =
   saveCommitIntent(storage, 'combined', 'message', true, false, 'abc', true)
   expect(parseCommitIntent(data.get('combined'))?.push).toBe(true)
   data.delete('private')
-  saveCommitIntent(storage, 'private', 'private text', true, true, 'abc', true)
+  saveCommitIntent(storage, 'private', 'private text', true, true, 'abc', true, 'task', 'secret')
   expect(data.get('private')).toMatch(/^pending:[a-f0-9-]+$/)
   data.set('invalid-head', '{"version":1,"message":"m","includeUnstaged":false,"headBefore":42}')
   expect(parseCommitIntent(data.get('invalid-head'))).toBeNull()

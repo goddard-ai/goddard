@@ -13,7 +13,7 @@ import {
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
-import { readPendingCommit } from './git-commit-journal'
+import { commitBranchWarning, readPendingCommit } from './git-commit-journal'
 import panel from './git-panel.style'
 import styles from './git-commit-dialog.style'
 
@@ -40,6 +40,7 @@ export function GitCommitDialog({
     receipt: string
   } | null>(null)
   const [includeChanges, setInclude] = useState(true)
+  const branchWarning = commitBranchWarning(recovery?.intent ?? null, recovery?.branch)
   const include = recovery?.intent?.includeUnstaged ?? includeChanges
   const [message, setMessage] = useState('')
   const [pending, setPending] = useState<CommitAction | null>(null)
@@ -203,11 +204,11 @@ export function GitCommitDialog({
             className={styles.message}
             aria-label="Commit message"
             placeholder="Commit message (leave blank to generate)…"
-            value={recovery?.intent?.message ?? message}
+            value={branchWarning ? '' : (recovery?.intent?.message ?? message)}
             onValueChange={setMessage}
             readOnly={!enabled}
           />
-          {(receipt === null || recovery?.intent) && (
+          {(receipt === null || (recovery?.intent && !branchWarning)) && (
             <div className={styles.include}>
               <button
                 type="button"
@@ -246,6 +247,7 @@ export function GitCommitDialog({
           {receipt !== null && (
             <div className={styles.error}>
               <div role="status">
+                {branchWarning && <p>{branchWarning}</p>}
                 {recovery?.intent && !recovery.intent.push
                   ? 'The commit outcome is unknown. Check Git history before retrying.'
                   : 'Check Git history and the remote before retrying.'}

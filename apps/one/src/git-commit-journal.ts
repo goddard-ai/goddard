@@ -4,21 +4,31 @@ import { pendingGitOperation } from './git-operation'
 type CommitIntent = {
   version: 1
   taskId?: string
+  branchBefore?: string
   push?: boolean
   message: string
   includeUnstaged: boolean
   headBefore?: string | null
 }
 
+export function commitBranchWarning(intent: CommitIntent | null, branch: string | undefined) {
+  if (intent?.branchBefore && branch && intent.branchBefore !== branch)
+    return `The commit was attempted on ${intent.branchBefore}. You are now on ${branch}. Check the original branch before continuing.`
+}
+
 // A receipt describes the attempted commit. Its subject is only a draft
-// for the same non-private task while the reviewed parent is unchanged.
+// for the same non-private task while the reviewed branch and parent are unchanged.
 export function recoverCommitDraft(
   intent: CommitIntent | null,
   task: Pick<AgentSession, 'id' | 'incognito'> | null,
   head: string | null | undefined,
+  branch?: string,
 ) {
   if (!task || task.incognito || !intent?.taskId || intent.taskId !== task.id)
     return { message: '', include: true }
+  // Older receipts have no branch. Keep their original parent-only check.
+  if (intent.branchBefore !== undefined && intent.branchBefore !== branch)
+    return { message: '', include: false }
   return {
     message: head !== undefined && intent.headBefore === head ? intent.message : '',
     include: intent.includeUnstaged,
@@ -50,12 +60,14 @@ export function saveCommitIntent(
   headBefore?: string | null,
   push = false,
   taskId?: string,
+  branchBefore?: string,
 ): string {
   if (storage.getItem(key) !== null)
     throw new Error('A commit already needs review. Check the Git history before trying again.')
   const intent: CommitIntent = {
     version: 1,
     ...(taskId ? { taskId } : {}),
+    branchBefore,
     message,
     includeUnstaged,
     headBefore,
@@ -127,6 +139,8 @@ export function parseCommitIntent(
     const intent = value as Partial<CommitIntent>
     return intent.version === 1 &&
       (intent.taskId === undefined || (typeof intent.taskId === 'string' && intent.taskId === taskId)) &&
+      (intent.branchBefore === undefined ||
+        (typeof intent.branchBefore === 'string' && intent.branchBefore.length > 0)) &&
       (intent.push === undefined || typeof intent.push === 'boolean') &&
       typeof intent.message === 'string' &&
       typeof intent.includeUnstaged === 'boolean' &&

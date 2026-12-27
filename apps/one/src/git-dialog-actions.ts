@@ -113,7 +113,7 @@ export async function resumeCommitReview(
   const { review, head } = await refreshCommitReview(
     context, recovery, storage, receipt, scope => loadCommitReview(scope, true),
   )
-  return { review, ...recoverCommitDraft(recovery.intent, context.task, head) }
+  return { review, ...recoverCommitDraft(recovery.intent, context.task, head, review.reviewed.branch) }
 }
 
 // The panel already shows the checkout and does not need the dialog's
@@ -270,6 +270,7 @@ export async function runCommitAction(
       headBefore,
       push,
       task?.id,
+      reviewed.branch,
     )
     const reply = await client.request({
       type: 'workspace',

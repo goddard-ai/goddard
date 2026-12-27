@@ -25,6 +25,7 @@ function fixture() {
   } as unknown as GitPanelSnapshot
   const state = {
     next: reviewed,
+    summaryBranch: reviewed.branch,
     staged: true,
     unstaged: false,
     patch: '-old\n+one\n' as string | null,
@@ -64,7 +65,7 @@ function fixture() {
           return reply({
             type: 'commitSnapshot',
             snapshot: {
-              branch: 'topic', has_staged: state.staged, has_unstaged: state.unstaged, can_push: true,
+              branch: state.summaryBranch, has_staged: state.staged, has_unstaged: state.unstaged, can_push: true,
               staged_additions: 1, additions: 3,
             },
           })
@@ -613,6 +614,26 @@ test('recovery restores only the owning task subject on an unchanged HEAD', asyn
     expect(resumed.include).toBe(['other', 'private', 'legacy'].includes(mode))
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
   }
+})
+
+test('a different branch at the same HEAD never inherits an interrupted commit draft', async () => {
+  const f = fixture()
+  f.context.task = { id: 'owner' } as AgentSession
+  f.state.lost = true
+  const review = await loadCommitReview(f.context)
+  await expect(runCommitAction(f.context, review, 'both', 'Topic only', true, f.storage))
+    .rejects.toThrow('Disconnected')
+  const receipt = [...f.values.values()][0]!
+  f.state.next = { ...f.state.next, branch: 'other' }
+  f.state.summaryBranch = 'other'
+  const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+  expect(recovery.head).toBe('abc')
+  const resumed = await resumeCommitReview(f.context, recovery, f.storage, receipt)
+  expect(resumed.message).toBe('')
+  expect(resumed.include).toBe(false)
+  expect(recovery.intent?.branchBefore).toBe('topic')
+  expect(f.values.size).toBe(0)
+  expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
 })
 
 test('an interrupted acknowledgement preserves the draft until a fresh review succeeds', async () => {

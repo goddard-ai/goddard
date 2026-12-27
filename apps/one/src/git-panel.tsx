@@ -37,6 +37,7 @@ import { GitBranchPicker } from './git-branch-picker'
 import { GitLanding } from './git-landing'
 import {
   clearCommitIntent,
+  commitBranchWarning,
   readPendingCommit,
   recoverCommitDraft,
   parseCommitIntent,
@@ -279,6 +280,7 @@ function ReadyGitPanel({
         uncertain ? commitIntent : draft,
         task,
         snapshot?.head ?? baseline?.historyHead,
+        snapshot?.branch,
       ).message
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState<CommitBaseline & {
@@ -623,6 +625,7 @@ function ReadyGitPanel({
           headBefore,
           false,
           task.id,
+          reviewed.branch,
         )
       } catch {
         const existing = readPendingCommit(commitKey)
@@ -1256,6 +1259,7 @@ function ReadyGitPanel({
         {landing}
         {uncertain && (
           <div role="alert">
+            {commitBranchWarning(commitIntent, snapshot?.branch)}{' '}
             {commitIntent?.push || !commitIntent
               ? 'The commit may have succeeded locally. Check local history and the remote before trying again.'
               : 'The commit outcome is unknown. Check the Git history before trying again.'}{' '}
