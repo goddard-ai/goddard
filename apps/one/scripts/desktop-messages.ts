@@ -1,6 +1,19 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'command_palette.sync_branch',
+  'command_palette.sync_branch_project_placeholder',
+  'command_palette.current',
+  'command_palette.no_projects',
+  'command_palette.no_sync_projects_hint',
+  'input.search_branches',
+  'a11y.sync_branch',
+  'sync_branch.current',
+  'sync_branch.loading',
+  'sync_branch.no_results',
+  'sync_branch.no_results_hint',
+  'sync_branch.syncing',
+  'sync_branch.synced',
   'sessions.loading',
   'onboarding.open_project_to_begin',
   'onboarding.description',

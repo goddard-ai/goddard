@@ -19,6 +19,31 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "command_palette.no_projects": {
+    "en": "No projects",
+    "ja": "プロジェクトがありません",
+    "zh-CN": "没有项目"
+  },
+  "command_palette.no_sync_projects_hint": {
+    "en": "Open a project to sync a branch",
+    "ja": "ブランチを同期するにはプロジェクトを開いてください",
+    "zh-CN": "打开一个项目以同步分支"
+  },
+  "command_palette.sync_branch": {
+    "en": "Sync branch…",
+    "ja": "ブランチを同期…",
+    "zh-CN": "同步分支…"
+  },
+  "command_palette.sync_branch_project_placeholder": {
+    "en": "Select a project to sync…",
+    "ja": "ブランチを同期するプロジェクトを選択…",
+    "zh-CN": "选择要同步分支的项目…"
+  },
+  "command_palette.current": {
+    "en": "Current",
+    "ja": "現在",
+    "zh-CN": "当前"
+  },
   "file_finder.loading": {
     "en": "Loading files…",
     "ja": "ファイルを読み込み中…",
@@ -109,6 +134,11 @@
     "ja": "ベースがすべてのコミットをすでに含んでいると取り込みが報告したとき、チェックアウトを所有するタスクのチャットへコミットのリマインダーを送信します — 最後のメッセージがすでにコミットを挙げている場合は送信しません",
     "zh-CN": "当合入报告基准分支已包含所有提交时，向拥有该检出的任务的聊天发送提交提醒 — 除非其最后一条消息已提及提交"
   },
+  "input.search_branches": {
+    "en": "Search branches",
+    "ja": "ブランチを検索",
+    "zh-CN": "搜索分支"
+  },
   "input.find": {
     "en": "Find",
     "ja": "検索",
@@ -123,6 +153,11 @@
     "en": "Line or line:column",
     "ja": "行番号または 行:列",
     "zh-CN": "行号或 行:列"
+  },
+  "a11y.sync_branch": {
+    "en": "Sync branch",
+    "ja": "ブランチを同期",
+    "zh-CN": "同步分支"
   },
   "a11y.answer": {
     "en": "Your answer",
@@ -1133,6 +1168,36 @@
     "en": "Delete file",
     "ja": "ファイルを削除",
     "zh-CN": "删除文件"
+  },
+  "sync_branch.current": {
+    "en": "Current branch",
+    "ja": "現在のブランチ",
+    "zh-CN": "当前分支"
+  },
+  "sync_branch.loading": {
+    "en": "Loading branches…",
+    "ja": "ブランチを読み込み中…",
+    "zh-CN": "正在加载分支…"
+  },
+  "sync_branch.no_results": {
+    "en": "No branches with a tracking branch",
+    "ja": "追跡ブランチのあるブランチがありません",
+    "zh-CN": "没有带跟踪分支的分支"
+  },
+  "sync_branch.no_results_hint": {
+    "en": "Only branches checked out in a working tree can be synced",
+    "ja": "作業ツリーでチェックアウトされているブランチのみ同期できます",
+    "zh-CN": "只有在工作区中检出的分支才能同步"
+  },
+  "sync_branch.syncing": {
+    "en": "Syncing %{branch}…",
+    "ja": "%{branch} を同期中…",
+    "zh-CN": "正在同步 %{branch}…"
+  },
+  "sync_branch.synced": {
+    "en": "Synced %{branch}",
+    "ja": "%{branch} を同期しました",
+    "zh-CN": "已同步 %{branch}"
   },
   "find.bad_pattern": {
     "en": "Bad pattern",

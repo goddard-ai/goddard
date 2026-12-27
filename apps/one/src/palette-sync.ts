@@ -1,3 +1,5 @@
+import { fuzzyScore } from '@waku/client/fuzzy-search'
+import type { ProjectName } from './project-display-names'
 import { invalidateCheckout } from './workspace-invalidation'
 import type { DesktopLocale } from './desktop-language'
 import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@waku/client'
@@ -39,21 +41,22 @@ export function syncProjects(
   projects: readonly Project[],
   daemon: string,
   client: WakuClient | null,
-  currentClient: () => WakuClient | null,
+  currentLocal: (id: string, path: string) => boolean,
+  projectName: ProjectName,
   catalogs?: WorkspaceCatalogs,
   transportFor?: (host: string, identity: object) => Promise<string | null | undefined>,
 ) {
   const result: SyncProject[] = []
   if (client?.connected)
-    for (const project of projects) {
+    for (const { id, path, name } of projects) {
       result.push({
         daemon,
         client,
-        cwd: project.path,
-        projectId: project.id,
-        id: JSON.stringify([daemon, project.id]),
-        name: project.name,
-        current: () => currentClient() === client,
+        cwd: path,
+        projectId: id,
+        id: JSON.stringify([daemon, id]),
+        name: projectName(id) ?? name,
+        current: () => client.connected && currentLocal(id, path),
       })
     }
   for (const [hostId, host] of Object.entries(catalogs?.hosts ?? {})) {
@@ -66,7 +69,8 @@ export function syncProjects(
         isProjectlessPath(project.path, host.catalog.projectlessRoot)
       )
         continue
-      const daemon = JSON.stringify(['remote', hostId, project.id])
+      const { id, path } = project
+      const daemon = JSON.stringify(['remote', hostId, id])
       result.push({
         daemon,
         client: remote,
@@ -75,16 +79,17 @@ export function syncProjects(
           const transport = await transportFor?.(hostId, identity)
           return transport ? JSON.stringify(['remote', transport]) : null
         },
-        cwd: project.path,
-        projectId: JSON.stringify([hostId, project.id]),
+        cwd: path,
+        projectId: JSON.stringify([hostId, id]),
         id: daemon,
-        name: project.name,
+        name: projectName(id, hostId) ?? project.name,
         host: host.name,
         current: () =>
+          remote.connected &&
           catalogs?.clientFor(hostId) === remote &&
           catalogs.identityFor(hostId) === identity &&
           !!catalogs.hosts[hostId]?.catalog?.projects.some(
-            (p) => p.id === project.id && p.path === project.path,
+            (p) => p.id === id && p.path === path,
           ),
       })
     }
@@ -102,20 +107,36 @@ export function syncTargets(entries: RepoBranch[], workspace?: string) {
   return targets.sort((a, b) => Number(b.current) - Number(a.current))
 }
 
-export function syncProjectOrder(projects: SyncProject[]) {
+export function syncProjectOrder(projects: SyncProject[], query = '') {
   function rank(project: SyncProject) {
     const upstream = project.status?.upstream
     return upstream?.ahead ? 0 : upstream?.behind ? 1 : 2
   }
-  return [...projects].sort(
+  const needle = query.trim()
+  const scores = new Map<SyncProject, number>()
+  for (const project of projects) {
+    const score = needle
+      ? fuzzyScore(needle, [project.name, project.cwd, project.host, 'project sync branch'].join(' '))
+      : 0
+    if (score != null) scores.set(project, score)
+  }
+  return [...scores.keys()].sort(
     (a, b) =>
+      scores.get(b)! - scores.get(a)! ||
       rank(a) - rank(b) ||
       Number(!!b.selected) - Number(!!a.selected) ||
       (b.recent ?? 0) - (a.recent ?? 0),
   )
 }
 
+export function syncChoiceIndex(rows: readonly { id: string; project?: SyncProject }[], cursor: string | null) {
+  const previous = rows.findIndex((row) => row.id === cursor)
+  if (previous >= 0) return previous
+  return Math.max(0, rows.findIndex((row) => row.project?.selected))
+}
+
 export async function probeProject(project: SyncProject) {
+  if (!project.current()) return
   const reply = await project.client.request({
     type: 'workspace',
     operation: { type: 'inspectUpstreamStatus', cwd: project.cwd },
@@ -126,6 +147,7 @@ export async function probeProject(project: SyncProject) {
 }
 
 export async function loadSyncTargets(scope: SyncScope, session: boolean) {
+  if (!scope.current()) throw new Error('The selected checkout changed.')
   const reply = await scope.client.request({
     type: 'workspace',
     operation: { type: 'listRepoBranches', cwd: scope.cwd },

@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
 import { recentPromptLabel } from './recent-prompts'
@@ -21,7 +22,7 @@ import type { AgentSession, ComposerDraft, CustomCommand, Project, SlashCommand,
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { Input } from 'one/ui'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
 import { checkoutCommands, type TerminalActions } from './terminal-checkout'
 import styles from './command-palette.style'
@@ -153,6 +154,7 @@ export function CommandPalette({
     paletteCommands?.client === compact?.client ? paletteCommands?.commands : undefined
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
+  const locale = useContext(DesktopLanguage)
   const [mode, setMode] = useState<'main' | 'focus' | 'unarchive' | 'base' | 'recent-prompts'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
@@ -405,7 +407,7 @@ export function CommandPalette({
       if (git || sync.projects.length)
         add(
           'sync-branch',
-          'Sync branch…',
+          desktopText(locale, 'command_palette.sync_branch'),
           undefined,
           0,
           () => setSyncPicker(syncContext()),
@@ -844,6 +846,7 @@ export function CommandPalette({
     sync,
     picker,
     mode,
+    locale,
     matches,
     matchesQuery,
     searchKey,

@@ -71,6 +71,7 @@ export default {
     whiteSpace: 'nowrap',
     textAlign: 'left',
   }),
+  counts: css({ display: 'flex', flexShrink: 0, alignItems: 'center', gap: '6px' }),
   empty: css({
     height: '120px',
     display: 'flex',

@@ -1,3 +1,4 @@
+import { newProject } from './projects'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
 import type { WakuClient, RepoBranch } from '@waku/client'
@@ -8,6 +9,7 @@ import {
   loadSyncTargets,
   syncTargets,
   syncProjectOrder,
+  syncChoiceIndex,
   syncCheckout,
   syncProjects,
   probeProject,
@@ -203,6 +205,51 @@ test('a conflict survives palette dismissal and blocks another pull', async () =
   expect(syncDetails(records.get(key)!)?.detail).toContain('merge')
   await expect(syncCheckout(scope, target, true, storage)).rejects.toThrow()
 })
+test('sync project ordering ranks search hits and preserves a keyboard selection across probes', () => {
+  const { scope } = fixture()
+  const entries = ['archive/Goddard', 'Goddard', 'other'].map((name, i) => ({
+    ...scope,
+    id: name,
+    projectId: name,
+    name,
+    selected: i === 2,
+    recent: 3 - i,
+  }))
+  const hits = syncProjectOrder(entries, 'goddard')
+  expect(hits.map((item) => item.name)).toEqual(['Goddard', 'archive/Goddard'])
+  const rows = entries.map((project) => ({ id: project.id, project }))
+  expect(syncChoiceIndex(rows, null)).toBe(2)
+  expect(syncChoiceIndex(rows.reverse(), 'archive/Goddard')).toBe(2)
+  expect(syncChoiceIndex(rows, 'removed')).toBe(0)
+})
+
+test('a relocated project cannot be probed, pulled or published using a stale sync picker', async () => {
+  for (const stage of ['open', 'inspect', 'pull']) {
+    const { scope, state, storage, calls } = fixture()
+    const project = newProject('/linked')
+    const [row] = syncProjects(
+      [project],
+      'test',
+      scope.client,
+      (id, path) => project.id === id && project.path === path,
+      () => 'work/linked',
+    )
+    expect(row!.name).toBe('work/linked')
+    const move = () => { project.path = '/relocated' }
+    if (stage === 'open') {
+      move()
+      expect(await probeProject(row!)).toBeUndefined()
+      await expect(loadSyncTargets(row!, false)).rejects.toThrow('changed')
+      expect(calls).toHaveLength(0)
+    }
+    if (stage === 'inspect') state.inspect = move
+    if (stage === 'pull') state.afterPull = move
+    await expect(syncCheckout(row!, target, false, storage)).rejects.toThrow()
+    expect(calls.some((call) => call.type === 'pullUpstream')).toBe(stage === 'pull')
+    expect(calls.some((call) => call.type === 'push')).toBeFalse()
+  }
+})
+
 test('remote picker scopes reject replacement host identities', () => {
   const { scope } = fixture()
   let identity = 'first'
@@ -213,7 +260,9 @@ test('remote picker scopes reject replacement host identities', () => {
     identityFor: () => identity,
     clientFor: () => scope.client,
   }
-  const [remote] = syncProjects([], 'local', null, () => null, catalogs as any)
+  const [remote] = syncProjects([], 'local', null, () => false,
+    (id, host) => host === 'h' && id === 'p' ? 'server/Repo' : undefined, catalogs as any)
+  expect(remote!.name).toBe('server/Repo')
   expect(remote!.current()).toBeTrue()
   identity = 'second'
   expect(remote!.current()).toBeFalse()

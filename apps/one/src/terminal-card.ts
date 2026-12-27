@@ -1,3 +1,4 @@
+import { abbreviateHomePath } from './home-path'
 import type { WakuClient } from '@waku/client'
 
 export function terminalCardHeight(height: number) {
@@ -35,13 +36,7 @@ export type TerminalPackageInfo = { name: string | null; shell: string | null; h
 
 /** Match the desktop's abbreviated home and whole-component path folding. */
 export function terminalFallbackLocation(cwd: string, shell: string | null, home: string | null) {
-  const normalizedHome = home?.replace(/\/+$/, '') || (home === '/' ? '/' : null)
-  const path =
-    normalizedHome && cwd === normalizedHome
-      ? '~'
-      : normalizedHome && cwd.startsWith(normalizedHome === '/' ? '/' : normalizedHome + '/')
-        ? '~' + (normalizedHome === '/' ? cwd : cwd.slice(normalizedHome.length))
-        : cwd
+  const path = abbreviateHomePath(cwd, home)
   const prefix = shell?.trim() || ''
   const budget = Math.max(0, 32 - (prefix ? Array.from(prefix).length + 1 : 0))
   const parts = path.split('/').filter(Boolean)

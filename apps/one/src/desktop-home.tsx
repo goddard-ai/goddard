@@ -343,6 +343,10 @@ export default function Home() {
 }
 
 function DesktopWorkspace() {
+  const localHomePath = useRef<string | null>(null)
+  useEffect(() => {
+    localHomePath.current = NSURL.initString(FileManager.default.homeDirectoryForCurrentUser)?.path ?? null
+  }, [])
   const remoteTerminalFocused = useRef('')
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const turnHandle = useRef<TurnNavigation['handle']['current']>(null)
@@ -1827,8 +1831,9 @@ function DesktopWorkspace() {
   }, [desktopSelectionReady, selectionScope, connectedClient, taskState, draftTask?.project_id, selectedTaskId, remoteSelected])
 
   const projects = taskState?.projects ?? []
-  const projectsRef = useRef(projects)
-  projectsRef.current = projects
+  const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
+  const projectsRef = useRef(projectsById)
+  projectsRef.current = projectsById
   useEffect(() => {
     if (!taskState) return
     const projectPaths = new Map(taskState.projects.map((project) => [project.id, project.path]))
@@ -1866,7 +1871,6 @@ function DesktopWorkspace() {
     () => refreshWorkspace.current?.(),
     (message, locate) => setTaskToast(({ version }) => ({ message, version: version + 1, archive: false, locate })),
   )
-  const projectsById = useMemo(() => new Map(projects.map((project) => [project.id, project])), [projects])
   const ordinaryProjectsRef = useRef(allOrdinaryProjects)
   ordinaryProjectsRef.current = allOrdinaryProjects
   const finderProjects = useMemo(() => {
@@ -4682,7 +4686,7 @@ function DesktopWorkspace() {
       const selected = selectedTaskRef.current
       return navigationVersion.current === navigation && connectedClientRef.current === client &&
         client.connected && checkout === paletteTaskCheckout(
-          selected, projectsRef.current.find((project) => project.id === selected?.project_id)?.path ?? null,
+          selected, selected ? projectsRef.current.get(selected.project_id)?.path ?? null : null,
         )
     }
     try {
@@ -8655,6 +8659,7 @@ function DesktopWorkspace() {
         <CommandPalette
           startSync={paletteMode === 'sync'}
           sync={{
+            home: daemonConfig.kind === 'external' ? null : localHomePath.current,
             selectedProject: remoteRow
               ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
               : viewedTask?.project_id,
@@ -8662,7 +8667,9 @@ function DesktopWorkspace() {
               allOrdinaryProjects,
               daemonIdentity,
               connectedClient,
-              () => connectedClientRef.current,
+              (id, path) => connectedClientRef.current === connectedClient &&
+                projectsRef.current.get(id)?.path === path,
+              projectName,
               remoteWorkspace?.catalogs,
               async (host, identity) => remoteWorkspace?.remotes.terminalScopeFor(host, identity),
             ),

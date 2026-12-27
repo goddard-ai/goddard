@@ -131,12 +131,4 @@ export default {
     whiteSpace: 'nowrap',
     fontWeight: 500,
   }),
-  upstreamCount: css({
-    flexShrink: 0,
-    display: 'flex',
-    alignItems: 'center',
-    gap: '2px',
-    color: 'var(--text-tertiary)',
-    fontSize: 'calc(11px * var(--ui-font-scale, 1))',
-  }),
 }

@@ -1,7 +1,10 @@
-import { useEffect, useRef, useState } from 'react'
+import { abbreviateHomePath } from './home-path'
+import { useContext, useEffect, useRef, useState } from 'react'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
-import { fuzzyScore } from '@waku/client/fuzzy-search'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { BranchCounts } from './branch-counts'
+import { GitActionIcon } from './git-action-icon'
 import { paletteKey } from './palette-navigation'
 import {
   includeStoppedTargets,
@@ -10,6 +13,7 @@ import {
   pickerConflict,
   type PickerConflict,
   syncCheckout,
+  syncChoiceIndex,
   syncProjectOrder,
   type SyncProject,
   type SyncScope,
@@ -18,6 +22,7 @@ import {
 import styles from './palette-sync-picker.style'
 
 export type SyncPickerContext = {
+  home: string | null
   selectedProject?: string
   scope?: SyncScope
   projects: SyncProject[]
@@ -43,6 +48,7 @@ export function SyncPicker({
   close: () => void
   back: () => void
 }) {
+  const locale = useContext(DesktopLanguage)
   const [scope, setScope] = useState(context.scope)
   const [targets, setTargets] = useState<SyncTarget[] | null>(null)
   const [projects, setProjects] = useState(context.projects)
@@ -63,7 +69,7 @@ export function SyncPicker({
           const rows = includeStoppedTargets(scope, entries ?? [], localStorage)
           if (entries || rows.length) setTargets(rows)
           else if (scope === context.scope && projects.length) setScope(undefined)
-          else setError('Not a Git repository')
+          else setError(desktopText(locale, 'git_panel.not_a_repository'))
         })
         .catch((cause) => {
           if (active) setError(cause instanceof Error ? cause.message : 'Could not load branches.')
@@ -83,7 +89,7 @@ export function SyncPicker({
     return () => {
       active = false
     }
-  }, [scope, revision, context])
+  }, [scope, revision, context, locale])
   const needle = query.trim().toLowerCase()
   const rows: Choice[] = scope
     ? (targets ?? [])
@@ -93,26 +99,25 @@ export function SyncPicker({
         )
         .map((target) => ({
           id: target.cwd,
-          label: target.current ? 'Current branch' : target.branch,
+          label: target.current ? desktopText(locale, 'sync_branch.current') : target.branch,
           detail: target.current ? target.branch : target.upstream,
           target,
         }))
-    : syncProjectOrder(projects)
-        .filter(
-          (p) => !needle || fuzzyScore(needle, p.name + ' ' + p.cwd + ' ' + (p.host ?? '')) != null,
-        )
-        .map((project) => ({
-          id: project.id,
-          label: project.name,
-          detail: [project.cwd, project.host, project.selected && 'Current']
-            .filter(Boolean)
-            .join(' · '),
-          project,
-        }))
-  const index = Math.max(
-    0,
-    rows.findIndex((row) => row.id === cursor),
-  )
+    : syncProjectOrder(projects, needle).map((project) => ({
+        id: project.id,
+        label: project.name,
+        detail: [
+          project.remoteOwner === undefined
+            ? abbreviateHomePath(project.cwd, context.home)
+            : project.cwd,
+          project.host,
+          project.selected && desktopText(locale, 'command_palette.current'),
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        project,
+      }))
+  const index = syncChoiceIndex(rows, cursor)
   const selected = rows[index]?.id
   useEffect(() => {
     if (selected) {
@@ -162,12 +167,14 @@ export function SyncPicker({
       if (!target) return
       started = true
       if (!keepOpen) close()
-      context.notify('Syncing ' + target.branch + '…')
+      context.notify(desktopText(locale, 'sync_branch.syncing', { branch: target.branch }))
       const result = await syncCheckout(owner, target, context.merge, localStorage)
-      if (result) context.notify('Synced ' + target.branch)
+      if (result)
+        context.notify(desktopText(locale, 'sync_branch.synced', { branch: target.branch }))
       else {
         const conflict = pickerConflict(owner, target.cwd, localStorage)
-        if (!conflict) return context.notify('Sync stopped. Reconnect to the checkout to review conflicts.')
+        if (!conflict)
+          return context.notify('Sync stopped. Reconnect to the checkout to review conflicts.')
         if (keepOpen) close()
         context.recover(conflict, 'new')
       }
@@ -179,13 +186,16 @@ export function SyncPicker({
       if (started && keepOpen) setRevision((n) => n + 1)
     }
   }
-  const placeholder = scope ? 'Search branches' : 'Select a project to sync…'
+  const placeholder = desktopText(
+    locale,
+    scope ? 'input.search_branches' : 'command_palette.sync_branch_project_placeholder',
+  )
   return (
     <div className={styles.overlay} onClick={close}>
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="Sync branch"
+        aria-label={desktopText(locale, 'a11y.sync_branch')}
         className={scope ? styles.card : styles.projects}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -242,25 +252,12 @@ export function SyncPicker({
                 onMouseEnter={() => setCursor(row.id)}
                 onClick={() => void activate(row)}
               >
-                <svg
-                  width="13"
-                  height="13"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  fill="none"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  aria-hidden="true"
-                >
-                  <path d="M6 3v12m12-6a9 9 0 0 1-9 9" />
-                  <circle cx="6" cy="18" r="3" />
-                  <circle cx="18" cy="6" r="3" />
-                </svg>
+                <GitActionIcon name="branch" size={13} />
                 <span className={styles.name}>{row.label}</span>
                 <span className={styles.detail}>{row.detail}</span>
-                {upstream && (
-                  <span>
-                    {upstream.ahead} ahead · {upstream.behind} behind
+                {upstream && (upstream.behind > 0 || upstream.ahead > 0) && (
+                  <span className={styles.counts}>
+                    <BranchCounts upstream={upstream} picker />
                   </span>
                 )}
               </Row>
@@ -270,12 +267,15 @@ export function SyncPicker({
             <div className={styles.empty} role={error ? 'alert' : 'status'}>
               {error ||
                 (!scope
-                  ? 'No matching projects'
+                  ? desktopText(locale, 'command_palette.no_projects')
                   : !targets
-                    ? 'Loading branches…'
-                    : 'No branches with a tracking branch')}
+                    ? desktopText(locale, 'sync_branch.loading')
+                    : desktopText(locale, 'sync_branch.no_results'))}
+              {!scope && !error && (
+                <span>{desktopText(locale, 'command_palette.no_sync_projects_hint')}</span>
+              )}
               {scope && targets && !error && (
-                <span>Only branches checked out in a working tree can be synced</span>
+                <span>{desktopText(locale, 'sync_branch.no_results_hint')}</span>
               )}
             </div>
           )}

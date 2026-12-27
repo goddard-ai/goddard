@@ -1,0 +1,1 @@
+- Keep Git sync focused on the selected project in One and stop before pulling or pushing if that project moves.
