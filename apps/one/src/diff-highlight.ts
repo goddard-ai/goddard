@@ -1,3 +1,4 @@
+import { markdownScanner } from './diff-markdown'
 import { defaults, languages } from './diff-languages'
 import type { DiffLine } from './diff-presentation'
 
@@ -45,6 +46,12 @@ function closeAt(text: string, start: number, { close, kind }: Carry) {
 }
 
 function scanner(tag: string) {
+  if (['md', 'markdown', 'mdx', 'mdown'].includes(tag)) return markdownScanner(codeScanner)
+  return codeScanner(tag)
+}
+
+// Markdown fences may embed a code language, but never another Markdown scanner.
+function codeScanner(tag: string) {
   if (tag === 'diff' || tag === 'patch')
     return (text: string | null): SyntaxToken[] => {
       if (!text) return []
