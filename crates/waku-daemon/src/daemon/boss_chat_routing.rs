@@ -239,6 +239,7 @@ impl WakuBackend {
             let employee = chat_reply_employee(&state, &prompt, request_id, intent);
             let direct_employee = employee.filter(|id| {
                 !request.coordinator_turns.contains_key(&prompt.id)
+                    && self.session_active(*id)
                     && state
                         .employees
                         .iter()
@@ -785,8 +786,14 @@ impl WakuBackend {
                     if payload.is_none() && matches!(evidence, DirectReplyEvidence::Missing) {
                         return Ok(());
                     }
-                    self.reconcile_chat_direct_reply(prompt, employee, evidence)?;
-                } else if payload.is_some_and(|payload| payload.turn_id.is_none()) {
+                    if !matches!(evidence, DirectReplyEvidence::Missing)
+                        || self.session_active(employee)
+                    {
+                        self.reconcile_chat_direct_reply(prompt, employee, evidence)?;
+                        return Ok(());
+                    }
+                }
+                if payload.is_some_and(|payload| payload.turn_id.is_none()) {
                     let coordinator =
                         self.chat_request_coordinator(request_id, source, Some(prompt.id))?;
                     self.boss.prepare_chat_coordinator_turn(
@@ -1121,6 +1128,12 @@ impl WakuBackend {
         }
 
         let direct = prompt.reply_to.map(|parent| explicit_reply(&state, parent, &prompt.text));
+        // A selected blocker already identifies the work, even for an investigation.
+        let replies_to_blocker = prompt.reply_to.is_some_and(|parent| {
+            state.chat_events.iter().any(|event| {
+                event.id == parent && matches!(event.content, EventContent::Blocker { .. })
+            })
+        });
         let clarifying_investigation = matches!(direct, Some(Routing::Classified {
             request_id,
             intent: Intent::FollowUp,
@@ -1130,7 +1143,7 @@ impl WakuBackend {
             })
         }) && state.chat_requests.iter().any(|request| {
             request.id == request_id && request.status != RequestStatus::Cancelled
-        }));
+        }) && !replies_to_blocker);
         let decision = if let Some(direct) = direct.filter(|_| !clarifying_investigation) {
             direct
         } else if deliver && matches!(saved.routing, Routing::Clarify { .. }) {
@@ -1964,6 +1977,94 @@ mod tests {
         assert!(update(settings).unwrap_err().to_string().contains("Configure a Jev provider"));
         assert!(!backend.settings.get().boss_experiment_enabled);
 
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn blocker_reply_reaches_its_coordinator_when_the_employee_task_is_missing() {
+        use super::super::{
+            DaemonSettingsStore, EventSink,
+            tests::{CaptureDriver, runtime_generation_entry, surface_test_backend},
+        };
+        use std::sync::Arc;
+        use waku_protocol::boss::EmployeeGoal;
+
+        let root = std::env::temp_dir().join(format!("boss-chat-blocker-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let store = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
+        let mut settings = store.get();
+        settings.boss_experiment_enabled = true;
+        settings.eval = None;
+        store.replace(settings).unwrap();
+        let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+
+        let origin = Prompt {
+            id: Uuid::new_v4(),
+            text: "Investigate the release build".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            routing: Routing::Pending,
+        };
+        backend.boss.register_chat_prompt(origin.clone()).unwrap();
+        backend.boss.route_chat_prompt(origin.id, Routing::Classified {
+            request_id: origin.id,
+            intent: Intent::Question,
+        }).unwrap();
+        let coordinator = backend.chat_request_coordinator(origin.id, source, None).unwrap();
+        let capture = Arc::new(CaptureDriver::default());
+        let mut runtime = runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root);
+        runtime.driver = backend.coordinator_driver(coordinator, runtime.driver);
+        backend.sessions.lock().insert(coordinator, runtime);
+
+        // Keep the published blocker and employee record while omitting its task.
+        let employee = backend.boss.prepare_employee(
+            coordinator, None, "Release reviewer".into(), None, false,
+            EmployeeGoal::Assistant, None,
+        ).unwrap();
+        let employee_id = employee.session_id;
+        backend.boss.add_employee(employee).unwrap();
+        backend.boss.record_chat_answer(
+            Uuid::new_v4(), origin.id, employee_id, None, "I found two release profiles.".into(),
+        ).unwrap();
+        assert!(!backend.known_session(employee_id));
+        let blocker_text = "Which release profile should I use?";
+        let (_, blocker) = backend.boss.report_blocker_with_chat(
+            employee_id, blocker_text.into(), true,
+        ).unwrap();
+        let blocker = blocker.unwrap();
+        let reply = Prompt {
+            id: Uuid::new_v4(),
+            text: "Use the default release profile.".into(),
+            reply_to: Some(blocker),
+            reply_appearance: Some(blocker),
+            ..origin.clone()
+        };
+        for _ in 0..2 {
+            assert_eq!(
+                backend.submit_chat_prompt(
+                    reply.clone(), None, Vec::new(), &EventSink::detached(),
+                ).unwrap(),
+                Routing::Classified { request_id: origin.id, intent: Intent::FollowUp },
+            );
+        }
+        let delivered = capture.prompts.lock();
+        assert_eq!(delivered.len(), 1);
+        assert!(delivered[0].contains(blocker_text));
+        assert!(delivered[0].ends_with(&reply.text));
+        drop(delivered);
+
+        // Simulate a restart after acceptance and classification, before dispatch.
+        let mut interrupted = Prompt { id: Uuid::new_v4(), ..reply };
+        backend.accept_chat_input(&mut interrupted, None, Vec::new()).unwrap();
+        interrupted.routing = backend.classify_registered_chat_prompt(&interrupted, true).unwrap();
+        backend.recover_chat_intake(source, &backend.boss.document(), &interrupted).unwrap();
+        let state = backend.boss.document();
+        let request = state.chat_requests.iter().find(|request| request.id == origin.id).unwrap();
+        assert!(request.coordinator_turns.contains_key(&interrupted.id));
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
