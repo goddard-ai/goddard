@@ -1,3 +1,6 @@
+import { GitActionIcon } from './git-action-icon'
+import { gitPanelPrimary } from './git-panel-primary'
+import { createButton } from 'onyxia/pandacss'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
 import { GitPanelEnabled } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
@@ -12,7 +15,7 @@ import { AlertDialog, ContextMenu, TextArea } from 'one/ui'
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import styles from './git-panel.style'
 import { registerGitPanel, beginGitOperation, pendingGitOperation, watchGitCheckout } from './git-operation'
-import { pushReviewedBranch, samePushTarget } from './git-push'
+import { pushReviewedBranch } from './git-push'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitHistory } from './git-history'
 import { GitBranchPicker } from './git-branch-picker'
@@ -41,6 +44,8 @@ import { readWorkspaceReview, reviewTarget, type ReviewTarget, type TurnReviewRe
 
 type Snapshot = Extract<Awaited<ReturnType<WakuClient['request']>>, { type: 'workspace' }>['result']
 type GitSnapshot = Extract<Snapshot, { type: 'gitPanel' }>['snapshot']
+
+const PrimaryButton = createButton(() => styles.primary)
 
 type GitPanelProps = {
   client: WakuClient
@@ -219,27 +224,14 @@ function ReadyGitPanel({
     [task.incognito, pendingCommit],
   )
   const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
-  const [includeWorking, setIncludeWorking] = useState(commitIntent?.includeUnstaged ?? true)
-  const [counts, setCounts] = useState<
-    Extract<Snapshot, { type: 'commitSnapshot' }>['snapshot'] | null
-  >(null)
-  const canCommit =
-    snapshot && (snapshot.staged.length > 0 || (includeWorking && snapshot.unstaged.length > 0))
+  const [pendingLabel, setPendingLabel] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState<{
     reviewed: NonNullable<GitSnapshot>
     workingPatch: ReviewedPatch
-    push: boolean
   } | null>(null)
-  const confirmAllCancel = useRef<HTMLButtonElement | null>(null)
-  const confirmAllReturnFocus = useRef<HTMLElement | null>(null)
-  useEffect(() => {
-    if (confirmAll) {
-      confirmAllCancel.current?.focus()
-    } else {
-      confirmAllReturnFocus.current?.focus()
-      confirmAllReturnFocus.current = null
-    }
-  }, [confirmAll])
+  const primary = gitPanelPrimary(snapshot)
+  const blocked = pending || landingBusy || loading || uncertain || !!syncState
+  const primaryDisabled = blocked || !primary || !!confirmAll
 
   const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
   const [files, setFiles] = useState<{ root: string; target: GitFileTarget } | null>(null)
@@ -293,32 +285,6 @@ function ReadyGitPanel({
     onFileOpenConsumed?.()
   }, [openFile?.id])
   const [notice, setNotice] = useState<string | null>(null)
-  async function generateMessage(): Promise<void> {
-    if (busy.current || landingBusy || loading || uncertain || syncState || !snapshot || !canCommit)
-      return
-    busy.current = true
-    setPending(true)
-    setActionError(null)
-    try {
-      const generated = await generateSubject(
-        client,
-        cwd,
-        task,
-        includeWorking && snapshot.unstaged.length > 0,
-        activeCheckout,
-      )
-      if (!activeCheckout()) return
-      setMessage(generated)
-    } catch (cause) {
-      setActionError(
-        cause instanceof Error ? cause.message : 'Could not generate a commit message.',
-      )
-    } finally {
-      busy.current = false
-      setPending(false)
-    }
-  }
-
   async function sync(kind: 'sync' | 'merge' | 'abort' | 'save' = 'sync') {
     if (!activeCheckout() || busy.current || landingBusy) return
     const action =
@@ -334,6 +300,7 @@ function ReadyGitPanel({
     if (!finish) return
     busy.current = true
     setPending(true)
+    setPendingLabel({ sync: 'Rebasing…', merge: 'Merging…', abort: 'Aborting…', save: 'Saving…' }[kind])
     setActionError(null)
     setNotice(null)
     const visit = watchGitCheckout(client, activeCheckout)
@@ -359,6 +326,7 @@ function ReadyGitPanel({
       setSyncState(readSyncState())
       finish()
       busy.current = false
+      setPendingLabel(null)
       setPending(false)
       setRevision((value) => value + 1)
     }
@@ -403,6 +371,7 @@ function ReadyGitPanel({
     if (!finish) return
     busy.current = true
     setPending(true)
+    setPendingLabel('Pushing…')
     setActionError(null)
     setNotice(null)
     const visit = watchGitCheckout(client, activeCheckout)
@@ -419,6 +388,7 @@ function ReadyGitPanel({
       visit.stop()
       finish()
       busy.current = false
+      setPendingLabel(null)
       setPending(false)
       setRevision((value) => value + 1)
     }
@@ -451,26 +421,30 @@ function ReadyGitPanel({
     }
   }
 
-  async function commit(includeUnstaged: boolean, pushAfter: boolean) {
-    const commitMessage = message.trim()
+  async function commit(includeUnstaged: boolean) {
     if (
       busy.current ||
       landingBusy ||
       loading ||
       uncertain ||
       syncState ||
-      !commitMessage ||
       !snapshot ||
       !activeCheckout()
     )
       return
     const reviewed = includeUnstaged ? confirmAll?.reviewed : snapshot
-    if (!reviewed) return
+    if (!reviewed || !matchesCommitScope(reviewed, snapshot, includeUnstaged) ||
+        primary !== (includeUnstaged ? 'confirm-all' : 'commit')) {
+      setConfirmAll(null)
+      setActionError('The checkout changed. Review the changes before committing.')
+      return
+    }
     const finish = beginGitOperation(checkout)
     if (!finish) return
     setConfirmAll(null)
     busy.current = true
     setPending(true)
+    setPendingLabel(message.trim() ? 'Committing…' : 'Generating commit message…')
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
@@ -482,6 +456,13 @@ function ReadyGitPanel({
         throw new Error('The selected checkout changed. Review the changes before committing.')
     }
     try {
+      let commitMessage = message.trim()
+      if (!commitMessage) {
+        commitMessage = await generateSubject(client, cwd, task, includeUnstaged, visit.current)
+        confirmCheckout()
+        setMessage(commitMessage)
+        setPendingLabel('Committing…')
+      }
       const headBefore = await readCommitHead(client, cwd)
       confirmCheckout()
       if (includeUnstaged && confirmAll) {
@@ -499,6 +480,7 @@ function ReadyGitPanel({
       if (
         status.type !== 'workspace' ||
         status.result.type !== 'gitPanel' ||
+        gitPanelPrimary(status.result.snapshot) !== primary ||
         !matchesCommitScope(reviewed, status.result.snapshot, includeUnstaged)
       ) {
         setRevision((value) => value + 1)
@@ -509,11 +491,6 @@ function ReadyGitPanel({
       if (lastReview.current !== patch)
         throw new Error('The review changed. Check the changes before committing.')
       confirmCheckout()
-      if (
-        pushAfter &&
-        (!status.result.snapshot || !samePushTarget(reviewed, status.result.snapshot))
-      )
-        throw new Error('The push target changed. Review the branch and remote before committing.')
       if (incognito.current !== Boolean(task.incognito))
         throw new Error('Task privacy changed. Review the commit and try again.')
       try {
@@ -524,7 +501,6 @@ function ReadyGitPanel({
           includeUnstaged,
           Boolean(task.incognito),
           headBefore,
-          pushAfter,
         )
       } catch {
         const existing = readPendingCommit(commitKey)
@@ -542,7 +518,7 @@ function ReadyGitPanel({
           cwd,
           message: commitMessage,
           include_unstaged: includeUnstaged,
-          push: pushAfter,
+          push: false,
         },
       })
       if (response.type !== 'workspace' || response.result.type !== 'ack')
@@ -558,32 +534,18 @@ function ReadyGitPanel({
       visit.stop()
       finish()
       busy.current = false
+      setPendingLabel(null)
       setPending(false)
       if (receipt) setRevision((value) => value + 1)
     }
   }
 
-  function commitWithMessage(includeUnstaged: boolean, pushAfter: boolean) {
-    if (includeUnstaged) setConfirmAll(null)
-    if (
-      includeUnstaged &&
-      (!confirmAll || !matchesCommitScope(confirmAll.reviewed, snapshot, true))
-    ) {
-      setActionError('The branch, commit, or file list changed. Review them before committing.')
-      return
-    }
-    void commit(includeUnstaged, pushAfter)
-  }
-
-  async function submitCommit(pushAfter = false) {
-    if (busy.current || !activeCheckout() || pending || landingBusy || loading || uncertain || syncState || confirmAll || !snapshot)
-      return
-    if (!message.trim()) {
-      void generateMessage()
-      return
-    }
-    if (includeWorking && snapshot.unstaged.length) {
-      const focus = document.activeElement as HTMLElement | null
+  async function runPrimary() {
+    if (primaryDisabled || busy.current || !activeCheckout() || !snapshot || overview || discardTarget) return
+    if (primary === 'sync') return sync()
+    if (primary === 'push') return push()
+    if (primary === 'commit') return commit(false)
+    if (primary === 'confirm-all') {
       const visit = watchGitCheckout(client, activeCheckout)
       busy.current = true
       setPending(true)
@@ -591,8 +553,7 @@ function ReadyGitPanel({
       try {
         const data = await readWorkspaceReview(client, cwd, 'unstaged')
         if (!visit.current()) return
-        confirmAllReturnFocus.current = focus
-        setConfirmAll({ reviewed: snapshot, workingPatch: { data }, push: pushAfter })
+        setConfirmAll({ reviewed: snapshot, workingPatch: { data } })
       } catch (cause) {
         if (activeCheckout())
           setActionError(cause instanceof Error ? cause.message : 'Could not review working changes.')
@@ -601,14 +562,13 @@ function ReadyGitPanel({
         busy.current = false
         setPending(false)
       }
-    } else if (snapshot.staged.length) commitWithMessage(false, pushAfter)
+    }
   }
 
   useEffect(() => {
     if (!enabled) return
     let active = true
     setLoading(true)
-    setCounts(null)
     setError(null)
     void client
       .request({
@@ -622,20 +582,6 @@ function ReadyGitPanel({
         const next = response.result.snapshot
         setSnapshot(next)
         setLoading(false)
-        if (next && (next.staged.length || next.unstaged.length)) {
-          void client
-            .request({ type: 'workspace', operation: { type: 'inspectCommit', cwd } })
-            .then((reply) => {
-              if (
-                active &&
-                reply.type === 'workspace' &&
-                reply.result.type === 'commitSnapshot' &&
-                reply.result.snapshot.branch === next.branch
-              )
-                setCounts(reply.result.snapshot)
-            })
-            .catch(() => {}) // Optional totals must not block editing or committing.
-        }
       })
       .catch((cause) => {
         if (active) {
@@ -868,13 +814,6 @@ function ReadyGitPanel({
       aria-label="Git" tabIndex={-1}
       className={styles.panel}
       onKeyDown={(event) => {
-        if (confirmAll && event.key === 'Escape' && !event.defaultPrevented &&
-            !event.nativeEvent.isComposing && event.currentTarget.contains(event.target as Node)) {
-          event.preventDefault()
-          event.stopPropagation()
-          setConfirmAll(null)
-          return
-        }
         if (
           overview &&
           event.key === 'Escape' &&
@@ -894,12 +833,7 @@ function ReadyGitPanel({
             return
           event.preventDefault()
           event.stopPropagation()
-          if (event.repeat || overview || discardTarget || confirmAll || busy.current ||
-              pending || landingBusy || loading || uncertain || syncState || !snapshot)
-            return
-          if (snapshot.upstream && snapshot.upstream.behind > 0) void sync()
-          else if (canCommit) void submitCommit()
-          else if (!snapshot.staged.length && !snapshot.unstaged.length && snapshot.can_push) void push()
+          if (!event.repeat) void runPrimary()
           return
         }
         if (
@@ -1026,15 +960,77 @@ function ReadyGitPanel({
             </button>
           </div>
         )}
-        {snapshot?.upstream && snapshot.upstream.behind > 0 && (
-          <button
-            type="button"
-            disabled={pending || landingBusy || loading || uncertain || !!syncState}
-            onClick={() => void sync()}
-          >
-            Sync
-          </button>
+        {snapshot && (
+          <div className={styles.commitArea}>
+            <TextArea
+              className={styles.message}
+              aria-label="Commit message"
+              placeholder="Commit message (leave blank to generate)…"
+              value={message}
+              readOnly={pending}
+              onValueChange={setMessage}
+            />
+            <PrimaryButton disabled={primaryDisabled} onClick={() => void runPrimary()}>
+              <GitActionIcon
+                size={12}
+                name={pendingLabel ? 'loading' : primary === 'sync' || primary === 'push' ? primary : 'commit'}
+              />
+              {pendingLabel ?? (primary === 'sync' ? 'Sync changes' : primary === 'push' ? 'Push changes' : 'Commit')}
+              {!primaryDisabled && (
+                <span className={styles.accessory}>
+                  <span className={styles.shortcut}>⌘↩</span>
+                  {primary === 'sync' && (
+                    <>
+                      {snapshot.upstream?.behind}
+                      <GitActionIcon name="down" size={11} />
+                    </>
+                  )}
+                </span>
+              )}
+            </PrimaryButton>
+          </div>
         )}
+        <AlertDialog.Root
+          open={!!confirmAll}
+          onOpenChange={(open) => {
+            if (!open) setConfirmAll(null)
+          }}
+        >
+          <AlertDialog.Viewport>
+            <AlertDialog.Backdrop />
+            <AlertDialog.Popup
+              className={styles.confirmCard}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.defaultPrevented || event.nativeEvent.isComposing ||
+                    event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+                    (event.target as HTMLElement).closest('button')) return
+                event.preventDefault()
+                event.stopPropagation()
+                if (!event.repeat && !blocked && confirmAll) void commit(true)
+              }}
+            >
+              <AlertDialog.Title className={styles.confirmTitle}>No staged changes</AlertDialog.Title>
+              <AlertDialog.Description className={styles.confirmText}>
+                Staged changes are committed by default. Commit all unstaged changes instead?
+              </AlertDialog.Description>
+              <div className={styles.confirmActions}>
+                <AlertDialog.Close className={styles.cancel}>Cancel</AlertDialog.Close>
+                {confirmAll && (
+                  <button
+                    type="button"
+                    className={styles.confirm}
+                    disabled={blocked}
+                    onClick={() => void commit(true)}
+                  >
+                    {confirmAll.reviewed.unstaged.length === 1
+                      ? 'Commit all changes (1 file)'
+                      : `Commit all changes (${confirmAll.reviewed.unstaged.length} files)`}
+                  </button>
+                )}
+              </div>
+            </AlertDialog.Popup>
+          </AlertDialog.Viewport>
+        </AlertDialog.Root>
         {task.workspace?.kind === 'worktree' && (
           <GitLanding
             key={landingVersion}
@@ -1223,148 +1219,6 @@ function ReadyGitPanel({
               ))}
             </section>
           ))}
-        {snapshot && (
-          <div>
-            <button
-              type="button"
-              role="checkbox"
-              aria-checked={includeWorking}
-              className={styles.includeRow}
-              disabled={
-                pending || loading || landingBusy || uncertain || !!syncState || !!confirmAll
-              }
-              onClick={() => setIncludeWorking((value) => !value)}
-            >
-              <span className={styles.includeBox} aria-hidden="true">
-                {includeWorking && (
-                  <svg
-                    width="12"
-                    height="12"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  >
-                    <path d="M20 6 9 17l-5-5" />
-                  </svg>
-                )}
-              </span>
-              <span className={styles.includeLabel}>Include unstaged</span>
-              {counts && (
-                <span className={styles.includeCounts}>
-                  <span className={styles.includeAdded}>
-                    +
-                    {(includeWorking ? counts.additions : counts.staged_additions).toLocaleString(
-                      'en-US',
-                    )}
-                  </span>
-                  <span className={styles.includeRemoved}>
-                    -
-                    {(includeWorking ? counts.deletions : counts.staged_deletions).toLocaleString(
-                      'en-US',
-                    )}
-                  </span>
-                </span>
-              )}
-            </button>
-            <TextArea
-              aria-label="Commit message"
-              placeholder="Commit message"
-              value={message}
-              readOnly={pending}
-              onValueChange={setMessage}
-              onKeyDown={(event) => {
-                if (commitShortcut(event, event.nativeEvent.isComposing) !== 'generate') return
-                event.preventDefault()
-                event.stopPropagation()
-                if (!event.repeat && !confirmAll) void generateMessage()
-              }}
-            />
-            <button
-              type="button"
-              disabled={
-                pending ||
-                landingBusy ||
-                loading ||
-                uncertain ||
-                !!syncState ||
-                !!confirmAll ||
-                !canCommit
-              }
-              onClick={() => void generateMessage()}
-            >
-              Generate message
-            </button>
-            {snapshot.can_push && (
-              <button
-                type="button"
-                disabled={
-                  pending || landingBusy || loading || uncertain || !!syncState || !!confirmAll
-                }
-                onClick={() => void push()}
-              >
-                Push
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={
-                pending ||
-                landingBusy ||
-                loading ||
-                uncertain ||
-                !!syncState ||
-                !message.trim() ||
-                !canCommit
-              }
-              onClick={() => void submitCommit()}
-            >
-              {includeWorking && snapshot.unstaged.length
-                ? 'Commit changes'
-                : 'Commit staged changes'}
-            </button>
-            <button
-              type="button"
-              disabled={
-                pending ||
-                landingBusy ||
-                loading ||
-                uncertain ||
-                !!syncState ||
-                !!confirmAll ||
-                !message.trim() ||
-                !canCommit
-              }
-              onClick={() => void submitCommit(true)}
-            >
-              Commit and push
-            </button>
-            {confirmAll && (
-              <div
-                role="dialog"
-                aria-label={confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
-              >
-                <p>
-                  {confirmAll.push
-                    ? 'Commit all changes, including untracked files, and push?'
-                    : 'Commit all changes, including untracked files?'}
-                </p>
-                <button
-                  type="button"
-                  disabled={pending || landingBusy || loading || uncertain || !!syncState}
-                  onClick={() => commitWithMessage(true, confirmAll.push)}
-                >
-                  {confirmAll.push ? 'Commit all changes and push' : 'Commit all changes'}
-                </button>
-                <button ref={confirmAllCancel} type="button" onClick={() => setConfirmAll(null)}>
-                  Cancel
-                </button>
-              </div>
-            )}
-          </div>
-        )}
         <AlertDialog.Root
           open={discardTarget !== null}
           onOpenChange={(open) => {

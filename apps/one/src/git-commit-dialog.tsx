@@ -1,3 +1,4 @@
+import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
@@ -20,42 +21,6 @@ const actions = [
   ['both', 'Commit and push', 'Committing and pushing…', null],
   ['push', 'Push', 'Pushing…', null],
 ] as const
-function Icon({ name }: { name: CommitAction | 'branch' | 'check' | 'loading' }) {
-  return (
-    <svg
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      {name === 'branch' ? (
-        <>
-          <path d="M6 3v12m12-6a9 9 0 0 1-9 9" />
-          <circle cx="18" cy="6" r="3" />
-          <circle cx="6" cy="18" r="3" />
-        </>
-      ) : name === 'check' ? (
-        <path d="M20 6 9 17l-5-5" />
-      ) : name === 'generate' ? (
-        <path d="M12 2c1.5 7 3 8.5 10 10-7 1.5-8.5 3-10 10-1.5-7-3-8.5-10-10 7-1.5 8.5-3 10-10Z" />
-      ) : name === 'commit' ? (
-        <>
-          <circle cx="12" cy="12" r="4" />
-          <path d="M2 12h6m8 0h6" />
-        </>
-      ) : name === 'loading' ? (
-        <path d="M21 12a9 9 0 1 1-9-9" />
-      ) : (
-        <path d="M6 18a5 5 0 0 1-.5-9.93A7 7 0 0 1 19 9a4.5 4.5 0 0 1 0 9M12 22V11m-4 4 4-4 4 4" />
-      )}
-    </svg>
-  )
-}
 
 export function GitCommitDialog({
   context,

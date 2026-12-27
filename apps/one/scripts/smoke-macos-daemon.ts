@@ -17,6 +17,7 @@ import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
+import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
@@ -148,6 +149,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await mutateFile('stageFile', 'staged.txt')
   const stagedState = await loadCommitReview(context)
   if (
+    gitPanelPrimary(stagedState.reviewed) !== 'commit' ||
     stagedState.reviewed.staged.map((file) => file.path).join() !== 'staged.txt' ||
     git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
     git(repository, 'diff', '--cached', '--name-only')
@@ -155,6 +157,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   await mutateFile('unstageFile', 'staged.txt')
   const unstagedState = await loadCommitReview(context)
   if (
+    gitPanelPrimary(unstagedState.reviewed) !== 'confirm-all' ||
     unstagedState.reviewed.staged.length ||
     !unstagedState.reviewed.unstaged.some((file) => file.path === 'staged.txt') ||
     git(worktree, 'show', ':staged.txt') !== 'original\n' ||
@@ -166,6 +169,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const { reviewed, counts } = await loadCommitReview(context)
   if (!counts.has_staged || !counts.has_unstaged || reviewed.branch !== 'smoke-worktree')
     throw new Error('One did not identify the intended worktree and commit scope.')
+  if (gitPanelPrimary(reviewed) !== 'commit')
+    throw new Error('A partially staged file must keep the Git panel focused on the index.')
   const [staged, unstaged] = await Promise.all([
     readSelectedFileReview(client, worktree, reviewTarget('staged.txt', true)),
     readSelectedFileReview(client, worktree, reviewTarget('staged.txt', false)),
@@ -257,6 +262,13 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(worktree, 'push', 'origin', `${base.trim()}:refs/heads/smoke-worktree`)
   git(worktree, 'branch', '--set-upstream-to=origin/smoke-worktree')
   const pushReview = await loadCommitReview(context)
+  if (gitPanelPrimary(pushReview.reviewed) !== 'confirm-all')
+    throw new Error('Unstaged edits must take priority over pushing ahead commits.')
+  await writeFile(join(worktree, 'unstaged.txt'), 'original\n')
+  const cleanAhead = await loadCommitReview(context)
+  if (gitPanelPrimary(cleanAhead.reviewed) !== 'push')
+    throw new Error('A clean ahead checkout should offer Push changes.')
+  await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   git(worktree, 'commit', '--allow-empty', '--only', '-m', 'Moved HEAD after push review')
   const expectedHead = git(worktree, 'rev-parse', 'HEAD')
   await rejects(
@@ -289,6 +301,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   const fetched = await loadCommitReview(context)
   if (
     fetch.type !== 'workspace' || fetch.result.type !== 'bool' || !fetch.result.value ||
+    gitPanelPrimary(fetched.reviewed) !== 'sync' ||
     fetched.reviewed.upstream?.behind !== 1 ||
     git(worktree, 'rev-parse', 'origin/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD') ||
     git(worktree, 'rev-parse', 'HEAD') !== expectedHead ||
