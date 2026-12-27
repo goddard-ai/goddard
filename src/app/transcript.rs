@@ -60,7 +60,7 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     let row = TranscriptRowKind::Message;
     let quote_row = TranscriptRowKind::BossChatContext(id(4));
     let answer = TranscriptRowKind::BossChatContext(id(3));
-    let file = TranscriptRowKind::BossChatDeliverable(0);
+    let file = TranscriptRowKind::BossChatDeliverable(id(7));
     let full = HashMap::from([
         (id(1), row(1)),
         (id(2), row(2)),
@@ -324,7 +324,11 @@ impl Waku {
     fn scan_transcript_rows_fingerprint(&self) -> u64 {
         let boss_revision = self.transcript_boss_chat_key()
             .and_then(|key| self.boss_ui.states.get(&key))
-            .map_or(0, |state| mix(state.revision, state.chat_appearances.len() as u64));
+            .map_or(0, |state| {
+                // Mix these separately because a live event can advance both.
+                let revision = mix(EMPTY_TRANSCRIPT_FINGERPRINT, state.revision);
+                mix(revision, state.chat_appearances.len() as u64)
+            });
         let revision = mix_turn_id(boss_revision, self.boss_ui.chat_reading.marker);
         // Employee sessions can start or stop without a Boss roster revision.
         let tasks = self.boss_chat_task_count();
@@ -522,12 +526,10 @@ impl Waku {
         &self,
         session: &AgentSession,
         row: TranscriptRowKind,
-        state: &waku_protocol::boss::BossState,
     ) -> Option<Uuid> {
         match row {
             TranscriptRowKind::Message(index) => session.messages.get(index).map(|message| message.id),
-            TranscriptRowKind::BossChatDeliverable(index) => state.chat_events.get(index).map(|event| event.id),
-            TranscriptRowKind::BossChatContext(id) => Some(id),
+            TranscriptRowKind::BossChatDeliverable(id) | TranscriptRowKind::BossChatContext(id) => Some(id),
             _ => None,
         }
     }
@@ -580,7 +582,7 @@ impl Waku {
                 .filter(|appearance| appearance.id == id)
         };
         let previous_id = previous_prompt_id
-            .or_else(|| self.boss_transcript_event_id(session, previous, state));
+            .or_else(|| self.boss_transcript_event_id(session, previous));
         let reply_to = prompt_id.and_then(|id| {
             state
                 .chat_prompts
@@ -588,7 +590,7 @@ impl Waku {
                 .filter(|prompt| prompt.id == id)?
                 .reply_appearance
         });
-        let current_id = self.boss_transcript_event_id(session, row, state);
+        let current_id = self.boss_transcript_event_id(session, row);
         let follows_context = previous_id
             .and_then(appearance)
             .zip(current_id.and_then(appearance))
@@ -628,7 +630,7 @@ impl Waku {
                 positions.divider = Some(index);
             }
             if let Some(appearance) = self
-                .boss_transcript_event_id(session, row, state)
+                .boss_transcript_event_id(session, row)
                 .and_then(|id| {
                     let &index = appearances.get(&id)?;
                     state.chat_appearances.get(index).filter(|row| row.id == id)
@@ -885,7 +887,7 @@ impl Waku {
                 top..end
             };
             let mut appearances = range.filter_map(|index| {
-                let id = self.boss_transcript_event_id(session, *rows.get(index)?, state)?;
+                let id = self.boss_transcript_event_id(session, *rows.get(index)?)?;
                 reader.appearances.contains_key(&id).then_some(id)
             });
             appearances.next().map(|first| {
@@ -915,7 +917,7 @@ impl Waku {
             reader.unread.iter().map(|&(_, id)| id).collect()
         } else if moved && top > reader.top {
             (reader.top.min(rows.len())..top.min(rows.len()))
-                .filter_map(|index| self.boss_transcript_event_id(session, rows[index], state))
+                .filter_map(|index| self.boss_transcript_event_id(session, rows[index]))
                 .filter(|id| reader.incoming.contains(id))
                 .collect()
         } else {
@@ -978,13 +980,12 @@ impl Waku {
         let mut represented: HashMap<_, _> = state
             .chat_events
             .iter()
-            .enumerate()
-            .filter_map(|(index, event)| {
+            .filter_map(|event| {
                 let row = match event.content {
                     EventContent::Deliverable { deliverable_id }
                         if available.contains(&deliverable_id) =>
                     {
-                        TranscriptRowKind::BossChatDeliverable(index)
+                        TranscriptRowKind::BossChatDeliverable(event.id)
                     }
                     EventContent::Deliverable { .. } => return None,
                     _ if state.chat_timeline.events.contains(&event.id) => {
@@ -1847,7 +1848,8 @@ pub(super) fn single_project_prompt_context(
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum TranscriptRowKind {
-    BossChatDeliverable(usize),
+    /// The event ID stays stable when a history page changes event indices.
+    BossChatDeliverable(Uuid),
     BossChatContext(Uuid),
     BossUnreadDivider(Uuid),
     /// The top edge of a bounded transcript window: older entries exist on

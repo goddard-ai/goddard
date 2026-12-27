@@ -15554,6 +15554,74 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_older_page_preserves_deliverable_scroll_anchor(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let key = DaemonKey::Local;
+        let older = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        let request_id = Uuid::new_v4();
+        let event = |id, created_at| Event {
+            id,
+            request_id,
+            created_at,
+            project_id: Some(ids.project.id),
+            task_id: None,
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Deliverable { deliverable_id: id },
+        };
+        let appearance = |id| Appearance {
+            id,
+            event_id: id,
+            group_id: id,
+            repeated_context: false,
+            priority_after: None,
+            priority_before: None,
+        };
+
+        update_app(vcx, &view, |waku, _, _| {
+            waku.state.boss_experiment_enabled = true;
+            assert_eq!(waku.transcript_boss_chat_key(), Some(key));
+            waku.sync_transcript_rows();
+            let mut latest = waku.boss_ui.states[&key].clone();
+            latest.chat_events = vec![event(current, 2)];
+            latest.chat_appearances = vec![appearance(current)];
+            latest.chat_timeline.has_older = true;
+            latest.deliverables = vec![boss_deliverable(current, 2, None)];
+            latest.revision += 1;
+            waku.boss_ui.states.insert(key, latest.clone());
+            waku.index_boss_chat_rows();
+            waku.reset_transcript_rows(waku.transcript_row_count());
+
+            let current_row = TranscriptRowKind::BossChatDeliverable(current);
+            let item_ix = waku.transcript_row_kinds.borrow().iter()
+                .position(|row| *row == current_row)
+                .expect("the file card is on the latest page");
+            waku.transcript_is_scrolled.set(true);
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(7.),
+            });
+
+            latest.chat_events.insert(0, event(older, 1));
+            latest.chat_appearances.insert(0, appearance(older));
+            latest.deliverables.push(boss_deliverable(older, 1, None));
+            latest.chat_timeline.has_older = false;
+            waku.boss_ui.states.insert(key, latest);
+            waku.index_boss_chat_rows();
+            waku.sync_transcript_rows();
+
+            let position = waku.active_transcript_rows().logical_scroll_top();
+            assert_eq!(position.item_ix, item_ix + 1);
+            assert_eq!(position.offset_in_item, px(7.));
+            assert_eq!(waku.transcript_row_kinds.borrow()[position.item_ix], current_row);
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_keyboard_reply_and_deliverable_navigation(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
