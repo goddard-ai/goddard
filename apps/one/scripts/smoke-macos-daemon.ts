@@ -20,7 +20,7 @@ import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
-import { addProject } from '../src/projects'
+import { addProject, pickProjectFolder } from '../src/projects'
 import { composerDraftTarget, loadTaskDrafts, saveTaskDraft } from '../src/composer-drafts'
 import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
@@ -2307,6 +2307,20 @@ async function runSmoke() {
   if (gitOnly) {
     const daemon = makeDaemon()
     const client = await connect(daemon)
+    // The daemon stores opaque Finder bytes. Use synthetic data so the
+    // headless check never opens a sheet or grants filesystem access.
+    const path = join(data, 'Selected project')
+    await mkdir(path)
+    const bookmark = [0, 1, 127, 128, 255]
+    const selected = await pickProjectFolder(
+      client, 'project', async () => ({ path, bookmark }), () => client.connected,
+    )
+    const reopened = await pickProjectFolder(
+      client, 'task', async () => ({ path }), () => client.connected,
+    )
+    if (!selected || !reopened || selected.id !== reopened.id || reopened.temporary ||
+        JSON.stringify(reopened.bookmark) !== JSON.stringify(bookmark))
+      throw new Error('The daemon did not preserve the registered project and Finder bookmark.')
     // Verify the binary wire format without loading a real image or a renderer.
     const probe = 'binary-probe.png'
     await writeFile(join(data, probe), Uint8Array.of(0, 255, 128))

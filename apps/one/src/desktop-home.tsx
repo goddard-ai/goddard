@@ -202,7 +202,7 @@ import { PastedTextPanel } from './pasted-text-attachment'
 import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosureAcknowledged } from './incognito-disclosure'
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
-import { addProject, discoverTaskDirectories } from './projects'
+import { addProject, discoverTaskDirectories, pickProjectFolder, type ProjectPickerMode } from './projects'
 import { ProjectScriptPicker } from './project-script-picker'
 import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
 import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
@@ -210,7 +210,7 @@ import { canMoveTaskToWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
 import { TaskRow, taskTitle } from './task-row'
-import { pickMacAttachments } from './attachment-picker.macos'
+import { pickMacAttachments, pickMacProjectFolder } from './attachment-picker.macos'
 import { createManagedDaemon } from './managed-daemon'
 import { createMacDaemonHost } from './managed-daemon-host.macos'
 import { readMacDaemonSettings } from './managed-daemon-settings.macos'
@@ -4162,7 +4162,7 @@ function DesktopWorkspace() {
       const key = event.key.toLowerCase()
       if (!event.altKey && !event.shiftKey && key === 'o') {
         event.preventDefault()
-        if (!event.repeat) setProjectPickerOpen(true)
+        if (!event.repeat) openProjectPicker()
         return
       }
       if (!event.altKey && event.shiftKey && key === 'n') {
@@ -4852,6 +4852,35 @@ function DesktopWorkspace() {
       setTerminalPanelVisible(true)
       setSelectedTerminalId(null)
     } else createTerminal(gitCwd, selectedTask.id)
+  }
+
+  const nativeProjectPicker = useRef(false)
+  function openProjectPicker(mode: ProjectPickerMode = 'project') {
+    const client = connectedClient
+    if (!client?.connected || projectPickerOpen || nativeProjectPicker.current) return
+    setProjectPickerOpen(mode === 'project' ? true : mode)
+    // A local file URL is meaningless on an externally configured daemon.
+    if (daemonConfig.kind !== 'unconfigured') return
+    nativeProjectPicker.current = true
+    const visit = navigationVersion.current
+    const current = () => connectedClientRef.current === client && navigationVersion.current === visit
+    const prompt = desktopText(desktopPreferences.locale, 'project.add_project')
+    void pickProjectFolder(client, mode, () => pickMacProjectFolder(prompt), current)
+      .then((project) => {
+        if (!project || !current() || !client.connected) return
+        setTaskState((state) => state && !state.projects.some(row => row.id === project.id)
+          ? { ...state, projects: [...state.projects, project] } : state)
+        if (focusedProject && focusedProject.id !== project.id) setFocusedProjectId(null)
+        startDraft(project.id, true, { incognito: mode === 'incognito' })
+        refreshWorkspace.current?.()
+      })
+      .catch(() => {
+        if (current()) setWorkspaceError('Could not open the project folder.')
+      })
+      .finally(() => {
+        nativeProjectPicker.current = false
+        setProjectPickerOpen(false)
+      })
   }
 
   function openTaskProjectPicker(incognito = false, confirmed = false) {
@@ -6415,7 +6444,7 @@ function DesktopWorkspace() {
                 className={styles.newTaskButton}
                 type="button"
                 aria-label="Add project"
-                onClick={() => setProjectPickerOpen(true)}
+                onClick={() => openProjectPicker()}
               >
                 <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
                   <path
@@ -6747,7 +6776,7 @@ function DesktopWorkspace() {
       <ProjectMenuContext.Provider value={{
         shortcut: draftSwitcher.binding,
         sources: projectSources,
-        add: () => setProjectPickerOpen(true),
+        add: () => openProjectPicker(),
         openDraft: (task, store, option, current) =>
           withDraftProjectSwitch(store, task, () => switchDraftProject(task, store, option, current)),
         moved: (task, { source: { host }, project }) => {
@@ -7610,7 +7639,7 @@ function DesktopWorkspace() {
               <OpenProjectGreeting
                 external={daemonConfig.kind === 'external'}
                 disabled={projectlessPending || !connectedClient.connected}
-                open={() => setProjectPickerOpen(true)}
+                open={() => openProjectPicker()}
                 withoutProject={() => void startProjectless(true)}
               />
             ) : (
@@ -8235,7 +8264,7 @@ function DesktopWorkspace() {
           connecting={finderProjectConnecting}
           onBrowse={finderProjectPickerOpen === 'task' ? () => {
             setFinderProjectPickerOpen(false)
-            setProjectPickerOpen(taskPickerIncognito ? 'incognito' : 'task')
+            openProjectPicker(taskPickerIncognito ? 'incognito' : 'task')
           } : undefined}
           onClose={() => {
             finderProjectRequest.current++
@@ -8668,7 +8697,7 @@ function DesktopWorkspace() {
             : moveTask && moveProject && moveClient?.connected &&
             !movingWorktree && canMoveTaskToWorktree(moveTask)
             ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
-          onOpenProject={connectedClient?.connected ? () => setProjectPickerOpen(true) : undefined}
+          onOpenProject={connectedClient?.connected ? () => openProjectPicker() : undefined}
           onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
             ? openProjectScripts : undefined}
           onResumeProvider={connectedTaskCatalogs().length ? openProviderResume : undefined}
@@ -8776,7 +8805,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {projectPickerOpen && connectedClient && (
+      {daemonConfig.kind === 'external' && projectPickerOpen && connectedClient && (
         <ProjectPicker
           client={connectedClient}
           onClose={() => setProjectPickerOpen(false)}

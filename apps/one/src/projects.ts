@@ -1,12 +1,48 @@
 import type { Project, WakuClient } from '@waku/client'
 import { terminalHome } from './terminal-home'
 
+export type ProjectFolder = { path: string; bookmark?: number[] }
+export type ProjectPickerMode = 'project' | 'task' | 'incognito'
+
+/** A native sheet can remain open across navigation or a daemon restart. */
+export async function pickProjectFolder(
+  client: WakuClient,
+  mode: ProjectPickerMode,
+  choose: () => Promise<ProjectFolder | null>,
+  current: () => boolean,
+) {
+  let interrupted = false
+  const stop = client.subscribeConnectionState((state) => {
+    if (state !== 'connected') interrupted = true
+  })
+  const active = () => !interrupted && client.connected && current()
+  try {
+    if (!active()) return null
+    const folder = await choose()
+    if (!folder || !active()) return null
+    const project = await addProject(
+      client,
+      folder.path,
+      mode !== 'project',
+      active,
+      folder.bookmark,
+    )
+    return active() ? project : null
+  } catch (cause) {
+    if (!active()) return null
+    throw cause
+  } finally {
+    stop()
+  }
+}
+
 /** Register the daemon's resolved path, or reuse the existing project. */
 export async function addProject(
   client: WakuClient,
   path: string,
   temporary = false,
   stillCurrent: () => boolean = () => true,
+  bookmark?: number[],
 ): Promise<Project> {
   const current = await client.request({ type: 'loadTaskState' })
   if (current.type !== 'taskState') throw new Error('Could not load projects.')
@@ -14,6 +50,7 @@ export async function addProject(
   const existing = current.projects.find((project) => project.path === path)
   if (existing) return existing
   const project = newProject(path, temporary)
+  if (bookmark?.length) project.bookmark = bookmark
   const saved = await client.request({
     type: 'saveTaskState',
     projects: [project],

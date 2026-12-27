@@ -7,6 +7,7 @@ const keys = [
   'onboarding.web_description',
   'onboarding.open_project_folder',
   'project.no_project',
+  'project.add_project',
   'onboarding.what_should_we_build',
   'onboarding.what_should_we_build_in',
   'onboarding.question_mark',

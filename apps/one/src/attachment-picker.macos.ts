@@ -1,6 +1,7 @@
 import { NSApplication, NSApplication_ModalResponse, NSOpenPanel } from 'one/macos/AppKit'
 import { FileManager, NSURL } from 'one/macos/Foundation'
 import type { MessageAttachment, WakuClient } from '@waku/client'
+import type { ProjectFolder } from './projects'
 import { importClipboardFiles } from './clipboard.macos'
 import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'
 
@@ -27,9 +28,10 @@ export async function pickMacAttachments(
   return attachments
 }
 
-async function chooseMacPaths(multiple: boolean) {
+async function chooseMacPaths(multiple: boolean, folderPrompt?: string) {
   const panel = await NSOpenPanel.init()
-  await panel.setCanChooseFiles(true)
+  if (folderPrompt !== undefined) await panel.setPrompt(folderPrompt)
+  await panel.setCanChooseFiles(folderPrompt === undefined)
   await panel.setCanChooseDirectories(true)
   await panel.setAllowsMultipleSelection(multiple)
   const window = await (await NSApplication.shared).keyWindow
@@ -49,6 +51,30 @@ export async function pickFriendFile() {
     const info = FileManager.default.fileExistsAtPathIsDirectory(url.path)
     if (!info.$ret) throw new Error('The selected file is unavailable.')
     return { path: url.path, directory: !!info.$out.isDirectory }
+  } finally {
+    if (scoped) url.stopAccessingSecurityScopedResource()
+  }
+}
+
+// Finder bookmarks are optional in the daemon protocol. Match the Rust
+// desktop's ordinary bookmark, without requesting persistent security scope.
+export async function pickMacProjectFolder(prompt: string): Promise<ProjectFolder | null> {
+  const [uri] = await chooseMacPaths(false, prompt)
+  if (!uri) return null
+  const url = NSURL.initString(uri)
+  if (!url?.isFileURL || !url.path) throw new Error('The selected folder could not be read.')
+  const path = url.path
+  const scoped = url.startAccessingSecurityScopedResource()
+  try {
+    const info = FileManager.default.fileExistsAtPathIsDirectory(path)
+    if (!info.$ret || !info.$out.isDirectory) throw new Error('The selected folder is unavailable.')
+    try {
+      const data = url.bookmarkDataOptionsIncludingResourceValuesForKeysRelativeTo([])
+      if (data.byteLength) return { path, bookmark: Array.from(new Uint8Array(data)) }
+    } catch {
+      // Some volumes cannot supply bookmark data. Keep the selected path.
+    }
+    return { path }
   } finally {
     if (scoped) url.stopAccessingSecurityScopedResource()
   }

@@ -464,6 +464,11 @@
     "ja": "%{base} · %{summary}",
     "zh-CN": "%{base} · %{summary}"
   },
+  "project.add_project": {
+    "en": "Add project",
+    "ja": "プロジェクトを追加",
+    "zh-CN": "添加项目"
+  },
   "errors.remote_host_path": {
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",
     "ja": "このパスはデーモンホスト上にあるため、デスクトップアプリでは開けません",

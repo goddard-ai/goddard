@@ -1,0 +1,1 @@
+- Open the native macOS folder chooser when adding a local project in One and save Finder bookmarks for newly selected folders.
