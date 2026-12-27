@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -122,5 +123,54 @@ func TestCodexPlanRedemptionLockAndFailedRefresh(t *testing.T) {
 	raw, err := b.Handle(ctx, transport.Request{Command: json.RawMessage(`{"type":"fetchPlanUsage","provider":"codex"}`)}, "")
 	if err != nil || !strings.Contains(string(raw), `"key":"usage_error.rate_limited"`) {
 		t.Fatal(string(raw), err)
+	}
+}
+
+func TestGrokPlanAgainstRust(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	binary := filepath.Join(t.TempDir(), "grok")
+	if err := os.WriteFile(binary, []byte(`#!/bin/sh
+set -eu
+test "$1 $2" = "agent stdio"
+test "$GROK_OAUTH2_REFERRER" = waku
+IFS= read -r first
+case "$first" in *initialize*) ;; *) exit 1 ;; esac
+echo '{"jsonrpc":"2.0","id":1,"result":{}}'
+IFS= read -r next
+case "$next" in *_x.ai/billing*) ;; *) exit 1 ;; esac
+echo '{"jsonrpc":"2.0","id":2,"result":{"subscription_tier":" Team ","config":{"monthlyLimit":{"val":40},"usage":{"totalUsed":{"val":23}},"currentPeriod":{"type":"WEEKLY","end":"2027-01-01T00:00:00Z"}}}}'
+`), 0700); err != nil {
+		t.Fatal(err)
+	}
+	b := &CandidateSettingsBackend{Usage: &usage.Scanner{}, PlanProviders: &FixtureProviderProbeBackend{}}
+	goClient, rustClient := worktreeOracleClientsWithBackend(t, b)
+	request := nativeRequester(t)
+	cmd := map[string]any{"type": "fetchPlanUsage", "provider": "grok", "binaryOverride": binary}
+	got, want := request(goClient, 6220, cmd), request(rustClient, 6220, cmd)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("Go %v Rust %v", got, want)
+	}
+}
+
+func TestCopilotPlanAccount(t *testing.T) {
+	host, token := copilotAccount(t.Context(), []string{"GH_HOST=api.enterprise.test", "GH_TOKEN=second", "COPILOT_API_TOKEN=first"})
+	if token != "first" || host != "api.enterprise.test" {
+		t.Fatal("credential or enterprise host precedence")
+	}
+	if _, token := copilotAccount(t.Context(), []string{"GH_HOST=enterprise.test@other.test", "GH_TOKEN=fixture"}); token != "" {
+		t.Fatal("accepted invalid host")
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture")
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "gh"), []byte("#!/bin/sh\ntest \"$*\" = 'auth token --hostname enterprise.test' && echo fixture\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	host, token = copilotAccount(t.Context(), []string{"GH_HOST=enterprise.test", "PATH=" + root})
+	if host != "api.enterprise.test" || token != "fixture" {
+		t.Fatal("failed to read synthetic CLI account")
 	}
 }

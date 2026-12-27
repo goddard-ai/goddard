@@ -16,6 +16,7 @@ import (
 // CandidateSettingsBackend serves settings for desktop startup without
 // migrating the document or absorbing credentials.
 type CandidateSettingsBackend struct {
+	PlanProviders           *FixtureProviderProbeBackend
 	resetCreditMu           sync.Mutex
 	evalTransport           http.RoundTripper
 	Usage                   *usage.Scanner

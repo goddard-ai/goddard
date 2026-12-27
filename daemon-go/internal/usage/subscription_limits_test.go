@@ -129,3 +129,51 @@ func TestOpenCodePlanUsage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestMuseAndGrokQuotaVariants(t *testing.T) {
+	plan, err := musePlan(object{"is_subs_active": true, "subs_tier_name": " Pro "})
+	if err != nil || plan["planLabel"] != "Pro" || len(plan["windows"].([]object)) != 0 {
+		t.Fatal(plan, err)
+	}
+	plan, err = musePlan(object{"is_subs_active": true, "subs_usage": object{
+		"window": object{"used_percent": "42.5", "window_duration_mins": "300", "resets_at": "90000000000"},
+		"weekly": object{"used_percent": json.Number("97"), "resets_at": "42"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows := plan["windows"].([]object)
+	if len(windows) != 2 || windows[0]["resetsAt"] != nil || windows[0]["percent"] != 42.5 || windows[0]["label"] != "5-hour limit" || windows[1]["resetsAt"] != int64(42) {
+		t.Fatal(plan)
+	}
+	if _, err = musePlan(object{"require_payment": true, "is_subs_active": true}); err == nil {
+		t.Fatal("accepted inactive plan")
+	}
+	plan, err = GrokBilling(object{"subscription_tier": "Team"})
+	if err != nil || plan["planLabel"] != "Team" || len(plan["windows"].([]object)) != 0 {
+		t.Fatal(plan, err)
+	}
+	plan, err = GrokBilling(object{"config": object{"creditUsagePercent": 105.0}})
+	if err != nil || plan["windows"].([]object)[0]["percent"] != 100.0 {
+		t.Fatal(plan, err)
+	}
+}
+
+func TestCopilotPlanQuotas(t *testing.T) {
+	plan, err := copilotPlan(object{"copilot_plan": "individual_pro", "quota_reset_date": "1970-01-02", "quota_snapshots": object{
+		"premium":     object{"unlimited": true, "percent_remaining": "20"},
+		"completions": object{"remaining": "15", "entitlement": "60"},
+		"chat":        object{"percent_remaining": "55"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows := plan["windows"].([]object)
+	if plan["planLabel"] != "Individual Pro" || len(rows) != 2 || rows[0]["percent"] != 75.0 || rows[1]["percent"] != 45.0 || rows[0]["resetsAt"] != int64(86400) {
+		t.Fatal(plan)
+	}
+	plan, err = copilotPlan(object{"quota_snapshots": object{"chat": object{"remaining": "0", "entitlement": "0", "percent_remaining": "1"}}, "monthly_quotas": object{"chat": "10"}, "limited_user_quotas": object{"chat": "3"}})
+	if err != nil || plan["windows"].([]object)[0]["percent"] != 70.0 {
+		t.Fatal(plan, err)
+	}
+}
