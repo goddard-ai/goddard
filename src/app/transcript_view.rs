@@ -7164,15 +7164,6 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use waku_protocol::boss::EmployeeGoal;
-
-        let role = match card.work_goal {
-            EmployeeGoal::Assistant => {
-                Some(("icons/message-square.svg", tr!("boss.assistant_role")))
-            }
-            EmployeeGoal::Actor => Some(("icons/hammer.svg", tr!("boss.actor_role"))),
-            _ => None,
-        };
         let employee_id = card.session_id;
         let employee = self
             .state
@@ -7201,21 +7192,6 @@ impl Waku {
             .get(&employee_id)
             .cloned()
             .unwrap_or_else(|| card.job_title.clone());
-        let (role_icon, role_label) = role.unzip();
-        let (title, title_icon) = if job_title.is_empty() {
-            (role_label, role_icon)
-        } else {
-            let path = self
-                .boss_ui
-                .employee_icons
-                .get(&employee_id)
-                .copied()
-                .unwrap_or(card.icon)
-                .map(crate::custom_commands::icon_path)
-                .or(role_icon)
-                .unwrap_or_else(|| boss::job_title_icon(&job_title));
-            (Some(job_title), Some(path))
-        };
         // Freshest assistant message, tail-first: while the employee streams
         // its newest message lands here chunk by chunk.
         let commentary = employee
@@ -7249,19 +7225,12 @@ impl Waku {
             tr!("boss.goals_status_queued")
         } else {
             match employee.map(|session| session.status) {
-                Some(SessionStatus::Working | SessionStatus::Connecting) => match card.work_goal {
-                    EmployeeGoal::Assistant => tr!("boss.answer_pending"),
-                    EmployeeGoal::Actor => tr!("boss.actor_in_progress"),
-                    _ => tr!("sidebar.status_working"),
-                },
+                Some(SessionStatus::Working | SessionStatus::Connecting) => {
+                    tr!("sidebar.status_working")
+                }
                 Some(SessionStatus::Waiting) => tr!("sidebar.status_waiting"),
                 Some(SessionStatus::Background) => tr!("sidebar.status_background"),
                 Some(SessionStatus::Failed) => tr!("sidebar.status_failed"),
-                // A dispatching ticket's shell still reads Idle — call it
-                // starting rather than letting it fall to the finished label.
-                _ if self.boss_ui.dispatching.contains(&employee_id) => {
-                    tr!("boss.goals_status_starting")
-                }
                 _ => tr!("boss.employee_finished"),
             }
         };
@@ -7276,6 +7245,7 @@ impl Waku {
         let card_id = format!("summon-card-{owner_session}-{employee_id}");
         let focus = self.transcript_control_focus(card_id.clone(), cx);
         transcript_employee_card(theme)
+            .gap(px(6.0))
             .id(SharedString::from(card_id))
             .track_focus(&focus)
             .tab_index(0)
@@ -7317,20 +7287,26 @@ impl Waku {
                                     .line_height(sp(16.0))
                                     .child(SharedString::from(name)),
                             )
-                            .when_some(title_icon, |row, path| {
+                            .when(!job_title.is_empty(), |row| {
+                                let path = self
+                                    .boss_ui
+                                    .employee_icons
+                                    .get(&employee_id)
+                                    .copied()
+                                    .unwrap_or(card.icon)
+                                    .map(crate::custom_commands::icon_path)
+                                    .unwrap_or_else(|| boss::job_title_icon(&job_title));
                                 row.child(icon(path, 11.0, theme.text_tertiary).flex_none())
-                            })
-                            .when_some(title, |row, title| {
-                                row.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(sp(12.0))
-                                        .line_height(sp(16.0))
-                                        .text_color(theme.text_tertiary)
-                                        .child(title),
-                                )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_size(sp(12.0))
+                                            .line_height(sp(15.0))
+                                            .text_color(theme.text_tertiary)
+                                            .child(SharedString::from(job_title)),
+                                    )
                             }),
                     )
                     .children(status_indicator)
@@ -7343,17 +7319,6 @@ impl Waku {
                             .child(SharedString::from(status_label)),
                     ),
             )
-            .when_some(checks, |row, (text, _)| {
-                row.child(
-                    div()
-                        .w_full()
-                        .pl(px(36.0))
-                        .text_size(sp(12.0))
-                        .line_height(sp(16.0))
-                        .text_color(theme.text_secondary)
-                        .child(text.clone()),
-                )
-            })
             .child(
                 // A fixed two-line slot keeps the row height stable — the
                 // commentary text repaints in place as the employee streams.
@@ -7378,6 +7343,17 @@ impl Waku {
                         summon_card_preview(commentary, theme, cx)
                     }),
             )
+            .when_some(checks, |row, (text, _)| {
+                row.child(
+                    div()
+                        .w_full()
+                        .pl(px(36.0))
+                        .text_size(sp(12.0))
+                        .line_height(sp(16.0))
+                        .text_color(theme.text_secondary)
+                        .child(text.clone()),
+                )
+            })
             .into_any_element()
     }
 
