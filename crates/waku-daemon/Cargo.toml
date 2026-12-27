@@ -53,6 +53,7 @@ waku-git = { path = "../waku-git" }
 waku-sessions = { path = "../waku-sessions" }
 waku-localization = { path = "../waku-localization" }
 waku-boss = { path = "../waku-boss" }
+waku-diagnostics = { path = "../waku-diagnostics" }
 waku-protocol = { path = "../waku-protocol" }
 waku-repo-map = { path = "../waku-repo-map" }
 waku-runtime = { path = "../waku-runtime" }

@@ -24,6 +24,7 @@ rustls = "0.23"
 tokio = { version = "1", features = ["rt", "macros"] }
 url = "2"
 uuid = { version = "1.18", features = ["v4", "serde"] }
+waku-diagnostics = { path = "../waku-diagnostics" }
 waku-protocol = { path = "../waku-protocol" }
 waku-share = { path = "../waku-share" }
 

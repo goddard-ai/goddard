@@ -11900,6 +11900,7 @@ dependencies = [
  "tungstenite 0.30.0",
  "url",
  "uuid",
+ "waku-diagnostics",
  "waku-protocol",
  "waku-share",
 ]
@@ -11956,6 +11957,7 @@ dependencies = [
  "waku-base",
  "waku-boss",
  "waku-client",
+ "waku-diagnostics",
  "waku-drivers",
  "waku-exec",
  "waku-git",
@@ -11972,6 +11974,13 @@ dependencies = [
  "waku-workspace",
  "windows-sys 0.61.2",
  "zip 8.6.0",
+]
+
+[[package]]
+name = "waku-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "dirs 6.0.0",
 ]
 
 [[package]]

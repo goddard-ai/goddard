@@ -126,7 +126,7 @@ impl WakuBackend {
                         && !message.hidden && message.notice.is_none()
                         && !message.content.trim().is_empty()
                     {
-                        failure_reason = Some(waku_client::redact_daemon_diagnostic(
+                        failure_reason = Some(waku_diagnostics::redact_daemon_diagnostic(
                             message.visible_content().trim()
                         ).chars().take(1500).collect::<String>());
                     }
@@ -422,7 +422,7 @@ impl WakuBackend {
         {
             let reason = expiry.and_then(|expiry| expiry.failure_reason.as_deref())
                 .or(employee.blocker.as_deref()).unwrap_or("No provider diagnostic available.");
-            let reason = waku_client::redact_daemon_diagnostic(reason);
+            let reason = waku_diagnostics::redact_daemon_diagnostic(reason);
             let coordinator = employee.supervisor_id;
             if self.boss.chat_recovery_origin(coordinator, id).is_some() {
                 if self.boss.is_chat_coordinator(coordinator)
