@@ -1,6 +1,18 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'command_palette.run_script',
+  'command_palette.custom_script',
+  'command_palette.custom_script_placeholder',
+  'command_palette.run_custom_script',
+  'command_palette.run_script_remote',
+  'command_palette.run_script_placeholder',
+  'command_palette.loading_scripts',
+  'command_palette.run_script_task_worktree',
+  'command_palette.run_script_local_checkout',
+  'command_palette.no_results',
+  'command_palette.no_scripts',
+  'command_palette.no_scripts_hint',
   'command_palette.search_worktrees',
   'command_palette.worktree_task_placeholder',
   'command_palette.main_checkout',

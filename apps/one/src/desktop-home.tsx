@@ -205,9 +205,11 @@ import { IncognitoDisclosure, acknowledgeIncognitoDisclosure, incognitoDisclosur
 import type { GitFileTarget } from './git-file-content'
 import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories, pickProjectFolder, type ProjectPickerMode } from './projects'
+import { recentTasks } from './task-switch'
+import { orderScriptProjects, readScriptHistory, rememberScript } from './project-script-history'
 import { ProjectScriptPicker } from './project-script-picker'
 import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
-import { projectScriptCommand, projectScriptLocations, type ProjectScript, type ScriptLocation } from './project-scripts'
+import { projectScriptCommand, listScriptWorktrees, scriptLocations, scriptDirectoryAvailable, type ProjectScript, type ScriptLocation } from './project-scripts'
 import { canMoveTaskToWorktree, moveTaskToWorktree } from './move-task-worktree'
 import { hasUnseenReply } from './unseen-replies'
 import { applyTaskPin } from './task-pin'
@@ -372,8 +374,9 @@ function DesktopWorkspace() {
   const [remoteDraftFinder, setRemoteDraftFinder] = useState<RemoteDraftFinder | null>(null)
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
+  const scriptHistory = useRef<ReturnType<typeof readScriptHistory>>([])
   const [scriptPicker, setScriptPicker] = useState<{
-    client: WakuClient; visit: number; focus: HTMLElement | null
+    client: WakuClient; visit: number; focus: HTMLElement | null; recent: string[]
   } | null>(null)
   const [resumePicker, setResumePicker] = useState<{ sources: ProviderResumeSource[]; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
@@ -1662,6 +1665,11 @@ function DesktopWorkspace() {
       try {
         legacyState = readMacDesktopState()
       } catch {}
+    }
+    try {
+      scriptHistory.current = readScriptHistory(localStorage, selectionScope, legacyState)
+    } catch {
+      scriptHistory.current = []
     }
     const legacy = () => legacyState
     setSidebarLayout(readDesktopSidebarLayout(localStorage, selectionScope, legacy))
@@ -4718,9 +4726,17 @@ function DesktopWorkspace() {
   }
 
   function openProjectScripts() {
-    if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected) return
+    if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected || !allOrdinaryProjects.length) {
+      pushNotice(desktopText(desktopPreferences.locale, 'command_palette.run_script_remote'))
+      return
+    }
     const focus = document.activeElement as HTMLElement | null
+    let recent: string[] = []
+    try {
+      if (selectionScope) recent = recentTasks(localStorage, selectionScope, readMacDesktopState)
+    } catch {}
     setScriptPicker({
+      recent,
       client: connectedClient,
       visit: navigationVersion.current,
       focus: focus?.closest('[role="dialog"]') ? null : focus,
@@ -4783,22 +4799,38 @@ function DesktopWorkspace() {
         scriptPicker.visit !== navigationVersion.current)) setScriptPicker(null)
   })
 
-  async function runProjectScript(project: FinderProject, script: ProjectScript, location: ScriptLocation) {
+  async function runProjectScript(project: FinderProject, script: ProjectScript | string, location: ScriptLocation) {
     if (!scriptPicker) return
     const { client, visit } = scriptPicker
     setScriptPicker(null)
+    setCommandPaletteOpen(false)
     const current = () => connectedClientRef.current === client && client.connected &&
       navigationVersion.current === visit &&
       localCatalog.current.taskState?.projects.some((row) => row.id === project.id && row.path === project.path)
     if (!current()) return
     try {
-      const locations = await projectScriptLocations(
-        client, project, selectedTaskRef.current, localCatalog.current.taskState?.sessions ?? [],
-      )
-      if (!current()) return
-      if (!locations.some((row) => row.path === location.path && row.owner === location.owner))
-        throw new Error('The script checkout changed. Choose its location again.')
-      createTerminal(location.path, location.owner, false, { command: projectScriptCommand(script) })
+      if (typeof script === 'string') {
+        createTerminal(project.path, undefined, false, { command: projectScriptCommand(script) })
+      } else {
+        const [entries, available] = await Promise.all([
+          listScriptWorktrees(client, project.path),
+          scriptDirectoryAvailable(client, project.path, location),
+        ])
+        if (!current()) return
+        // A checkout can change hands while the daemon enumerates worktrees.
+        const locations = scriptLocations(
+          entries, project, remoteSelected ? undefined : selectedTaskRef.current, localCatalog.current.taskState?.sessions ?? [],
+        )
+        if (!available || !locations.some((row) => row.path === location.path && row.owner === location.owner && row.name === location.name))
+          throw new Error('The script checkout changed. Choose its location again.')
+        createTerminal(location.path, location.owner, false, { command: projectScriptCommand(script) })
+        if (selectionScope) try {
+          scriptHistory.current = rememberScript(localStorage, selectionScope, scriptHistory.current, project.id, script)
+        } catch {
+          pushNotice('Could not save recent project scripts.')
+        }
+      }
+      setDaemonSettings(null)
       setTerminalFocusRequest((generation) => generation + 1)
     } catch (cause) {
       if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the script.')
@@ -6061,7 +6093,6 @@ function DesktopWorkspace() {
       }
       if (!event.metaKey || event.ctrlKey) return
       if (!event.altKey && !event.shiftKey && event.key.toLowerCase() === 'r' &&
-          daemonConfig.kind === 'unconfigured' && connectedClient?.connected &&
           !document.querySelector('[role="dialog"], [role="menu"]')) {
         event.preventDefault()
         if (!event.repeat) openProjectScripts()
@@ -8775,8 +8806,8 @@ function DesktopWorkspace() {
             !movingWorktree && canMoveTaskToWorktree(moveTask)
             ? () => void moveTasksToWorktrees([moveTask], moveOwner) : undefined}
           onOpenProject={connectedClient?.connected ? () => openProjectPicker() : undefined}
-          onRunProjectScript={daemonConfig.kind === 'unconfigured' && connectedClient?.connected
-            ? openProjectScripts : undefined}
+          scriptPickerOpen={!!scriptPicker}
+          onRunProjectScript={openProjectScripts}
           onResumeProvider={connectedTaskCatalogs().length ? openProviderResume : undefined}
           onReclaim={connectedTaskCatalogs().some((source) => {
             const selected = source.selected()
@@ -8823,12 +8854,25 @@ function DesktopWorkspace() {
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker
           client={scriptPicker.client}
-          projects={finderProjects.filter((project) => project.owner.kind === 'local').sort((left, right) =>
-            Number(right.id === selectedTask?.project_id) - Number(left.id === selectedTask?.project_id))}
-          selected={viewedTask ?? undefined}
+          home={localHomePath.current}
+          history={scriptHistory.current}
+          projects={orderScriptProjects(
+            allOrdinaryProjects.map((project) => ({
+              id: project.id, name: localProjectLabel(project), path: project.path,
+              owner: { kind: 'local' }, recent: 0, createdAt: project.created_at,
+            })),
+            remoteSelected ? undefined : selectedTask?.project_id,
+            taskState?.sessions ?? [], scriptPicker.recent,
+          )}
+          selected={remoteSelected ? undefined : selectedTask ?? undefined}
           sessions={taskState?.sessions ?? []}
+          back={() => {
+            setScriptPicker(null)
+            if (!commandPaletteOpen) setCommandPaletteOpen(true)
+          }}
           close={() => {
             setScriptPicker(null)
+            setCommandPaletteOpen(false)
             if (scriptPicker.focus && document.body?.contains(scriptPicker.focus)) scriptPicker.focus.focus()
           }}
           run={(project, script, location) => void runProjectScript(project, script, location)}

@@ -1,3 +1,4 @@
+import { localCheckoutKey } from './local-checkout'
 import type { AgentSession, RepoWorktree } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import type { SyncProject } from './palette-sync'
@@ -24,13 +25,8 @@ type Action =
   | { kind: 'create' | 'archive' | 'back' }
 export type SearchChoice = { id: string; label: string; detail?: string } & Action
 
-// The managed macOS daemon can return Git's /private/var or /private/tmp
-// spelling for a checkout originally registered under /var or /tmp.
-// Only compare aliases locally. Keep daemon paths intact on the wire.
 function checkoutKey(project: SyncProject, path: string) {
-  return project.daemon === 'local' && !project.remote
-    ? path.replace(/^\/private(?=\/(?:var|tmp|etc)(?:\/|$))/, '')
-    : path
+  return project.daemon === 'local' && !project.remote ? localCheckoutKey(path) : path
 }
 
 export function initialWorktreePages(

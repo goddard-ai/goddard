@@ -19,25 +19,80 @@
     "ja": "すべてを選択",
     "zh-CN": "全选"
   },
+  "command_palette.run_script": {
+    "en": "Run project script…",
+    "ja": "プロジェクトスクリプトを実行…",
+    "zh-CN": "运行项目脚本…"
+  },
+  "command_palette.custom_script": {
+    "en": "Custom",
+    "ja": "カスタム",
+    "zh-CN": "自定义"
+  },
+  "command_palette.custom_script_placeholder": {
+    "en": "Enter a shell command…",
+    "ja": "シェルコマンドを入力…",
+    "zh-CN": "输入 Shell 命令…"
+  },
+  "command_palette.run_custom_script": {
+    "en": "Run in standalone terminal",
+    "ja": "独立したターミナルで実行",
+    "zh-CN": "在独立终端中运行"
+  },
+  "command_palette.run_script_remote": {
+    "en": "Project scripts need a local daemon",
+    "ja": "プロジェクトスクリプトにはローカルデーモンが必要です",
+    "zh-CN": "项目脚本需要本地守护进程"
+  },
   "command_palette.run_script_project_placeholder": {
     "en": "Select a project…",
     "ja": "プロジェクトを選択…",
     "zh-CN": "选择项目…"
+  },
+  "command_palette.run_script_placeholder": {
+    "en": "Select a script to run…",
+    "ja": "実行するスクリプトを選択…",
+    "zh-CN": "选择要运行的脚本…"
   },
   "command_palette.run_script_worktree_placeholder": {
     "en": "Select a worktree…",
     "ja": "ワークツリーを選択…",
     "zh-CN": "选择工作树…"
   },
+  "command_palette.loading_scripts": {
+    "en": "Looking for scripts…",
+    "ja": "スクリプトを検索中…",
+    "zh-CN": "正在查找脚本…"
+  },
   "command_palette.loading_worktrees": {
     "en": "Looking for worktrees…",
     "ja": "ワークツリーを検索中…",
     "zh-CN": "正在查找工作树…"
   },
+  "command_palette.run_script_task_worktree": {
+    "en": "This task's worktree",
+    "ja": "このタスクのワークツリー",
+    "zh-CN": "此任务的工作树"
+  },
+  "command_palette.run_script_local_checkout": {
+    "en": "Local checkout",
+    "ja": "ローカルチェックアウト",
+    "zh-CN": "本地检出"
+  },
   "command_palette.no_projects": {
     "en": "No projects",
     "ja": "プロジェクトがありません",
     "zh-CN": "没有项目"
+  },
+  "command_palette.no_scripts": {
+    "en": "No scripts found",
+    "ja": "スクリプトが見つかりません",
+    "zh-CN": "未找到脚本"
+  },
+  "command_palette.no_scripts_hint": {
+    "en": "No package.json, makefile, or justfile at the project root",
+    "ja": "プロジェクトのルートに package.json、makefile、justfile がありません",
+    "zh-CN": "项目根目录下没有 package.json、makefile 或 justfile"
   },
   "command_palette.no_sync_projects_hint": {
     "en": "Open a project to sync a branch",
@@ -58,6 +113,11 @@
     "en": "Current",
     "ja": "現在",
     "zh-CN": "当前"
+  },
+  "command_palette.no_results": {
+    "en": "No matching tasks or commands",
+    "ja": "一致するタスクやコマンドはありません",
+    "zh-CN": "未找到匹配的任务或命令"
   },
   "file_finder.loading": {
     "en": "Loading files…",

@@ -72,6 +72,7 @@ export function CommandPalette({
   rightPanel,
   onOpenProject,
   onRunProjectScript,
+  scriptPickerOpen,
   onResumeProvider,
   onReclaim,
   onNewTerminalIn,
@@ -117,6 +118,7 @@ export function CommandPalette({
   rightPanel?: { open: boolean; toggle: () => void }
   onOpenProject?: () => void
   onRunProjectScript?: () => void
+  scriptPickerOpen: boolean
   onResumeProvider?: () => void
   onReclaim?: () => void
   onNewTerminalIn?: () => void
@@ -246,7 +248,7 @@ export function CommandPalette({
   const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
   const jobs = paletteSearchJobs(
     client,
-    !browseWorktrees && !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
+    !scriptPickerOpen && !browseWorktrees && !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
       ? titleTasks.filter(taskAllowed)
       : [],
     remoteTasks,
@@ -537,8 +539,8 @@ export function CommandPalette({
           onOpenProject()
         }, 'add project directory folder')
       if (onRunProjectScript)
-        add('run-project-script', 'Run project script…', '⌘R', 0, () => {
-          onClose()
+        add('run-project-script', desktopText(locale, 'command_palette.run_script'), '⌘R', 0, () => {
+          setSelectedId('run-project-script')
           onRunProjectScript()
         }, 'package make just terminal')
       if (onResumeProvider)
@@ -923,11 +925,12 @@ export function CommandPalette({
         : Math.min(selected, Math.max(0, results.length - 1))
   useEffect(() => {
     input.current?.focus()
-  }, [mode, syncPicker, browseWorktrees])
+  }, [mode, syncPicker, browseWorktrees, scriptPickerOpen])
   const highlighted = results[index]?.id
   useEffect(() => {
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])
+  if (scriptPickerOpen) return null
   if (browseWorktrees) return (
     <WorktreeBrowser
       projects={sync.projects}

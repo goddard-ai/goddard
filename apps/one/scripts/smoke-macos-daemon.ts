@@ -2205,27 +2205,40 @@ async function checkProjectScriptTerminal(client: WakuClient, repository: string
   git(repository, 'add', 'Makefile')
   git(repository, 'commit', '-m', 'Add fixture project script')
   git(repository, 'worktree', 'add', '-b', 'script-fixture', linked)
+  const nested = { id: 'nested-fixture', path: join(repository, 'nested-script-project') }
+  await mkdir(nested.path)
+  if ((await projectScriptLocations(client, nested, undefined, [])).length !== 1)
+    throw new Error('A linked checkout missing the project directory was offered for a script.')
+  await mkdir(join(linked, 'nested-script-project'))
+  if (!(await projectScriptLocations(client, nested, undefined, [])).some(row => row.name === 'script-fixture'))
+    throw new Error('The nested project did not become available in the linked checkout.')
   const script = (await discoverProjectScripts(client, repository)).find((row) => row.name === 'smoke')
   const locations = await projectScriptLocations(client, { id: 'script-fixture', path: repository }, undefined, [])
   const location = locations.find((row) => row.name === 'script-fixture')
   if (!script || !location || await realpath(location.path) !== await realpath(linked))
     throw new Error('Could not discover the script and its linked checkout.')
-  let failure: string | undefined
-  const terminal = new TerminalSession(client, crypto.randomUUID(), undefined, location.path, {
-    output() {},
-    exit() { failure = 'The script terminal exited before reporting its checkout.' },
-    error(message) { failure = message },
-  }, false, projectScriptCommand(script))
-  try {
-    await terminal.open(80, 24)
-    const proof = join(linked, 'script-cwd')
-    const deadline = Date.now() + 5000
-    while (!failure && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
-    if (failure || !existsSync(proof) || (await readFile(proof, 'utf8')).trim() !== await realpath(linked) ||
-        existsSync(join(repository, 'script-cwd')))
-      throw new Error(failure ?? 'The project script did not run in the selected linked checkout.')
-  } finally {
-    await terminal.close()
+  for (const [command, cwd, other] of [
+    [script, location.path, repository],
+    ['pwd -P > script-cwd', repository, linked],
+  ] as const) {
+    const proof = join(cwd, 'script-cwd')
+    let failure: string | undefined
+    const terminal = new TerminalSession(client, crypto.randomUUID(), undefined, cwd, {
+      output() {},
+      exit() { failure = 'The script terminal exited before reporting its checkout.' },
+      error(message) { failure = message },
+    }, false, projectScriptCommand(command))
+    try {
+      await terminal.open(80, 24)
+      const deadline = Date.now() + 5000
+      while (!failure && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
+      if (failure || !existsSync(proof) || (await readFile(proof, 'utf8')).trim() !== await realpath(cwd) ||
+          existsSync(join(other, 'script-cwd')))
+        throw new Error(failure ?? 'The project script did not run in the expected checkout.')
+    } finally {
+      await terminal.close()
+    }
+    await rm(proof)
   }
 }
 
@@ -2412,6 +2425,7 @@ async function runSmoke() {
     const client = await connect(daemon)
     await checkTerminal(client)
     await checkTerminalExit(client)
+    await checkProjectScriptTerminal(client, repository)
     client.disconnect()
     await daemon.stop()
     console.log('Bundled daemon passed terminal resize, reconnect, checkout, close and final output checks.')
