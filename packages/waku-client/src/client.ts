@@ -158,6 +158,7 @@ export class WakuClient {
   private replayUnfilteredFromStart = false;
   private taskStateListeners = new Set<(revision: number) => void>();
   private settingsListeners = new Set<(settings: DaemonSettings) => void>();
+  private friendFeed?: { sessionId: string; event: EventListener; closed(revoked: boolean): void };
   private friendsListeners = new Set<(state: FriendsState) => void>();
   private pairingListeners = new Set<(state: PairingState) => void>();
   private bossSpeechListeners = new Set<(request: BossSpeechRequest) => void>();
@@ -507,6 +508,22 @@ export class WakuClient {
     return () => this.settingsListeners.delete(listener);
   }
 
+  /** Borrowed sessions keep the peer's runtime IDs. Local task-view filters
+   * cannot register those IDs, so give this feed its own detail connection. */
+  friendSessionFeed(sessionId: string, event: EventListener, closed: (revoked: boolean) => void) {
+    const feed = new WakuClient({
+      address: this.address,
+      token: this.token,
+      webSocketFactory: this.socketFactory,
+      randomUUID: this.randomUUID,
+      connectTimeoutMs: this.connectTimeoutMs,
+      requestTimeoutMs: this.requestTimeoutMs,
+      bufferUnsubscribedRuntimeEvents: false,
+    });
+    feed.friendFeed = { sessionId, event, closed };
+    return feed;
+  }
+
   subscribeFriends(listener: (state: FriendsState) => void): () => void {
     this.friendsListeners.add(listener);
     return () => this.friendsListeners.delete(listener);
@@ -599,7 +616,15 @@ export class WakuClient {
         );
       return;
     }
+    if (message.type === "friendSessionClosed") {
+      if (message.sessionId === this.friendFeed?.sessionId) this.friendFeed.closed(message.revoked);
+      return;
+    }
     if (message.type === "event") {
+      if (this.friendFeed) {
+        if (message.sessionId === this.friendFeed.sessionId) this.friendFeed.event(message);
+        return;
+      }
       if (!this.receiveRuntimeEvents) return;
       const key = subscriptionKey(message.sessionId, message.runtimeId);
       if (

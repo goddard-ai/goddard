@@ -2,6 +2,7 @@ import type { Command, FriendsState, SyncLinkInfo, WakuClient } from '@waku/clie
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
+import { SharedSessions } from './friend-watch-view'
 import { sharingRows, syncChange, type ShareProject } from './friend-sharing'
 import styles from './friend-sharing-panel.style'
 import controls from './friend-settings-page.style'
@@ -170,25 +171,38 @@ export function FriendSharingPanel({
       )}
       {!!rows.incoming.length && <h3 className={styles.heading}>Shared with you</h3>}
       {rows.incoming.map((share) => (
-        <div className={styles.row} key={share.originUrl}>
-          <div className={styles.label}>
-            {share.projectName}
-            <div className={styles.hint}>
-              {share.matchedProjectName
-                ? 'matches ' + share.matchedProjectName
-                : 'no local checkout'}
+        <Fragment key={JSON.stringify([share.peerId, share.originUrl, share.receivedAtMs])}>
+          <div className={styles.row}>
+            <div className={styles.label}>
+              {share.projectName}
+              <div className={styles.hint}>
+                {share.matchedProjectName
+                  ? 'matches ' + share.matchedProjectName
+                  : 'no local checkout'}
+              </div>
             </div>
+            {share.matchedPath && !share.syncEnabled && (
+              <Button
+                type="button"
+                disabled={busy}
+                onClick={() =>
+                  run({ type: 'enableFriendSync', nodeId, originUrl: share.originUrl })
+                }
+              >
+                Enable sync
+              </Button>
+            )}
           </div>
-          {share.matchedPath && !share.syncEnabled && (
-            <Button
-              type="button"
-              disabled={busy}
-              onClick={() => run({ type: 'enableFriendSync', nodeId, originUrl: share.originUrl })}
-            >
-              Enable sync
-            </Button>
+          {share.shareSessions && (
+            <SharedSessions
+              client={client}
+              share={share}
+              peerName={
+                state.friends.find((friend) => friend.nodeId === nodeId)?.nickname || share.peerName
+              }
+            />
           )}
-        </div>
+        </Fragment>
       ))}
       {rows.links.map((link) => (
         <SyncLink

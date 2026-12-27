@@ -63,6 +63,8 @@ import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
 import { startFriendResolution, type ResolveSyncAlert } from './friend-sync-alerts'
+import { WatchActions, FriendWatchView } from './friend-watch-view'
+import type { WatchTarget } from './friend-watch'
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -777,6 +779,15 @@ function DesktopWorkspace() {
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | null>(null)
+  const [watch, setWatch] = useState<{ client: WakuClient; target: WatchTarget; visible: boolean }>()
+  const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
+    ? watch : undefined
+  const showWatch = !!watching?.visible && !selectedTaskId && !selectedTerminalId && !remoteSelected
+  useEffect(() => {
+    if (watch && !watching) setWatch(undefined)
+    else if (watching?.visible && !showWatch) setWatch({ ...watching, visible: false })
+  }, [watch, watching, showWatch])
+
   const [pushRecovery, setPushRecovery] = useState<PushRecovery | null>(null)
   const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
@@ -6363,7 +6374,16 @@ function DesktopWorkspace() {
         ) : [],
         choose: chooseSurface,
       }}>
-      <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={inboxOpen && desktopPreferences.githubInbox}>
+      {watching && (
+        <FriendWatchView
+          key={JSON.stringify([watching.target.nodeId, watching.target.originUrl, watching.target.sessionId])}
+          visible={showWatch && !inboxOpen}
+          target={watching.target}
+          client={watching.client}
+          stop={() => setWatch(undefined)}
+        />
+      )}
+      <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
             onReviewTurn={openTurnReview}
@@ -7796,6 +7816,23 @@ function DesktopWorkspace() {
         />
       )}
       {daemonSettings && workspaceCatalogs.current && (
+        <WatchActions.Provider value={{
+          target: watching?.target,
+          open(target) {
+            if (!connectedClient?.connected || connectedClientRef.current !== connectedClient) return
+            if (taskState?.sessions.some(task => task.id === target.sessionId)) {
+              pushNotice('This session ID is already in use by a local task.')
+              return
+            }
+            setDaemonSettings(null)
+            navigationVersion.current++
+            setFocusedProjectId(null)
+            setSelectedTaskId(null)
+            const same = watching?.target.sessionId === target.sessionId &&
+              watching.target.nodeId === target.nodeId && watching.target.originUrl === target.originUrl
+            setWatch({ client: connectedClient, target: same ? watching.target : target, visible: true })
+          },
+        }}>
         <DaemonSettingsPage
           projects={projects}
           friendsEnabled={desktopPreferences.friendsEnabled}
@@ -7831,6 +7868,7 @@ function DesktopWorkspace() {
           }}
           close={() => setDaemonSettings(null)}
         />
+        </WatchActions.Provider>
       )}
       <SshPrompt />
       {archive.warning && (

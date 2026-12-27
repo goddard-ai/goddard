@@ -171,6 +171,25 @@ describe("WakuClient", () => {
     expect(seen).toEqual(["first"]);
   });
 
+  test("a friend feed follows one session across runtime changes without local task controls", async () => {
+    const { client, sockets } = fixture({ bufferUnsubscribedRuntimeEvents: false });
+    const events: string[] = [];
+    const closed: boolean[] = [];
+    const feed = client.friendSessionFeed("shared", (event) => events.push(event.runtimeId), (revoked) => closed.push(revoked));
+    const socket = await connect(feed, sockets);
+    const envelope = { type: "event", epoch: "a", sequence: 1, event: { kind: "textDelta", payload: "hi" } };
+    socket.receive({ ...envelope, sessionId: "local", runtimeId: "ignored" });
+    socket.receive({ ...envelope, sessionId: "shared", runtimeId: "first" });
+    socket.receive({ ...envelope, sessionId: "shared", runtimeId: "second" });
+    socket.receive({ type: "friendSessionClosed", sessionId: "other", revoked: false });
+    socket.receive({ type: "friendSessionClosed", sessionId: "shared", revoked: true });
+    expect(events).toEqual(["first", "second"]);
+    expect(closed).toEqual([true]);
+    expect(feed.replayCursors()).toEqual([]);
+    expect(client.connected).toBe(false);
+    feed.disconnect();
+  });
+
   test("surfaces daemon errors", async () => {
     const { client, sockets } = fixture();
     const socket = sockets[0] ?? new FakeSocket();
