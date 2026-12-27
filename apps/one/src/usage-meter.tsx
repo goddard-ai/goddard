@@ -1,0 +1,267 @@
+import { One } from 'one'
+import { useSnapshot, proxy } from 'onyxia/valtio'
+import { accountLinks, planMeter, resetLabel } from './plan-usage'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { Popover, Tooltip } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { useEffect, useState } from 'react'
+import {
+  compactContext,
+  reservedCompact,
+  supportsCompact,
+  type CompactTarget,
+} from './compact-context'
+import { waitDeadline } from './compaction-wait'
+import type { LiveTranscript } from './live-transcript'
+import { contextDisplay, meterColor, ringPath, usageShortcut } from './usage-display'
+import styles from './usage-meter.style'
+
+const unavailable = proxy({ usage: null, loading: false, error: null })
+const Action = createButton(() => styles.action)
+
+function Bar({ percent }: { percent: number }) {
+  const width = percent > 0 ? Math.max(1.5, Math.min(100, percent)) : 0
+  return (
+    <div className={styles.track}>
+      <div style={{ height: '100%', width: width + '%', background: meterColor(percent) }} />
+    </div>
+  )
+}
+
+export function UsageMeter({
+  client,
+  task,
+  live,
+  target,
+  blocked,
+  restoreFocus,
+  onError,
+}: {
+  client: WakuClient | null
+  task: AgentSession
+  live: LiveTranscript | null
+  target: CompactTarget | null
+  blocked: boolean
+  restoreFocus: () => void
+  onError: (message: string) => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [supported, setSupported] = useState(false)
+  const [now, setNow] = useState(0)
+  const active = live?.session.id === task.id ? live : null
+  const session = active?.session ?? task
+  const { percent, value } = contextDisplay(session.context_usage)
+  const path = ringPath(percent)
+  const provider = session.provider
+  const meter = client ? planMeter(client, provider) : null
+  const { usage, loading, error } = useSnapshot(meter?.state ?? unavailable)
+  const [clock, setClock] = useState(() => Math.floor(Date.now() / 1000))
+  const link = accountLinks[provider]
+  const heading = 'Plan usage limits' + (usage?.planLabel ? ' · ' + usage.planLabel : '')
+  useEffect(() => {
+    if (!meter) return
+    void meter.refresh()
+    const timer = setInterval(() => void meter.refresh(), 10000)
+    return () => clearInterval(timer)
+  }, [meter])
+  useEffect(() => {
+    if (!open) return
+    meter?.invalidate()
+    void meter?.refresh()
+    const tick = () => setClock(Math.floor(Date.now() / 1000))
+    tick()
+    const timer = setInterval(tick, 10000)
+    return () => clearInterval(timer)
+  }, [meter, open])
+  const title = error
+    ? 'Usage refresh failed: ' + error
+    : percent == null
+      ? 'Usage (⌘U)'
+      : `Context window ${percent.toFixed(0)}% used (⌘U)`
+  const wait = active?.compactionWait
+  const deadline = waitDeadline(wait, session.turns.at(-1)?.id)
+  const hint = wait?.prompt?.likely
+    ? 'Context likely compacted — an unusually long wait was followed by a large drop in context usage.'
+    : deadline != null && now >= deadline
+      ? 'Context is nearly full and the provider is taking unusually long to respond. It may be compacting.'
+      : null
+
+  useEffect(() => {
+    if (blocked) {
+      setOpen(false)
+      return
+    }
+    const toggle = (raw: Event) => {
+      const event = raw as KeyboardEvent
+      if (!usageShortcut(event)) return
+      event.preventDefault()
+      setOpen((previous) => !previous)
+    }
+    document.addEventListener('keydown', toggle)
+    return () => document.removeEventListener('keydown', toggle)
+  }, [blocked])
+  useEffect(() => {
+    if (!open || deadline == null) return
+    setNow(performance.now())
+    const timer = setTimeout(
+      () => setNow(performance.now()),
+      Math.max(0, Math.ceil(deadline - performance.now())),
+    )
+    return () => clearTimeout(timer)
+  }, [open, deadline])
+  useEffect(() => {
+    setSupported(false)
+    if (!open || !target || reservedCompact(target.task)) return
+    let current = true
+    void supportsCompact(target).then(
+      (ok) => {
+        if (current && target.current()) setSupported(ok)
+      },
+      () => {},
+    )
+    return () => {
+      current = false
+    }
+  }, [open, target?.client, target?.cwd, target?.task.provider, target?.task.model])
+
+  function compact(selected: CompactTarget) {
+    setOpen(false)
+    void compactContext(selected).catch((cause) => {
+      if (selected.current())
+        onError(cause instanceof Error ? cause.message : 'Could not compact context.')
+    })
+  }
+  return (
+    <div className={styles.footer}>
+      <Popover.Root
+        open={open}
+        onOpenChange={setOpen}
+        onOpenChangeComplete={(visible) => {
+          if (!visible && !blocked) restoreFocus()
+        }}
+      >
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            render={<Popover.Trigger className={styles.trigger} aria-label={title} />}
+          >
+            <svg
+              width="13"
+              height="13"
+              viewBox="0 0 13 13"
+              fill="none"
+              strokeWidth="2.5"
+              aria-hidden="true"
+            >
+              <circle cx="6.5" cy="6.5" r="5.25" stroke="var(--hairline)" />
+              {path && <path d={path} stroke={meterColor(percent ?? 0)} />}
+            </svg>
+          </Tooltip.Trigger>
+          <Tooltip.Popup className={styles.tooltip} side="top" sideOffset={6}>
+            {title}
+          </Tooltip.Popup>
+        </Tooltip.Root>
+        <Popover.Popup
+          className={styles.panel}
+          side="top"
+          align="end"
+          sideOffset={6}
+          aria-label="Usage"
+        >
+          {hint && <div className={styles.secondary}>{hint}</div>}
+          <div className={styles.group}>
+            <div className={styles.row}>
+              <span className={styles.label}>Context window</span>
+              <span className={styles.muted}>{value}</span>
+            </div>
+            <Bar percent={percent ?? 0} />
+          </div>
+          {target && (reservedCompact(target.task) || supported) && (
+            <Tooltip.Root>
+              <Tooltip.Trigger render={<Action type="button" onClick={() => compact(target)} />}>
+                <svg
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  className={styles.secondary}
+                  aria-hidden="true"
+                >
+                  <path d="M8 3v3a2 2 0 0 1-2 2H3 M21 8h-3a2 2 0 0 1-2-2V3 M3 16h3a2 2 0 0 1 2 2v3 M16 21v-3a2 2 0 0 1 2-2h3" />
+                </svg>
+                Compact context
+              </Tooltip.Trigger>
+              <Tooltip.Popup className={styles.tooltip}>
+                Compact the conversation context
+              </Tooltip.Popup>
+            </Tooltip.Root>
+          )}
+          {(usage || error || loading) && <div className={styles.divider} />}
+          {usage ? (
+            <>
+              {link ? (
+                <Tooltip.Root>
+                  <Tooltip.Trigger
+                    className={styles.link}
+                    onClick={() => {
+                      void One.Linking.open(link).catch(() =>
+                        onError('Could not open account settings.'),
+                      )
+                    }}
+                  >
+                    <span className={styles.label}>{heading}</span>
+                    <svg width="10" height="10" viewBox="0 0 56 56" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M49.762 28c0-.586-.234-1.125-.703-1.57L33.543 10.938c-.516-.516-1.031-.704-1.594-.704c-1.148 0-2.039.844-2.039 2.016c0 .563.188 1.101.563 1.477l5.25 5.343l7.898 7.196l-5.672-.352H8.301c-1.195 0-2.063.867-2.063 2.086s.867 2.086 2.063 2.086h29.648l5.696-.352l-7.922 7.196l-5.25 5.343c-.375.352-.563.914-.563 1.477c0 1.172.89 2.016 2.04 2.016c.562 0 1.054-.211 1.523-.657L49.059 29.57c.469-.445.703-.984.703-1.57"
+                      />
+                    </svg>
+                  </Tooltip.Trigger>
+                  <Tooltip.Popup className={styles.tooltip}>
+                    Open the account's usage settings
+                  </Tooltip.Popup>
+                </Tooltip.Root>
+              ) : (
+                <span className={styles.muted}>{heading}</span>
+              )}
+              {usage.windows.map((item, index) => (
+                <div className={styles.group} key={index}>
+                  <div className={styles.row}>
+                    <span className={styles.label}>{item.label}</span>
+                    {item.resetsAt != null && (
+                      <span className={styles.muted}>{resetLabel(item.resetsAt, clock)}</span>
+                    )}
+                    <span className={styles.secondary}>{item.percent.toFixed(0)}%</span>
+                  </div>
+                  <Bar percent={item.percent} />
+                </div>
+              ))}
+            </>
+          ) : loading ? (
+            <div className={styles.loading} role="status" aria-label="Loading plan usage limits">
+              <div className={styles.placeholder} style={{ width: '132px' }} />
+              {[96, 120].map((width) => (
+                <div className={styles.group} key={width}>
+                  <div className={styles.row}>
+                    <div className={styles.placeholder} style={{ width: width + 'px' }} />
+                    <div className={styles.label} />
+                    <div className={styles.placeholder} style={{ width: '64px' }} />
+                  </div>
+                  <Bar percent={0} />
+                </div>
+              ))}
+            </div>
+          ) : error ? (
+            <div className={styles.group}>
+              <span className={styles.muted}>{heading}</span>
+              <span className={styles.secondary}>Unavailable — {error}</span>
+            </div>
+          ) : null}
+        </Popover.Popup>
+      </Popover.Root>
+    </div>
+  )
+}

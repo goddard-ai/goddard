@@ -107,3 +107,13 @@ test('context and model changes invalidate the original timing evidence', () => 
   const fresh = apply(stale, 'usageUpdated', { contextTokens: 85000 }, 200, changed)
   expect(waitDeadline(submitted(fresh, 'new', 300, changed), 'new')).toBe(60300)
 })
+
+test('a large drop after a stall leaves likely evidence in the panel until the next prompt', () => {
+  const wait = submitted()
+  const drop = { contextTokens: 40000 }
+  expect(apply(wait, 'usageUpdated', drop, 59000).prompt?.likely).toBeUndefined()
+  const likely = apply(wait, 'usageUpdated', drop, 62000)
+  const finished = apply(likely, 'turnFinished', {}, 63000)
+  expect(finished.prompt?.likely).toBe(true)
+  expect(submitted(finished, 'next', 64000).prompt?.likely).toBeUndefined()
+})

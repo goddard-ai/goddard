@@ -19,6 +19,7 @@ export type CompactionWait = {
     usage: AgentSession['context_usage']
     deadline?: number
     finished?: boolean
+    likely?: boolean
   }
 }
 
@@ -107,7 +108,7 @@ export function observeWait(
         before - tokens >= 8000 &&
         tokens <= before * 0.75
       )
-        return { ...next, prompt: { ...prompt, finished: true } }
+        return { ...next, prompt: { ...prompt, finished: true, likely: true } }
       return next
     }
     case 'turnFinished':

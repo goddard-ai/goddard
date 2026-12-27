@@ -1,3 +1,5 @@
+import { UsageMeter } from './usage-meter'
+import type { LiveTranscript } from './live-transcript'
 import { SavedDraftControl } from './saved-draft-control'
 import { restoreRecentPrompt, savedDraftKey, type DraftDirectory } from './saved-drafts'
 import { GoalChip } from './goal-chip'
@@ -78,6 +80,7 @@ function EditableComposer({
   store,
   compact,
   fileTarget,
+  usageLive,
   goalState,
   onLand,
   onRename,
@@ -106,6 +109,7 @@ function EditableComposer({
   store: Store
   compact: CompactTarget | null
   fileTarget?: FileMentionTarget | null
+  usageLive?: LiveTranscript | null
   goalState?: AgentSession['thread_goal']
   onRename: (title: string) => Promise<void>
   onLand: (task: AgentSession, client: WakuClient) => void
@@ -1076,6 +1080,18 @@ function EditableComposer({
           </button>
         )}
       </div>
+      {usageLive !== undefined && (
+        <UsageMeter
+          key={task.id}
+          task={task}
+          client={client}
+          live={usageLive}
+          target={client?.connected && compact?.client === client && compact.task.id === task.id ? compact : null}
+          blocked={escapeBlocked || !!goalEditor || !!disclosure}
+          restoreFocus={() => input.current?.focus()}
+          onError={setSendError}
+        />
+      )}
     </div>
   )
 }

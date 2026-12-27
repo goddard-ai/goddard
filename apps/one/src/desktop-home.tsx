@@ -7302,6 +7302,7 @@ function DesktopWorkspace() {
                 return (await openPaletteTask(id)) === true
               },
             }}
+            usageLive={activeLive}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
             compact={compactTarget()}
             onLand={landFromComposer}

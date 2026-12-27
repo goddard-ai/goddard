@@ -729,6 +729,7 @@ export function RemoteTranscript({
           path={project?.path ?? ''}
           draftOwner={JSON.stringify(['remote', hostId])}
           draftDirectory={directory}
+          usageLive={activeLive}
           goalState={composerGoal(
             task as AgentSession,
             queue?.goals[sessionId],

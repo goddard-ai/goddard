@@ -1,7 +1,9 @@
+import { planMeter } from './plan-usage'
 import { updatePreviews, type Preview } from './computer-preview'
 import { computerAppGrant, hasComputerGrant, rememberComputerGrant } from './computer-approval'
 import type {
   AgentSession,
+  PlanUsage,
   PendingPermission,
   PendingUserInput,
   RuntimeEventCursor,
@@ -560,6 +562,12 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             if (!daemonRequest) return
           }
           const { kind, payload } = next.event
+          if (kind === 'planUsageUpdated' && payload && typeof payload === 'object' &&
+              'windows' in payload && Array.isArray(payload.windows)) {
+            planMeter(client, state$.live.session.provider).receive(payload as PlanUsage)
+          }
+          if (kind === 'turnFinished' || kind === 'turnCancelled')
+            planMeter(client, state$.live.session.provider).invalidate()
           if (kind === 'computerUseUpdated') {
             const cards = updatePreviews(state$.previews, payload, dismissed())
             if (cards !== state$.previews) state$.previews = ref(cards)
