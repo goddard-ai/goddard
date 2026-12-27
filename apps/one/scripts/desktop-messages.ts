@@ -1,6 +1,9 @@
 // Compile the ported surfaces from the same catalogs as the Rust desktop.
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
+  'boss.group',
+  'counsel.title',
+  'counsel.subtitle',
   'boss.plan_approve_prompt',
   'boss.plan_finalize',
   'composer.continue',

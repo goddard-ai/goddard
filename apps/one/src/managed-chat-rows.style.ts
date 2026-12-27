@@ -1,0 +1,31 @@
+import { css } from '../styled-system/css/index.mjs'
+export default {
+  group: css({ display: 'flex', flexDirection: 'column', marginBottom: '8px' }),
+  row: css({
+    display: 'flex',
+    alignItems: 'center',
+    width: '100%',
+    height: '42px',
+    padding: '0 8px',
+    gap: '8px',
+    borderRadius: '6px',
+    border: 'none',
+    cursor: 'pointer',
+    background: 'transparent',
+    textAlign: 'left',
+    color: 'var(--text)',
+    '&[aria-current=true]': { background: 'var(--selected)' },
+    _hover: { background: 'var(--overlay)' },
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
+  label: css({
+    display: 'flex',
+    flexDirection: 'column',
+    flex: '1',
+    minWidth: 0,
+    fontSize: '14px',
+    lineHeight: '17px',
+    '& span': { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
+  }),
+  subtitle: css({ fontSize: '13px', lineHeight: '15px', color: 'var(--text-tertiary)' }),
+}

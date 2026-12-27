@@ -1,3 +1,4 @@
+import { checkReview, counselReviewPrompt } from './managed-chats'
 import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt } from './continue-turn'
 import { moveNotice } from './project-switch'
@@ -213,7 +214,8 @@ async function submitPrompt(
   explicitCleanup = false,
   continuing: boolean | 'settled' = false,
 ) {
-  if (continuing && (followUp || prepared || rewindReplacement || attachments.length || annotations || text !== continuePrompt))
+  const review = continuing === true && text === counselReviewPrompt
+  if (continuing && (followUp || prepared || rewindReplacement || attachments.length || annotations || (!review && text !== continuePrompt)))
     throw new Error('Invalid continuation.')
   if (rewindReplacement && (!replacementIdentity?.turnId || !replacementIdentity.messageId))
     throw new Error('The replacement message identity is unavailable.')
@@ -229,7 +231,8 @@ async function submitPrompt(
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
   assertPromptTarget(selected, task, prepared)
-  const continuation = continuing ? checkContinuation(selected, task, continuing === 'settled') : undefined
+  if (review) await checkReview(client, selected, task)
+  const continuation = continuing && !review ? checkContinuation(selected, task, continuing === 'settled') : undefined
   const parked = continuation?.queued
   const resend = continuation?.resend
   // The hydrated message already contains expanded atoms, annotations and
@@ -343,7 +346,10 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   await recheckRewindHistory(false)
-  if (continuing) {
+  if (review) {
+    assertConnection?.()
+    await checkReview(client, selected, await loadComposerTarget(client, selected))
+  } else if (continuing) {
     const latest = checkContinuation(selected, await loadComposerTarget(client, selected), continuing === 'settled')
     if (JSON.stringify(latest.resend) !== original)
       throw new Error('The original message changed. Review the task before continuing.')

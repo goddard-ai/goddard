@@ -1,0 +1,183 @@
+import {
+  bossRequest,
+  reconcileSavedSession,
+  type AgentSession,
+  type BossIdentity,
+  type DaemonSettings,
+  type WakuClient,
+} from '@waku/client'
+import { proxy } from 'onyxia/valtio'
+
+export const counselReviewPrompt =
+  'Review my recent sessions and current priorities. Check the relevant transcript endings, including recently archived work. Offer the clearest useful next action with supporting session links, or say there is no clear next step. Respect my previous Later and Dismiss choices, and check results of instructions already sent to Boss.'
+
+export function canReview(task: AgentSession) {
+  const last = task.turns.at(-1)
+  return (
+    !!task.boss_managed &&
+    !task.planning &&
+    !task.quarantined &&
+    task.archived_at == null &&
+    task.status === 'idle' &&
+    (!last || last.status === 'completed') &&
+    !task.queued_messages?.some((message) => !message.source || message.source === 'user')
+  )
+}
+
+// The daemon checks both experiments for the Counsel view. A cleared chat
+// retains its managed stamp, so that flag alone cannot authorize a review.
+export async function checkReview(
+  client: WakuClient,
+  selected: AgentSession,
+  current: AgentSession,
+) {
+  if (
+    !canReview(selected) ||
+    !canReview(current) ||
+    selected.id !== current.id ||
+    selected.turns.at(-1)?.id !== current.turns.at(-1)?.id
+  )
+    throw new Error('The conversation changed before the review.')
+  const result = await bossRequest(client, { type: 'counsel', action: { type: 'view' } })
+  if (result.type !== 'counsel' || result.state.sessionId !== current.id)
+    throw new Error('This is no longer the current Counsel chat.')
+}
+
+export type ChatRole = 'boss' | 'counsel'
+export type ChatRow = { role: ChatRole; identity: BossIdentity | null; sessionId: string | null }
+
+async function settings(client: WakuClient) {
+  const reply = await client.request({ type: 'getSettings' })
+  if (reply.type !== 'settings') throw new Error('Could not read chat settings.')
+  return reply.settings
+}
+
+function enabled(flags: DaemonSettings, role: ChatRole) {
+  return flags.boss_experiment_enabled && (role === 'boss' || flags.counsel_experiment_enabled)
+}
+
+async function chatRows(client: WakuClient, flags: DaemonSettings) {
+  if (!enabled(flags, 'boss')) return []
+  const result = await bossRequest(client, { type: 'view' })
+  if (result.type !== 'state') throw new Error('Could not load managed chats.')
+  const { identity, sessionId, counsel } = result.state
+  const rows: ChatRow[] = [{ role: 'boss', identity, sessionId }]
+  if (enabled(flags, 'counsel') && counsel)
+    rows.push({ role: 'counsel', identity: counsel.identity, sessionId: counsel.sessionId })
+  return rows
+}
+
+export async function openManagedChat(
+  client: WakuClient,
+  role: ChatRole,
+  source: Pick<AgentSession, 'provider' | 'model' | 'runtime_mode'>,
+  current: () => boolean,
+) {
+  if (!current() || !client.connected) return
+  const flags = await settings(client)
+  if (!current() || !client.connected || !enabled(flags, role)) return
+  const action = {
+    type: 'open' as const,
+    provider: source.provider,
+    model: source.model ?? null,
+    mode: source.runtime_mode,
+  }
+  const result = await bossRequest(client, role === 'boss' ? action : { type: 'counsel', action })
+  if (!current() || !client.connected) return
+  if (
+    result.type !== 'session' ||
+    !result.session.boss_managed ||
+    result.session.planning ||
+    result.session.archived_at != null ||
+    result.session.project_id !== result.project.id
+  )
+    throw new Error('The managed chat is no longer available.')
+  return result
+}
+
+// Opening an existing Boss can return a list projection. Keep resident detail
+// only if it belongs to the same workspace and history.
+export function mergeChat(sessions: AgentSession[], chat: AgentSession) {
+  if (!sessions.some((row) => row.id === chat.id)) return [...sessions, chat]
+  return sessions.map((row) => {
+    if (row.id !== chat.id) return row
+    if (
+      row.project_id !== chat.project_id ||
+      row.history_generation !== chat.history_generation ||
+      JSON.stringify(row.workspace) !== JSON.stringify(chat.workspace)
+    )
+      return chat
+    return reconcileSavedSession(row, chat)
+  })
+}
+
+export function managedChats(client: WakuClient | null) {
+  const state = proxy<{ rows: ChatRow[] }>({ rows: [] })
+  let refresh = () => {}
+  function observe() {
+    if (!client) return
+    const owner = client
+    let flags: DaemonSettings | undefined
+    let version = 0
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let pending = false
+    let dirty = false
+    async function load() {
+      if (stopped || !owner.connected) return
+      if (pending) {
+        dirty = true
+        return
+      }
+      pending = true
+      const visit = version
+      try {
+        const latest = flags ?? (await settings(owner))
+        if (stopped || visit !== version) return
+        flags = latest
+        const rows = await chatRows(owner, latest)
+        if (!stopped && visit === version && JSON.stringify(state.rows) !== JSON.stringify(rows))
+          state.rows = rows
+      } catch {
+        // A transient roster failure should not remove an open chat.
+      } finally {
+        pending = false
+        if (dirty) {
+          dirty = false
+          schedule()
+        }
+      }
+    }
+    function schedule() {
+      if (timer || stopped || !owner.connected || (flags && !enabled(flags, 'boss'))) return
+      timer = setTimeout(() => {
+        timer = undefined
+        void load()
+      }, 350)
+    }
+    refresh = () => {
+      void load()
+    }
+    const updates = owner.subscribeSettings((next) => {
+      version++
+      flags = next
+      state.rows = state.rows.filter((row) => enabled(next, row.role))
+      void load()
+    })
+    const tasks = owner.subscribeTaskState(schedule)
+    const connection = owner.subscribeConnectionState((status) => {
+      version++
+      state.rows = []
+      flags = undefined
+      if (status === 'connected') void load()
+    })
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+      updates()
+      tasks()
+      connection()
+    }
+  }
+  return { state, observe, refresh: () => refresh() }
+}

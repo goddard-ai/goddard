@@ -4549,6 +4549,11 @@
     "ja": "完了したターンと次のリクエストを基に、Hard で開始した Auto タスクが Medium を使えるか、再び Hard が必要かを判断し、エフォートも同時に評価します",
     "zh-CN": "结合已结束轮次的上下文和下一次请求，判断以 Hard 启动的自动任务能否使用 Medium，或是否需要重新使用 Hard；同时评估推理投入度"
   },
+  "boss.group": {
+    "en": "Boss",
+    "ja": "ボス",
+    "zh-CN": "老板"
+  },
   "boss.pinned_instructions": {
     "en": "Pinned instructions",
     "ja": "固定した指示",
@@ -4798,5 +4803,15 @@
     "en": "%{count} more queued",
     "ja": "ほかに %{count} 件が待機中",
     "zh-CN": "另有 %{count} 项排队中"
+  },
+  "counsel.title": {
+    "en": "Counsel",
+    "ja": "Counsel",
+    "zh-CN": "Counsel"
+  },
+  "counsel.subtitle": {
+    "en": "Counsel",
+    "ja": "Counsel",
+    "zh-CN": "Counsel"
   }
 }

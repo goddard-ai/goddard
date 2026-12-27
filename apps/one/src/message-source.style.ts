@@ -26,6 +26,7 @@ export default {
   avatar: css({
     width: '18px',
     height: '18px',
+    '&[data-sidebar=true]': { width: '24px', height: '24px', flexShrink: 0 },
     borderRadius: '6px',
     '&[data-circle=true]': { borderRadius: '50%' },
   }),
@@ -35,6 +36,7 @@ export default {
     justifyContent: 'center',
     width: '18px',
     height: '18px',
+    '&[data-sidebar=true]': { width: '24px', height: '24px', flexShrink: 0 },
     background: 'var(--selected)',
     borderRadius: '6px',
     '&[data-circle=true]': { borderRadius: '50%' },

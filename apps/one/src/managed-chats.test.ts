@@ -1,0 +1,235 @@
+import { expect, test } from 'bun:test'
+import type { Command, DaemonSettings, WakuClient } from '@waku/client'
+import {
+  managedChats,
+  mergeChat,
+  openManagedChat,
+  canReview,
+  counselReviewPrompt,
+} from './managed-chats'
+import { newTask } from './new-task'
+import { sendLocalComposerPrompt } from './send-prompt'
+
+function fixture() {
+  const task = { ...newTask('home'), boss_managed: true }
+  const calls: Command[] = []
+  const flags = {
+    boss_experiment_enabled: true,
+    counsel_experiment_enabled: true,
+  } as DaemonSettings
+  let settings = (_: DaemonSettings) => {}
+  let connection = (_: string) => {}
+  let current = task.id
+  let onView = async () => {}
+  const client = {
+    connected: true,
+    subscribeSettings(fn: typeof settings) {
+      settings = fn
+      return () => {}
+    },
+    subscribeConnectionState(fn: typeof connection) {
+      connection = fn
+      fn('connected')
+      return () => {}
+    },
+    subscribeTaskState() {
+      return () => {}
+    },
+    async request(command: Command) {
+      calls.push(command)
+      switch (command.type) {
+        case 'getSettings':
+          return { type: 'settings', settings: { ...flags } }
+        case 'hydrateSession':
+          return { type: 'session', session: task }
+        case 'loadTaskState':
+          return { type: 'taskState', projects: [{ id: 'home', path: '/home' }] }
+        case 'attachSession':
+          return { type: 'sessionRuntime', runtimeId: 'runtime' }
+        case 'workspace':
+        case 'promptWithConfiguration':
+          return { type: 'ack' }
+        case 'boss': {
+          const op = command.operation
+          const counsel = { sessionId: current, identity: null }
+          if (op.type === 'view') {
+            await onView()
+            return {
+              type: 'boss',
+              result: {
+                type: 'state',
+                state: { identity: { name: 'Boss' }, sessionId: 'boss', counsel },
+              },
+            }
+          }
+          if (op.type === 'counsel' && op.action.type === 'view') {
+            if (!flags.counsel_experiment_enabled || !flags.boss_experiment_enabled)
+              throw new Error('disabled')
+            return { type: 'boss', result: { type: 'counsel', state: counsel } }
+          }
+          return {
+            type: 'boss',
+            result: { type: 'session', session: task, project: { id: 'home' } },
+          }
+        }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  return {
+    client,
+    task,
+    calls,
+    flags,
+    changed: () => settings({ ...flags }),
+    disconnect: () => connection('disconnected'),
+    onView(fn: () => Promise<void>) {
+      onView = fn
+    },
+    rotate() {
+      current = 'replacement'
+    },
+    send: (observe = async () => {}) =>
+      sendLocalComposerPrompt(
+        client,
+        task,
+        counselReviewPrompt,
+        observe,
+        [],
+        undefined,
+        () => {},
+        () => {},
+        true,
+      ),
+  }
+}
+
+test('managed rows follow both experiment flags without opening chats', async () => {
+  const f = fixture()
+  f.flags.boss_experiment_enabled = false
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  expect(chats.state.rows).toEqual([])
+  expect(f.calls).toEqual([{ type: 'getSettings' }])
+  f.flags.boss_experiment_enabled = true
+  f.changed()
+  await Bun.sleep(0)
+  expect(chats.state.rows.map((row) => row.sessionId)).toEqual(['boss', f.task.id])
+  f.flags.counsel_experiment_enabled = false
+  f.changed()
+  expect(chats.state.rows.map((row) => row.role)).toEqual(['boss'])
+  await Bun.sleep(0)
+  f.disconnect()
+  expect(chats.state.rows).toEqual([])
+  expect(f.calls.filter((c) => c.type === 'boss').every((c) => c.operation.type === 'view')).toBe(
+    true,
+  )
+  stop?.()
+})
+
+test('an old roster cannot revive rows after opt-out', async () => {
+  const f = fixture()
+  let finish!: () => void
+  f.onView(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve
+      }),
+  )
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  f.flags.boss_experiment_enabled = false
+  f.changed()
+  finish()
+  await Bun.sleep(0)
+  expect(chats.state.rows).toEqual([])
+  stop?.()
+})
+
+test('Counsel opens with the selected model and only while the visit owns navigation', async () => {
+  const f = fixture()
+  const source = { ...f.task, model: 'my-model' }
+  for (const key of ['boss_experiment_enabled', 'counsel_experiment_enabled'] as const) {
+    f.flags[key] = false
+    expect(await openManagedChat(f.client, 'counsel', source, () => true)).toBeUndefined()
+    f.flags[key] = true
+  }
+  expect(f.calls.every((c) => c.type === 'getSettings')).toBe(true)
+  const chat = await openManagedChat(f.client, 'counsel', source, () => true)
+  expect(chat?.session.id).toBe(f.task.id)
+  expect(f.calls.at(-1)).toEqual({
+    type: 'boss',
+    operation: {
+      type: 'counsel',
+      action: {
+        type: 'open',
+        provider: source.provider,
+        model: source.model,
+        mode: source.runtime_mode,
+      },
+    },
+  })
+  const count = f.calls.length
+  expect(
+    await openManagedChat(f.client, 'counsel', source, () => f.calls.length === count),
+  ).toBeUndefined()
+  expect(f.calls.length).toBe(count + 1)
+})
+
+test('idle Counsel uses the Rust hidden review prompt and does not start when queued or busy', async () => {
+  const f = fixture()
+  expect(
+    await Bun.file(new URL('../../../crates/waku-protocol/src/counsel.rs', import.meta.url)).text(),
+  ).toContain('COUNSEL_REVIEW_PROMPT: &str = ' + JSON.stringify(counselReviewPrompt))
+  expect(canReview(f.task)).toBe(true)
+  expect(canReview({ ...f.task, status: 'working' })).toBe(false)
+  expect(canReview({ ...f.task, boss_managed: false })).toBe(false)
+  expect(
+    canReview({ ...f.task, queued_messages: [{ id: 'q', content: 'next', created_at: 1 }] }),
+  ).toBe(false)
+  await f.send()
+  expect(f.calls.at(-1)).toMatchObject({
+    type: 'promptWithConfiguration',
+    prompt: counselReviewPrompt,
+    hidden: true,
+  })
+})
+
+test('a cleared or disabled Counsel cannot receive a late review after attachment', async () => {
+  for (const change of ['rotation', 'disabled', 'busy']) {
+    const f = fixture()
+    await expect(
+      f.send(async () => {
+        if (change === 'rotation') f.rotate()
+        if (change === 'disabled') f.flags.counsel_experiment_enabled = false
+        if (change === 'busy') f.task.status = 'working'
+      }),
+    ).rejects.toThrow()
+    expect(f.calls.some((c) => c.type === 'promptWithConfiguration')).toBe(false)
+  }
+})
+
+test('reopening an existing chat preserves the resident transcript until history changes', () => {
+  const { task } = fixture()
+  const detail = {
+    ...task,
+    detail_loaded: true,
+    messages: [
+      {
+        id: 'message',
+        role: 'user' as const,
+        turn_id: null,
+        content: 'hello',
+        created_at: 1,
+        streaming: false,
+      },
+    ],
+  }
+  const summary = { ...task, detail_loaded: false }
+  expect(mergeChat([detail], summary)[0]?.messages).toEqual(detail.messages)
+  expect(mergeChat([detail], { ...summary, history_generation: 42 })[0]?.messages).toEqual([])
+  expect(mergeChat([], summary)).toEqual([summary])
+})

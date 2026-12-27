@@ -1,3 +1,4 @@
+import { canReview, counselReviewPrompt } from './managed-chats'
 import type { SavedTranscript } from './transcript-data'
 import { continuationTarget, continuePrompt, continueState } from './continue-turn'
 import { FloatingStatus } from './status-markers'
@@ -115,6 +116,8 @@ function EditableComposer({
   allowAccountReset = false,
   usageLive,
   savedTranscript,
+  counsel = false,
+  openCounsel,
   landTurn,
   landCheckout,
   goalState,
@@ -150,6 +153,8 @@ function EditableComposer({
   allowAccountReset?: boolean
   usageLive?: LiveTranscript | null
   savedTranscript?: SavedTranscript | null
+  counsel?: boolean
+  openCounsel?: () => Promise<boolean | undefined>
   landTurn?: LandCandidate | null
   landCheckout?: string
   goalState?: AgentSession['thread_goal']
@@ -545,6 +550,11 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
+    if (!canned && openCounsel && text.trim() === '/counsel' &&
+        !slot.draft.attachments?.length && !slot.draft.annotations?.length) {
+      if (await openCounsel()) store.clearSubmitted(draftTarget, version)
+      return
+    }
     const temporary = canned ? null : parseIncognitoCommand(text)
     if (temporary) {
       if (!draftProjectId || !onSetIncognito) {
@@ -731,19 +741,21 @@ function EditableComposer({
     [task, usageLive?.session, savedTranscript])
   const turnId = resumeTask?.turns.at(-1)?.id
   const status = useSnapshot(statusStore(client))[turnId ?? '']
+  const review = counsel && resumeTask && (usageLive || savedTranscript) && canReview(resumeTask)
+  const resumeId = turnId ?? (review ? task.id : undefined)
   const continuation = resumeTask && !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
-    ? continueState(resumeTask, choices.markers ? status : undefined)
+    ? review ? 'ready' : continueState(resumeTask, choices.markers ? status : undefined)
     : undefined
   const resumed = useRef<string | null>(null)
   async function resumeTurn() {
-    if (!resumeTask || continuation !== 'ready' || approvalBlocked || !turnId || resumed.current === turnId ||
+    if (!resumeTask || continuation !== 'ready' || approvalBlocked || !resumeId || resumed.current === resumeId ||
         transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id]) ||
         !store.beginSend(task.id)) return
     const version = slot?.version ?? 0
     setSendError(null)
     try {
-      const receipt = await send(resumeTask, continuePrompt, [], false, undefined, 'continue')
-      resumed.current = turnId
+      const receipt = await send(resumeTask, review ? counselReviewPrompt : continuePrompt, [], false, undefined, 'continue')
+      resumed.current = resumeId
       if (receipt) await store.finishQueueSave(draftTarget, receipt)
     } catch (cause) {
       if (cause instanceof PromptDeliveryUncertainError)
@@ -1341,7 +1353,7 @@ function EditableComposer({
             <ContinueButton
               type="button"
               aria-label={desktopText(locale, continuation === 'queued' ? 'composer.continue_queued' : 'composer.continue')}
-              disabled={approvalBlocked || continuation === 'queued' || resumed.current === turnId}
+              disabled={approvalBlocked || continuation === 'queued' || resumed.current === resumeId}
               onClick={() => void resumeTurn()}
             >
               <svg className={continuation === 'queued' || sending ? styles.spinner : undefined}

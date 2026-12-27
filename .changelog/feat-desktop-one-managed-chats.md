@@ -1,0 +1,1 @@
+- In One, open local Boss and Counsel chats from the sidebar and request a review with Continue in an idle Counsel chat.

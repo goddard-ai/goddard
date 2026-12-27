@@ -1,3 +1,5 @@
+import { managedChats, mergeChat, openManagedChat, type ChatRole } from './managed-chats'
+import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
 import { titleReviews } from './title-quality'
@@ -2060,10 +2062,46 @@ function DesktopWorkspace() {
   const inFocusedProject = (task: AgentSession) =>
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
+  const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
+  useEffect(() => chats.observe(), [chats])
+  const chatRows = useSnapshot(chats.state).rows
+  const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
+  const openingChat = useRef<WakuClient | null>(null)
+  async function visitManagedChat(role: ChatRole) {
+    const client = connectedClient
+    if (!client || !taskState || openingChat.current === client) return
+    const visit = ++navigationVersion.current
+    const current = () => connectedClientRef.current === client && navigationVersion.current === visit &&
+      chats.state.rows.some(row => row.role === role)
+    openingChat.current = client
+    try {
+      const source = selectedTaskRef.current ?? {
+        provider: 'codex' as const, model: null, runtime_mode: accessPreferences(selectionScope).initial(''),
+      }
+      const result = await openManagedChat(client, role, source, current)
+      if (!result || !current()) return
+      const { session, project } = result
+      setTaskState(state => state && ({
+        ...state,
+        sessions: mergeChat(state.sessions, session),
+        projects: state.projects.some(row => row.id === project.id) ? state.projects : [...state.projects, project],
+      }))
+      setFocusedProjectId(null)
+      setSearchLanding(null)
+      setSelectedTaskId(session.id)
+      chats.refresh()
+      refreshWorkspace.current?.()
+      return true as const
+    } catch (cause) {
+      if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the chat.')
+    } finally {
+      if (openingChat.current === client) openingChat.current = null
+    }
+  }
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
     for (const session of taskState?.sessions ?? []) {
-      if (!sidebarTaskVisible(session) || !inFocusedProject(session)) continue
+      if (managedIds.has(session.id) || !sidebarTaskVisible(session) || !inFocusedProject(session)) continue
       const tasks = grouped.get(session.project_id) ?? []
       tasks.push(session)
       grouped.set(session.project_id, tasks)
@@ -2076,7 +2114,7 @@ function DesktopWorkspace() {
       )
     }
     return grouped
-  }, [taskState, sidebarOrdering, focusedProject?.id])
+  }, [taskState, sidebarOrdering, focusedProject?.id, managedIds])
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
     .sort(
@@ -2090,7 +2128,7 @@ function DesktopWorkspace() {
   const allDormantTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
-        sidebarTaskVisible(task) &&
+        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
         inFocusedProject(task) &&
         isDormant(task) &&
         !draftTasks[task.id],
@@ -2102,7 +2140,7 @@ function DesktopWorkspace() {
   const allPinnedTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
-        sidebarTaskVisible(task) &&
+        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
         inFocusedProject(task) &&
         task.pinned_at != null &&
         !isDormant(task) &&
@@ -2130,7 +2168,7 @@ function DesktopWorkspace() {
   const dateTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
-        sidebarTaskVisible(task) &&
+        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
         inFocusedProject(task) &&
         task.pinned_at == null &&
         !isDormant(task) &&
@@ -2468,7 +2506,7 @@ function DesktopWorkspace() {
     Boolean(selectedTask?.incognito),
   )
   const viewedTask =
-    !selectedTerminalId && !draftTask && selectedTask && sidebarTaskVisible(selectedTask)
+    !selectedTerminalId && !draftTask && selectedTask && (sidebarTaskVisible(selectedTask) || managedIds.has(selectedTask.id))
       ? selectedTask
       : null
   const remoteRow = remoteSelected && !selectedTerminalId ? remoteDates.targets.get(remoteSelected) : undefined
@@ -6768,6 +6806,11 @@ function DesktopWorkspace() {
               )}
             </section>
           )}
+          {phase === 'connected' && taskState && !focusedProject && (
+            <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
+              selected={!remoteSelected && !selectedTerminalId && !inboxOpen ? selectedTaskId : null}
+              unread={task => hasUnseenReply(task, unseen.watermarks)} open={visitManagedChat} />
+          )}
           {displayedPins.length > 0 && (
             <section className="project-group">
               {renderGroupToggle('pinned', 'Pinned')}
@@ -8183,6 +8226,9 @@ function DesktopWorkspace() {
             allowAccountReset
             usageLive={activeLive}
             savedTranscript={savedTranscript}
+            counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)}
+            openCounsel={managedIds.has(selectedTask.id) && chatRows.some(row => row.role === 'counsel')
+              ? () => visitManagedChat('counsel') : undefined}
             landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}
             landTurn={landCandidate(selectedTask, activeLive?.session, savedTranscript)}
             goalState={composerGoal(selectedTask, followUps.goals[selectedTask.id], activeLive?.session)}
