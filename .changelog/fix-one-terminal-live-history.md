@@ -1,0 +1,1 @@
+- One terminals retain up to 10,000 history lines and clear stale output when reconnecting after long, styled sessions.

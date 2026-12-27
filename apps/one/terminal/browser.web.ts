@@ -8,7 +8,7 @@ import '@wterm/dom/css'
 import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { commandContext } from './command-context'
-import { terminalScrollback } from './scrollback'
+import { historyBytes, historyRows, terminalScrollback } from './scrollback'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
 import {
@@ -87,6 +87,24 @@ window.addEventListener('mouseup', (event) => {
   const text = selectedOutput()
   if (text) send({ type: 'copySelection', text })
 })
+
+// WTerm inserts history immediately before its live rows. Trim only overflow
+// at the head so Find, Select All and scrolling share the same history window.
+// Watching direct children skips cell updates and avoids rescanning old rows.
+function limitGridHistory(container: HTMLElement, core: GhosttyCore) {
+  const grid = container.querySelector<HTMLElement>('.term-grid')
+  if (!grid) return
+  const trim = () => {
+    const limit = historyRows + core.getRows()
+    while (grid.childElementCount > limit) {
+      const first = grid.firstElementChild
+      if (!first?.classList.contains('term-scrollback-row')) break
+      first.remove()
+    }
+  }
+  new MutationObserver(trim).observe(grid, { childList: true })
+  trim()
+}
 
 function selectedOutput() {
   const grid = container.querySelector('.term-grid')
@@ -247,14 +265,16 @@ void (async () => {
   try {
     const core = await GhosttyCore.load({
       wasmPath: window.terminalWasm,
+      scrollbackLimit: historyBytes,
     })
+    let rebuilding = false
     const terminal = new WTerm(container, {
       core,
       autoResize: true,
       cursorBlink: true,
       onData: (data) => send({ type: 'input', data }),
       onResize: (cols, rows) => {
-        if (cols > 0 && rows > 0) send({ type: 'resize', cols, rows })
+        if (!rebuilding && cols > 0 && rows > 0) send({ type: 'resize', cols, rows })
       },
       onTitle: (title) => send({ type: 'title', title }),
     })
@@ -283,6 +303,7 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
+    limitGridHistory(container, core)
     // WTerm observes container resizes, but a font change leaves its box unchanged.
     window.terminalSetFontSize = (size) => {
       if (container.style.getPropertyValue('--term-font-size') === size + 'px') return
@@ -348,7 +369,17 @@ void (async () => {
     if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)
     window.terminalFocus = () => terminal.focus()
     window.terminalReset = () => {
-      terminal.write('\x1bc')
+      // A bare RIS can leave styled rows in Ghostty's recycled pages. Erase
+      // both buffers first so replay after reconnect cannot trip UnmarkedStyleRow.
+      terminal.write('\x1b[?1049l\x1b[2J\x1b[3J\x1bc')
+      // WTerm diffs history by row count. Rebuild the grid synchronously so
+      // replay in this same frame cannot reuse rows from the old connection.
+      rebuilding = true
+      try {
+        terminal.resize(terminal.cols, terminal.rows)
+      } finally {
+        rebuilding = false
+      }
       applyPalette()
     }
     window.terminalWrite = (base64, local = false) => {

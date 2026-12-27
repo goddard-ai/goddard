@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { GhosttyCore } from '@wterm/ghostty'
-import { terminalScrollback } from '../terminal/scrollback'
+import { historyBytes, terminalScrollback } from '../terminal/scrollback'
 
 test('copies oldest history through the active screen without styles or wide-cell padding', async () => {
   const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
@@ -44,4 +44,19 @@ test('command generation reads the last 60 grid rows and a valid 12 KiB UTF-8 ta
   expect(Buffer.byteLength(text)).toBeLessThanOrEqual(12288)
   expect(Buffer.byteLength(text)).toBeGreaterThan(12285)
   expect(text).not.toContain('\ufffd')
+})
+
+test('live history keeps the last 10,000 rows in addition to the viewport', async () => {
+  const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
+  const core = await GhosttyCore.load({
+    wasmPath: 'data:application/wasm;base64,' + wasm.toString('base64'),
+    scrollbackLimit: historyBytes,
+  })
+  core.init(120, 24)
+  core.writeString(Array.from({ length: 10100 }, (_, i) => 'row' + i).join('\r\n'))
+  const lines = terminalScrollback(core).split('\n')
+  expect(lines).toHaveLength(10024)
+  expect(lines[0]).toBe('row76')
+  expect(lines.at(-1)).toBe('row10099')
+  expect(terminalScrollback(core, 2)).toBe('row10098\nrow10099')
 })

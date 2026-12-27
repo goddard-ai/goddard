@@ -3,6 +3,7 @@ import WebKit
 
 @MainActor
 final class TerminalSmoke: NSObject, WKScriptMessageHandler {
+    var commandRequests = 0
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
     var expectedFind = [("Recovered", 0), ("covered", 1), ("covered", 0), ("covered", 1)]
@@ -10,6 +11,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
     var failure: String?
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard !finished, let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
             failure = body["message"] as? String ?? "Terminal startup failed."
             finished = true
@@ -35,17 +37,64 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
             case 1:
                 script = "window.terminalFind('covered', -1); true"
             default:
-                script = "window.terminalFind(''); window.searchReplies >= 4 && window.workerBlocked"
+                script = """
+                    (() => {
+                        window.terminalFind('');
+                        window.terminalWrite(btoa('expired-row' + '\\r\\nolder'.repeat(200)));
+                        window.writeHistory(2000);
+                        for (let i = 0; i < 79; i++) window.terminalWrite(btoa('\\r\\nmore'.repeat(100)));
+                        window.terminalWrite(btoa('final-marker'));
+                        function checkSelection() {
+                            const grid = document.querySelector('.term-grid');
+                            if (!grid?.textContent.includes('final-marker')) {
+                                requestAnimationFrame(checkSelection);
+                                return;
+                            }
+                            window.terminalSelectAll();
+                            const text = window.getSelection().toString();
+                            const copied = window.terminalScrollback();
+                            const full = [text, copied].every(value =>
+                                value.includes('first-history-row') && value.includes('last-history-row') &&
+                                !value.includes('expired-row')
+                            );
+                            const rows = grid.querySelectorAll('.term-scrollback-row').length;
+                            const concealed = text.includes('hidden-history') || text.includes('concealed-fixture');
+                            const cleared = window.terminalPreparePaste() === false && window.getSelection().isCollapsed;
+                            // A daemon replay can arrive before the renderer gets another frame.
+                            window.terminalReset();
+                            window.terminalWrite(btoa('replay-start' + '\\r\\nreplayed'.repeat(100) + 'replay-end'));
+                            function checkReplay() {
+                                if (!grid.textContent.includes('replay-end')) {
+                                    requestAnimationFrame(checkReplay);
+                                    return;
+                                }
+                                window.terminalSelectAll();
+                                const selected = window.getSelection().toString();
+                                const replayed = selected.includes('replay-start') && !selected.includes('more');
+                                window.webkit.messageHandlers.terminal.postMessage({
+                                    type: 'selectionCheck', full, cleared, concealed, rows, replayed
+                                });
+                            }
+                            requestAnimationFrame(checkReplay);
+                        }
+                        requestAnimationFrame(checkSelection);
+                        return window.searchReplies >= 4 && window.workerBlocked;
+                    })()
+                    """
             }
-            let last = expectedFind.isEmpty
             webView.evaluateJavaScript(script) { value, error in
                 if value as? Bool != true {
-                    self.failure = error?.localizedDescription ?? "Terminal Find did not exercise both search paths."
-                    self.finished = true
-                } else if last {
+                    self.failure = (error as NSError?)?.userInfo["WKJavaScriptExceptionMessage"] as? String ?? "Terminal Find did not exercise both search paths."
                     self.finished = true
                 }
             }
+        }
+        if body["type"] as? String == "selectionCheck" {
+            if body["full"] as? Bool != true || body["cleared"] as? Bool != true || body["replayed"] as? Bool != true ||
+                body["concealed"] as? Bool != false || body["rows"] as? Int != 10_000 {
+                failure = "Terminal selection did not cover history or clear on paste. \(body)"
+            }
+            finished = true
         }
         if body["type"] as? String == "ready" {
             guard let cols = body["cols"] as? Int, let rows = body["rows"] as? Int,
@@ -62,6 +111,17 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                     window.terminalWrite(btoa('\\x1b[?2004h'));
                     if (window.terminalMode() !== 'bracketed')
                         return 'The renderer did not report bracketed paste mode.';
+                    window.writeHistory = count => window.terminalWrite(btoa(
+                        '\\r\\nfirst-history-row\\r\\n\\x1b[8mhidden-history\\x1b[0m' +
+                        '\\r\\nnext'.repeat(count) +
+                        '\\r\\n\\x1b[8mconcealed-fixture\\x1b[0m\\r\\nlast-history-row'
+                    ));
+                    if (window.terminalPreparePaste() !== true)
+                        return 'Menu paste did not detect bracketed mode.';
+                    window.writeHistory(2000);
+                    const context = window.terminalCommandContext();
+                    if (context.includes('concealed-fixture') || context.includes('first-history-row') || !context.includes('last-history-row'))
+                        return 'Command context did not track the tail of terminal output.';
                     window.terminalReset();
                     if (window.terminalMode() !== 'plain')
                         return 'Reset did not restore plain terminal mode.';
@@ -72,6 +132,8 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                     const press = (key, code, modifiers) => document.dispatchEvent(
                         new KeyboardEvent('keydown', { key, code, metaKey: true, cancelable: true, ...modifiers })
                     );
+                    if (press('i', 'KeyI', {}) || press('i', 'KeyI', {repeat: true}))
+                        return 'The command shortcut reached the shell.';
                     if (press('∂', 'KeyD', { altKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true }) ||
                         press('Enter', 'Enter', { shiftKey: true, repeat: true }))
@@ -151,7 +213,7 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal smoke check timed out.") + "\n").utf8))
         exit(1)
     }
-    guard smoke.shortcuts == ["split", "maximize"] else {
+    guard smoke.commandRequests == 1, smoke.shortcuts == ["split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
     }
@@ -162,5 +224,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal initialized, tracked paste mode, restored output, dispatched shortcuts and searched with and without a worker.")
+    print("WebKit terminal passed paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }

@@ -1,8 +1,13 @@
 import type { GhosttyCore } from '@wterm/ghostty'
 
+// Rust's TERMINAL_SCROLLBACK_LINES excludes the live viewport. Ghostty budgets
+// pages in bytes, so allow room for 10k rows at common desktop pane widths.
+export const historyRows = 10_000
+export const historyBytes = 32 * 1024 * 1024
+
 export function terminalScrollback(core: GhosttyCore, limit = Infinity): string {
   const lines: string[] = []
-  const history = core.usingAltScreen() ? 0 : core.getScrollbackCount()
+  const history = core.usingAltScreen() ? 0 : Math.min(historyRows, core.getScrollbackCount())
   const rows = core.getRows()
   const cols = core.getCols()
   // Ghostty indexes history backwards from the top of the visible screen.
