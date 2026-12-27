@@ -47,6 +47,19 @@ export function gitPanelFor(checkout: string) {
   return panels.get(checkout)
 }
 
+// Another window can leave a recovery record while this one awaits a
+// daemon read. Sync compares its own changing record in runGitSync.
+export function requireClearGitJournal(
+  storage: Pick<Storage, 'getItem'>,
+  checkout: string,
+  operation: 'sync' | 'change' = 'change',
+) {
+  if (
+    storage.getItem('goddard.one.pending-commit:' + checkout) !== null ||
+    (operation !== 'sync' && storage.getItem('goddard.one.pending-sync:' + checkout) !== null)
+  ) throw new Error('Check the checkout and pending Git operations.')
+}
+
 export function watchGitCheckout(client: WakuClient, activeCheckout: () => boolean) {
   let interrupted = false
   const stop = client.subscribeConnectionState((state) => {

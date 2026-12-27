@@ -1,5 +1,5 @@
 import { desktopText, type DesktopLocale } from './desktop-language'
-import { pendingGitOperation, watchGitCheckout } from './git-operation'
+import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
   acknowledgeCommit,
@@ -226,16 +226,15 @@ export async function runCommitAction(
 ) {
   const { reviewed, workingPatch } = review
   const { client, cwd, task, base, checkout } = context
-  const visit = watchGitCheckout(client, () =>
-    client.connected &&
-    context.current() &&
-    storage.getItem('goddard.one.pending-sync:' + checkout) === null
-  )
+  const visit = watchGitCheckout(client, () => {
+    if (!client.connected || !context.current()) return false
+    requireClearGitJournal(storage, checkout)
+    return true
+  })
   const { current } = visit
   try {
     const key = 'goddard.one.pending-commit:' + checkout
-    if (!current() || storage.getItem(key) !== null)
-      throw new Error('Check the checkout and pending Git operations.')
+    if (!current()) throw new Error('Check the checkout and pending Git operations.')
     const action = commitAction(requested, message)
     if (action === 'push') {
       await pushReviewedBranch(client, cwd, base, review, current)
@@ -263,7 +262,6 @@ export async function runCommitAction(
     if (push && !samePushTarget(reviewed, next))
       throw new Error('The push target changed. Review the branch and remote.')
     if (!current()) throw new Error('The selected checkout changed.')
-    if (storage.getItem(key) !== null) throw new Error('Check the checkout and pending Git operations.')
     const receipt = saveCommitIntent(
       storage,
       key,

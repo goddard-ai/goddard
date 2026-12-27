@@ -26,6 +26,7 @@ import { commitBranchWarning } from '../src/git-commit-journal'
 import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
 import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
+import { requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
 import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
@@ -624,6 +625,20 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   )
   if (await readFile(file, 'utf8') !== 'new working copy change\n')
     throw new Error('Rejecting stale discard changed the worktree.')
+  // A second window records an interrupted sync after the first status read.
+  const syncReceipt = 'goddard.one.pending-sync:' + context.checkout
+  let checks = 0
+  await rejects(
+    discardGitFile(client, worktree, 'main', freshDiscard, () => {
+      if (++checks === 2) storage.setItem(syncReceipt, 'other-window')
+      requireClearGitJournal(storage, context.checkout)
+      return context.current()
+    }),
+    /pending Git operations/,
+  )
+  if (storage.getItem(syncReceipt) !== 'other-window' || await readFile(file, 'utf8') !== 'new working copy change\n')
+    throw new Error('Discard overwrote a pending sync or a working file.')
+  storage.removeItem(syncReceipt)
   await discardGitFile(client, worktree, 'main', freshDiscard, context.current)
   if (
     await readFile(file, 'utf8') !== 'reviewed change\n' ||

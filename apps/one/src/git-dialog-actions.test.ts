@@ -34,6 +34,7 @@ function fixture() {
     lost: false,
     tip: { sha: 'abc', subject: 'Old commit' },
     unborn: false,
+    afterInspect: () => {},
     afterProbe: () => {},
     afterHead: () => {},
   }
@@ -76,6 +77,7 @@ function fixture() {
             source: operation.source, patch: state.patch, numstat: '1\t1\tworking', completeContext: true,
           } })
         case 'inspectGitPanel':
+          state.afterInspect()
           return reply({ type: 'gitPanel', snapshot: state.next })
         case 'generateCommitMessage':
           return reply({ type: 'commitMessage', message: ' generated subject ' })
@@ -767,4 +769,15 @@ test('blank confirm reports an unavailable generator in the desktop language wit
     .rejects.toThrow('現在のエージェント CLI')
   expect(f.values.size).toBe(0)
   expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+})
+
+test('a receipt arriving during the last push inspection prevents publication', async () => {
+  for (const operation of ['commit', 'sync']) {
+    const f = fixture()
+    const key = 'goddard.one.pending-' + operation + ':remote'
+    f.state.afterInspect = () => { f.values.set(key, 'another attempt') }
+    await expect(f.run('push')).rejects.toThrow()
+    expect(f.calls.some(op => op.type === 'push')).toBe(false)
+    expect(f.values.get(key)).toBe('another attempt')
+  }
 })

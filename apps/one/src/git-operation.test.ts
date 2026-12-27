@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { beginGitOperation, gitRecoveryWarning, pendingGitOperation } from './git-operation'
+import { beginGitOperation, gitRecoveryWarning, pendingGitOperation, requireClearGitJournal } from './git-operation'
 
 test('a reopened panel waits for the original checkout operation before reading recovery state', async () => {
   const finish = beginGitOperation('east/repo')!
@@ -27,4 +27,23 @@ test('late Git failures distinguish remote tasks without disclosing private titl
   expect(conflict).not.toContain(task.title)
   expect(conflict).toContain('Open the Git panel')
   expect(gitRecoveryWarning('commit', task, false)).toContain('Check Git history')
+})
+
+test('fresh Git mutations require both checkout journals to be empty', () => {
+  const values = new Map<string, string>()
+  const storage = { getItem: (key: string) => values.get(key) ?? null }
+  const check = () => requireClearGitJournal(storage, 'east')
+  const sync = () => requireClearGitJournal(storage, 'east', 'sync')
+  values.set('goddard.one.pending-commit:west', 'other')
+  expect(check).not.toThrow()
+  values.set('goddard.one.pending-sync:east', 'stopped')
+  expect(check).toThrow('pending Git')
+  // runGitSync compares its own exact receipt separately.
+  expect(sync).not.toThrow()
+  values.set('goddard.one.pending-commit:east', 'uncertain')
+  expect(sync).toThrow('pending Git')
+  values.delete('goddard.one.pending-sync:east')
+  expect(check).toThrow('pending Git')
+  expect(() => requireClearGitJournal({ getItem() { throw new Error('unavailable') } }, 'east'))
+    .toThrow('unavailable')
 })

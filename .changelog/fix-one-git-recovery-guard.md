@@ -1,0 +1,1 @@
+- The One Git panel checks for pending commit and sync recovery before changing a checkout and cancels stale discard confirmations on reconnect.

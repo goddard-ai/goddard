@@ -26,6 +26,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, u
 import styles from './git-panel.style'
 import {
   registerGitPanel,
+  requireClearGitJournal,
   beginGitOperation,
   pendingGitOperation,
   watchGitCheckout,
@@ -260,6 +261,17 @@ function ReadyGitPanel({
   }
   const [pendingCommit, setPendingCommit] = useState(() => readPendingCommit(commitKey))
   const uncertain = pendingCommit !== null
+  function mutationCurrent(operation: 'sync' | 'change' = 'change') {
+    if (!activeCheckout()) return false
+    try {
+      requireClearGitJournal(localStorage, checkout, operation)
+      return true
+    } catch (cause) {
+      setPendingCommit(readPendingCommit(commitKey))
+      setSyncState(readSyncState())
+      throw cause
+    }
+  }
   useEffect(
     () =>
       !enabled ? undefined : registerGitPanel(checkout, {
@@ -300,7 +312,21 @@ function ReadyGitPanel({
   const blocked = pending || landingBusy || loading || uncertain || !!syncState
   const primaryDisabled = blocked || !primary || !!confirmAll
 
-  const [discardTarget, setDiscardTarget] = useState<GitDiscardTarget | null>(null)
+  // A confirmation opened on the old socket must not survive a same-client
+  // reconnect, including a disconnect while the two discard patches load.
+  const discardConnection = useRef(Symbol())
+  const [discardTarget, setDiscardTarget] = useState<(GitDiscardTarget & { connection: symbol }) | null>(null)
+  useLayoutEffect(() => {
+    const invalidate = () => {
+      discardConnection.current = Symbol()
+      setDiscardTarget(null)
+      setConfirmAll(null)
+    }
+    invalidate()
+    return client.subscribeConnectionState(state => {
+      if (state !== 'connected') invalidate()
+    })
+  }, [client, checkout, task.id])
   const discard = discardTarget && discardPrompt(locale, discardTarget.scope)
   const commitAllKeys = useGitModalKeys(confirmAll, () => setConfirmAll(null), () => {
     if (!blocked && confirmAll) void commit(true)
@@ -442,7 +468,7 @@ function ReadyGitPanel({
     setActionError(null)
     setNotice(null)
     let stopped: ReturnType<typeof pickerConflict> = null
-    const visit = watchGitCheckout(client, activeCheckout)
+    const visit = watchGitCheckout(client, () => mutationCurrent('sync'))
     try {
       const result = await runGitSync(
         client,
@@ -532,7 +558,7 @@ function ReadyGitPanel({
     setPendingLabel(desktopText(locale, 'commit.pushing'))
     setActionError(null)
     setNotice(null)
-    const visit = watchGitCheckout(client, activeCheckout)
+    const visit = watchGitCheckout(client, mutationCurrent)
     try {
       await pushReviewedBranch(client, cwd, base, baseline, visit.current)
       setNotice(desktopText(locale, 'commit.pushed'))
@@ -608,14 +634,15 @@ function ReadyGitPanel({
     setActionError(null)
     let receipt: string | undefined
     const patch = lastReview.current
-    const visit = watchGitCheckout(client, activeCheckout)
+    const visit = watchGitCheckout(client, mutationCurrent)
     const confirmCheckout = () => {
       if (visit.interrupted())
         throw new Error('The daemon connection changed. Review the changes before committing.')
-      if (!activeCheckout())
+      if (!mutationCurrent())
         throw new Error('The selected checkout changed. Review the changes before committing.')
     }
     try {
+      confirmCheckout()
       let commitMessage = message.trim()
       if (!commitMessage) {
         commitMessage = await generateSubject(client, cwd, task, includeUnstaged, visit.current, locale)
@@ -828,6 +855,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      if (!mutationCurrent()) return
       const response = await client.request({
         type: 'workspace',
         operation: { type: staged ? 'unstageFile' : 'stageFile', cwd, path },
@@ -859,8 +887,10 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      const connection = discardConnection.current
       const target = await prepareDiscard(client, cwd, snapshot, path)
-      if (activeCheckout()) setDiscardTarget(target)
+      if (connection === discardConnection.current && mutationCurrent())
+        setDiscardTarget({ ...target, connection })
     } catch (cause) {
       if (activeCheckout())
         setActionError(cause instanceof Error ? cause.message : 'Could not review the file.')
@@ -880,7 +910,9 @@ function ReadyGitPanel({
     setActionError(null)
     setDiscardTarget(null)
     try {
-      await discardGitFile(client, cwd, base, target, activeCheckout)
+      await discardGitFile(client, cwd, base, target, () =>
+        target.connection === discardConnection.current && mutationCurrent(),
+      )
       onWorkspaceChanged()
     } catch (cause) {
       reportGitIssue('discard', cause instanceof Error ? cause.message : 'Could not discard changes.')
@@ -902,6 +934,7 @@ function ReadyGitPanel({
     setPending(true)
     setActionError(null)
     try {
+      if (!mutationCurrent()) return
       const response = await client.request({
         type: 'workspace',
         operation: { type: 'ignoreFile', cwd, path },
