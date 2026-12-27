@@ -83,7 +83,16 @@ try {
     throw new Error('The preview must have a separate bundle identity from the Rust desktop.')
   await run('/usr/bin/codesign', '--verify', '--deep', '--strict', app)
   const architecture = process.arch === 'x64' ? 'x86_64' : process.arch
+  const helper = 'Helpers/One Computer Use.app'
+  const helperId = Bun.spawnSync([
+    '/usr/bin/plutil', '-extract', 'CFBundleIdentifier', 'raw', '-o', '-',
+    join(app, 'Contents', helper, 'Contents/Info.plist'),
+  ])
+  if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== identity + '.computer-use')
+    throw new Error('The Computer Use helper must use the preview app identity.')
   const executables = [
+    'Resources/goddard_js_repl', helper + '/Contents/MacOS/One Computer Use',
+    helper + '/Contents/Frameworks/libcua_driver_sdk.dylib',
     'MacOS/One', 'MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent',
   ]
   const sandbox = join(app, 'Contents/Resources/shuru')

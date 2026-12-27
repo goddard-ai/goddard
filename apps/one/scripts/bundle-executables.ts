@@ -1,22 +1,26 @@
 import { accessSync, chmodSync, constants, copyFileSync, existsSync, statSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 /** Install the daemon's companion executables at the paths it resolves. */
 export function bundleExecutables(targetDirectory: string, profile: string, bundle: string) {
-  const binaries = [
-    { name: 'goddard-daemon', destination: join(bundle, 'Contents/MacOS/goddard-daemon') },
-    { name: 'goddard-agent', destination: join(bundle, 'Contents/Resources/goddard-agent') },
-    { name: 'waku-runtime-host', destination: join(bundle, 'Contents/MacOS/waku-runtime-host') },
-  ]
-  for (const binary of binaries) {
-    if (!existsSync(join(targetDirectory, profile, binary.name)))
-      throw new Error(`Cargo did not produce ${join(targetDirectory, profile, binary.name)}`)
+  const paths = {
+    daemon: join(bundle, 'Contents/MacOS/goddard-daemon'),
+    agent: join(bundle, 'Contents/Resources/goddard-agent'),
+    host: join(bundle, 'Contents/MacOS/waku-runtime-host'),
+    repl: join(bundle, 'Contents/Resources/goddard_js_repl'),
   }
-  for (const binary of binaries) {
-    copyFileSync(join(targetDirectory, profile, binary.name), binary.destination)
-    chmodSync(binary.destination, 0o755)
+  const binaries = Object.values(paths).map((destination) => ({
+    source: join(targetDirectory, profile, basename(destination)),
+    destination,
+  }))
+  for (const { source } of binaries) {
+    if (!existsSync(source)) throw new Error(`Cargo did not produce ${source}`)
   }
-  return [binaries[0]!.destination, binaries[1]!.destination, binaries[2]!.destination] as const
+  for (const { source, destination } of binaries) {
+    copyFileSync(source, destination)
+    chmodSync(destination, 0o755)
+  }
+  return paths
 }
 
 /** Match the desktop release bundle's optional sandbox runner location. */

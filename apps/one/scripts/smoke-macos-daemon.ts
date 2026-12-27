@@ -1,3 +1,4 @@
+import { checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
 import { rejects } from 'node:assert/strict'
@@ -1685,6 +1686,7 @@ try {
 
   const daemon = makeDaemon()
   const first = await connect(daemon)
+  await checkComputerUse(bundle, data)
   if (legacy) {
     await checkUpgradeDrafts(first, legacy.task, legacyTaskDraft)
     await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })

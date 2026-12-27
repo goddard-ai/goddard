@@ -20,7 +20,8 @@ bun install --filter @waku/one --ignore-scripts
 
 The installer verifies the downloaded CLI checksum and exact version. For
 native macOS builds, use an Apple Silicon Mac with Xcode. The first build also
-downloads the native support files for this One release.
+downloads the native support files for this One release. The Computer Use
+helper builds from the pinned Cua SDK and requires Git and Xcode’s Swift compiler.
 
 ## Check and build
 
@@ -35,7 +36,9 @@ bun run --filter @waku/one build
 
 The macOS app is written to
 `apps/one/.one/native/macos/Goddard.app`. The build bundles the Rust daemon,
-agent CLI, and runtime host, then signs and verifies the app and its helpers.
+agent CLI, runtime host, JavaScript REPL, and Computer Use helper. The
+helper uses the preview’s own bundle identifier for macOS permissions.
+The build signs and verifies the app and its helpers.
 It uses ad hoc signing by
 default; set `GODDARD_ONE_CODESIGN_IDENTITY` to use a local signing identity.
 This is a development build, not a release distribution or notarization flow.
@@ -52,7 +55,10 @@ During a landing, it reconnects the client, cancels a second queued
 landing, and checks that only the intended base advances. After restart,
 each linked task must show one landing notice and the canceled task must
 retain its cancellation message.
-The check runs without opening the app or starting a provider session.
+The check also verifies that the daemon installs its Computer Use helper,
+that the generated skill matches its tool list, and that the JavaScript REPL
+retains state between calls. It runs without opening the desktop app,
+capturing the screen, sending input, or starting a provider session.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 

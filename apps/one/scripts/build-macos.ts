@@ -1,8 +1,9 @@
-import { spawnSync } from 'node:child_process'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
+import { writeCuaSkill } from '../../../scripts/cua-api'
 import { previewLinkScheme } from '../src/desktop-deep-link'
 import { daemonBuildProfile } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
@@ -33,6 +34,9 @@ if (metadata.error || metadata.status !== 0)
 const targetDirectory = (JSON.parse(metadata.stdout) as { target_directory: string })
   .target_directory
 const cargo = Bun.which('mbx') ?? 'cargo'
+// Build the shared REPL separately so the GPUI package's Cargo features
+// do not change the daemon, agent or runtime host.
+run(cargo, ['build', '--package', 'waku', '--bin', 'goddard_js_repl', ...profile.cargoArgs])
 run(cargo, [
   'build',
   '--package',
@@ -74,8 +78,27 @@ copyFileSync(
   join(repository, 'temp/one-terminal/index.html'),
   join(terminalResources, 'index.html'),
 )
-const [bundledDaemon, bundledAgent, bundledRuntimeHost] = bundleExecutables(
+const { daemon, agent, host, repl } = bundleExecutables(
   targetDirectory, profile.directory, bundle,
+)
+// The daemon derives the helper name from GODDARD_APP_EXECUTABLE, not the
+// display name of the outer bundle. Keep the preview's permission identity separate.
+function bundleField(key: string) {
+  return execFileSync('/usr/bin/plutil', [
+    '-extract', key, 'raw', '-o', '-', join(bundle, 'Contents/Info.plist'),
+  ], { encoding: 'utf8' }).trim()
+}
+const helperName = bundleField('CFBundleExecutable') + ' Computer Use'
+const cachedHelper = execFileSync('/bin/sh', [
+  'scripts/prepare-computer-use.sh', profile.directory, targetDirectory,
+  helperName, bundleField('CFBundleIdentifier'), identity,
+], { cwd: repository, encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim()
+const computerHelper = join(bundle, 'Contents/Helpers', helperName + '.app')
+run('/usr/bin/ditto', [cachedHelper, computerHelper])
+run('codesign', ['--verify', '--deep', '--strict', computerHelper])
+await writeCuaSkill(
+  join(computerHelper, 'Contents/MacOS', helperName),
+  join(bundle, 'Contents/Resources/skills/goddard-computer-use/SKILL.md'),
 )
 let bundledSandbox: string | null = null
 if (profile.directory === 'release') {
@@ -86,9 +109,10 @@ if (profile.directory === 'release') {
 }
 const signingFlags = ['--force', '--sign', identity]
 if (identity !== '-') signingFlags.push('--options', 'runtime', '--timestamp')
-run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', bundledDaemon])
-run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', bundledAgent])
-run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', bundledRuntimeHost])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', daemon])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', agent])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', host])
+run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.js-repl', repl])
 if (bundledSandbox && identity !== '-')
   run('codesign', [
     ...signingFlags,
@@ -99,7 +123,7 @@ if (bundledSandbox && identity !== '-')
 run('codesign', [...signingFlags, '--preserve-metadata=entitlements,requirements,flags', bundle])
 // Helpers in Resources are sealed by the outer signature as resources.
 // Verify their executable signatures independently as well.
-for (const helper of [bundledDaemon, bundledAgent, bundledRuntimeHost]) {
+for (const helper of [daemon, agent, host, repl]) {
   run('codesign', ['--verify', '--strict', helper])
 }
 if (bundledSandbox && identity !== '-') run('codesign', ['--verify', '--strict', bundledSandbox])
