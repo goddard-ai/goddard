@@ -16,7 +16,7 @@ function fixture(taskView: typeof view | undefined) {
   const settled: boolean[] = []
   const handoff = createRuntimeHandoff('task', 'runtime', {
     taskView,
-    onEvent: (item) => seen.push(item.sequence),
+    onEvent: (item) => { seen.push(item.sequence) },
     onResnapshot: (reason) => failures.push(reason),
     onCoveredSettlement: () => settled.push(true),
   })
@@ -40,12 +40,13 @@ test('a racing delta triggers another window read without dropping controls or d
   handoff.accept(event(8, 'textDelta'))
   handoff.accept(event(9, 'permission'))
   expect(handoff.install(undefined)).toBe('retry')
+  expect(seen).toEqual([9])
   handoff.accept(event(10, 'textDelta'))
   handoff.beginRead()
   handoff.accept(event(11, 'requestSettled'))
   handoff.accept(event(12, 'turnFinished'))
   expect(handoff.install(undefined)).toBe('retry')
-  expect(seen).toEqual([])
+  expect(seen).toEqual([9, 11])
   handoff.beginRead()
   handoff.install(null)
   handoff.accept(event(10, 'textDelta'))
@@ -88,4 +89,48 @@ test('a saved cursor from another epoch cannot override an active view before ev
   handoff.accept(event(8, 'permission'))
   expect(seen).toEqual([])
   expect(failures).toHaveLength(1)
+})
+
+test('a question and its settlement stay live across repeated overlapping reads', () => {
+  const { handoff, seen, failures } = fixture(view)
+  handoff.accept(event(8, 'textDelta'))
+  expect(handoff.install(null)).toBe('retry')
+  handoff.beginRead()
+  handoff.accept(event(9, 'userInputRequested'))
+  expect(seen).toEqual([9])
+  handoff.accept(event(10, 'textDelta'))
+  expect(handoff.install(null)).toBe('retry')
+  handoff.accept(event(11, 'requestSettled'))
+  expect(seen).toEqual([9, 11])
+  handoff.beginRead()
+  handoff.install({ ...view, sequence: 11 })
+  expect(seen).toEqual([9, 11])
+  expect(failures).toEqual([])
+})
+
+test('a request awaiting its turn stays ordered with later settlement and replacement', () => {
+  const seen: number[] = []
+  let ready = false
+  const handoff = createRuntimeHandoff('task', 'runtime', {
+    taskView: view,
+    onResnapshot: (reason) => { throw new Error(reason) },
+    onEvent: (item) => {
+      if (!ready && item.event.kind === 'permission') return 'defer'
+      seen.push(item.sequence)
+    },
+  })
+  handoff.accept(event(8, 'textDelta'))
+  handoff.accept(event(9, 'permission'))
+  expect(handoff.install(null)).toBe('retry')
+  handoff.accept(event(10, 'requestSettled'))
+  handoff.accept(event(11, 'userInputRequested'))
+  expect(seen).toEqual([])
+  handoff.beginRead()
+  ready = true
+  handoff.accept(event(12, 'textDelta'))
+  expect(handoff.install(null)).toBe('retry')
+  expect(seen).toEqual([9, 10, 11])
+  handoff.beginRead()
+  handoff.install(null)
+  expect(seen).toEqual([9, 10, 11])
 })

@@ -7,6 +7,8 @@ test('a cursorless view refreshes overlapping output once and keeps the pending 
   const { task, turnId } = prepareNewTask(newTask('project'), 'start')
   task.status = 'working'
   let listener!: (event: SequencedEvent) => void
+  const secondRead = Promise.withResolvers<void>()
+  const responses: string[] = []
   let reads = 0
   let sequence = 0
   function emit(event: SequencedEvent['event']) {
@@ -21,10 +23,14 @@ test('a cursorless view refreshes overlapping output once and keeps the pending 
       listener = next
       return () => {}
     },
-    async request(command: { type: string; detail?: boolean }) {
+    async request(command: { type: string; detail?: boolean; requestId?: string }) {
       if (command.type === 'attachSession') return { type: 'sessionRuntime', runtimeId: 'runtime' }
       if (command.type === 'setTaskView') {
         if (command.detail) emit({ kind: 'taskViewSnapshot', payload: { session: task, detail: true } })
+        return { type: 'ack' }
+      }
+      if (command.type === 'respond') {
+        responses.push(command.requestId ?? '')
         return { type: 'ack' }
       }
       if (command.type !== 'readTranscriptWindow') throw new Error(command.type)
@@ -32,6 +38,7 @@ test('a cursorless view refreshes overlapping output once and keeps the pending 
         emit({ kind: 'textDelta', payload: 'hello' })
         emit({ kind: 'permission', payload: { requestId: 'approve' } })
       }
+      if (reads === 2) await secondRead.promise
       return {
         type: 'transcriptWindow',
         window: {
@@ -52,13 +59,21 @@ test('a cursorless view refreshes overlapping output once and keeps the pending 
   try {
     await live.open(client, task)
     const deadline = Date.now() + 1000
-    while (!live.permission && !live.error && Date.now() < deadline) await Bun.sleep(5)
+    while (reads < 2 && !live.error && Date.now() < deadline) await Bun.sleep(5)
     expect(live.error).toBeNull()
     expect(live.permission?.requestId).toBe('approve')
     expect(reads).toBe(2)
+    await live.respondPermission('approve', 'deny')
+    expect(responses).toEqual(['approve'])
+    secondRead.resolve()
+    while (live.live?.window.revision !== 2 && Date.now() < deadline) await Bun.sleep(5)
+    expect(live.live?.window.revision).toBe(2)
+    expect(live.permission).toBeNull()
+    expect(live.permissionRevision).toBe(1)
     emit({ kind: 'textDelta', payload: ' world' })
     expect(live.live?.session.messages[0]?.content).toBe('hello world')
   } finally {
     live.clear()
+    secondRead.resolve()
   }
 })

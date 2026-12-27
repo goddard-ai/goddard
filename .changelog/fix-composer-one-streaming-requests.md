@@ -1,0 +1,1 @@
+- One keeps approvals and questions interactive while a streaming task reloads its transcript after reconnecting.

@@ -2,7 +2,7 @@ import type { RuntimeEventCursor, SequencedEvent } from '@waku/client'
 import { utf8Length } from './utf8'
 
 type Options = {
-  onEvent: (event: SequencedEvent) => void
+  onEvent: (event: SequencedEvent) => void | 'defer'
   onResnapshot: (reason: string) => void
   taskView?: RuntimeEventCursor
   onCoveredSettlement?: () => void
@@ -21,6 +21,7 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
   let buffered: SequencedEvent[] = []
   let bufferedBytes = 0
   let retrying = false
+  let attentionLive = false
   let coveredSequence = options.taskView?.sequence ?? 0
   const maxEvents = options.maxEvents ?? 2048
   const maxBytes = options.maxBytes ?? 4 * 1024 * 1024
@@ -39,17 +40,20 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
       invalidate('The daemon event epoch changed.')
       return
     }
-    // Attention is ephemeral and is not contained in the transcript window.
-    // Replay it even when the persisted transcript cursor has advanced past it.
-    const attention =
-      event.event.kind === 'permission' ||
-      event.event.kind === 'userInputRequested' ||
-      event.event.kind === 'requestSettled'
-    if (event.sequence <= cursor.sequence && !attention && !replayControl) return
+    if (event.sequence <= cursor.sequence && !isAttention(event) && !replayControl) return
     if (event.sequence > cursor.sequence)
       cursor = { runtime_id: runtimeId, epoch: event.epoch, sequence: event.sequence }
+    apply(event)
+  }
+
+  function isAttention({ event }: SequencedEvent) {
+    return event.kind === 'permission' || event.kind === 'userInputRequested' ||
+      event.kind === 'requestSettled'
+  }
+
+  function apply(event: SequencedEvent) {
     try {
-      options.onEvent(event)
+      return options.onEvent(event)
     } catch {
       invalidate('A runtime event could not be applied.')
     }
@@ -58,6 +62,16 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
   function accept(event: SequencedEvent) {
     if (phase === 'invalid' || event.sessionId !== taskId || event.runtimeId !== runtimeId) return
     if (phase === 'live') return deliver(event)
+    if (attentionLive) {
+      if (event.epoch !== options.taskView?.epoch) {
+        invalidate('The daemon event epoch changed.')
+        return
+      }
+      if (isAttention(event)) {
+        if (apply(event) !== 'defer') return
+        attentionLive = false
+      }
+    }
     const bytes = utf8Length(JSON.stringify(event))
     if (buffered.length >= maxEvents || bufferedBytes + bytes > maxBytes) {
       invalidate('Too many runtime events arrived while loading the transcript.')
@@ -67,9 +81,9 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     bufferedBytes += bytes
   }
 
-  function outsideWindow({ event }: SequencedEvent) {
-    return event.kind === 'permission' || event.kind === 'userInputRequested' ||
-      event.kind === 'requestSettled' || event.kind === 'backgroundWork' ||
+  function outsideWindow(item: SequencedEvent) {
+    const { event } = item
+    return isAttention(item) || event.kind === 'backgroundWork' ||
       event.kind === 'sandboxSetup' || event.kind === 'planUsageUpdated' ||
       event.kind === 'computerUseUpdated' || event.kind === 'localizedNotice'
   }
@@ -102,6 +116,24 @@ export function createRuntimeHandoff(taskId: string, runtimeId: string, options:
     if (!snapshotCursor && view?.runtime_id === runtimeId &&
         buffered.every((event) => event.epoch === view.epoch)) {
       if (buffered.some((event) => !outsideWindow(event))) {
+        // Requests are absent from transcript history. Release them as soon
+        // as a matching window exists, even if text never stops streaming.
+        // Keep their order if the window doesn't include the running turn yet.
+        attentionLive = true
+        const kept: SequencedEvent[] = []
+        for (const event of buffered) {
+          if (attentionLive && isAttention(event)) {
+            const result = apply(event)
+            if (phase !== 'buffering') return
+            if (result !== 'defer') {
+              bufferedBytes -= utf8Length(JSON.stringify(event))
+              continue
+            }
+            attentionLive = false
+          }
+          kept.push(event)
+        }
+        buffered = kept
         retrying = true
         return 'retry'
       }

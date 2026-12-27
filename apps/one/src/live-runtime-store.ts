@@ -629,6 +629,8 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             state$.previews = []
           }
           const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
+          if (kind === 'permission' && !result.permission && !result.daemonRequest) return 'defer'
+          if (kind === 'userInputRequested' && !result.userInput) return 'defer'
           state$.live = ref(transcript)
           if (result.permission !== undefined) {
             state$.permissionRevision++
