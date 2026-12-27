@@ -3,6 +3,29 @@ import { importComposerAttachments } from './composer-attachment-import'
 import { importPastedText } from './attachments'
 import type { createComposerDraftStore } from './composer-draft-store'
 
+type Owner = Pick<AgentSession, 'id' | 'incognito' | 'project_id' | 'planning' | 'archived_at'>
+
+// Explicit thread staging and private drafts belong to the current visit.
+// A saved note may finish against its original non-private planning task.
+export function canStageWireframeFeedback(
+  original: Owner,
+  latest: Owner | undefined,
+  active: boolean,
+  focus: boolean,
+) {
+  return (
+    !!latest &&
+    latest.id === original.id &&
+    latest.project_id === original.project_id &&
+    latest.archived_at == null &&
+    !!latest.planning?.planFile &&
+    latest.planning.planFile === original.planning?.planFile &&
+    latest.planning.finalizedAt == null &&
+    Boolean(latest.incognito) === Boolean(original.incognito) &&
+    (active || (!focus && !original.incognito))
+  )
+}
+
 export async function stageWireframeFeedback(
   client: WakuClient,
   store: ReturnType<typeof createComposerDraftStore>,

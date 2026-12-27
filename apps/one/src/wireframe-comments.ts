@@ -43,7 +43,7 @@ export function watchWireframeComments(
   owner: Discussion,
   callbacks: {
     publish(threads: Thread[], key: string | null): Promise<void>
-    stage(text: string, focus: boolean): Promise<void>
+    feedback(): FeedbackTarget | undefined
     error(message: string): void
   },
 ) {
@@ -54,10 +54,11 @@ export function watchWireframeComments(
   let generation = 0
   let busy = false
   let refresh = false
-  const queue: Mutation[] = []
+  const queue: { operation: Mutation; target?: FeedbackTarget }[] = []
   async function drain() {
     if (disposed || busy || !online) return
-    const next = queue.shift()
+    const pending = queue.shift()
+    const next = pending?.operation
     if (!next && !refresh) return
     if (!next) refresh = false
     busy = true
@@ -78,7 +79,7 @@ export function watchWireframeComments(
           },
           session,
         )
-        if (!current()) return
+        if (generation !== visit) return
         if (
           result.type !== 'wireframeComments' ||
           result.page.document !== model.id ||
@@ -86,21 +87,22 @@ export function watchWireframeComments(
         )
           throw new Error('Unexpected wireframe comment response.')
         const { nextOffset, threads: page } = result.page
+        if (nextOffset !== null && (!page.length || nextOffset !== updates.length + page.length))
+          throw new Error('Invalid wireframe comment page.')
+        // The mutation reply acknowledges the note. Later pages only refresh
+        // the view, which may already have closed or switched documents.
+        if (feedback && pending?.target && operation === next) {
+          void pending.target.stage(feedback, false).catch(() => {
+            if (current()) callbacks.error('Comment saved. Could not attach feedback to the draft.')
+          })
+        }
+        if (!current()) return
         updates.push(...page)
         if (nextOffset === null) break
-        if (!page.length || nextOffset !== updates.length)
-          throw new Error('Invalid wireframe comment page.')
         operation = { type: 'list', offset: nextOffset }
       }
       threads = updates
       await callbacks.publish(threads, next && 'key' in next ? next.key : null)
-      if (feedback && current()) {
-        try {
-          await callbacks.stage(feedback, false)
-        } catch {
-          if (current()) callbacks.error('Comment saved. Could not attach feedback to the draft.')
-        }
-      }
     } catch (error) {
       if (current())
         callbacks.error(error instanceof Error ? error.message : 'Could not load comments.')
@@ -131,15 +133,20 @@ export function watchWireframeComments(
     mutate(operation: Mutation) {
       if (disposed) return
       if (!online) return callbacks.error('Select a connected task to save comments.')
-      queue.push(operation)
+      const target =
+        operation.type === 'add' || operation.type === 'reply' ? callbacks.feedback() : undefined
+      queue.push({ operation, target })
       void drain()
     },
     stage(id: string) {
       const thread = threads.find((t) => t.id === id)
       if (!thread || disposed) return
-      void callbacks.stage(wireframeFeedback(owner, thread), true).catch(() => {
-        if (!disposed) callbacks.error('Could not attach feedback to the draft.')
-      })
+      void callbacks
+        .feedback()
+        ?.stage(wireframeFeedback(owner, thread), true)
+        .catch(() => {
+          if (!disposed) callbacks.error('Could not attach feedback to the draft.')
+        })
     },
     stop() {
       disposed = true

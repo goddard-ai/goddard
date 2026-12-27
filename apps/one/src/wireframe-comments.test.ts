@@ -71,15 +71,19 @@ function fixture() {
       return () => {}
     },
   } as unknown as WakuClient
+  let target = {
+    focus() {},
+    async stage(text: string, focus: boolean) {
+      staged.push({ text, focus })
+    },
+  }
   const watch = watchWireframeComments(
     { client, path, session: 'task', model },
     {
       async publish(items, key) {
         published.push({ items, key })
       },
-      async stage(text, focus) {
-        staged.push({ text, focus })
-      },
+      feedback: () => target,
       error(message) {
         errors.push(message)
       },
@@ -87,6 +91,14 @@ function fixture() {
   )
   return {
     watch,
+    replaceTarget() {
+      target = {
+        focus() {},
+        async stage() {
+          throw new Error('Wrong owner')
+        },
+      }
+    },
     calls,
     change,
     connect,
@@ -205,4 +217,45 @@ test('bridge limits operations to current screens, anchors, threads and message 
     { type: 'list', offset: 1 },
   ])
     expect(parse(event)).toBeNull()
+})
+
+test('a closed preview finishes an acknowledged note only for its captured draft', async () => {
+  const f = fixture()
+  await f.reply()
+  f.watch.mutate(add)
+  f.replaceTarget()
+  f.watch.stop()
+  await f.reply([thread], 1)
+  expect(f.staged).toHaveLength(1)
+  expect(f.staged[0].text).toContain('> Please edit')
+  expect(f.staged[0].focus).toBe(false)
+  expect(f.published).toHaveLength(1)
+  expect(f.calls).toHaveLength(2)
+  expect(f.errors).toEqual([])
+})
+
+test('queued replies keep their originating draft and stage once across paginated results', async () => {
+  const f = fixture()
+  await f.reply()
+  f.change('task', 'doc')
+  f.watch.mutate({ type: 'reply', thread: thread.id, body: 'Reply', key: 'reply' })
+  f.replaceTarget()
+  await f.reply()
+  await f.reply([thread], 1)
+  expect(f.staged).toHaveLength(1)
+  expect(f.staged[0].text).toContain('Thread: thread (Task list)')
+  await f.reply([{ ...thread, id: 'second' }])
+  expect(f.staged).toHaveLength(1)
+  expect(f.published.at(-1)?.key).toBe('reply')
+  f.watch.stop()
+})
+
+test('an invalid mutation page does not attach a note after navigation', async () => {
+  const f = fixture()
+  await f.reply()
+  f.watch.mutate(add)
+  f.watch.stop()
+  await f.reply([thread], 0)
+  expect(f.staged).toEqual([])
+  expect(f.errors).toEqual([])
 })

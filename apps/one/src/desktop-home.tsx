@@ -5,7 +5,7 @@ import { SurfaceActions, SurfaceChooser, SurfaceStrip } from './surface-chooser'
 import type { PlanLocation } from './plan-links'
 import { savePlanPassage } from './plan-annotation-edit'
 import { planHasContent } from './plan-document'
-import { stageWireframeFeedback } from './wireframe-feedback'
+import { canStageWireframeFeedback, stageWireframeFeedback } from './wireframe-feedback'
 import { LinkedPlanPanel, PlanPanel } from './plan-panel'
 import { approvalPrompt, approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
@@ -5032,11 +5032,23 @@ function DesktopWorkspace() {
         const client = approval.client
         if (!client) throw new Error('The planning task changed.')
         const target = remoteRow?.target
-        const current = () => planVisit === navigationVersion.current && !!(target && remoteWorkspace
-          ? remoteFinderVisit?.() && remoteWorkspace.remotes.identityFor(target.hostId) === target.identity &&
-            remoteWorkspace.remotes.clientFor(target.hostId) === client
-          : !remoteSelected && selectedTaskRef.current?.id === planningTask.id &&
-            connectedClientRef.current === client)
+        const current = () => {
+          if (!client.connected) return false
+          const visit = planVisit === navigationVersion.current
+          if (target) {
+            if (!remoteWorkspace || workspaceCatalogs.current !== remoteWorkspace.catalogs ||
+                remoteWorkspace.remotes.identityFor(target.hostId) !== target.identity ||
+                remoteWorkspace.remotes.clientFor(target.hostId) !== client) return false
+            const catalog = remoteWorkspace.catalogs.hosts[target.hostId]?.catalog
+            const latest = catalog && 'type' in catalog
+              ? catalog.sessions.find(item => item.id === planningTask.id) : undefined
+            return canStageWireframeFeedback(planningTask, latest, visit && !!remoteFinderVisit?.(), focus)
+          }
+          if (connectedClientRef.current !== client) return false
+          const latest = localCatalog.current.taskState?.sessions.find(item => item.id === planningTask.id)
+          const active = visit && selectedTaskRef.current?.id === planningTask.id && !selectedTerminalRef.current
+          return canStageWireframeFeedback(planningTask, latest, active, focus)
+        }
         const store = target ? remoteDraftStore(target.identity) : drafts$
         await stageWireframeFeedback(client, store, planningTask, text, current)
         if (focus && current()) this.focus()

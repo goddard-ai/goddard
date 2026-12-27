@@ -38,11 +38,7 @@ export function attachDiscussion(
       ui.threads(items)
       await run('setThreads', items, key)
     },
-    async stage(text, focus) {
-      const target = ui.feedback()
-      if (!target || disposed) throw new Error('The planning task changed.')
-      await target.stage(text, focus)
-    },
+    feedback: ui.feedback,
     error,
   })
 

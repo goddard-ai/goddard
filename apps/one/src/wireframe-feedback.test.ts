@@ -1,7 +1,7 @@
 import { test, expect } from 'bun:test'
 import type { WakuClient, MessageAttachment } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
-import { stageWireframeFeedback } from './wireframe-feedback'
+import { canStageWireframeFeedback, stageWireframeFeedback } from './wireframe-feedback'
 
 function fixture() {
   let current = true
@@ -70,4 +70,32 @@ test('leaving during the attachment upload never changes a different composer', 
   expect(f.uploads).toEqual(['Note'])
   expect(f.draft.attachments).toHaveLength(1)
   expect(f.saved).toEqual([])
+})
+
+test('only saved notes can follow a non-private planning task after navigation', () => {
+  const owner = {
+    id: 'task',
+    project_id: 'project',
+    incognito: false,
+    archived_at: null,
+    planning: { planFile: 'plans/plan.md', idea: 'Plan', finalizedAt: null },
+  } as Parameters<typeof canStageWireframeFeedback>[0]
+  expect(canStageWireframeFeedback(owner, owner, false, false)).toBe(true)
+  expect(canStageWireframeFeedback(owner, owner, false, true)).toBe(false)
+  const privateTask = { ...owner, incognito: true }
+  expect(canStageWireframeFeedback(privateTask, privateTask, true, false)).toBe(true)
+  expect(canStageWireframeFeedback(privateTask, privateTask, false, false)).toBe(false)
+  for (const changed of [
+    undefined,
+    privateTask,
+    { ...owner, id: 'new' },
+    { ...owner, project_id: 'other' },
+    { ...owner, archived_at: 123 },
+    { ...owner, planning: null },
+    { ...owner, planning: { ...owner.planning!, planFile: 'plans/other.md' } },
+    { ...owner, planning: { ...owner.planning!, finalizedAt: 1 } },
+  ]) {
+    expect(canStageWireframeFeedback(owner, changed, true, false)).toBe(false)
+    expect(canStageWireframeFeedback(owner, changed, false, false)).toBe(false)
+  }
 })
