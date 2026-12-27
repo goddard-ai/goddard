@@ -1,0 +1,1 @@
+- Sync branch now selects the base branch shown on New task when New worktree is selected and that branch is available to sync.

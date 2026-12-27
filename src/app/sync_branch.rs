@@ -71,7 +71,7 @@ pub(super) struct SyncBranchTarget {
     branch: String,
     upstream: String,
     cwd: PathBuf,
-    /// The session checkout's own row — labeled "Current branch".
+    /// The session checkout or planned base — labeled "Current branch".
     current: bool,
 }
 
@@ -121,12 +121,17 @@ impl SyncBranchUi {
     }
 }
 
+pub(super) enum SyncBranchContext {
+    Checkout(PathBuf),
+    PlannedBase(String),
+}
+
 /// The pickable rows: local branches that both track an upstream and are
-/// checked out somewhere. The checkout containing `session_workspace` leads
+/// checked out somewhere. The session checkout or planned base leads
 /// as "Current branch"; every other syncable checkout follows.
 fn sync_branch_targets(
     entries: &[RepoBranch],
-    session_workspace: Option<&Path>,
+    context: Option<&SyncBranchContext>,
 ) -> Vec<SyncBranchTarget> {
     let mut current = Vec::new();
     let mut rest = Vec::new();
@@ -139,9 +144,11 @@ fn sync_branch_targets(
         else {
             continue;
         };
-        let is_current = session_workspace.is_some_and(|workspace| {
-            workspace == checked_out_in || workspace.starts_with(&checked_out_in)
-        });
+        let is_current = match context {
+            Some(SyncBranchContext::Checkout(path)) => path.starts_with(&checked_out_in),
+            Some(SyncBranchContext::PlannedBase(base)) => base == &entry.name,
+            None => false,
+        };
         let target = SyncBranchTarget {
             branch: entry.name.clone(),
             upstream,
@@ -227,17 +234,24 @@ impl Waku {
             self.prompt_sync_branch_project(window, cx);
             return;
         };
-        self.open_sync_branch_in(cwd, session_workspace, window, cx);
+        let context = match self.selected_session().map(|session| &session.workspace) {
+            Some(SessionWorkspace::NewWorktree { base_branch }) => base_branch
+                .clone()
+                .or_else(|| self.branch_snapshot_for_workspace(&cwd, cx)?.default_branch)
+                .map(SyncBranchContext::PlannedBase),
+            _ => session_workspace.map(SyncBranchContext::Checkout),
+        };
+        self.open_sync_branch_in(cwd, context, window, cx);
     }
 
     /// The open once a repository folder is known — the resolved session
     /// workspace or project, or the fallback project step's pick. The
-    /// session's checkout leads as "Current branch"; a picked project
+    /// session checkout or planned base leads as "Current branch"; a picked project
     /// passes `None` so no row claims it.
     pub(super) fn open_sync_branch_in(
         &mut self,
         cwd: PathBuf,
-        session_workspace: Option<PathBuf>,
+        context: Option<SyncBranchContext>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -331,8 +345,7 @@ impl Waku {
                 }
                 match result {
                     Ok(Some(entries)) => {
-                        waku.sync_branch.targets =
-                            sync_branch_targets(&entries, session_workspace.as_deref());
+                        waku.sync_branch.targets = sync_branch_targets(&entries, context.as_ref());
                         waku.sync_branch.fetch = SyncBranchFetch::Ready;
                         waku.refresh_sync_branch_results(cx);
                     }
@@ -853,6 +866,24 @@ mod tests {
         std::fs::remove_dir_all(&base).unwrap();
     }
 
+    #[test]
+    fn planned_base_leads_only_when_syncable() {
+        let entries = vec![
+            branch("main", Some("origin/main"), Some("/repo")),
+            branch("dev", Some("origin/dev"), Some("/dev")),
+            branch("other", Some("origin/other"), None),
+        ];
+        let base = SyncBranchContext::PlannedBase("dev".into());
+        let targets = sync_branch_targets(&entries, Some(&base));
+        assert_eq!(targets[0].branch, "dev");
+        assert!(targets[0].current);
+        assert!(!targets[1].current);
+
+        let unavailable = SyncBranchContext::PlannedBase("other".into());
+        let targets = sync_branch_targets(&entries, Some(&unavailable));
+        assert!(targets.iter().all(|target| !target.current));
+    }
+
     /// The session's own checkout leads as the "Current branch" row, matching
     /// by the worktree path itself or a session rooted inside it.
     #[test]
@@ -861,7 +892,10 @@ mod tests {
             branch("other", Some("origin/other"), Some("/other")),
             branch("main", Some("origin/main"), Some("/repo")),
         ];
-        let targets = sync_branch_targets(&entries, Some(Path::new("/repo/sub/dir")));
+        let targets = sync_branch_targets(
+            &entries,
+            Some(&SyncBranchContext::Checkout("/repo/sub/dir".into())),
+        );
         assert_eq!(targets.len(), 2);
         assert!(targets[0].current);
         assert_eq!(targets[0].branch, "main");
