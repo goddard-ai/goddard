@@ -1,0 +1,113 @@
+import { expect, test } from 'bun:test'
+import type { WakuClient } from '@waku/client'
+import { readPlanCompanion, watchPlanCompanion, type PlanPreview } from './plan-wireframe'
+
+const plan = 'plans/sub/ui.md'
+const json = 'plans/sub/ui.wireframe.json'
+const html = 'plans/sub/ui.wireframe.html'
+const body = '{"version":1,"name":"UI"}'
+
+function fixture(paths: string[]) {
+  const calls: string[] = []
+  const state = { paths, read: async () => body }
+  let change: (() => void) | undefined
+  let connect: ((status: string) => void) | undefined
+  const client = {
+    async request({ operation }: { operation: { type: string; path: string } }) {
+      calls.push(operation.type + ' ' + operation.path)
+      const result =
+        operation.type === 'listFiles'
+          ? { type: 'files', files: state.paths.map((path) => ({ path, directory: false })) }
+          : { type: 'file', content: await state.read(), path: operation.path }
+      return { type: 'boss', result }
+    },
+    subscribeTaskState(listener: () => void) {
+      change = listener
+      return () => {
+        change = undefined
+      }
+    },
+    subscribeConnectionState(listener: (status: string) => void) {
+      connect = listener
+      listener('connected')
+      return () => {
+        connect = undefined
+      }
+    },
+  } as unknown as WakuClient
+  return {
+    state,
+    calls,
+    client,
+    change: () => change?.(),
+    connect: (status: string) => connect?.(status),
+  }
+}
+
+test('disabled or unrelated plans perform no file reads', () => {
+  const f = fixture([json])
+  for (const [path, enabled] of [
+    [plan, false],
+    ['ui.txt', true],
+  ] as const) {
+    const published: PlanPreview[] = []
+    watchPlanCompanion(f.client, path, enabled, (value) => published.push(value))()
+    expect(published).toEqual([null])
+  }
+  expect(f.calls).toEqual([])
+})
+
+test('exact sibling HTML wins over JSON and remains untrusted source', async () => {
+  const f = fixture([json, html])
+  f.state.read = async () => '<invalid>'
+  expect(await readPlanCompanion(f.client, plan)).toEqual({
+    type: 'html',
+    path: html,
+    untrustedSource: '<invalid>',
+  })
+  expect(f.calls).toEqual(['listFiles plans/sub', 'readFile ' + html])
+  f.state.paths = ['other/ui.wireframe.json']
+  expect(await readPlanCompanion(f.client, plan)).toBeNull()
+})
+
+test('missing files disappear but read errors and invalid documents remain visible', async () => {
+  const f = fixture([json])
+  f.state.read = async () => '{'
+  await expect(readPlanCompanion(f.client, plan)).rejects.toThrow('malformed')
+  f.state.read = async () => {
+    throw new Error('Read failed')
+  }
+  await expect(readPlanCompanion(f.client, plan)).rejects.toThrow('Read failed')
+  f.state.read = async () => {
+    f.state.paths = []
+    throw new Error('Removed')
+  }
+  expect(await readPlanCompanion(f.client, plan)).toBeNull()
+})
+
+test('reconnect and newer revisions supersede stale companion responses', async () => {
+  const f = fixture([json])
+  const published: PlanPreview[] = []
+  const pending: ((source: string) => void)[] = []
+  f.state.read = () => new Promise((resolve) => pending.push(resolve))
+  const stop = watchPlanCompanion(f.client, plan, true, (value) => published.push(value))
+  await Bun.sleep(0)
+  f.connect('disconnected')
+  f.connect('connected')
+  await Bun.sleep(0)
+  f.change()
+  pending[1]('bad')
+  await Bun.sleep(0)
+  pending[2](body)
+  pending[0]('bad')
+  await Bun.sleep(0)
+  expect(published).toEqual([
+    { type: 'json', path: json, document: { version: 1, name: 'UI', screens: [] } },
+  ])
+  f.change()
+  await Bun.sleep(0)
+  stop()
+  pending[3]('bad')
+  await Bun.sleep(0)
+  expect(published).toHaveLength(1)
+})

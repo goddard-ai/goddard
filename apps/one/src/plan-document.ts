@@ -41,7 +41,7 @@ export function watchLinkedDocument(
 
 // Task-state broadcasts include Boss document mutations. Coalesce bursts and
 // never publish a response superseded by a new revision or connection.
-function watchBossDocument<T extends { content: string }>(
+export function watchBossDocument<T>(
   client: WakuClient,
   read: () => Promise<T>,
   publish: (document: T | { error: string }) => void,
