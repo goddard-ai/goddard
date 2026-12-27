@@ -524,9 +524,10 @@ impl Waku {
                 .filter(|prompt| prompt.id == id)?
                 .reply_appearance
         });
+        let current_id = self.boss_transcript_event_id(session, row, state);
         let follows_context = previous_id
             .and_then(appearance)
-            .zip(self.boss_transcript_event_id(session, row, state).and_then(appearance))
+            .zip(current_id.and_then(appearance))
             .is_some_and(|(previous, current)| {
                 previous.group_id == current.group_id
                     && (previous.repeated_context || previous_prompt_id.is_some())
@@ -538,7 +539,10 @@ impl Waku {
             || (prompt_id.is_some() && previous_prompt_id.is_some())
         {
             BOSS_CHAT_GROUP_GAP
-        } else if prompt_id.is_some() && reply_to.is_none() {
+        } else if (prompt_id.is_some() && reply_to.is_none())
+            || (previous_id.is_some_and(|id| reader.events.contains_key(&id))
+                && current_id.is_some_and(|id| reader.events.contains_key(&id)))
+        {
             BOSS_CHAT_REQUEST_GAP
         } else {
             BOSS_CHAT_MESSAGE_GAP
