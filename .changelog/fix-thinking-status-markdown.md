@@ -1,0 +1,1 @@
+- Fixed raw Markdown markers appearing in live thinking status labels.

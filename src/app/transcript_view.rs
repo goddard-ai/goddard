@@ -5013,13 +5013,33 @@ impl Waku {
         let lead_icon = highlighted
             .or_else(|| (activities.len() == 1).then(|| activities[0]))
             .map_or("icons/list.svg", activity_row_icon);
+        let header_runs = highlighted
+            .filter(|activity| activity.reasoning.is_some())
+            .and_then(|_| markdown_preview_runs(&header_title));
+        let header_palette = MarkdownPalette::from_theme(theme);
+        let header_fonts = crate::fonts::current(cx);
         let header_label = move |color: Hsla| {
+            let text = if let Some(runs) = header_runs {
+                let flat = md::render::flatten(
+                    &runs,
+                    &header_palette,
+                    &header_fonts,
+                    FontWeight::MEDIUM,
+                    color,
+                    &[],
+                );
+                gpui::StyledText::new(flat.text)
+                    .with_runs(flat.runs)
+                    .into_any_element()
+            } else {
+                SharedString::from(header_title).into_any_element()
+            };
             div()
                 .min_w_0()
                 .truncate()
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(color)
-                .child(SharedString::from(header_title))
+                .child(text)
                 .into_any_element()
         };
         let label = if highlighted.is_some_and(|activity| !activity.complete && !activity.failed)
@@ -7627,12 +7647,12 @@ fn first_message_paragraph(content: &str) -> String {
         .join(" ")
 }
 
-/// The inline runs a two-line preview can render styled — a single
+/// The inline runs a compact preview can render styled — a single
 /// paragraph or heading. Hanging markers mend first so a still-streaming
 /// `**bold` reads bold; any block element (fence, list, table, quote,
 /// image) or multi-block text returns `None` and the card shows the
 /// trimmed plain text instead.
-fn summon_card_preview_runs(commentary: &str) -> Option<Vec<md::parser::InlineRun>> {
+fn markdown_preview_runs(commentary: &str) -> Option<Vec<md::parser::InlineRun>> {
     let mended = md::mend::close_hanging(commentary);
     let source = mended.as_deref().unwrap_or(commentary);
     match md::parser::parse(source).blocks.as_slice() {
@@ -7650,7 +7670,7 @@ fn summon_card_preview_runs(commentary: &str) -> Option<Vec<md::parser::InlineRu
 /// bold, and links read the way they do in the transcript — but only one
 /// paragraph of inline runs can join the two-line clamp.
 fn summon_card_preview(commentary: &str, theme: &Theme, cx: &App) -> AnyElement {
-    let Some(runs) = summon_card_preview_runs(commentary) else {
+    let Some(runs) = markdown_preview_runs(commentary) else {
         return SharedString::from(commentary).into_any_element();
     };
     let flat = md::render::flatten(
@@ -7946,27 +7966,27 @@ mod summon_card_paragraph_tests {
 
 #[cfg(test)]
 mod summon_card_preview_tests {
-    use super::summon_card_preview_runs;
+    use super::markdown_preview_runs;
 
     #[test]
     fn paragraphs_and_headings_render_styled() {
-        assert!(summon_card_preview_runs("plain words").is_some());
-        assert!(summon_card_preview_runs("**bold** and `code`").is_some());
-        assert!(summon_card_preview_runs("# a heading").is_some());
+        assert!(markdown_preview_runs("plain words").is_some());
+        assert!(markdown_preview_runs("**bold** and `code`").is_some());
+        assert!(markdown_preview_runs("# a heading").is_some());
     }
 
     #[test]
     fn block_elements_fall_back_to_plain_text() {
-        assert!(summon_card_preview_runs("```rust\nfn main() {}\n```").is_none());
-        assert!(summon_card_preview_runs("- first\n- second").is_none());
-        assert!(summon_card_preview_runs("> a quote").is_none());
-        assert!(summon_card_preview_runs("![img](x.png)").is_none());
-        assert!(summon_card_preview_runs("---").is_none());
+        assert!(markdown_preview_runs("```rust\nfn main() {}\n```").is_none());
+        assert!(markdown_preview_runs("- first\n- second").is_none());
+        assert!(markdown_preview_runs("> a quote").is_none());
+        assert!(markdown_preview_runs("![img](x.png)").is_none());
+        assert!(markdown_preview_runs("---").is_none());
     }
 
     #[test]
     fn inline_styles_survive_in_the_runs() {
-        let runs = summon_card_preview_runs("a `b` **c**").unwrap();
+        let runs = markdown_preview_runs("a `b` **c**").unwrap();
         assert!(runs.iter().any(|run| run.text == "b" && run.style.code));
         assert!(runs.iter().any(|run| run.text == "c" && run.style.bold));
     }
