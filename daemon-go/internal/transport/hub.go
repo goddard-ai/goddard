@@ -35,8 +35,9 @@ type SequencedEvent struct {
 
 // HubMessage shares one ordered queue for sequenced events and controls.
 type HubMessage struct {
-	OriginURL string
-	Type      string
+	liveRequest any
+	OriginURL   string
+	Type        string
 	SequencedEvent
 	Revoked     bool
 	Settings    json.RawMessage
@@ -49,6 +50,8 @@ type HubMessage struct {
 
 func (m HubMessage) MarshalJSON() ([]byte, error) {
 	switch m.Type {
+	case "bossSpeechRequested", "bossBrowseRequested":
+		return json.Marshal(m.liveRequest)
 	case "event":
 		return json.Marshal(struct {
 			Type string `json:"type"`
@@ -290,20 +293,35 @@ func (h *Hub) BroadcastFriendsChanged(state json.RawMessage) {
 	h.broadcastDesktop(HubMessage{Type: "friendsChanged", Friends: slices.Clone(state)})
 }
 
-func (h *Hub) broadcastDesktop(message HubMessage) {
+func (h *Hub) BroadcastBossSpeech(request string, parts []string, source *Subscription) int {
+	const kind = "bossSpeechRequested"
+	return h.sendDesktop(HubMessage{Type: kind, liveRequest: map[string]any{"type": kind, "requestId": request, "parts": slices.Clone(parts)}}, source)
+}
+
+func (h *Hub) BroadcastBossBrowse(request, session, url string, title *string) {
+	const kind = "bossBrowseRequested"
+	h.broadcastDesktop(HubMessage{Type: kind, liveRequest: map[string]any{"type": kind, "requestId": request, "sessionId": session, "url": url, "title": title}})
+}
+
+func (h *Hub) broadcastDesktop(message HubMessage) { h.sendDesktop(message, nil) }
+
+func (h *Hub) sendDesktop(message HubMessage, source *Subscription) int {
+	delivered := 0
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for id, sub := range h.subscribers {
-		if sub.filter != "" {
+		if sub.filter != "" || (source != nil && source.owner == h && source.id == id) {
 			continue
 		}
 		select {
 		case sub.messages <- message:
+			delivered++
 		default:
 			h.removeSubscriber(id)
 			close(sub.kicked)
 		}
 	}
+	return delivered
 }
 
 // FriendSessionClosed retires the borrowed runtime and broadcasts its reason

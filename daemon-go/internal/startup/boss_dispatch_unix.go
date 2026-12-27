@@ -342,7 +342,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return BossStartNow(ctx, db, runtime, gate, wake, caller, task)
 		},
 	}
-	withCoordinatorState := func(ctx context.Context, caller string, use func(json.RawMessage) error) error {
+	withBossState := func(ctx context.Context, caller, denied string, use func(json.RawMessage) error) error {
 		if caller == "" {
 			raw, err := readState(ctx)
 			if err != nil {
@@ -364,6 +364,12 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 			return err
 		}
 		defer conn.ExecContext(context.WithoutCancel(ctx), "ROLLBACK")
+		if denied != "" {
+			if err = lease.EnsureBossAuthorityInTransaction(ctx, conn, caller, denied); err != nil {
+				return err
+			}
+			return use(nil)
+		}
 		if err = lease.EnsureCoordinatorInTransaction(ctx, conn, caller); err != nil {
 			return err
 		}
@@ -377,6 +383,9 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		}
 		return use(raw)
 	}
+	withCoordinatorState := func(ctx context.Context, caller string, use func(json.RawMessage) error) error {
+		return withBossState(ctx, caller, "", use)
+	}
 	readCoordinatorState := func(ctx context.Context, caller string) (json.RawMessage, error) {
 		var state json.RawMessage
 		err := withCoordinatorState(ctx, caller, func(raw json.RawMessage) error {
@@ -387,6 +396,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
+		Hub: runtime.Hub, WithBossState: withBossState,
 		ReadSettings: cfg.ReadSettings,
 		History:      &backend.AgentHistoryBackend{DB: db, Sessions: runtime.Sessions},
 		Enabled:      func(context.Context) bool { return true },

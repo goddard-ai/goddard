@@ -163,6 +163,12 @@ func (l *PromptAuthorityLease) saveSnapshotInTransaction(ctx context.Context, co
 // EnsureProjectConfigurationAuthorityInTransaction accepts a live Boss
 // principal or an employee with an explicit admission-scoped Boss grant.
 func (l *PromptAuthorityLease) EnsureProjectConfigurationAuthorityInTransaction(ctx context.Context, conn *sql.Conn, session string) error {
+	return l.EnsureBossAuthorityInTransaction(ctx, conn, session, "only the boss or a human can configure project submissions")
+}
+
+// EnsureBossAuthorityInTransaction also accepts live employees with an
+// explicit Boss grant. Keep the lease through the authorized effect.
+func (l *PromptAuthorityLease) EnsureBossAuthorityInTransaction(ctx context.Context, conn *sql.Conn, session, denied string) error {
 	if err := l.EnsureCoordinatorInTransaction(ctx, conn, session); !errors.Is(err, ErrCoordinatorUnavailable) {
 		return err
 	}
@@ -208,5 +214,5 @@ func (l *PromptAuthorityLease) EnsureProjectConfigurationAuthorityInTransaction(
 		}
 		break
 	}
-	return errors.New("only the boss or a human can configure project submissions")
+	return errors.New(denied)
 }

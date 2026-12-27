@@ -13,6 +13,8 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	Hub                        *transport.Hub
+	WithBossState              func(context.Context, string, string, func(json.RawMessage) error) error
 	History                    *AgentHistoryBackend
 	ReadSettings               func() ([]byte, error)
 	Enabled                    func(context.Context) bool
@@ -88,6 +90,9 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 			return reads.read(ctx, fields["operation"], agent, true)
 		}
 		return b.History.search(ctx, fields["operation"], agent, "", true)
+	}
+	if kind == "speak" || kind == "browse" {
+		return b.liveRequest(ctx, agent, kind, fields["operation"])
 	}
 	if kind == "open" && b.Open != nil {
 		if agent != "" {
