@@ -1,3 +1,5 @@
+import { TranscriptRail, railViewport } from './transcript-rail'
+import railStyles from './transcript-rail.style'
 import { turnDestination, type TurnNavigation } from './transcript-turn-navigation'
 import { waitDeadline } from './compaction-wait'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
@@ -343,6 +345,7 @@ export function TranscriptView({
   const initialIndex = positionIndex(keys, initial.current, revision)
   const [followTail, setFollowTail] = useState(initialIndex === undefined)
   const list = useRef<VirtualListHandle>(null)
+  const [rail] = useState(() => railViewport(initialIndex === undefined))
   const lastTranscriptScroll = useRef(0)
   const restore = useRef<'pending' | 'scrolling' | 'done'>(
     initialIndex === undefined ? 'done' : 'pending',
@@ -432,6 +435,11 @@ export function TranscriptView({
       savePosition.current(position.current)
     }, 250)
   }, [keys, revision, visibleRows])
+  const jumpToPrompt = useCallback((index: number) => {
+    setFollowTail(false)
+    rail.tail = false
+    list.current?.scrollToIndex({ index, animated: false, viewOffset: 0 })
+  }, [rail])
   useEffect(() => {
     if (!turnNavigation) return
     const { handle, owner } = turnNavigation
@@ -450,20 +458,20 @@ export function TranscriptView({
         }
         if (target.kind === 'tail') {
           if (onTurnTail) return onTurnTail()
+          rail.tail = true
           position.current = { kind: 'tail' }
           setFollowTail(true)
           list.current.scrollToEnd({ animated: false })
           return
         }
-        setFollowTail(false)
-        list.current.scrollToIndex({ index: target.index, animated: false, viewOffset: 0 })
+        jumpToPrompt(target.index)
       },
     }
     handle.current = binding
     return () => {
       if (handle.current === binding) handle.current = null
     }
-  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, onTurnTail])
+  }, [turnNavigation, refreshing, loadingEarlier, keys, visibleRows, sourceRows, tailWindow, onTurnPage, onTurnTail, jumpToPrompt])
   const responseCopies = useMemo(
     () => (live ? liveAssistantCopies(live) : assistantCopies(data)),
     [data, live],
@@ -1259,64 +1267,87 @@ export function TranscriptView({
           )}
         </div>
       )}
-      <VirtualList
-        ref={list}
-        items={visibleRows}
-        itemKey={(row) => row.key}
-        renderItem={renderRow}
-        estimatedRowHeight={80}
-        initialIndex={initialIndex}
-        followEnd={followTail}
-        onRange={({ first }) => {
-          scroll.current.first = first
-          capture()
-        }}
-        onRowFrame={(index, frame) => {
-          const key = keys[index]
-          if (!key) return
-          frames.current.set(key, frame.y)
-          if (
-            restore.current === 'pending' &&
-            initial.current?.kind === 'row' &&
-            key === initial.current.key &&
-            list.current
-          ) {
-            restore.current = 'scrolling'
-            list.current.scrollToIndex({
-              index,
-              animated: false,
-              viewOffset: initial.current.viewOffset,
-            })
-          } else capture()
-        }}
-        onScroll={(event) => {
-          if (event.phase !== 'scroll') return
-          lastTranscriptScroll.current = Date.now()
-          if (restore.current === 'scrolling') {
-            restore.current = 'done'
-            setFollowTail(true)
+      <div className={railStyles.viewport}>
+        <VirtualList
+          ref={list}
+          onViewportLayout={({ width, height }) => {
+            rail.width = width
+            rail.height = height
+          }}
+          onContentLayout={({ height }) => { rail.content = height }}
+          items={visibleRows}
+          itemKey={(row) => row.key}
+          renderItem={renderRow}
+          estimatedRowHeight={80}
+          initialIndex={initialIndex}
+          followEnd={followTail}
+          onRange={({ first }) => {
+            rail.first = first
+            scroll.current.first = first
+            capture()
+          }}
+          onRowFrame={(index, frame) => {
+            const key = keys[index]
+            if (!key) return
+            frames.current.set(key, frame.y)
+            if (
+              restore.current === 'pending' &&
+              initial.current?.kind === 'row' &&
+              key === initial.current.key &&
+              list.current
+            ) {
+              restore.current = 'scrolling'
+              list.current.scrollToIndex({
+                index,
+                animated: false,
+                viewOffset: initial.current.viewOffset,
+              })
+            } else capture()
+          }}
+          onScroll={(event) => {
+            if (event.phase !== 'scroll') return
+            lastTranscriptScroll.current = Date.now()
+            if (restore.current === 'scrolling') {
+              restore.current = 'done'
+              setFollowTail(true)
+            }
+            if (!followTail && event.userInitiated &&
+              event.content.height - event.viewport.height - event.offset.y <= 0.5) setFollowTail(true)
+            scroll.current.y = event.offset.y
+            rail.tail = event.followingEnd
+            scroll.current.followingEnd = event.followingEnd
+            capture()
+          }}
+          style={{ flex: 1, minHeight: 0 }}
+          header={
+            hasEarlier ? (
+              <button
+                className="retry-button"
+                type="button"
+                onClick={onEarlier}
+                disabled={disablePaging || refreshing || loadingEarlier}
+              >
+                {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
+              </button>
+            ) : null
           }
-          if (!followTail && event.userInitiated &&
-            event.content.height - event.viewport.height - event.offset.y <= 0.5) setFollowTail(true)
-          scroll.current.y = event.offset.y
-          scroll.current.followingEnd = event.followingEnd
-          capture()
-        }}
-        style={{ flex: 1, minHeight: 0 }}
-        header={
-          hasEarlier ? (
-            <button
-              className="retry-button"
-              type="button"
-              onClick={onEarlier}
-              disabled={disablePaging || refreshing || loadingEarlier}
-            >
-              {loadingEarlier ? 'Loading…' : 'Load earlier messages'}
-            </button>
-          ) : null
-        }
-        empty={<div className="empty-state">No messages yet</div>}
-      />
+          empty={<div className="empty-state">No messages yet</div>}
+        />
+        {turnNavigation && (
+          <TranscriptRail
+            viewport={rail}
+            rows={visibleRows}
+            messages={tailSession?.messages}
+            page={tailWindow}
+            turns={tailSession?.turns ?? tailWindow?.turns ?? []}
+            activate={turn => {
+              if (refreshing || loadingEarlier || restore.current !== 'done') return
+              if (turn.row === undefined) onTurnPage?.(turn.id)
+              else if (keys[turn.row] === 'message-' + turn.id) jumpToPrompt(turn.row)
+            }}
+          />
+        )}
+      </div>
     </div>
   )
   return client ? (
