@@ -1,3 +1,4 @@
+import { beginFollowUpPush, clearLandingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { readCommitHead } from './git-commit-journal'
 import { pushReviewedBranch } from './git-push'
@@ -9,9 +10,11 @@ export async function pushWorkspaceBranch(
   task: AgentSession,
   cwd: string,
   current: () => boolean,
+  expected?: LandingFollowUp,
 ) {
   const active = () => client.connected && current()
   if (!active() || task.archived_at != null || task.workspace?.kind === 'newWorktree') return
+  if (expected && !matchesFollowUp(task, expected)) return
   if (task.workspace?.kind !== 'worktree') {
     // An upstream is absent for detached HEAD. Uncommitted edits do not block a push.
     const response = await client.request({
@@ -39,6 +42,7 @@ export async function pushWorkspaceBranch(
   if (
     !live ||
     live.id !== task.id ||
+    (expected && !matchesFollowUp(live, expected)) ||
     live.project_id !== task.project_id ||
     live.detail_loaded === false ||
     live.archived_at != null ||
@@ -49,7 +53,9 @@ export async function pushWorkspaceBranch(
   )
     throw new Error('The task checkout changed. Review the selected task.')
   const notice = live.messages.findLast((message) => message.notice?.type === 'landed')?.notice
-  const base = notice?.type === 'landed' ? notice.base : live.workspace.baseBranch
+  // A fresh landing can precede its transcript receipt. The suggestion owns
+  // the exact base returned by the daemon, even when a prior notice differs.
+  const base = expected?.base ?? (notice?.type === 'landed' ? notice.base : live.workspace.baseBranch)
   if (!base) return 'Nothing to push — this task has no landed branch'
   const status = await client.request({
     type: 'workspace',
@@ -59,8 +65,14 @@ export async function pushWorkspaceBranch(
   if (status.type !== 'workspace' || status.result.type !== 'basePushState')
     throw new Error('Could not load base branch status.')
   const { upstream, ahead } = status.result.state
-  if (!upstream) return base + ' does not track a remote branch'
-  if (ahead === 0) return base + ' is already up to date with ' + upstream
+  if (!upstream) {
+    if (expected) clearLandingFollowUp(client, task.id)
+    return base + ' does not track a remote branch'
+  }
+  if (ahead === 0) {
+    beginFollowUpPush(client, cwd, base)?.(true)
+    return base + ' is already up to date with ' + upstream
+  }
   const pushed = await pushLandedBase(client, cwd, base, upstream, active)
   return pushed
     ? 'Pushed ' + base + ' to ' + upstream

@@ -1,3 +1,5 @@
+import { LandingFollowUpAction } from './land-suggestion-chip'
+import { acceptArchive, landingFollowUp, matchesFollowUp, type LandingFollowUp } from './landing-follow-up'
 import { landCandidate } from './land-suggestion'
 import type { TurnNavigation } from './transcript-turn-navigation'
 import { standaloneScope, standaloneTerminalHosts } from './standalone-terminal-hosts'
@@ -2535,6 +2537,32 @@ function DesktopWorkspace() {
     dispatchComposerLand(task, client, paletteGitCommands(true)?.land ?? null, (message) =>
       setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
     )
+  }
+  function acceptLandingFollowUp(client: WakuClient, offer: LandingFollowUp) {
+    const slot = landingFollowUp(client)
+    const task = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
+    if (!task || !matchesFollowUp(task, offer) || slot.offer?.id !== offer.id ||
+        slot.offer.phase !== offer.phase || selectedTerminalId) return
+    const visit = navigationVersion.current
+    const current = () => visit === navigationVersion.current && client.connected &&
+      slot.offer?.id === offer.id
+    if (offer.phase === 'push') {
+      const git = paletteGitCommands(true)
+      if (git?.client !== client || git.cwd !== offer.cwd || !git.commit ||
+          git.commit.pendingCommit || !git.syncScope.current()) return
+      void git.pushBase(current, failure => setPushRecovery({ failure, scope: git.syncScope }), offer)
+      return
+    }
+    acceptArchive(client, offer, () => {
+      if (!current() || archive.working || !archivableTask(task)) return false
+      const git = paletteGitCommands(true)
+      if (git?.client !== client || git.cwd !== offer.cwd || !git.syncScope.current()) return false
+      if (remoteSelected) {
+        if (!remoteRow || remoteRow.status) return false
+        archiveRemoteTask(task, remoteRow.target)
+      } else archive.archive([task])
+      return true
+    })
   }
   function openGitResult(recovery?: GitRecoveryPanel) {
     if (desktopPreferences.gitPanel) setTaskPanel('git')
@@ -6046,6 +6074,7 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
+    <LandingFollowUpAction.Provider value={acceptLandingFollowUp}>
     <ShowPushFailure.Provider value={showPushFailure}>
     <LandingTasks.Provider value={(client) => {
       if (client === connectedClient) return taskState ?? undefined
@@ -8565,6 +8594,7 @@ function DesktopWorkspace() {
     </CommitReminder.Provider>
     </LandingTasks.Provider>
     </ShowPushFailure.Provider>
+    </LandingFollowUpAction.Provider>
     </GithubInboxProvider>
   )
 }

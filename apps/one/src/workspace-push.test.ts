@@ -1,3 +1,4 @@
+import { landingFollowUp, offerLandedPush } from './landing-follow-up'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { emptyPushDraft } from './composer-drafts'
@@ -45,7 +46,7 @@ function fixture() {
             state: { upstream: state.tracked ? 'origin/' + op.base : null, ahead: state.ahead },
           })
         case 'pushBase':
-          return reply({ type: 'pushBase', outcome: { pushed: { upstream: 'origin/' + op.base } } })
+          return reply({ type: 'pushBase', outcome: { pushed: { base: op.base, upstream: 'origin/' + op.base } } })
         case 'inspectGitPanel': {
           const snapshot = {
             head: state.head,
@@ -165,4 +166,25 @@ test('the palette checkout lock blocks concurrent shortcuts and reconnects cance
     if (original) Object.defineProperty(globalThis, 'localStorage', original)
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
+})
+
+test('a fresh follow-up uses the confirmed landing base before its receipt becomes visible', async () => {
+  const { client, task, calls, state } = fixture()
+  task.workspace = { kind: 'worktree', path: '/repo', name: 'topic', baseBranch: 'main' }
+  const owner = { daemon: 'east', taskId: task.id, cwd: '/repo', historyGeneration: 0, incognito: false }
+  const slot = landingFollowUp(client)
+  const push = () => pushWorkspaceBranch(client, task, owner.cwd, () => true, slot.offer!)
+  offerLandedPush(client, owner, 'fresh')
+  await push()
+  expect(calls.at(-1)).toEqual({ type: 'pushBase', cwd: '/repo', base: 'fresh' })
+  expect(slot.offer?.phase).toBe('archive')
+  offerLandedPush(client, owner, 'fresh')
+  state.ahead = 0
+  await push()
+  expect(slot.offer?.phase).toBe('archive')
+  offerLandedPush(client, owner, 'fresh')
+  state.tracked = false
+  await push()
+  expect(slot.offer).toBeNull()
+  expect(calls.filter(op => op.type === 'pushBase')).toHaveLength(1)
 })

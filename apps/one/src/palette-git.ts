@@ -1,3 +1,4 @@
+import type { LandingFollowUp } from './landing-follow-up'
 import type { LandingOwner } from './auto-resolve-landing'
 import type { AutomaticConflict } from './auto-resolve-sync'
 import { pickerConflict, type SyncResolution } from './palette-sync'
@@ -149,6 +150,7 @@ export function paletteGit(
     action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string } | 'push-base',
     ready: () => boolean = () => true,
     failed?: (failure: BasePushFailure) => void,
+    expected?: LandingFollowUp,
   ) {
     if (pendingCommit !== null || !current() || !client?.connected || !cwd) return
     if (recovering && !commands.some(([kind]) => kind === action)) return
@@ -169,7 +171,7 @@ export function paletteGit(
     try {
       if (action === 'push-base') {
         if (!task) return
-        const message = await pushWorkspaceBranch(client, task, cwd, visit.current)
+        const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected)
         if (message && current()) {
           notify(message)
           refresh(false)
@@ -341,8 +343,8 @@ export function paletteGit(
         : null,
     acknowledgeLanding: landing ? () => reviewLanding(true) : null,
     commands,
-    pushBase: (ready: () => boolean, failed?: (failure: BasePushFailure) => void) =>
-      execute('push-base', ready, failed),
+    pushBase: (ready: () => boolean, failed?: (failure: BasePushFailure) => void, expected?: LandingFollowUp) =>
+      execute('push-base', ready, failed, expected),
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

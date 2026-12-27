@@ -1,3 +1,4 @@
+import { landingFollowUp } from './landing-follow-up'
 import { landingReceipts } from './landing-receipt'
 import { landingMessage } from './landing-message'
 import { prepareLandingResolution, type LandingResolution } from './auto-resolve-landing'
@@ -305,6 +306,7 @@ test('only the original already-landed submission can request a commit reminder'
     let reminders = 0
     await landTask(f.owner, f.task, 'east', f.storage, () => true, () => {}, () => {},
       undefined, () => { reminders++ })
+    expect(landingFollowUp(f.owner).offer?.phase).toBe(mode === 'landed' ? 'push' : undefined)
     expect(reminders).toBe(mode === 'legacy' || mode === 'queued' ? 1 : 0)
   }
 })

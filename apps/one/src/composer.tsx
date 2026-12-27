@@ -1,4 +1,5 @@
-import { LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
+import { clearLandingFollowUp, landingFollowUp, matchesFollowUp } from './landing-follow-up'
+import { LandingFollowUpAction, LandSuggestionChip, useLandSuggestion } from './land-suggestion-chip'
 import type { LandCandidate } from './land-suggestion'
 import { ComposerProject } from './composer-project'
 import { ComposerWorkspace } from './composer-workspace'
@@ -599,6 +600,7 @@ function EditableComposer({
           )
         : undefined
       const queuedId = await send(task, text, attachments, steer, annotations)
+      clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
       if (queuedId) await store.finishQueueSave(draftTarget, queuedId)
       if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
@@ -661,12 +663,20 @@ function EditableComposer({
   const landOffer = useLandSuggestion(
     client, landCheckout, suggestLand && client?.connected ? landTurn ?? null : null,
   )
-  const showLand = !approval && approvalShortcut && !!landOffer
+  const followUpAction = useContext(LandingFollowUpAction)
+  const { offer } = useSnapshot(landingFollowUp(client))
+  const followUp = followUpAction && offer && matchesFollowUp(task, offer) &&
+    landCheckout === JSON.stringify([offer.daemon, offer.cwd]) ? offer : null
+  const suggestion = followUp
+    ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
+    : landOffer ? 'Land' : null
+  const showSuggestion = !approval && approvalShortcut && !!suggestion
   function acceptSuggestion() {
     const field = input.current as HTMLTextAreaElement | null
     if (!approvalShortcut || field?.value?.trim() !== '' || pickingRef.current ||
       transitioningRef.current || !emptyApprovalDraft(store.drafts[draftTarget.id])) return
     if (approval) approval.approve()
+    else if (client && followUp) followUpAction?.(client, followUp)
     else if (client && landOffer?.()) onLand(task, client)
   }
   return (
@@ -701,7 +711,7 @@ function EditableComposer({
       {picker.popup}
       {filePicker.popup}
       {workItemPicker.popup}
-      {showLand && <LandSuggestionChip accept={acceptSuggestion} />}
+      {showSuggestion && <LandSuggestionChip label={suggestion} accept={acceptSuggestion} />}
       {approval && (
         <PlanApprovalChip approve={approval.approve} shortcut={approvalShortcut}
           error={approval.error} disabled={approvalBlocked} />
@@ -888,7 +898,7 @@ function EditableComposer({
             )
               return
             event.preventDefault()
-            if ((approval || showLand) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
+            if ((approval || showSuggestion) && approvalShortcut && (event.metaKey || event.ctrlKey)) {
               if (!event.repeat) acceptSuggestion()
               return
             }

@@ -1,3 +1,4 @@
+import { beginFollowUpPush } from './landing-follow-up'
 import { beginGitOperation } from './git-operation'
 import type { WakuClient } from '@waku/client'
 
@@ -24,6 +25,8 @@ export async function pushLandedBase(
 ) {
   const finish = checkout ? beginGitOperation(checkout) : undefined
   if (checkout && !finish) throw new Error('Another Git operation is still running.')
+  let settle: ReturnType<typeof beginFollowUpPush>
+  let confirmed = false
   try {
     if (!current() || !client.connected) throw new Error('The selected checkout changed.')
     const reply = await client.request({
@@ -37,6 +40,7 @@ export async function pushLandedBase(
       reply.result.state.upstream !== reviewedUpstream
     )
       throw new Error('The upstream changed. Review the push target.')
+    settle = beginFollowUpPush(client, cwd, base)
     const response = await client
       .request({
         type: 'workspace',
@@ -68,11 +72,13 @@ export async function pushLandedBase(
       )
     }
     if ('noUpstream' in outcome) throw new Error('The base branch has no upstream.')
-    const destination = 'pushed' in outcome ? outcome.pushed.upstream : outcome.upToDate.upstream
-    if (destination !== reviewedUpstream)
+    const destination = 'pushed' in outcome ? outcome.pushed : outcome.upToDate
+    if (destination.base !== base || destination.upstream !== reviewedUpstream)
       throw new Error('The push target changed. Check the remote.')
+    confirmed = true
     return 'pushed' in outcome
   } finally {
+    settle?.(confirmed)
     finish?.()
   }
 }

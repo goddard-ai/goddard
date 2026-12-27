@@ -1,3 +1,4 @@
+import { offerLandedPush } from './landing-follow-up'
 import { landingJobMessage, landingMessage, landingOutcomeMessage } from './landing-message'
 import type { LandingResolution } from './auto-resolve-landing'
 import { landingCheckout, verifyLandingCheckout } from './git-landing-recovery'
@@ -255,11 +256,13 @@ export async function landTask(
         return true
       }
       id = admitted.id
+      if (submitted === id && 'landed' in outcome) offerLandedPush(client, owner, outcome.landed.base)
       if (submitted === id && 'alreadyLanded' in outcome && current()) alreadyLanded?.()
       if (submitted === id && 'conflict' in outcome) stopped?.({ jobId: id })
     } else {
       show(label)
       outcome = await legacyLand(client, owner, base, storage, stopped)
+      if ('landed' in outcome) offerLandedPush(client, owner, outcome.landed.base)
       if ('alreadyLanded' in outcome && current()) alreadyLanded?.()
     }
     const result = landingOutcomeMessage(id, outcome)

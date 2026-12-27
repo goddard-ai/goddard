@@ -1,3 +1,4 @@
+import { offerLandedPush } from './landing-follow-up'
 import { AutoResolveLanding, CommitReminder, LandingTasks } from './git-panel-toggle'
 import { useGitModalKeys } from './use-git-shortcuts'
 import { GitSyncConflict } from './git-sync-conflict'
@@ -222,6 +223,10 @@ function QueuedLanding({
       landingTasks(client),
     ).then(async (result) => {
       const job = store.get(taskId, cwd).job
+      if ('landed' in result && submitted && job?.id === submitted && job.taskId === taskId &&
+          job.kind === 'land' && await verifyLandingCheckout(client, cwd, job).catch(() => false)) {
+        offerLandedPush(client, { daemon, taskId, cwd, historyGeneration, incognito }, result.landed.base)
+      }
       if (remind && submitted && job?.id === submitted && job.taskId === taskId &&
           'alreadyLanded' in result && current() && await verifyLandingCheckout(client, cwd, job) && current()) {
         remind({ scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
@@ -554,6 +559,8 @@ function LegacyLanding({
         }
       } else {
         clearState(marker)
+        if ('landed' in outcome)
+          offerLandedPush(client, { daemon, taskId, cwd, historyGeneration, incognito }, outcome.landed.base)
         if ('alreadyLanded' in outcome && current())
           remind?.({ scope: { client, daemon, cwd, current, remoteOwner: remoteScope },
             landingTaskId: taskId, historyGeneration, incognito })
