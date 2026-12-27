@@ -4502,7 +4502,7 @@ function DesktopWorkspace() {
         edit.target,
         edit.text,
         edit.originalMessageVersion,
-        async (session, prompt, attachments, replacement) => {
+        async (session, prompt, attachments, replacement, assertReady) => {
           await sendPrompt(
             client,
             session,
@@ -4516,12 +4516,11 @@ function DesktopWorkspace() {
             true,
             replacement,
             undefined,
-            () => {
-              if (!current()) throw new Error('The selected task changed.')
-            },
+            assertReady,
           )
         },
         current,
+        { daemon: daemonIdentity },
       )
       refreshWorkspace.current?.()
       if (result.kind === 'complete') {

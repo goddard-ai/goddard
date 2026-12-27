@@ -25,6 +25,7 @@ export function createRemoteRewind(
   drafts: ReturnType<typeof createComposerDraftStore>,
   queue: RemoteQueue,
   observe: (task: AgentSession) => Promise<void>,
+  gitDaemon: string,
 ) {
   const flow = workflow(storage, scope)
   const fence = (id: string) => fenceRemoteRewind(queue, id)
@@ -65,7 +66,7 @@ export function createRemoteRewind(
           edit.target,
           edit.text,
           edit.originalMessageVersion,
-          async (session, prompt, attachments, replacement) => {
+          async (session, prompt, attachments, replacement, assertReady) => {
             await sendPrompt(
               client,
               session,
@@ -81,10 +82,11 @@ export function createRemoteRewind(
               true,
               replacement,
               undefined,
-              assertCurrent,
+              assertReady,
             )
           },
           active,
+          { daemon: gitDaemon, remoteScope: scope },
         )
       } finally {
         drafts.endSend(id)

@@ -26,6 +26,7 @@ test('remote rewind holds follow-ups through preflight and releases them after n
   const client = {
     connected: true,
     checkedRewindAvailable: true,
+    subscribeConnectionState: () => () => {},
     async request(command: { type: string }) {
       calls.push(command.type)
       if (command.type === 'hydrateSession') return { type: 'session', session: task }
@@ -61,6 +62,7 @@ test('remote rewind holds follow-ups through preflight and releases them after n
     drafts,
     queue,
     async () => {},
+    'remote-project',
   )
   await expect(
     rewind.execute({
@@ -106,6 +108,7 @@ test('rewind recovery keeps one queue fence across transcript remounts', () => {
     drafts,
     queue,
     async () => {},
+    'remote-project',
   )
   const second = createRemoteRewind(
     storage,
@@ -115,6 +118,7 @@ test('rewind recovery keeps one queue fence across transcript remounts', () => {
     drafts,
     queue,
     async () => {},
+    'remote-project',
   )
   expect(first.fence('task')).toBe(true)
   expect(second.fence('task')).toBe(true)

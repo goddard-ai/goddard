@@ -58,6 +58,7 @@ export function RemoteRewindTranscript({
     setEdit(undefined)
     if (!git || !queue || !client) return
     const current = git.current
+    const gitDaemon = git.target.daemon
     const activeQueue = queue
     const scheduleRetry = () => {
       if (cancelled || !current() || retry !== undefined) return
@@ -82,6 +83,7 @@ export function RemoteRewindTranscript({
           drafts,
           activeQueue,
           observe,
+          gitDaemon,
         )
         const saved = next.flow.pending(task.id)
         if (cancelled || !current()) return
@@ -120,6 +122,7 @@ export function RemoteRewindTranscript({
     git?.client,
     git?.task.id,
     git?.target.cwd,
+    git?.target.daemon,
     git?.target.projectPath,
     git?.target.base,
     git?.target.linked,

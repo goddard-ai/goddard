@@ -1,0 +1,1 @@
+- One prevents rewind from overlapping Git operations and refreshes open checkout views after a rewind, even when the reply is lost.

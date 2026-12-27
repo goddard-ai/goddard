@@ -1,9 +1,13 @@
 import {
   attachmentPromptToken,
+  observedLanding,
   type AgentSession,
   type MessageAttachment,
   type WakuClient,
 } from '@waku/client'
+import { beginGitOperation, gitPanelFor, requireClearGitJournal, watchGitCheckout } from './git-operation'
+import { pendingLandingConflict } from './git-landing-recovery'
+import { invalidateCheckout } from './workspace-invalidation'
 import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
 
 export type PendingRewind = {
@@ -183,8 +187,10 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
       prompt: string,
       attachments: MessageAttachment[],
       replacement: { turnId: string; messageId: string },
+      assertReady: () => void,
     ) => Promise<void>,
     current: () => boolean = () => true,
+    git: { daemon: string; remoteScope?: string } = { daemon: 'local' },
   ): Promise<RewindOutcome> {
     if (!client.checkedRewindAvailable)
       throw new Error('This daemon does not support checked rewind.')
@@ -192,10 +198,19 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
       throw new Error(
         'A rewind is already pending for this task. Inspect the task before retrying.',
       )
-    active.add(target.taskId)
+    // The rewind journal belongs to a transport. Git locks belong to a
+    // checkout, which may be shared by other tasks on the same daemon.
+    const { taskId, cwd } = target
+    const checkout = JSON.stringify([git.daemon, cwd])
+    const finish = beginGitOperation(checkout)
+    if (!finish) throw new Error('Another Git operation is still running.')
+    let visit: ReturnType<typeof watchGitCheckout> | undefined
+    let panel: ReturnType<typeof gitPanelFor>
+    active.add(taskId)
     try {
+      visit = watchGitCheckout(client, current)
       const prepared = await inspectMessageRewind(client, target)
-      if (!current()) throw new Error('The selected task changed.')
+      if (!visit.current()) throw new Error('The selected task changed.')
       if (!client.checkedRewindAvailable)
         throw new Error('This daemon does not support checked rewind.')
       if (prepared.task.incognito) throw new Error('Rewinding incognito tasks is not available.')
@@ -216,6 +231,25 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
         phase: 'rewinding',
         replacement,
       }
+      const assertReady = () => {
+        if (!visit?.current()) throw new Error('The selected task changed. Review the saved edit.')
+        if (!client.checkedRewindAvailable)
+          throw new Error('This daemon does not support checked rewind. Review the saved edit.')
+        requireClearGitJournal(storage, checkout)
+        const landing = observedLanding(client, taskId, cwd)
+        if (
+          storage.getItem('goddard.one.legacy-landing:' + checkout) !== null ||
+          (landing && landing.phase !== 'known') ||
+          landing?.job?.state === 'queued' ||
+          landing?.job?.state === 'running' ||
+          pendingLandingConflict(storage, landing, git.daemon, cwd, taskId, git.remoteScope, client)
+        ) throw new Error('Check the checkout and pending Git operations.')
+      }
+      const mounted = gitPanelFor(checkout)
+      if (mounted && !mounted.available()) throw new Error('Another Git operation needs attention.')
+      assertReady()
+      panel = mounted
+      panel?.changing(true)
       let raw = writeRecord(target.taskId, null, record)
       let session: AgentSession
       let warning: string | null
@@ -251,16 +285,17 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
           phase: 'rewinding',
           message: cause instanceof Error ? cause.message : 'Could not confirm the rewind.',
         }
+      } finally {
+        // The daemon may have restored files even if its acknowledgement was lost.
+        invalidateCheckout(client, cwd, taskId)
       }
       try {
         record = { ...record, phase: 'rewound' }
         raw = writeRecord(target.taskId, raw, record)
-        if (!current()) throw new Error('The selected task changed. Review the saved edit.')
-        if (!client.checkedRewindAvailable)
-          throw new Error('This daemon does not support checked rewind. Review the saved edit.')
+        assertReady()
         record = { ...record, phase: 'sending' }
         raw = writeRecord(target.taskId, raw, record)
-        await send(session, prompt, attachments, replacement)
+        await send(session, prompt, attachments, replacement, assertReady)
         if (storage.getItem(key(target.taskId)) !== raw)
           throw new Error('The saved rewind changed. Inspect the task before continuing.')
         storage.removeItem(key(target.taskId))
@@ -276,7 +311,10 @@ export function createRewindWorkflow(storage: Storage, scope: string) {
         }
       }
     } finally {
-      active.delete(target.taskId)
+      active.delete(taskId)
+      visit?.stop()
+      finish()
+      panel?.changing(false)
     }
   }
 

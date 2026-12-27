@@ -1,6 +1,9 @@
+import { beginGitOperation, pendingGitOperation } from './git-operation'
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
-import { attachmentPromptToken, type AgentSession, type WakuClient } from '@waku/client'
+import { attachmentPromptToken, type WakuClient } from '@waku/client'
 import {
+  type PendingRewind,
   createRewindWorkflow,
   inspectRewindReplacement,
   rewindMessageVersion,
@@ -39,7 +42,7 @@ function fixture() {
     metadata_revision: 1,
     workspace: { kind: 'worktree', path: '/work' },
     turns: [{ id: 'turn', turn_count: 2, status: 'completed', provider_turn_started: true }],
-    messages: [{ id: 'message', turn_id: 'turn', role: 'user', content: 'old', attachments: [] }],
+    messages: [{ id: 'message', turn_id: 'turn', role: 'user' as const, content: 'old', attachments: [], created_at: 0, streaming: false }],
   }
   const target = {
     taskId: 'task',
@@ -52,7 +55,12 @@ function fixture() {
   const calls: string[] = []
   const requests: unknown[] = []
   let rewindFails = false
+  let connection: ((state: 'connected' | 'disconnected') => void) | undefined
   const client = {
+    subscribeConnectionState(listener: NonNullable<typeof connection>) {
+      connection = listener
+      return () => { connection = undefined }
+    },
     checkedRewindAvailable: true,
     request: async (command: { type: string }) => {
       calls.push(command.type)
@@ -80,7 +88,11 @@ function fixture() {
     calls,
     requests,
     task,
-    version: rewindMessageVersion(task.messages[0] as AgentSession['messages'][number]),
+    version: rewindMessageVersion(task.messages[0]!),
+    reconnect() {
+      connection?.('disconnected')
+      connection?.('connected')
+    },
     failRewind: () => {
       rewindFails = true
     },
@@ -248,7 +260,7 @@ test('rewind refuses a message changed while the editor was open', async () => {
 test('legacy recovery records remain readable and malformed replacement identities fail closed', async () => {
   const item = fixture()
   const key = 'goddard.one.rewind.v1:daemon:task'
-  const legacy = {
+  const legacy: PendingRewind = {
     version: 1,
     target: item.target,
     prompt: 'edited',
@@ -267,7 +279,7 @@ test('legacy recovery records remain readable and malformed replacement identiti
 test('damaged recovery targets and attachments cannot be restored or replaced', async () => {
   const item = fixture()
   const key = 'goddard.one.rewind.v1:daemon:task'
-  const record = {
+  const record: PendingRewind = {
     version: 1,
     target: item.target,
     prompt: 'edited',
@@ -459,4 +471,80 @@ test('rewind recovery surfaces the daemon error and distinguishes unsent from un
     'The task was rewound. The replacement message was not sent.',
   )
   expect(rewindRecoveryNotice('sending')).toContain('may have been sent')
+})
+
+test('rewind owns the Git checkout until the reply and refreshes shared views even on reply loss', async () => {
+  for (const lost of [false, true]) {
+    const f = fixture()
+    if (lost) f.failRewind()
+    const flow = createRewindWorkflow(f.storage, 'history')
+    const checkout = JSON.stringify(['local', '/work'])
+    const refreshed: string[] = []
+    for (const path of ['/work', '/work/sub', '/other'])
+      subscribeWorkspaceInvalidation(f.client, path, () => refreshed.push(path), path)
+    const original = f.client.request.bind(f.client)
+    let locked = false
+    f.client.request = (async (...args: Parameters<WakuClient['request']>) => {
+      if (args[0].type === 'rewindSessionToMessageChecked')
+        locked = !!pendingGitOperation(checkout)
+      return original(...args)
+    }) as WakuClient['request']
+    const result = await flow.execute(f.client, f.target, 'edit', f.version, async () => {
+      expect(refreshed).toEqual(['/work', '/work/sub'])
+    })
+    expect(locked).toBeTrue()
+    expect(result.kind).toBe(lost ? 'uncertain' : 'complete')
+    expect(refreshed).toEqual(['/work', '/work/sub'])
+    expect(pendingGitOperation(checkout)).toBeUndefined()
+  }
+})
+
+test('rewind respects remote Git locks and recovery appearing during checkpoint reads', async () => {
+  const daemon = JSON.stringify(['remote', 'host', 'project'])
+  const checkout = JSON.stringify([daemon, '/work'])
+  for (const name of ['busy', 'pending-commit', 'pending-sync', 'legacy-landing', 'reconnect']) {
+    const f = fixture()
+    const flow = createRewindWorkflow(f.storage, 'transport')
+    const finish = name === 'busy' ? beginGitOperation(checkout) : null
+    const original = f.client.request.bind(f.client)
+    const key = 'goddard.one.' + name + ':' + checkout
+    f.client.request = (async (...args: Parameters<WakuClient['request']>) => {
+      if (args[0].type === 'workspace') {
+        if (name === 'reconnect') f.reconnect()
+        else f.storage.setItem(key, 'pending')
+      }
+      return original(...args)
+    }) as WakuClient['request']
+    try {
+      await expect(flow.execute(f.client, f.target, 'edit', f.version, async () => {},
+        () => true, { daemon, remoteScope: 'transport' })).rejects.toThrow()
+      expect(f.calls).not.toContain('rewindSessionToMessageChecked')
+      expect(flow.pending('task')).toBeNull()
+      if (name.startsWith('pending') || name === 'legacy-landing')
+        expect(f.storage.getItem(key)).toBe('pending')
+    } finally {
+      finish?.()
+    }
+    expect(pendingGitOperation(checkout)).toBeUndefined()
+  }
+})
+
+test('replacement preflight detects reconnect or new recovery after a confirmed rewind', async () => {
+  for (const mode of ['reconnect', 'sync']) {
+    const f = fixture()
+    const flow = createRewindWorkflow(f.storage, 'history')
+    let dispatched = false
+    const result = await flow.execute(f.client, f.target, 'edit', f.version,
+      async (_session, _text, _attachments, _replacement, assertReady) => {
+        assertReady()
+        if (mode === 'reconnect') f.reconnect()
+        else f.storage.setItem('goddard.one.pending-sync:["local","/work"]', 'new sync')
+        assertReady()
+        dispatched = true
+      })
+    expect(dispatched).toBeFalse()
+    expect(result).toMatchObject({ kind: 'uncertain', phase: 'sending' })
+    expect(flow.pending('task')?.prompt).toBe('edit')
+    expect(pendingGitOperation('["local","/work"]')).toBeUndefined()
+  }
 })

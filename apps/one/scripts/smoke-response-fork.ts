@@ -1,3 +1,5 @@
+import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
+import { beginGitOperation, pendingGitOperation } from '../src/git-operation'
 import { loadComposerDrafts, type AgentSession, type Project, type WakuClient } from '@waku/client'
 import { deepEqual, equal, ok, rejects, throws } from 'node:assert/strict'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -309,9 +311,23 @@ async function checkProviderRewind(
     throw new Error('Fixture stopped before replacement submission.')
   }
   const execute = () => flow.execute(client, target, prompt, version, failSend)
+  const checkout = JSON.stringify(['local', cwd])
+  let refreshes = 0
+  const unsubscribe = subscribeWorkspaceInvalidation(client, 'shared-view', () => refreshes++, cwd)
+  const release = beginGitOperation(checkout)
+  ok(release)
+  try {
+    await rejects(execute(), /Git operation/)
+    equal(flow.pending(source.id), null)
+    equal(refreshes, 0)
+  } finally {
+    release()
+  }
   const mode = join(peer, 'mode')
   await writeFile(mode, 'rejected')
   const refused = await execute()
+  equal(refreshes, 1)
+  equal(pendingGitOperation(checkout), undefined)
   ok(refused.kind === 'uncertain' && refused.phase === 'rewinding')
   ok(
     refused.message.includes('provider rewind') &&
@@ -327,6 +343,9 @@ async function checkProviderRewind(
 
   await writeFile(mode, 'rewind')
   const retry = await execute()
+  unsubscribe()
+  equal(refreshes, 2)
+  equal(pendingGitOperation(checkout), undefined)
   ok(retry.kind === 'uncertain' && retry.phase === 'sending', JSON.stringify(retry))
   equal(sends, 1)
   equal(await readFile(join(cwd, 'unstaged.txt'), 'utf8'), 'answer two\n')
