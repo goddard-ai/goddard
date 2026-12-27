@@ -197,3 +197,24 @@ func (s *Store) Remove(peer string) error {
 	})
 	return err
 }
+
+// SetNickname returns the new local label. The peer's reported name stays
+// intact so clearing the override restores it without a network round trip.
+func (s *Store) SetNickname(peer, nickname string) (string, error) {
+	label := strings.TrimSpace(nickname)
+	_, err := s.update(func(d *document) error {
+		f, ok := d.Friends[peer]
+		if !ok {
+			return errors.New("no friend with that code")
+		}
+		if label == "" {
+			f.Nickname = nil
+			label = f.Name
+		} else {
+			f.Nickname = &label
+		}
+		d.Friends[peer] = f
+		return nil
+	})
+	return label, err
+}

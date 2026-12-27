@@ -218,7 +218,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	friendStore := &friends.Store{Dir: filepath.Join(root, "share"), DefaultName: daemonName, Publish: hub.BroadcastFriendsChanged}
 	peers := friends.NewNetwork(ctx, friendStore, filepath.Join(filepath.Dir(executable), "goddard-iroh"))
 	defer peers.Close()
-	contacts := &backend.FriendsBackend{Store: friendStore, Network: peers, Fallback: automations}
+	contacts := &backend.FriendsBackend{Store: friendStore, Network: peers, RenameSessions: state.Live.RenameFriendSessions, Fallback: automations}
 	pairing, err := backend.OpenPairing(filepath.Join(root, "paired-clients.json"), daemonName, hub, contacts)
 	if err != nil {
 		return fmt.Errorf("load paired clients: %w", err)

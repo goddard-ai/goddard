@@ -136,3 +136,44 @@ func TestFriendSyncConfig(t *testing.T) {
 		t.Fatal("lost persisted config or extensions")
 	}
 }
+
+func TestFriendNickname(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "friends.json"), []byte(`{"friends":{"peer":{"node_id":"peer","name":"Alice","added_at_ms":1}},"requests":[]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var label string
+	b := FriendsBackend{Store: &friends.Store{Dir: dir}, RenameSessions: func(_ context.Context, peer, name string) error {
+		if peer != "peer" {
+			t.Fatal("wrong peer")
+		}
+		label = name
+		return nil
+	}}
+	for _, tc := range []struct{ value, want string }{{`" Ally "`, "Ally"}, {`null`, "Alice"}, {`"Other"`, "Other"}, {`"  "`, "Alice"}} {
+		cmd := json.RawMessage(`{"type":"setFriendNickname","nodeId":"peer","nickname":` + tc.value + `}`)
+		if _, err := b.Handle(t.Context(), transport.Request{Command: cmd}, ""); err != nil {
+			t.Fatal(err)
+		}
+		if label != tc.want {
+			t.Fatalf("expected %q, got %q", tc.want, label)
+		}
+		raw, err := b.Store.State()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snap struct {
+			Friends []struct {
+				Name     string
+				Nickname *string
+			}
+		}
+		if json.Unmarshal(raw, &snap) != nil || len(snap.Friends) != 1 || snap.Friends[0].Name != "Alice" {
+			t.Fatal("lost reported name")
+		}
+		nick := snap.Friends[0].Nickname
+		if label == "Alice" && nick != nil || label != "Alice" && (nick == nil || *nick != label) {
+			t.Fatal("wrong override")
+		}
+	}
+}

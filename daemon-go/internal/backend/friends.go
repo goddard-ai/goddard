@@ -5,15 +5,18 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 
 	"github.com/goddard-ai/goddard/daemon-go/internal/friends"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
 
 type FriendsBackend struct {
-	Store    *friends.Store
-	Network  *friends.Network
-	Fallback transport.RequestBackend
+	RenameSessions func(context.Context, string, string) error
+	renameMu       sync.Mutex
+	Store          *friends.Store
+	Network        *friends.Network
+	Fallback       transport.RequestBackend
 }
 
 func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
@@ -27,7 +30,7 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 	}
 	var key string
 	switch kind {
-	case "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
+	case "setFriendNickname", "sendFriendRequest", "respondFriendRequest", "probeFriend", "getFriends", "setFriendSyncConfig", "getFriendSyncBranches":
 	case "setFriendDisplayName":
 		key = "name"
 	case "withdrawFriendRequest", "removeFriend":
@@ -45,6 +48,30 @@ func (b *FriendsBackend) Handle(ctx context.Context, request transport.Request, 
 		}
 		if err := b.peer(ctx, request.Command, kind); err != nil {
 			return nil, err
+		}
+		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+	case "setFriendNickname":
+		fields, err := exactObject(request.Command, "type", "nodeId", "nickname")
+		if err != nil {
+			return nil, err
+		}
+		var peer *string
+		var nickname string
+		if json.Unmarshal(fields["nodeId"], &peer) != nil || peer == nil || fields["nickname"] != nil && json.Unmarshal(fields["nickname"], &nickname) != nil {
+			return nil, errors.New("invalid friend nickname")
+		}
+		// Serialize the document and catalog writes so concurrent edits finish
+		// with the same label in both stores.
+		b.renameMu.Lock()
+		defer b.renameMu.Unlock()
+		label, err := b.Store.SetNickname(*peer, nickname)
+		if err != nil {
+			return nil, err
+		}
+		if b.RenameSessions != nil {
+			if err := b.RenameSessions(ctx, *peer, label); err != nil {
+				return nil, err
+			}
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	case "getFriends":
