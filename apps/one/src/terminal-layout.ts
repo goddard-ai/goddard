@@ -214,6 +214,7 @@ export function readTerminalLayout(
       shell: {
         workingDirectory: directory(item.directory) ? item.directory : item.cwd,
         running: false,
+        initial: 'restoring',
         lastExit: null,
       },
     })

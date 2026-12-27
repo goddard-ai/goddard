@@ -13,7 +13,7 @@ import {
   taskPaneLimit,
   type PaneTree,
 } from './terminal-panes'
-import type { TerminalShellState } from './terminal-shell-state'
+import { initialTerminalShell, type TerminalShellState } from './terminal-shell-state'
 
 type Pane = {
   id: string
@@ -114,7 +114,7 @@ function createDock(owner: string, cwd: string) {
       started: false,
       exited: false,
       error: null,
-      shell: { workingDirectory: directory, running: false, lastExit: null },
+      shell: initialTerminalShell(directory, !!command),
     })
     if (groups) state.groups = groups
     select(id)

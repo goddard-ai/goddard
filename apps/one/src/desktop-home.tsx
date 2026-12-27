@@ -76,10 +76,11 @@ import {
 import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
-import { AlertDialog, ContextMenu } from 'one/ui'
+import { ContextMenu } from 'one/ui'
+import { TerminalCloseDialog } from './terminal-close-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
-import { applyTerminalShellEvent, successfulTerminalCompletion } from './terminal-shell-state'
+import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
 import { createDaemonConnection } from './daemon-connection'
@@ -4206,7 +4207,7 @@ function DesktopWorkspace() {
       openedAt: Date.now(),
       error: null,
       exited: false,
-      shell: { workingDirectory: launchDirectory, running: false, lastExit: null },
+      shell: initialTerminalShell(launchDirectory, !!command),
     }
     setTerminals((current) => [...current, terminal])
     if (background) return
@@ -4679,6 +4680,15 @@ function DesktopWorkspace() {
         ? null
         : remaining.findLast((item) => !item.owner || item.detached)?.id
       setSelectedTerminalId(survivor ?? fallback ?? null)
+      if (!survivor && !fallback && selectedTask) setComposerFocus(current => ({
+        taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+      }))
+    } else if (!survivor && selectedTask && ids.some(item => frames.has(item)) &&
+        (standaloneDock || (!sideTerminal && !remaining.some(item => item.owner === selectedTask.id && !item.detached)) ||
+          (showSideTerminal && pageTabs.length === 1))) {
+      setComposerFocus(current => ({
+        taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+      }))
     }
     if (terminal?.owner && !terminal.detached && ids.includes(terminalByTask[terminal.owner])) {
       const owner = terminal.owner
@@ -4697,8 +4707,8 @@ function DesktopWorkspace() {
   function requestCloseTerminal(id: string) {
     const terminal = terminals.find((item) => item.id === id)
     if (!terminal) return
-    if (terminal.exited) closeTerminal([id])
-    else setTerminalToClose([id])
+    if (terminalCloseReason([terminal], !!connectedClient?.connected)) setTerminalToClose([id])
+    else closeTerminal([id])
   }
 
   function openTerminals(cycle = true) {
@@ -5060,8 +5070,9 @@ function DesktopWorkspace() {
   function requestCloseGroup(id: string) {
     const group = sidebarTerminals.find(row => row.members.some(item => item.id === id))
     if (!group) return
-    if (group.members.length === 1) requestCloseTerminal(id)
-    else setTerminalToClose(group.members.map(item => item.id))
+    const ids = group.members.map(item => item.id)
+    if (terminalCloseReason(group.members, !!connectedClient?.connected)) setTerminalToClose(ids)
+    else closeTerminal(ids)
   }
   function closeTab(tab: PanelTab) {
     if (tab.kind === 'terminal') {
@@ -7089,37 +7100,20 @@ function DesktopWorkspace() {
           />
         </DesktopSidePanel>
       )}
-      <AlertDialog.Root
-        open={terminalToClose !== null}
-        onOpenChange={(open) => {
-          if (!open) setTerminalToClose(null)
+      <TerminalCloseDialog
+        count={terminalToClose?.length ?? 0}
+        title={closingTerminal?.customTitle || closingTerminal?.title}
+        running={terminals.some(item => terminalToClose?.includes(item.id) && item.shell.running)}
+        cancel={() => {
+          setTerminalToClose(null)
+          const pane = terminals.find(item => terminalToClose?.includes(item.id) && terminalIsVisible(item))
+          if (pane) {
+            setPaneFocus(pane.id)
+            setTerminalFocusRequest(current => current + 1)
+          }
         }}
-      >
-        <AlertDialog.Viewport>
-          <AlertDialog.Backdrop />
-          <AlertDialog.Popup className={styles.terminalCloseDialog}>
-            <AlertDialog.Title>
-              {terminalToClose && terminalToClose.length > 1
-                ? `Kill all ${terminalToClose.length} terminal panes?`
-                : `Kill ${closingTerminal?.customTitle || closingTerminal?.title || 'this terminal'}?`}
-            </AlertDialog.Title>
-            <AlertDialog.Description>
-              {terminalToClose && terminalToClose.length > 1
-                ? 'Closing this group will stop every shell and running command in it.'
-                : 'Closing the terminal will stop its shell and any running command.'}
-            </AlertDialog.Description>
-            <button
-              type="button"
-              onClick={() => {
-                if (terminalToClose) closeTerminal(terminalToClose)
-              }}
-            >
-              Kill Terminal
-            </button>
-            <AlertDialog.Close>Cancel</AlertDialog.Close>
-          </AlertDialog.Popup>
-        </AlertDialog.Viewport>
-      </AlertDialog.Root>
+        confirm={() => { if (terminalToClose) closeTerminal(terminalToClose) }}
+      />
       {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel, activeTab?.id])}

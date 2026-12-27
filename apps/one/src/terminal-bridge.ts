@@ -1,7 +1,8 @@
 import type { CustomCommand, WakuClient } from '@waku/client'
 import { TerminalCheckout, type CheckoutTarget } from './terminal-checkout'
 import { TerminalSession } from './terminal-session'
-import { TerminalTitleParser, type TerminalTitleEvent } from './terminal-title'
+import { TerminalTitleParser } from './terminal-title'
+import type { TerminalShellEvent } from './terminal-shell-state'
 
 // Avoid relying on TextEncoder in the native JavaScript runtime.
 function encodeUtf8(text: string): Uint8Array {
@@ -44,7 +45,7 @@ export class TerminalBridge {
     private readonly events: {
       write: (base64: string) => Promise<void>
       title: (title: string) => void
-      shellEvent?: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
+      shellEvent?: (event: TerminalShellEvent) => void
       exit: () => void
       error: (message: string) => void
       shortcut?: (
@@ -100,7 +101,10 @@ export class TerminalBridge {
             this.checkout.invalidate()
             if (!this.disposed) events.missingOnRestore?.()
           }),
-        disconnected: () => this.checkout.invalidate(),
+        disconnected: () => {
+          this.checkout.invalidate()
+          if (!this.disposed) this.events.shellEvent?.({ type: 'disconnected' })
+        },
         reset: () => {
           this.checkout.invalidate()
           titles.reset()

@@ -2,7 +2,7 @@ import { confirmedClosingPanes, terminalRows } from './terminal-sidebar'
 import { SurfaceStrip } from './surface-chooser'
 import { DesktopSidePanelLayout, TerminalPanelResize } from './desktop-side-panel'
 import dockStyles from './remote-terminal-dock.style'
-import { AlertDialog } from 'one/ui'
+import { TerminalCloseDialog } from './terminal-close-dialog'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useContext, useEffect, useLayoutEffect, useState } from 'react'
 import type { useRemoteGit } from './remote-git-panel'
@@ -17,7 +17,7 @@ import { activateRemoteCloseRecovery, finishRemoteTerminalClose } from './remote
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import { terminalHistory } from './terminal-history.macos'
 import { paneFrames, paneGroup, paneIds, paneLimit, removePane, taskPaneLimit } from './terminal-panes'
-import { applyTerminalShellEvent } from './terminal-shell-state'
+import { applyTerminalShellEvent, terminalCloseReason } from './terminal-shell-state'
 import styles from './desktop-home.style'
 
 export type RemoteTerminalProps = {
@@ -219,7 +219,7 @@ export function RemoteTerminalDock({
     if (typeof action === 'object') {
       if (!state.panes.some(item => item.id === action.id && !item.closing)) return
       if (action.type === 'select') dock.select(action.id)
-      else setClosing(action.type === 'closeGroup'
+      else requestPaneClose(action.type === 'closeGroup'
         ? paneIds(paneGroup(state.groups, action.id))
         : [action.id])
     } else if (action === 'hide') hide()
@@ -256,13 +256,16 @@ export function RemoteTerminalDock({
     if (closing && !target) setClosing(null)
   }, [closing, target])
   const closeCount = closing?.length ?? 0
-  function confirmClose() {
-    if (!closing || !git.current()) return
-    setClosing(null)
-    const targets = confirmedClosingPanes(state.panes, state.groups, closing)
+  function requestPaneClose(ids: string[], confirmed = false) {
+    if (!git.current()) return
+    const targets = confirmedClosingPanes(state.panes, state.groups, ids)
     if (!targets) {
-      const remaining = state.panes.find(pane => closing.includes(pane.id))
+      const remaining = state.panes.find(pane => ids.includes(pane.id))
       if (remaining) remaining.error = 'The terminal group changed. Review it before closing.'
+      return
+    }
+    if (!confirmed && terminalCloseReason(targets, git.client.connected)) {
+      setClosing(ids)
       return
     }
     for (const pane of targets) {
@@ -285,6 +288,8 @@ export function RemoteTerminalDock({
       // Let TerminalView finish any in-flight open before sending close.
       pane.closing = true
     }
+    if (visible && (!side || layout?.showSideTerminal) && ids.includes(selected) &&
+        !state.panes.some(item => !item.closing)) focusComposer()
   }
   return (
     <>
@@ -313,17 +318,7 @@ export function RemoteTerminalDock({
             pane.error = 'Terminal process exited.'
           }
           function requestClose() {
-            if (!git.current()) return
-            if (!pane.exited) return setClosing([id])
-            if (closeState) {
-              try {
-                terminalHistory(closeState.scope, pane.scrollbackId ?? pane.id).remove()
-              } catch {
-                pane.error = 'Could not remove terminal history.'
-                return
-              }
-            }
-            dock.close(id)
+            requestPaneClose([id])
           }
           return (
             <section
@@ -480,30 +475,20 @@ export function RemoteTerminalDock({
         </div>
         {side && <TerminalPanelResize />}
       </div>
-      <AlertDialog.Root
-        open={!!target}
-        onOpenChange={(open) => {
-          if (!open) setClosing(null)
+      <TerminalCloseDialog
+        count={target ? closeCount : 0}
+        title={target?.title}
+        running={panes.some(item => closing?.includes(item.id) && item.shell.running)}
+        cancel={() => {
+          setClosing(null)
+          if (visible && (!side || layout?.showSideTerminal) && closing?.includes(selected))
+            state.focus++
         }}
-      >
-        <AlertDialog.Viewport>
-          <AlertDialog.Backdrop />
-          <AlertDialog.Popup className={styles.terminalCloseDialog}>
-            <AlertDialog.Title>
-              {closeCount > 1 ? `Kill all ${closeCount} terminal panes?` : `Kill ${target?.title || 'this terminal'}?`}
-            </AlertDialog.Title>
-            <AlertDialog.Description>
-              {closeCount > 1
-                ? 'Closing this group will stop every shell and running command in it.'
-                : 'Closing the terminal will stop its shell and any running command.'}
-            </AlertDialog.Description>
-            <button type="button" onClick={confirmClose}>
-              Kill Terminal
-            </button>
-            <AlertDialog.Close>Cancel</AlertDialog.Close>
-          </AlertDialog.Popup>
-        </AlertDialog.Viewport>
-      </AlertDialog.Root>
+        confirm={() => {
+          setClosing(null)
+          if (closing) requestPaneClose(closing, true)
+        }}
+      />
     </>
   )
 }

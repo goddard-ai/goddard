@@ -107,17 +107,6 @@ export default {
     _hover: { background: 'var(--selected)' },
     _focusVisible: { outline: '2px solid var(--accent)' },
   }),
-  terminalCloseDialog: css({
-    width: '460px',
-    maxWidth: '90%',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: '12px',
-    padding: '16px',
-    borderRadius: '21px',
-    background: 'var(--raised)',
-    color: 'var(--text)',
-  }),
   sidebarSearch: css({
     display: 'flex',
     alignItems: 'center',

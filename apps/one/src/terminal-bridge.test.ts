@@ -254,6 +254,7 @@ test('a slow checkout lookup allows typing and never cancels the new input', asy
 test('queued keys and pending checkout changes cannot cross a disconnect', async () => {
   let connection!: (state: 'connected' | 'disconnected') => void
   let resolveMetadata!: (value: unknown) => void
+  const signals: string[] = []
   const errors: string[] = []
   const writes: string[] = []
   const client = {
@@ -280,6 +281,7 @@ test('queued keys and pending checkout changes cannot cross a disconnect', async
   const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
     write: async () => {},
     title() {},
+    shellEvent: event => signals.push(event.type),
     exit() {},
     error: (message) => errors.push(message),
   })
@@ -287,6 +289,7 @@ test('queued keys and pending checkout changes cannot cross a disconnect', async
   await Bun.sleep(0)
   bridge.receive({ type: 'input', data: 'old' })
   connection('disconnected')
+  expect(signals).toEqual(['disconnected'])
   bridge.receive({ type: 'input', data: 'offline' })
   connection('connected')
   await Bun.sleep(0)

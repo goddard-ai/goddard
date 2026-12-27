@@ -254,7 +254,7 @@ test('a remote code block runs in a new task-root pane and its script is never p
   } as const
   dock.runCommand(command)
   const pane = dock.state.panes[1]!
-  expect(pane).toMatchObject({ cwd: '/repo', command, started: false })
+  expect(pane).toMatchObject({ cwd: '/repo', command, started: false, shell: { running: true, initial: 'launching' } })
   expect(dock.state.selected).toBe(pane.id)
   pane.started = true
   expect(remoteDock(host, 'task', '/repo').state.panes[1]?.started).toBe(true)
@@ -271,5 +271,6 @@ test('a remote code block runs in a new task-root pane and its script is never p
   restored.restoreLayout(storage, 'scope')
   expect(restored.state.panes[0]).toMatchObject({ id: pane.id, started: true, commandTerminal: true })
   expect(restored.state.panes[0]?.command).toBeUndefined()
+  expect(restored.state.panes[0]?.shell.initial).toBe('restoring')
   expect(restored.restore(pane.id, '/repo', owner, [])).toBe(false)
 })

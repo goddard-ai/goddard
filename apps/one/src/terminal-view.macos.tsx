@@ -17,7 +17,7 @@ import { TerminalFind } from './terminal-find'
 import { TerminalBridge } from './terminal-bridge'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
 import { terminalHtmlWithFont } from './terminal-font'
-import type { TerminalTitleEvent } from './terminal-title'
+import type { TerminalShellEvent } from './terminal-shell-state'
 
 /** An isolated native WebKit surface for the local terminal renderer. */
 export function TerminalView({
@@ -78,7 +78,7 @@ export function TerminalView({
   onServer?: (url: string) => void
   onOpenServer?: (inTab: boolean) => void
   onTitle: (title: string) => void
-  onShellEvent: (event: Exclude<TerminalTitleEvent, { type: 'title' }>) => void
+  onShellEvent: (event: TerminalShellEvent) => void
   onMissing: (directory: string) => void
   onExit: () => void
   onError: (message: string) => void
