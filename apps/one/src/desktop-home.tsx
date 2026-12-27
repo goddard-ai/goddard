@@ -158,6 +158,7 @@ import { PermissionCard, UserInputCard } from './attention-card'
 import {
   loadComposerTarget,
   needsFollowUpQueue,
+  PreparedTaskChangedError,
   PromptDeliveryUncertainError,
   sendLocalComposerPrompt,
   sendPrompt,
@@ -978,7 +979,11 @@ function DesktopWorkspace() {
 
   const inputDrafts = useRef(new Map<string, InputDraft>())
   const preparedDrafts = useRef(
-    new Map<string, ReturnType<typeof prepareNewTask> & { saved: boolean; uncertain: boolean }>(),
+    new Map<string, ReturnType<typeof prepareNewTask> & {
+      expectedProjectPath: string
+      saved: boolean
+      uncertain: boolean
+    }>(),
   )
   const [uncertainTaskIds, setUncertainTaskIds] = useState<Set<string>>(() => new Set())
   const [error, setError] = useState<string | null>(
@@ -7686,8 +7691,11 @@ function DesktopWorkspace() {
                     'The task has already been started with another message; open it to continue.',
                   )
                 if (!prepared) {
+                  const project = projects.find((entry) => entry.id === task.project_id)
+                  if (!project) throw new Error('The task project is unavailable.')
                   prepared = {
                     ...prepareNewTask(task, text, attachments, annotations),
+                    expectedProjectPath: project.path,
                     saved: false,
                     uncertain: false,
                   }
@@ -7723,7 +7731,7 @@ function DesktopWorkspace() {
                     task.incognito ? undefined : (ids) => drafts$.recordFirstPrompt(task.project_id, ids),
                   )
                 } catch (cause) {
-                  if (cause instanceof PromptDeliveryUncertainError) {
+                  if (cause instanceof PromptDeliveryUncertainError || cause instanceof PreparedTaskChangedError) {
                     prepared.uncertain = true
                     setUncertainTaskIds((current) => new Set(current).add(task.id))
                     refreshWorkspace.current?.()

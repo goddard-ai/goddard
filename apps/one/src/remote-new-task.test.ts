@@ -61,7 +61,12 @@ test('a reserved incognito command cannot start a regular remote task', async ()
   expect(claimed).toBe(false)
   expect(calls).toEqual(['loadTaskState'])
 })
-function fixture(switchAt = '', loseAck = false, worktree = false) {
+function fixture(
+  switchAt = '',
+  loseAck = false,
+  worktree = false,
+  change?: 'repoint' | 'started' | 'differentTurn' | 'startedDuringAttach',
+) {
   const calls: string[] = []
   let saved: AgentSession | undefined
   let current = true
@@ -76,13 +81,22 @@ function fixture(switchAt = '', loseAck = false, worktree = false) {
         case 'loadTaskState':
           return {
             type: 'taskState',
-            projects: [{ id: 'p', path: '/repo' }],
+            projects: [{ id: 'p', path: change === 'repoint' && saved ? '/moved' : '/repo' }],
             sessions: saved ? [saved] : [],
           }
         case 'saveTaskState':
           saved = command.sessions[0]
           return { type: 'taskStateSaved', sessions: [saved] }
         case 'hydrateSession':
+          if (saved && (change === 'started' ||
+              (change === 'startedDuringAttach' && calls.includes('attachSession'))))
+            return { type: 'session', session: {
+              ...saved, turns: [{ ...saved.turns[0], provider_turn_started: true }],
+            } }
+          if (saved && change === 'differentTurn')
+            return { type: 'session', session: {
+              ...saved, messages: [{ ...saved.messages[0], turn_id: 'other' }],
+            } }
           return { type: 'session', session: saved }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
@@ -227,4 +241,22 @@ test('failed checkout checkpoint stops before task update or prompt and reports 
   ).rejects.toThrow('/linked')
   expect(f.calls.filter((type) => type === 'saveTaskState')).toHaveLength(1)
   expect(f.calls).not.toContain('promptWithConfiguration')
+})
+
+test('a project repointed after task creation cannot receive the prepared prompt or worktree', async () => {
+  for (const worktree of [false, true]) {
+    const f = fixture('', false, worktree, 'repoint')
+    await expect(f.send()).rejects.toThrow('project checkout changed')
+    expect(f.calls).not.toContain('workspace')
+    expect(f.calls).not.toContain('attachSession')
+    expect(f.read().prompt).toBeUndefined()
+  }
+})
+
+test('a first prompt cannot replay a started turn or use another turn’s message', async () => {
+  for (const change of ['started', 'differentTurn', 'startedDuringAttach'] as const) {
+    const f = fixture('', false, false, change)
+    await expect(f.send()).rejects.toThrow('new task changed')
+    expect(f.read().prompt).toBeUndefined()
+  }
 })

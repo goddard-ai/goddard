@@ -1,0 +1,1 @@
+- One checks the original project checkout and first turn before sending a new task, preventing a second send if another client already started it.

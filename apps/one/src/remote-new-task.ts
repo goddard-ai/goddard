@@ -52,6 +52,6 @@ export async function startRemoteTask(
     attachments,
     annotations,
     check,
-    { ...prepared, worktreeCreated },
+    { ...prepared, expectedProjectPath: path, worktreeCreated },
   )
 }

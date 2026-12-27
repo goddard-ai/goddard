@@ -15,6 +15,8 @@ import {
 import type { AnnotationSubmission } from './annotation-submission'
 import { copyComposerWorkItems, expandKnownComposerWorkItems } from './composer-work-items'
 
+export class PreparedTaskChangedError extends Error {}
+
 export class PromptDeliveryUncertainError extends Error {
   constructor(
     message: string,
@@ -69,6 +71,18 @@ type PreparedPrompt = {
   messageId: string
   worktreeCreated?: (path: string) => void
   materializedWorktree?: MaterializedDraftWorktree
+}
+
+function assertUnsentFirstTurn(task: AgentSession, prepared: PreparedPrompt) {
+  const turn = task.turns.at(-1)
+  if (
+    turn?.id !== prepared.turnId ||
+    turn.status !== 'running' ||
+    turn.provider_turn_started ||
+    !task.messages.some((message) =>
+      message.id === prepared.messageId && message.turn_id === turn.id && message.role === 'user',
+    )
+  ) throw new PreparedTaskChangedError('The new task changed before its prompt was sent.')
 }
 
 function matchesMaterializedWorktree(actual: MaterializedWorktree, expected: MaterializedWorktree) {
@@ -199,13 +213,7 @@ async function submitPrompt(
   assertPromptTarget(selected, task, prepared)
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
-  if (
-    prepared &&
-    (task.turns.at(-1)?.id !== prepared.turnId ||
-      task.turns.at(-1)?.status !== 'running' ||
-      !task.messages.some((message) => message.id === prepared.messageId))
-  )
-    throw new Error('The new task changed before its prompt was sent.')
+  if (prepared) assertUnsentFirstTurn(task, prepared)
   if (
     queued &&
     ((temporaryQueue
@@ -223,7 +231,7 @@ async function submitPrompt(
   if (!project) throw new Error('The task project is unavailable.')
   if (prepared?.expectedProjectPath !== undefined &&
       (project.path !== prepared.expectedProjectPath || project.kind === 'friends'))
-    throw new Error('The project checkout changed before the prompt was sent.')
+    throw new PreparedTaskChangedError('The project checkout changed before the prompt was sent.')
   if (prepared?.materializedWorktree && prepared.materializedWorktree.projectPath !== project.path)
     throw new Error('The project checkout changed after the worktree was created.')
   if (task.workspace?.kind === 'newWorktree') {
@@ -310,6 +318,11 @@ async function submitPrompt(
   // clients recognize the same message and turn when its event is delivered.
   await observe()
   await recheckRewindHistory(false)
+  if (prepared) {
+    // Attaching or starting the runtime may outlive another client's first send.
+    assertConnection?.()
+    assertUnsentFirstTurn(await loadComposerTarget(client, task), prepared)
+  }
   let response
   const messageId =
     replacementIdentity?.messageId ?? prepared?.messageId ?? queued?.id ?? crypto.randomUUID()
