@@ -1,0 +1,1 @@
+- Keep a One desktop draft from starting in a moved or removed project and prevent retries from overwriting a task after a lost save reply.

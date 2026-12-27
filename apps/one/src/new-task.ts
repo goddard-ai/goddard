@@ -85,6 +85,33 @@ export function prepareNewTask(
   }
 }
 
+// A dropped save reply leaves the first turn in the catalog. Never resubmit the
+// original session snapshot over it. sendPrompt hydrates it and validates the
+// prepared turn and message before creating a workspace or contacting a provider.
+export async function activateLocalDraft(
+  client: WakuClient,
+  prepared: ReturnType<typeof prepareNewTask> & { expectedProjectPath: string },
+  retry: boolean,
+  checkCurrent: () => void,
+  claim: () => void,
+) {
+  checkCurrent()
+  const catalog = await client.request({ type: 'loadTaskState' })
+  checkCurrent()
+  if (catalog.type !== 'taskState') throw new Error('Could not check the draft project.')
+  const project = catalog.projects.find((row) => row.id === prepared.task.project_id)
+  if (!project || project.kind === 'friends' || project.path !== prepared.expectedProjectPath)
+    throw new Error('The project checkout changed. Check the draft before sending.')
+  const existing = catalog.sessions.find((row) => row.id === prepared.task.id)
+  if (existing) {
+    if (!retry || existing.project_id !== project.id || !!existing.incognito !== !!prepared.task.incognito)
+      throw new Error('The task already exists. Open it before sending.')
+    return
+  }
+  claim()
+  await activateNewTask(client, prepared)
+}
+
 export async function activateNewTask(
   client: WakuClient,
   prepared: ReturnType<typeof prepareNewTask>,

@@ -73,15 +73,23 @@ type PreparedPrompt = {
   materializedWorktree?: MaterializedDraftWorktree
 }
 
-function assertUnsentFirstTurn(task: AgentSession, prepared: PreparedPrompt) {
+function assertUnsentFirstTurn(task: AgentSession, prepared: PreparedPrompt, selected: AgentSession) {
+  const original = selected.messages.find((message) => message.id === prepared.messageId)
+  const stored = task.messages.find((message) => message.id === prepared.messageId)
   const turn = task.turns.at(-1)
+  const attachments = original?.attachments ?? []
   if (
     turn?.id !== prepared.turnId ||
     turn.status !== 'running' ||
     turn.provider_turn_started ||
-    !task.messages.some((message) =>
-      message.id === prepared.messageId && message.turn_id === turn.id && message.role === 'user',
-    )
+    !original || !stored || stored.turn_id !== turn.id || stored.role !== 'user' ||
+    stored.content !== original.content ||
+    (stored.attachments?.length ?? 0) !== attachments.length ||
+    attachments.some((file, index) => {
+      const saved = stored.attachments?.[index]
+      return !saved || file.path !== saved.path || file.mention !== saved.mention ||
+        (file.session_id ?? null) !== (saved.session_id ?? null)
+    })
   ) throw new PreparedTaskChangedError('The new task changed before its prompt was sent.')
 }
 
@@ -213,7 +221,7 @@ async function submitPrompt(
   assertPromptTarget(selected, task, prepared)
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
-  if (prepared) assertUnsentFirstTurn(task, prepared)
+  if (prepared) assertUnsentFirstTurn(task, prepared, selected)
   if (
     queued &&
     ((temporaryQueue
@@ -321,7 +329,14 @@ async function submitPrompt(
   if (prepared) {
     // Attaching or starting the runtime may outlive another client's first send.
     assertConnection?.()
-    assertUnsentFirstTurn(await loadComposerTarget(client, task), prepared)
+    const [latest, owner] = await Promise.all([
+      loadComposerTarget(client, task),
+      prepared.expectedProjectPath === undefined ? null : client.request({ type: 'loadTaskState' }),
+    ])
+    if (owner && (owner.type !== 'taskState' || !owner.projects.some((row) =>
+      row.id === task.project_id && row.path === prepared.expectedProjectPath && row.kind !== 'friends',
+    ))) throw new PreparedTaskChangedError('The project checkout changed before the prompt was sent.')
+    assertUnsentFirstTurn(latest, prepared, selected)
   }
   let response
   const messageId =

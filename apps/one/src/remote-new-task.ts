@@ -20,23 +20,28 @@ export async function startRemoteTask(
   function check() {
     if (!client.connected || !current()) throw new Error('The remote draft changed.')
   }
-  check()
-  const state = await client.request({ type: 'loadTaskState' })
-  check()
-  if (
-    state.type !== 'taskState' ||
-    !state.projects.some(
-      (p) => p.id === draft.project_id && p.path === path && p.kind !== 'friends',
-    ) ||
-    state.sessions.some((s) => s.id === draft.id)
-  )
-    throw new Error('The remote project or task changed.')
+  async function checkProject() {
+    check()
+    const state = await client.request({ type: 'loadTaskState' })
+    check()
+    if (
+      state.type !== 'taskState' ||
+      !state.projects.some(
+        (p) => p.id === draft.project_id && p.path === path && p.kind !== 'friends',
+      ) ||
+      state.sessions.some((s) => s.id === draft.id)
+    )
+      throw new Error('The remote project or task changed.')
+  }
+  await checkProject()
   annotations = commandPresentation(text, annotations)
-  if (annotations)
+  if (annotations) {
     annotations = await resolveAnnotatedCommand(
       client, draft, draft.workspace?.kind === 'worktree' ? draft.workspace.path : path,
       text, attachments, annotations,
     )
+    await checkProject()
+  }
   check()
   const prepared = prepareNewTask(draft, text, attachments, annotations)
   claimed({ taskId: draft.id, messageId: prepared.messageId, turnId: prepared.turnId })

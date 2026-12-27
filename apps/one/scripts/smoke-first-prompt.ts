@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { WakuClient } from '@waku/client'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
-import { activateNewTask, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
+import { activateLocalDraft, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
 import { startRemoteTask } from '../src/remote-new-task'
 import { remoteSubmission, type PendingSubmission } from '../src/remote-submission'
 import { addProject } from '../src/projects'
@@ -54,7 +54,7 @@ export async function checkFirstPrompt(
   const draft = newTask(project.id)
   if (workspace === 'newWorktree') draft.workspace = { kind: 'newWorktree', baseBranch: 'main' }
   // The synthetic peer emits a turn start and completion for this input.
-  const prepared = prepareNewTask(draft, 'abandon')
+  const prepared = { ...prepareNewTask(draft, 'abandon'), expectedProjectPath: project.path }
   const { task, messageId, turnId } = prepared
   const target = composerDraftTarget(task, project.id)
   const journal = () => createQueueSaveJournal('local', storage)
@@ -62,7 +62,25 @@ export async function checkFirstPrompt(
   await drafts.load()
   drafts.edit(target, prepared.text)
   await drafts.save(target)
-  await activateNewTask(client, prepared)
+  let saves = 0
+  let claims = 0
+  const interruptedSave = {
+    async request(...args: Parameters<WakuClient['request']>) {
+      const response = await client.request(...args)
+      if (args[0].type === 'saveTaskState' && response.type === 'taskStateSaved') {
+        saves++
+        throw new Error('Simulated lost task save acknowledgement')
+      }
+      return response
+    },
+  } as WakuClient
+  const activate = (retry: boolean) => activateLocalDraft(
+    interruptedSave, prepared, retry, () => ok(client.connected), () => { claims++ },
+  )
+  await rejects(activate(false), /lost task save acknowledgement/)
+  await activate(true)
+  equal(saves, 1)
+  equal(claims, 1)
   const initial = await client.request({ type: 'hydrateSession', sessionId: task.id })
   ok(initial.type === 'session' && initial.session)
   const expected = { taskId: task.id, turnId }

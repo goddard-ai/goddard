@@ -56,7 +56,7 @@ import { subscribeWorkspaceInvalidation } from '../src/workspace-invalidation'
 import { landTask, landingProgress, resumeLandingProgress } from '../src/landing-command'
 import { createManagedDaemon } from '../src/managed-daemon'
 import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
-import { newTask, prepareNewTask } from '../src/new-task'
+import { activateLocalDraft, newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
 import { githubFileUrl } from '../src/git-file-link'
@@ -2203,6 +2203,7 @@ async function checkProjectRemoval(client: WakuClient, repository: string) {
   const project = await addProject(client, repository)
   const linked = join(data, 'script-worktree')
   const other = await addProject(client, linked)
+  const stale = { ...prepareNewTask(newTask(project.id), 'Stale project draft'), expectedProjectPath: project.path }
   const { task } = prepareNewTask(newTask(project.id), 'Project removal fixture')
   task.workspace = { kind: 'worktree', path: linked, branch: 'script-fixture', name: 'script-fixture', baseBranch: 'main' }
   const before = await client.request({ type: 'loadTaskState' })
@@ -2215,11 +2216,19 @@ async function checkProjectRemoval(client: WakuClient, repository: string) {
   const { ids } = await removeCatalogProject({
     client, projectId: project.id, cwd: project.path, current: () => client.connected,
   }, () => {})
+  try {
+    await activateLocalDraft(client, stale, false, () => {}, () => {
+      throw new Error('A removed project was claimed for a new task.')
+    })
+    throw new Error('A draft in a removed project was allowed to activate.')
+  } catch (error) {
+    if (!(error instanceof Error) || !error.message.includes('project checkout changed')) throw error
+  }
   const after = await client.request({ type: 'loadTaskState' })
   if (!ids.has(task.id) || after.type !== 'taskState' ||
       after.projects.some(row => row.id === project.id) ||
       !after.projects.some(row => row.id === other.id) ||
-      after.sessions.some(row => row.id === task.id) ||
+      after.sessions.some(row => row.id === task.id || row.id === stale.task.id) ||
       !existsSync(join(repository, 'Makefile')) || !existsSync(join(linked, 'Makefile')))
     throw new Error('Project removal did not preserve the neighboring project and both checkouts.')
 }

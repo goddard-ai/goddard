@@ -65,7 +65,7 @@ function fixture(
   switchAt = '',
   loseAck = false,
   worktree = false,
-  change?: 'repoint' | 'started' | 'differentTurn' | 'startedDuringAttach',
+  change?: 'repoint' | 'movedDuringAttach' | 'started' | 'attachment' | 'edited' | 'differentTurn' | 'startedDuringAttach',
 ) {
   const calls: string[] = []
   let saved: AgentSession | undefined
@@ -81,7 +81,8 @@ function fixture(
         case 'loadTaskState':
           return {
             type: 'taskState',
-            projects: [{ id: 'p', path: change === 'repoint' && saved ? '/moved' : '/repo' }],
+            projects: [{ id: 'p', path: (change === 'repoint' && saved) ||
+              (change === 'movedDuringAttach' && calls.includes('attachSession')) ? '/moved' : '/repo' }],
             sessions: saved ? [saved] : [],
           }
         case 'saveTaskState':
@@ -92,6 +93,14 @@ function fixture(
               (change === 'startedDuringAttach' && calls.includes('attachSession'))))
             return { type: 'session', session: {
               ...saved, turns: [{ ...saved.turns[0], provider_turn_started: true }],
+            } }
+          if (saved && change === 'attachment')
+            return { type: 'session', session: {
+              ...saved, messages: [{ ...saved.messages[0], attachments: [{ path: '/different' }] }],
+            } }
+          if (saved && change === 'edited')
+            return { type: 'session', session: {
+              ...saved, messages: [{ ...saved.messages[0], content: 'edited elsewhere' }],
             } }
           if (saved && change === 'differentTurn')
             return { type: 'session', session: {
@@ -254,9 +263,16 @@ test('a project repointed after task creation cannot receive the prepared prompt
 })
 
 test('a first prompt cannot replay a started turn or use another turn’s message', async () => {
-  for (const change of ['started', 'differentTurn', 'startedDuringAttach'] as const) {
+  for (const change of ['started', 'attachment', 'edited', 'differentTurn', 'startedDuringAttach'] as const) {
     const f = fixture('', false, false, change)
     await expect(f.send()).rejects.toThrow('new task changed')
     expect(f.read().prompt).toBeUndefined()
   }
+})
+
+test('moving the project during runtime attachment blocks the first provider request', async () => {
+  const f = fixture('', false, false, 'movedDuringAttach')
+  await expect(f.send()).rejects.toThrow('project checkout changed')
+  expect(f.calls).toContain('attachSession')
+  expect(f.calls).not.toContain('promptWithConfiguration')
 })

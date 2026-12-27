@@ -177,7 +177,7 @@ import { restoreRewindDraft } from './restore-rewind-draft'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
 import { restoreQueuedFollowUp } from './queued-follow-up-edit'
-import { activateNewTask, newTask, prepareNewTask } from './new-task'
+import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
@@ -8027,12 +8027,19 @@ function DesktopWorkspace() {
                 )
               }
               if (draftTask?.id === task.id) {
-                const current = localCatalog.current.draftTasks[task.id]
-                if (movingDraft.current === task.id ||
-                    JSON.stringify(current?.workspace ?? null) !== JSON.stringify(task.workspace ?? null))
-                  throw new Error('The draft workspace changed. Check it before sending.')
-                if (!task.incognito) drafts$.checkFirstPrompt(task.project_id)
+                const checkDraft = () => {
+                  if (connectedClientRef.current !== connectedClient || !connectedClient.connected)
+                    throw new Error('The daemon connection changed.')
+                  const current = localCatalog.current.draftTasks[task.id]
+                  if (!current || movingDraft.current === task.id || current.project_id !== task.project_id ||
+                      !!current.incognito !== !!task.incognito || !sameSessionRuntimeOptions(current, task) ||
+                      JSON.stringify(current.workspace ?? null) !== JSON.stringify(task.workspace ?? null))
+                    throw new Error('The draft workspace changed. Check it before sending.')
+                  if (!task.incognito) drafts$.checkFirstPrompt(task.project_id)
+                }
+                checkDraft()
                 let prepared = preparedDrafts.current.get(task.id)
+                const retry = !!prepared
                 if (
                   prepared &&
                   (prepared.task.id !== task.id ||
@@ -8052,15 +8059,18 @@ function DesktopWorkspace() {
                     saved: false,
                     uncertain: false,
                   }
-                  preparedDrafts.current.set(task.id, prepared)
                 }
                 if (prepared.uncertain)
                   throw new Error(
                     'The message may have been accepted. Open the task to check before sending again.',
                   )
                 if (!prepared.saved) {
-                  await activateNewTask(connectedClient, prepared)
+                  const attempt = prepared
+                  await activateLocalDraft(connectedClient, attempt, retry, checkDraft, () => {
+                    preparedDrafts.current.set(task.id, attempt)
+                  })
                   prepared.saved = true
+                  checkDraft()
                 }
                 try {
                   await sendPrompt(
