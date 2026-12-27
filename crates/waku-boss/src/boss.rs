@@ -340,8 +340,9 @@ impl BossService {
 
     pub fn chat_event_has_no_appearance(&self, id: Uuid) -> bool {
         let state = self.state.lock();
-        state.chat_events.iter().any(|event| event.id == id)
-            && !state.chat_appearances.iter().any(|row| row.event_id == id)
+        state.chat_timeline.cleared_card_ids.contains(&id)
+            || (state.chat_events.iter().any(|event| event.id == id)
+                && !state.chat_appearances.iter().any(|row| row.event_id == id))
     }
 
     pub fn document(&self) -> BossState {
@@ -447,7 +448,15 @@ impl BossService {
             let cleared = waku_protocol::model::Message::new(
                 waku_protocol::model::MessageRole::System, "Boss session cleared.",
             );
+            // Standalone cards have no routing event to deduplicate later retries.
+            let mut cleared_card_ids = std::mem::take(&mut state.chat_timeline.cleared_card_ids);
+            std::sync::Arc::make_mut(&mut cleared_card_ids).extend(
+                state.chat_timeline.messages.values()
+                    .filter(|message| message.notice.is_some())
+                    .map(|message| message.id),
+            );
             state.chat_timeline = waku_protocol::boss_chat::Timeline {
+                cleared_card_ids,
                 generation: state.chat_timeline.generation.checked_add(1)
                     .context("Boss Chat generation exhausted")?,
                 cleared: Some(cleared),

@@ -27,6 +27,10 @@ pub struct Timeline {
     #[serde(skip)]
     #[ts(skip)]
     pub has_older: bool,
+    /// Service-only delivery receipts reconstructed from earlier generations.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub cleared_card_ids: std::sync::Arc<std::collections::BTreeSet<Uuid>>,
     pub generation: u64,
     pub messages: std::collections::BTreeMap<Uuid, crate::model::Message>,
     pub notices: std::collections::BTreeMap<Uuid, RequestNotice>,

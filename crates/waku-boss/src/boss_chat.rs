@@ -33,7 +33,9 @@ impl BossService {
             "expected a visible Boss Chat card");
         self.update(|state| {
             ensure!(state.session_id == Some(target), "Boss Chat session changed");
-            if state.chat_timeline.messages.contains_key(&message.id) {
+            if state.chat_timeline.messages.contains_key(&message.id)
+                || state.chat_timeline.cleared_card_ids.contains(&message.id)
+            {
                 return Ok(());
             }
             if !state.chat_appearances.iter().any(|row| row.id == message.id) {

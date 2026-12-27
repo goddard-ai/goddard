@@ -160,6 +160,16 @@ pub(super) fn load(tx: &Transaction<'_>, state: &mut BossState) -> anyhow::Resul
         generation,
         ..Default::default()
     };
+    if generation > 0 {
+        let mut cards = tx.prepare(
+            "SELECT subject_id FROM boss_chat_events
+             WHERE boss_id=?1 AND kind='card' AND generation<?2",
+        )?;
+        let ids = std::sync::Arc::make_mut(&mut timeline.cleared_card_ids);
+        for id in cards.query_map(params![boss, generation], |row| row.get::<_, String>(0))? {
+            ids.insert(Uuid::parse_str(&id?)?);
+        }
+    }
     let mut prompts: BTreeMap<_, _> = state.chat_prompts.iter_mut().map(|p| (p.id, p)).collect();
     let mut events: BTreeMap<_, _> = state.chat_events.iter_mut().map(|e| (e.id, e)).collect();
     let mut placements = Vec::new();
@@ -344,14 +354,24 @@ mod tests {
         assert_eq!(state.chat_timeline.notices[&id], RequestNotice::Started);
         assert_eq!(state.chat_appearances[0].id, id);
         assert_eq!(count(), 3);
+        let mut card = Message::new(MessageRole::System, "Done");
+        card.notice = Some(waku_protocol::model::TranscriptNotice::BossOutcomeCompleted {
+            outcome: Uuid::new_v4(),
+        });
+        service.record_chat_card(source, &card).unwrap();
+        assert_eq!(count(), 5);
         service.clear_chat().unwrap();
+        service.record_chat_card(source, &card).unwrap();
+        assert!(service.chat_event_has_no_appearance(card.id));
         drop(service);
         let service = open();
         service
             .accept_chat_submission(prompt, source, message)
             .unwrap();
+        service.record_chat_card(source, &card).unwrap();
         let state = service.document();
-        assert_eq!(count(), 4);
+        assert!(service.chat_event_has_no_appearance(card.id));
+        assert_eq!(count(), 6);
         assert!(state.chat_appearances.is_empty());
         assert!(state.chat_timeline.messages.is_empty());
         assert!(state.chat_timeline.notices.is_empty());
