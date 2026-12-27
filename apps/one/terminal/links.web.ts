@@ -115,19 +115,34 @@ export function installTerminalLinks(
     prefs = preferences
     local = isLocal
   }
+  function onPressedLink(x: number, y: number) {
+    if (!pressed) return false
+    const end = hit(container, x, y, local)
+    return (
+      !!end &&
+      pressed.key === end.key &&
+      pressed.row === end.row &&
+      pressed.offset === end.offset &&
+      pressed.value === end.value
+    )
+  }
   function hover(event: MouseEvent | KeyboardEvent) {
     clear()
-    if (!prefs || !position || !ownsTerminalClick(prefs, event, tracking())) return
+    // A program can own motion even when the preference allows link clicks.
+    if (
+      !prefs ||
+      !position ||
+      (tracking() && !event.shiftKey) ||
+      !ownsTerminalClick(prefs, event, false)
+    )
+      return
     const match = hit(container, position.x, position.y, local)
     if (!match) return
     if (CSS.highlights) CSS.highlights.set('terminal-link', new Highlight(match.range))
     container.setAttribute('data-link', '')
   }
   window.addEventListener('blur', cancel)
-  container.addEventListener('mouseleave', () => {
-    position = undefined
-    clear()
-  })
+  container.addEventListener('mouseleave', cancel)
   container.addEventListener('scroll', clear, true)
   window.addEventListener(
     'keydown',
@@ -140,7 +155,9 @@ export function installTerminalLinks(
   window.addEventListener(
     'mousemove',
     (event) => {
+      if (pressed && !onPressedLink(event.clientX, event.clientY)) pressed = undefined
       position = { x: event.clientX, y: event.clientY }
+      if (event.buttons && !pressed) return clear()
       hover(event)
     },
     true,
@@ -169,18 +186,10 @@ export function installTerminalLinks(
       if (!pressed || event.button !== 0 || !event.isTrusted) return
       event.preventDefault()
       event.stopImmediatePropagation()
-      const start = pressed
+      if (onPressedLink(event.clientX, event.clientY))
+        send({ type: 'openTerminalLink', value: pressed.value })
       pressed = undefined
       clear()
-      const end = hit(container, event.clientX, event.clientY, local)
-      if (
-        end &&
-        start.key === end.key &&
-        start.row === end.row &&
-        start.offset === end.offset &&
-        start.value === end.value
-      )
-        send({ type: 'openTerminalLink', value: start.value })
     },
     true,
   )

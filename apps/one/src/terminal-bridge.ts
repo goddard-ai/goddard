@@ -239,10 +239,17 @@ export class TerminalBridge {
         this.events.starting?.()
         return this.session.open(message.cols as number, message.rows as number)
       })
-    } else if (this.ready && message.type === 'input' && typeof message.data === 'string') {
+    } else if (
+      this.ready &&
+      (message.type === 'input' || message.type === 'mouse') &&
+      typeof message.data === 'string'
+    ) {
       if (epoch === null || epoch !== this.inputEpoch) return
       this.inputRevision++
-      const data = encodeUtf8(message.data)
+      // Mouse coordinates in X10 mode are single bytes, including 128..255.
+      const data = message.type === 'mouse'
+        ? Uint8Array.from(message.data, (byte) => byte.charCodeAt(0))
+        : encodeUtf8(message.data)
       this.enqueue(() => this.session.write(data, epoch))
     } else if (this.ready && message.type === 'resize' && this.validSize(message)) {
       this.enqueue(() => this.session.resize(message.cols as number, message.rows as number))

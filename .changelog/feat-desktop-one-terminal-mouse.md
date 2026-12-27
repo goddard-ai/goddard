@@ -1,0 +1,1 @@
+- One terminals now relay mouse movement, drags, and wheel input to terminal programs that request them. Hold Shift to select text locally.

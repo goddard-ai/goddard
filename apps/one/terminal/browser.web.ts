@@ -1,3 +1,4 @@
+import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
 import { terminalShortcutMatcher, terminalShortcuts } from '../src/terminal-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
@@ -112,13 +113,6 @@ window.terminalSelectAll = () => {
 function openMenu(x: number, y: number) {
   send({ type: 'terminalMenu', x, y, selection: selectedOutput() })
 }
-
-document.addEventListener('contextmenu', (event) => {
-  if (!event.isTrusted) return
-  event.preventDefault()
-  event.stopImmediatePropagation()
-  openMenu(event.clientX, event.clientY)
-}, true)
 
 function clearOutputSelection() {
   const selection = window.getSelection()
@@ -252,17 +246,11 @@ void (async () => {
       scrollbackLimit: historyBytes,
     })
     let rebuilding = false
-    // The pinned DOM input bridge understands drag tracking, but has no
-    // all-motion mode. Keep drag reporting enabled when a TUI requests 1003.
+    // Own mouse reports here so WTerm cannot duplicate presses, force a
+    // scroll to the bottom on motion, or encode raw X10 bytes as UTF-8.
     const tracking = core.mouseTracking.bind(core)
     const terminal = new WTerm(container, {
-      core: Object.assign(core, {
-        scrollbackWindow,
-        mouseTracking() {
-          const mode = tracking()
-          return mode === 1003 ? 1002 : mode
-        },
-      }),
+      core: Object.assign(core, { scrollbackWindow, mouseTracking: () => 0 as const }),
       autoResize: true,
       cursorBlink: true,
       onData: (data) => send({ type: 'input', data }),
@@ -296,11 +284,7 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
-    // WTerm observes container resizes, but a font change leaves its box unchanged.
-    window.terminalSetFontSize = (size) => {
-      if (container.style.getPropertyValue('--term-font-size') === size + 'px') return
-      container.style.setProperty('--term-font-size', size + 'px')
-      container.style.setProperty('--term-row-height', (size * 18) / 12.5 + 'px')
+    function measureCell() {
       const row = document.createElement('div')
       row.className = 'term-row'
       row.style.cssText = 'position:absolute;visibility:hidden'
@@ -311,6 +295,16 @@ void (async () => {
       const width = probe.getBoundingClientRect().width
       const height = row.getBoundingClientRect().height
       row.remove()
+      return { width, height }
+    }
+    let cellWidth = measureCell().width
+    // WTerm observes container resizes, but a font change leaves its box unchanged.
+    window.terminalSetFontSize = (size) => {
+      if (container.style.getPropertyValue('--term-font-size') === size + 'px') return
+      container.style.setProperty('--term-font-size', size + 'px')
+      container.style.setProperty('--term-row-height', (size * 18) / 12.5 + 'px')
+      const { width, height } = measureCell()
+      cellWidth = width
       const style = getComputedStyle(container)
       const availableWidth =
         container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
@@ -322,7 +316,17 @@ void (async () => {
       if (cols !== terminal.cols || rows !== terminal.rows) terminal.resize(cols, rows)
     }
 
-    installTerminalLinks(container, () => core.mouseTracking() !== 0, send)
+    installTerminalLinks(container, () => tracking() !== 0, send)
+    const resetMouse = installTerminalMouse(
+      container, tracking, core, () => cellWidth, () => terminal.focus(), send,
+    )
+    document.addEventListener('contextmenu', (event) => {
+      if (!event.isTrusted) return
+      event.preventDefault()
+      event.stopImmediatePropagation()
+      if (tracking() && !event.shiftKey) return
+      openMenu(event.clientX, event.clientY)
+    }, true)
     window.terminalFind = installTerminalFind(container, send)
     window.terminalPreparePaste = () => {
       clearOutputSelection()
@@ -362,6 +366,7 @@ void (async () => {
     if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)
     window.terminalFocus = () => terminal.focus()
     window.terminalReset = () => {
+      resetMouse()
       // A bare RIS can leave styled rows in Ghostty's recycled pages. Erase
       // both buffers first so replay after reconnect cannot trip UnmarkedStyleRow.
       terminal.write('\x1b[?1049l\x1b[2J\x1b[3J\x1bc')

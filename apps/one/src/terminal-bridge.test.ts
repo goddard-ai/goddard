@@ -30,6 +30,8 @@ test('terminal bridge waits for the renderer and preserves input and resize orde
   bridge.receive({ type: 'ready', cols: 80, rows: 24 })
   bridge.receive({ type: 'ready', cols: 20, rows: 10 })
   bridge.receive({ type: 'input', data: 'A😀\ud800' })
+  bridge.receive({ type: 'mouse', data: '\x1b[M \x80\xff' }, Symbol('stale'))
+  bridge.receive({ type: 'mouse', data: '\x1b[M \x80\xff' })
   bridge.receive({ type: 'resize', cols: 100, rows: 30 })
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(calls.map((call) => call.type)).toEqual(['openTerminal'])
@@ -38,9 +40,11 @@ test('terminal bridge waits for the renderer and preserves input and resize orde
   expect(calls.map((call) => call.type)).toEqual([
     'openTerminal',
     'writeTerminal',
+    'writeTerminal',
     'resizeTerminal',
   ])
   expect(calls[1]?.data).toBe(btoa('A\xf0\x9f\x98\x80\xef\xbf\xbd'))
+  expect(calls[2]?.data).toBe(btoa('\x1b[M \x80\xff'))
   expect(errors).toEqual([])
   await bridge.close()
   expect(calls.at(-1)?.type).toBe('closeTerminal')

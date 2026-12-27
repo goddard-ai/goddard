@@ -7,6 +7,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         failure = "Terminal WebKit process terminated."
         finished = true
     }
+    var mouse: [String] = []
     var commandRequests = 0
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
@@ -17,6 +18,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         guard !finished, let body = message.body as? [String: Any] else { return }
         if body["type"] as? String == "resize", let cols = body["cols"] as? Int {
             message.webView?.evaluateJavaScript("window.gridCols = \(cols); true")
+        }
+        if body["type"] as? String == "mouse", let data = body["data"] as? String {
+            mouse.append(data)
         }
         if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
@@ -64,17 +68,20 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                             row.scrollIntoView({block:'end'});
                             const range = document.createRange();
                             range.selectNodeContents(row);
-                            const hover = (metaKey, altKey, word = 'example', targetRow = row) => {
+                            const hover = (metaKey, altKey, word = 'example', targetRow = row, shiftKey = false) => {
                                 range.selectNodeContents(targetRow);
                                 const rect = range.getBoundingClientRect();
                                 window.dispatchEvent(new MouseEvent('mousemove', {
                                     clientX:rect.left + (targetRow.textContent.indexOf(word) + 1) * rect.width / targetRow.textContent.length,
-                                    clientY:rect.top + rect.height / 2, metaKey, altKey
+                                    clientY:rect.top + rect.height / 2, metaKey, altKey, shiftKey
                                 }));
                                 return document.querySelector('#terminal').hasAttribute('data-link');
                             };
                             window.terminalConfigureLinks({modifier:'cmd_or_ctrl', openInMouseMode:true}, false);
-                            const command = hover(true,false) && !hover(false,true);
+                            window.terminalWrite(btoa('\\x1b[?1000h'));
+                            const bypass = !hover(true,false) && hover(true,false,'example',row,true);
+                            window.terminalWrite(btoa('\\x1b[?1000l'));
+                            const command = bypass && hover(true,false) && !hover(false,true);
                             window.terminalConfigureLinks({modifier:'alt', openInMouseMode:true}, false);
                             const files = row.nextElementSibling;
                             files.scrollIntoView({block:'end'});
@@ -170,6 +177,26 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             webView.evaluateJavaScript("""
                 (() => {
                     window.gridCols ??= \(cols);
+                    const first = document.querySelector('.term-grid .term-row');
+                    const box = first.getBoundingClientRect();
+                    const pointer = (type, row, buttons = 0, shiftKey = false) => {
+                        first.dispatchEvent(new MouseEvent(type, {
+                            bubbles:true, cancelable:true, clientX:box.left + 2,
+                            clientY:box.top + row * box.height + 2, buttons, shiftKey,
+                        }));
+                    };
+                    window.terminalWrite(btoa('\\x1b[?1006h\\x1b[?1003h'));
+                    pointer('mousemove', 0);
+                    pointer('mousemove', 0);
+                    pointer('mousemove', 1, 0, true);
+                    pointer('mousemove', 2);
+                    window.terminalWrite(btoa('\\x1b[?1003l\\x1b[?1002h'));
+                    pointer('mousemove', 1);
+                    pointer('mousedown', 0, 1);
+                    pointer('mousemove', 1, 1);
+                    pointer('mouseup', 1);
+                    window.terminalWrite(btoa('\\x1b[?1002l\\x1b[?1006l'));
+                    pointer('mousemove', 0);
                     window.terminalWrite(btoa('One terminal smoke'));
                     if (!window.terminalScrollback().includes('One terminal smoke'))
                         return 'Terminal output was not present in scrollback.';
@@ -283,6 +310,11 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal smoke check timed out.") + "\n").utf8))
         exit(1)
     }
+    guard smoke.mouse == ["\u{1b}[<35;1;1M", "\u{1b}[<35;1;3M", "\u{1b}[<0;1;1M",
+                          "\u{1b}[<32;1;2M", "\u{1b}[<0;1;2m"] else {
+        FileHandle.standardError.write(Data("Unexpected terminal mouse reports: \(smoke.mouse)\n".utf8))
+        exit(1)
+    }
     guard smoke.commandRequests == 1, smoke.shortcuts == ["split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
@@ -294,5 +326,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }
