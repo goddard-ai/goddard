@@ -1,4 +1,5 @@
-import type { NotificationThread, WakuClient } from '@waku/client'
+import { inboxActions } from './inbox-action'
+import type { AgentSession, NotificationThread, WakuClient } from '@waku/client'
 import {
   createContext,
   useContext,
@@ -24,6 +25,10 @@ export function usePullRequestUnread(urls: readonly string[] | undefined): boole
   )
 }
 
+export const InboxActions = createContext<{
+  client: WakuClient
+  actions: ReturnType<typeof inboxActions>
+} | null>(null)
 const InboxStore = createContext<ReturnType<typeof createGithubInboxStore> | null>(null)
 
 export function useGithubInbox() {
@@ -68,10 +73,12 @@ export function GithubInboxProvider({
   client,
   enabled,
   deliverAlert,
+  tasks,
   children,
 }: {
   client: WakuClient | null
   enabled: boolean
+  tasks: () => readonly AgentSession[]
   deliverAlert: (thread: NotificationThread, current: () => boolean) => Promise<void>
   children: ReactNode
 }) {
@@ -89,20 +96,27 @@ export function GithubInboxProvider({
         ),
     )
     store = createGithubInboxStore(client, (threads) => alerts.observe(threads))
-    return { store, alerts }
-  }, [client, deliverAlert])
+    return {
+      store,
+      alerts,
+      inbox: { client, actions: inboxActions(client, tasks, () => store.getSnapshot().threads) },
+    }
+  }, [client, deliverAlert, tasks])
   useEffect(() => {
     if (!service || !enabled) return
     service.alerts.start()
     service.store.start()
     return () => {
+      service.inbox.actions.clear()
       service.alerts.stop()
       service.store.stop()
     }
   }, [service, enabled])
   return (
     <InboxStore.Provider value={enabled ? (service?.store ?? null) : null}>
-      {children}
+      <InboxActions.Provider value={enabled ? (service?.inbox ?? null) : null}>
+        {children}
+      </InboxActions.Provider>
     </InboxStore.Provider>
   )
 }

@@ -109,7 +109,38 @@ export function hasOpenPullRequest(client: WakuClient, cwd: string, branch: stri
   const entry = caches.get(client)?.get(JSON.stringify(['pr', cwd, branch]))
   return !!entry?.open && entry.expires > Date.now()
 }
+// Retain the task-window attribution only as long as the shared PR cache entry.
+// Inbox polling must not make a fresh GitHub query for each sidebar task.
+type Attribution = {
+  key: string
+  entry: Entry
+  scope: string
+  badge: SidebarPullRequestBadge
+  cwd: string
+  branch: string
+}
+const known = new WeakMap<WakuClient, Map<string, Attribution>>()
+function scope(task: AgentSession) {
+  return JSON.stringify([
+    task.project_id,
+    task.history_generation ?? 0,
+    task.workspace,
+    task.last_reply_at,
+  ])
+}
+export function cachedTaskPullRequests(client: WakuClient, task: AgentSession) {
+  const saved = known.get(client)?.get(task.id)
+  if (
+    !saved ||
+    saved.entry.expires <= Date.now() ||
+    caches.get(client)?.get(saved.key) !== saved.entry ||
+    saved.scope !== scope(task)
+  )
+    return
+  return saved
+}
 type Entry = {
+  attributed?: Set<string>
   open?: boolean
   expires: number
   pending: boolean
@@ -129,8 +160,12 @@ function cached<T>(
 ): Promise<T> {
   let cache = caches.get(client)
   if (!cache) caches.set(client, (cache = new Map()))
-  for (const [savedKey, saved] of cache)
-    if (!saved.pending && saved.expires <= Date.now()) cache.delete(savedKey)
+  for (const [savedKey, saved] of cache) {
+    if (saved.pending || saved.expires > Date.now()) continue
+    cache.delete(savedKey)
+    const map = known.get(client)
+    for (const id of saved.attributed ?? []) if (map?.get(id)?.entry === saved) map.delete(id)
+  }
   const previousEntry = cache.get(key)
   if (previousEntry && (previousEntry.pending || previousEntry.expires > Date.now())) {
     if (previousEntry.pending) previousEntry.interests.add(active)
@@ -174,6 +209,8 @@ export function invalidateSidebarPullRequests(client: WakuClient, cwd: string) {
   for (const key of cache.keys())
     if (key.startsWith(JSON.stringify(['pr', cwd]).slice(0, -1))) cache.delete(key)
   cache.delete(JSON.stringify(['branch', cwd]))
+  for (const [id, saved] of known.get(client) ?? [])
+    if (saved.cwd === cwd) known.get(client)?.delete(id)
   pullRequestRevision(client).value++
 }
 
@@ -205,9 +242,10 @@ export async function readSidebarPullRequest(
       return response.result.snapshot?.current ?? null
     }))
   if (!current || !active() || !client.connected) return null
-  const entries = await cached(
+  const key = JSON.stringify(['pr', cwd, current])
+  const request = cached(
     client,
-    JSON.stringify(['pr', cwd, current]),
+    key,
     active,
     async () => {
       const response = await client.request(
@@ -229,6 +267,8 @@ export async function readSidebarPullRequest(
     },
     (entries) => entries.some((entry) => entry.state === 'open'),
   )
+  const entry = caches.get(client)?.get(key)
+  const entries = await request
   if (!entries.length || !active() || !client.connected) return null
   let bounds: { since: number; until: number | null } | null = null
   if (task.detail_loaded === false) {
@@ -319,7 +359,20 @@ export async function readSidebarPullRequest(
     )
   }
   if (!active() || !client.connected) return null
-  return bounds
+  const badge = bounds
     ? badgeInWindow(entries, bounds.since, bounds.until)
     : sidebarPullRequestBadge(entries, task)
+  if (badge && entry && caches.get(client)?.get(key) === entry && !task.incognito) {
+    let map = known.get(client)
+    if (!map) known.set(client, (map = new Map()))
+    const previous = map.get(task.id)
+    if (previous?.entry !== entry || previous.scope !== scope(task)) {
+      previous?.entry.attributed?.delete(task.id)
+      entry.attributed ??= new Set()
+      entry.attributed.add(task.id)
+      map.set(task.id, { key, entry, scope: scope(task), badge, cwd, branch: current })
+      pullRequestRevision(client).value++
+    }
+  }
+  return badge
 }

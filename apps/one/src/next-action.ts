@@ -27,6 +27,8 @@ const candidates = [
   'commit',
   'push',
   'land',
+  'address-review',
+  'fix-ci',
 ] as const
 type PickId = (typeof candidates)[number]
 const momentum = new Set<PickId>([
@@ -39,6 +41,8 @@ const momentum = new Set<PickId>([
   'commit',
   'push',
   'land',
+  'address-review',
+  'fix-ci',
 ])
 export function nextPrompt(
   answer: EvalAnswer | undefined,
@@ -224,6 +228,7 @@ type Ticket = {
   pick?: PickId
   cwd?: string
   branch?: string | null
+  notification?: string
 }
 const owners = new WeakMap<WakuClient, typeof empty>()
 const empty = proxy<Record<string, Ticket | undefined>>({})
@@ -237,8 +242,19 @@ export function predictionQueue(client: WakuClient | null) {
   return queue
 }
 const recent = new WeakMap<WakuClient, string[]>()
+const lastAction = new WeakMap<WakuClient, Map<string, number>>()
+export function recentActions(client: WakuClient) {
+  return [...(recent.get(client) ?? [])]
+}
+export function lastTaskAction(client: WakuClient, id: string) {
+  return lastAction.get(client)?.get(id) ?? 0
+}
 export function recordPrompt(client: WakuClient, taskId: string, id?: PickId) {
   delete predictionQueue(client)[taskId]
+  if (!suggestions.state.enabled) return
+  let times = lastAction.get(client)
+  if (!times) lastAction.set(client, (times = new Map()))
+  times.set(taskId, Date.now())
   const actions = recent.get(client) ?? []
   actions.push(id ?? 'new-prompt')
   if (actions.length > 200) actions.shift()
@@ -247,6 +263,7 @@ export function recordPrompt(client: WakuClient, taskId: string, id?: PickId) {
 export function forgetPredictions(client: WakuClient | null) {
   if (!client) return
   recent.delete(client)
+  lastAction.delete(client)
   const queue = predictionQueue(client)
   for (const id of Object.keys(queue)) delete queue[id]
 }

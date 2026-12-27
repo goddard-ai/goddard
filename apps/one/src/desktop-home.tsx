@@ -1131,6 +1131,7 @@ function DesktopWorkspace() {
   const connectedClientRef = useRef<WakuClient | null>(null)
   connectedClientRef.current = connectedClient
   const localCatalog = useRef({ taskState, draftTasks })
+  const inboxTasks = useMemo(() => () => localCatalog.current.taskState?.sessions ?? [], [])
   localCatalog.current = { taskState, draftTasks }
   const daemonServices = useMemo(
     () =>
@@ -6570,6 +6571,7 @@ function DesktopWorkspace() {
     <BranchCommandHost.Provider value={branchCommand}>
     <WorkspaceCommandHost.Provider value={workspaceCommand}>
     <GithubInboxProvider
+      tasks={inboxTasks}
       client={connectedClient}
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}

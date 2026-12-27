@@ -1,3 +1,4 @@
+import { InboxActions, useGithubInbox } from './github-inbox'
 import { checkoutSignals, suggestedGitAction } from './git-suggestions'
 import { pullRequestRevision } from './sidebar-pull-request'
 import { pendingGitOperation, watchGitOperation } from './git-operation'
@@ -734,12 +735,23 @@ function EditableComposer({
     () => !!landCheckout && !!pendingGitOperation(landCheckout),
   )
   const prRevision = useSnapshot(pullRequestRevision(client)).value
+  const inbox = useContext(InboxActions)
+  const { snapshot: inboxSnapshot } = useGithubInbox()
+  useEffect(() => {
+    if (!client || inbox?.client !== client || !canPredict || followUp || changing) return
+    let interrupted = false
+    const stop = landCheckout ? watchGitOperation(landCheckout, () => { interrupted = true }) : undefined
+    const current = () => currentVisit.current === visit && !!automatic.current && !interrupted
+    void inbox.actions.claim(task, current, (action, turn) =>
+      current() && !!automatic.current?.(action, turn)).finally(stop)
+  }, [inbox, inboxSnapshot.threads, client, canPredict, visit, task.id, task.last_reply_at,
+    prRevision, checkout, changing, followUp])
   const openPR = useMemo(() => !!client && canSuggestPR(client, task.id),
     [client, task.id, checkout, prRevision])
   const matchesCheckout = !ticket?.cwd || (ticket.cwd === checkout?.cwd && ticket.branch === checkout.branch)
   const candidate = canPredict && !followUp && ticket?.pick && !choices.disabled.includes(ticket.pick) &&
     matchesCheckout && (ticket.pick !== 'open-pr' || openPR) ? ticket.pick : undefined
-  const gitAction = canPredict && !followUp && !changing && dispatchGit && landCheckout
+  const gitAction = canPredict && !followUp && !ticket?.notification && !changing && dispatchGit && landCheckout
     ? suggestedGitAction(checkout, choices.disabled, candidate) : undefined
   const promptId = !gitAction && candidate !== 'commit' && candidate !== 'push' && candidate !== 'land' ? candidate : undefined
   const canned = promptId ? promptText(locale, promptId, templates.overrides) : null
