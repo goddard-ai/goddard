@@ -31,6 +31,13 @@ export default {
     background: 'transparent',
     color: 'var(--text)',
   }),
+  switchList: css({
+    display: 'flex',
+    flexDirection: 'column',
+    overflowY: 'auto',
+    maxHeight: 'max(34px, calc(100vh - 174px - min(16vh, 192px)))',
+    '& > div': { flexShrink: 0 },
+  }),
   list: css({ display: 'flex', flexDirection: 'column', overflowY: 'auto', maxHeight: '60vh' }),
   heading: css({
     height: '30px',

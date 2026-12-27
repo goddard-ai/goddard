@@ -1,3 +1,5 @@
+import { reusableChat } from './draft-project-switch'
+import { useDraftProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
 import { retargetDraft, transferProjectDraft, type ProjectDraftStore } from './project-draft'
@@ -338,7 +340,7 @@ function DesktopWorkspace() {
   } | null>(null)
   const [resumePicker, setResumePicker] = useState<{ sources: ProviderResumeSource[]; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
-    client: WakuClient; visit: number; chooseProject: boolean
+    client: WakuClient; visit: number; chooseProject: boolean; projectless?: boolean
   } | null>(null)
   const [taskDirectories, setTaskDirectories] = useState<{ client: WakuClient; paths: string[] } | null>(null)
   const [finderProjectError, setFinderProjectError] = useState<string | null>(null)
@@ -3135,6 +3137,18 @@ function DesktopWorkspace() {
     }
   }
 
+  const switcherProject = remoteRow?.target ?? activeRemoteDraft
+  const switcherKey = selectedTerminalId ? null : switcherProject
+    ? JSON.stringify([switcherProject.hostId, switcherProject.projectId])
+    : !remoteSelected && selectedTask ? JSON.stringify([null, selectedTask.project_id]) : null
+  const draftSwitcher = useDraftProjectSwitcher(switcherKey, () => {
+    if (!connectedClient?.connected) return
+    if (incognitoDisclosureAcknowledged()) void startProjectless(true, undefined, true)
+    else setProjectIncognitoDisclosure({
+      client: connectedClient, visit: navigationVersion.current, chooseProject: false, projectless: true,
+    })
+  })
+
   function projectSources() {
     const sources: ProjectSource[] = []
     if (connectedClient && taskState) sources.push({
@@ -3170,8 +3184,12 @@ function DesktopWorkspace() {
     const active = () => current() && source.current() && navigationVersion.current === version &&
       !preparedDrafts.current.has(task.id)
     const host = source.host
-    const created = option ? null : await createProjectlessProject(source.client)
-    const project = created ?? option!.project
+    const reusable = option || task.incognito ? undefined : reusableChat(
+      Object.values(localCatalog.current.draftTasks), projectlessProjects, taskState?.sessions ?? [],
+      (id) => preparedDrafts.current.has(id),
+    )
+    const created = option || reusable ? null : await createProjectlessProject(source.client)
+    const project = created ?? reusable ?? option!.project
     if (!active()) return
     if (created) {
       setTaskState((state) => state && !state.projects.some((row) => row.id === created.id)
@@ -3994,6 +4012,7 @@ function DesktopWorkspace() {
       if (event.shiftKey) return
       if (key !== 'n') return
       event.preventDefault()
+      if (!selectedTerminalId && draftSwitcher.open(projectSources())) return
       newTaskFromSelection()
     }
     document.addEventListener('keydown', onKeyDown)
@@ -6520,6 +6539,7 @@ function DesktopWorkspace() {
         />
       )}
       <ProjectMenuContext.Provider value={{
+        shortcut: draftSwitcher.binding,
         sources: projectSources,
         add: () => setProjectPickerOpen(true),
         openDraft: openProjectDraft,
@@ -7810,6 +7830,7 @@ function DesktopWorkspace() {
       </SurfaceActions.Provider>
       </PlanApprovalContext.Provider>
       </ProjectMenuContext.Provider>
+      {draftSwitcher.overlay}
       {finderProjectPickerOpen && connectedClient && (
         <FinderProjectSwitcher
           key={finderProjectPickerOpen}
@@ -8272,7 +8293,8 @@ function DesktopWorkspace() {
             if (connectedClient !== projectIncognitoDisclosure.client ||
                 navigationVersion.current !== projectIncognitoDisclosure.visit) return
             acknowledgeIncognitoDisclosure()
-            if (projectIncognitoDisclosure.chooseProject) openTaskProjectPicker(true, true)
+            if (projectIncognitoDisclosure.projectless) void startProjectless(true, undefined, true)
+            else if (projectIncognitoDisclosure.chooseProject) openTaskProjectPicker(true, true)
             else void newIncognitoTaskFromSelection(true)
           }}
         />

@@ -1,0 +1,108 @@
+import { expect, test } from 'bun:test'
+import type { ProjectOption } from './project-switch'
+import {
+  advanceCursor,
+  draftProjectChoices,
+  filterCursor,
+  projectCursor,
+  recentProjectKeys,
+  reusableChat,
+  searchDraftProjects,
+} from './draft-project-switch'
+
+function option(key: string, created_at: number, name = key): ProjectOption {
+  return {
+    key,
+    project: {
+      id: name,
+      name,
+      path: '/Users/me/work/' + name,
+      created_at,
+      starred: false,
+      temporary: false,
+    },
+    recent: 0,
+    source: {} as ProjectOption['source'],
+  }
+}
+const options = Array.from({ length: 65 }, (_, i) => option('test-' + i, i))
+const choices = draftProjectChoices(options, ['stale', 'test-1', 'test-3', 'test-1'], 'test-3')
+
+test('pins the current project then unique visits and newest additions, capped at ten', () => {
+  expect(choices.initial.map((row) => row.key)).toEqual([
+    'chat',
+    'temporary',
+    'test-3',
+    'test-1',
+    'test-64',
+    'test-63',
+    'test-62',
+    'test-61',
+    'test-60',
+    'test-59',
+    'test-58',
+    'test-57',
+  ])
+  expect(projectCursor(choices).index).toBe(2)
+  expect(recentProjectKeys(['one', 'two'], 'two')).toEqual(['two', 'one'])
+})
+test('visits use host identity, independent of matching project names and IDs', () => {
+  const pool = draftProjectChoices(
+    [option('local', 3, 'one'), option('remote', 2, 'one')],
+    ['local'],
+    'remote',
+  )
+  expect(pool.initial.slice(2).map((r) => r.key)).toEqual(['remote', 'local'])
+})
+test('search covers all directories, abbreviates home, requires contiguous terms and limits results', () => {
+  expect(searchDraftProjects(choices, 'TEST-0 ~/wo').map((row) => row.key)).toEqual(['test-0'])
+  expect(searchDraftProjects(choices, 'tst')).toEqual([])
+  expect(searchDraftProjects(choices, 'test')).toHaveLength(50)
+  expect(searchDraftProjects(choices, 'chat').map((row) => row.key)).toEqual(['chat', 'temporary'])
+})
+test('only a repeated chord starts modifier-release selection, including a fast reverse cycle', () => {
+  const start = projectCursor(choices)
+  expect(start.cycling).toBe(false)
+  const arrow = advanceCursor(choices, start, false, false)
+  expect(arrow.cycling).toBe(false)
+  const filtered = filterCursor(choices, arrow, 'test-0')
+  expect(filtered.rows[filtered.index]?.key).toBe('test-0')
+  const reverse = advanceCursor(choices, filtered, true, true)
+  expect(reverse.cycling).toBe(true)
+  expect(reverse.rows[reverse.index]?.key).toBe('temporary')
+  const forward = advanceCursor(choices, reverse, false, true)
+  expect(forward.rows[forward.index]?.key).toBe('test-3')
+  expect(advanceCursor(choices, forward, false, true).index).toBe(3)
+})
+test('empty catalogs still offer both chat actions, wrapping in either direction', () => {
+  const pool = draftProjectChoices([], [], '')
+  const first = projectCursor(pool)
+  expect(first.rows[first.index]?.key).toBe('chat')
+  expect(advanceCursor(pool, first, true, true).index).toBe(1)
+  const empty = filterCursor(pool, first, 'absent')
+  expect(advanceCursor(pool, empty, true, false).rows).toEqual([])
+  expect(filterCursor(pool, empty, '').index).toBe(0)
+})
+test('new chat reuses only an ordinary idle projectless draft with its own workspace', () => {
+  const projects = ['private', 'busy', 'started', 'managed', 'free'].map((id) => ({ id }))
+  const drafts = projects.map(({ id }) => ({
+    id,
+    project_id: id,
+    incognito: id === 'private',
+    boss_managed: id === 'managed',
+  }))
+  expect(
+    reusableChat(drafts, projects, [{ project_id: 'started' }], (id) => id === 'busy'),
+  ).toEqual({ id: 'free' })
+  expect(
+    reusableChat(drafts.slice(0, -1), projects, [{ project_id: 'started' }], (id) => id === 'busy'),
+  ).toBeUndefined()
+})
+
+test('a projectless draft sharing a workspace with another draft cannot be reused', () => {
+  const drafts = [
+    { id: 'one', project_id: 'shared' },
+    { id: 'two', project_id: 'shared', incognito: true },
+  ]
+  expect(reusableChat(drafts, [{ id: 'shared' }], [], () => false)).toBeUndefined()
+})

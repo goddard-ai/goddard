@@ -1,3 +1,4 @@
+import type { DraftShortcut } from './draft-project-switcher'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { VirtualListHandle } from 'one'
 import { AlertDialog, Input, Popover, Tooltip, VirtualList } from 'one/ui'
@@ -21,6 +22,7 @@ import styles from './composer-project.style'
 import dialog from './archive-dialog.style'
 
 export const ProjectMenuContext = createContext<{
+  shortcut: { current: DraftShortcut | null }
   sources: () => ProjectSource[]
   add: () => void
   openDraft: (
@@ -107,6 +109,23 @@ export function ComposerProject({
     const frame = requestAnimationFrame(() => input.current?.focus())
     return () => cancelAnimationFrame(frame)
   }, [open, locked])
+  useEffect(() => {
+    if (!menu || !draft || locked || pending || open) return
+    const binding: DraftShortcut = {
+      client,
+      projectId: task.project_id,
+      current: () => current() && !busy.current,
+      restore: restoreFocus,
+      choose: (row) => {
+        if (row && selected(row)) return
+        run(() => menu.openDraft(task, store, row, current))
+      },
+    }
+    menu.shortcut.current = binding
+    return () => {
+      if (menu.shortcut.current === binding) menu.shortcut.current = null
+    }
+  })
   if (!menu) return null
   const host = owner?.host
   const selected = (row: ProjectOption) =>
@@ -180,7 +199,9 @@ export function ComposerProject({
             <PickerIcon icon={host ? 'server' : 'folder'} />
             <span className={common.label}>{label}</span>
           </Tooltip.Trigger>
-          <Tooltip.Popup className={common.tooltip}>Choose a project</Tooltip.Popup>
+          <Tooltip.Popup className={common.tooltip}>
+            {draft ? 'Choose a project (⌘N)' : 'Choose a project'}
+          </Tooltip.Popup>
         </Tooltip.Root>
         {open && (
           <Popover.Popup
