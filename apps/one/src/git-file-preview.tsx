@@ -1,3 +1,4 @@
+import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { FileWireframes, FileWireframeView } from './file-wireframe-view'
 import { wireframePath } from './wireframe-requests'
@@ -43,7 +44,7 @@ export function GitFilePreview({
   treeScope,
   treeOwner,
   privateTask = true,
-  workspaceRevision,
+  workspaceRevision: panelRevision,
   target,
   onOpen,
   onClose,
@@ -57,7 +58,7 @@ export function GitFilePreview({
   treeScope?: string | null
   treeOwner?: string
   privateTask?: boolean
-  workspaceRevision: number
+  workspaceRevision?: number
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
   onClose: () => void
@@ -181,6 +182,21 @@ export function GitFilePreview({
       queueMicrotask(() => fileEditors.release(key, editor))
     }
   }, [client, editor, key])
+  // Standalone previews have no Git panel to forward workspace changes.
+  const [standaloneRevision, setStandaloneRevision] = useState(0)
+  const standalone = panelRevision === undefined
+  useEffect(() => {
+    if (standalone)
+      return subscribeWorkspaceInvalidation(client, taskId, () => setStandaloneRevision(n => n + 1))
+  }, [standalone, client, taskId])
+  const workspaceRevision = panelRevision ?? standaloneRevision
+  const previousWorkspace = useRef({ editor, workspaceRevision })
+  useEffect(() => {
+    const previous = previousWorkspace.current
+    previousWorkspace.current = { editor, workspaceRevision }
+    if (previous.editor === editor && previous.workspaceRevision !== workspaceRevision &&
+        target.source === 'worktree') void editor.reloadIfClean()
+  }, [editor, workspaceRevision, target.source])
   const lastWireframeRequest = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!target.wireframeRequest || lastWireframeRequest.current === target.wireframeRequest) return
@@ -188,7 +204,7 @@ export function GitFilePreview({
     setSourceKey(null)
     setLineJump(null)
     setFindOpen(false)
-    editor.reloadIfClean()
+    void editor.reloadIfClean()
   }, [editor, target.wireframeRequest])
   useEffect(() => {
     const position = target.position
@@ -529,6 +545,7 @@ export function GitFilePreview({
                 aria-label={`Edit ${target.path}`}
                 className={styles.input}
                 value={state.text}
+                onFocus={() => void editor.reloadIfClean()}
                 onValueChange={editor.edit}
                 onKeyDown={(event) => {
                   if (

@@ -1,0 +1,1 @@
+- The One desktop editor picks up external file changes on focus, workspace updates and reconnects while preserving unsaved edits.

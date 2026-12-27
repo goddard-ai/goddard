@@ -8,6 +8,8 @@ function fixture() {
   let root = '/repo'
   let failWrite = false
   let written = 0
+  let reads = 0
+  let nextRead: Promise<void> | undefined
   let release: (() => void) | undefined
   let delayed = false
   let connection: ((state: 'connected' | 'disconnected') => void) | undefined
@@ -29,8 +31,14 @@ function fixture() {
           type: 'workspace',
           result: { type: 'branchMetadata', snapshot: { repository: root } },
         }
-      if (operation.type === 'readTextFile' || operation.type === 'readFileAtRef')
-        return { type: 'workspace', result: { type: 'textFile', content: disk } }
+      if (operation.type === 'readTextFile' || operation.type === 'readFileAtRef') {
+        reads++
+        const content = disk
+        const wait = nextRead
+        nextRead = undefined
+        if (wait) await wait
+        return { type: 'workspace', result: { type: 'textFile', content } }
+      }
       if (operation.type === 'writeTextFile') {
         written++
         began?.()
@@ -61,6 +69,17 @@ function fixture() {
     },
     set failWrite(value: boolean) {
       failWrite = value
+    },
+    get reads() {
+      return reads
+    },
+    delayRead() {
+      const deferred = Promise.withResolvers<void>()
+      nextRead = deferred.promise
+      return deferred.resolve
+    },
+    reconnect() {
+      connection?.('connected')
     },
     delayWrite() {
       delayed = true
@@ -346,37 +365,118 @@ test('a closed tab retains its uncertain save until the user acknowledges the ob
 
 test('agent previews reload clean worktree files and leave unsaved or uncertain edits alone', async () => {
   const f = fixture()
-  const editor = createGitFileEditor(f.client, '/repo', { path: 'ui.wireframe.json', source: 'worktree' })
+  const editor = createGitFileEditor(f.client, '/repo', {
+    path: 'ui.wireframe.json',
+    source: 'worktree',
+  })
   await loaded(editor)
   f.disk = 'revised'
-  editor.reloadIfClean()
-  await loaded(editor)
+  await editor.reloadIfClean()
   expect(editor.getSnapshot().text).toBe('revised')
   editor.edit('unsaved')
   f.disk = 'external change'
-  editor.reloadIfClean()
-  await loaded(editor)
+  await editor.reloadIfClean()
   expect(editor.getSnapshot().text).toBe('unsaved')
   f.disk = 'revised'
   f.failWrite = true
   await editor.save()
   expect(editor.getSnapshot().uncertain).toBe(true)
   f.disk = 'another change'
-  editor.reloadIfClean()
-  await loaded(editor)
+  await editor.reloadIfClean()
   expect(editor.getSnapshot().uncertain).toBe(true)
   expect(editor.getSnapshot().text).toBe('unsaved')
 })
 
 test('a preview reload preserves edits made before the disk read finishes', async () => {
   const f = fixture()
-  const editor = createGitFileEditor(f.client, '/repo', { path: 'ui.wireframe.json', source: 'worktree' })
+  const editor = createGitFileEditor(f.client, '/repo', {
+    path: 'ui.wireframe.json',
+    source: 'worktree',
+  })
   await loaded(editor)
   const base = editor.getSnapshot().base
   f.disk = 'revised'
-  editor.reloadIfClean()
+  const refreshing = editor.reloadIfClean()
   editor.edit('typing')
-  await loaded(editor)
+  await refreshing
   expect(editor.getSnapshot()).toMatchObject({ base, text: 'typing', loading: false })
   expect(editor.hasPendingChanges()).toBeTrue()
+})
+
+const currentFile = { path: 'notes.txt', source: 'worktree', root: '/repo' } as const
+
+test('focus and workspace refresh share a read without unmounting an unchanged editor', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', currentFile)
+  await loaded(editor)
+  const initial = editor.getSnapshot()
+  const release = f.delayRead()
+  const refresh = editor.reloadIfClean()
+  void editor.reloadIfClean()
+  expect(f.reads).toBe(2)
+  expect(editor.getSnapshot()).toBe(initial)
+  release()
+  await refresh
+  expect(editor.getSnapshot()).toBe(initial)
+})
+
+test('a background read cannot undo a save that completes while it is in flight', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', currentFile)
+  await loaded(editor)
+  const release = f.delayRead()
+  const refresh = editor.reloadIfClean()
+  editor.edit('saved during refresh')
+  await editor.save()
+  expect(f.disk).toBe('saved during refresh')
+  release()
+  await refresh
+  expect(editor.getSnapshot()).toMatchObject({
+    base: f.disk,
+    text: f.disk,
+    loading: false,
+    saving: false,
+    error: null,
+  })
+  expect(editor.hasPendingChanges()).toBeFalse()
+})
+
+test('a reconnected daemon refreshes clean text and ignores the previous connection reply', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', currentFile)
+  await loaded(editor)
+  f.disk = 'stale'
+  const release = f.delayRead()
+  const stale = editor.reloadIfClean()
+  f.disconnect()
+  f.disk = 'fresh'
+  const changed = Promise.withResolvers<void>()
+  const unsubscribe = editor.subscribe(changed.resolve)
+  f.reconnect()
+  await changed.promise
+  unsubscribe()
+  release()
+  await stale
+  expect(editor.getSnapshot().text).toBe('fresh')
+  editor.edit('mine')
+  f.disconnect()
+  f.disk = 'external'
+  f.reconnect()
+  expect(f.reads).toBe(3)
+  expect(editor.getSnapshot().text).toBe('mine')
+})
+
+test('refresh keeps the old buffer when the checkout changes and clears the error on recovery', async () => {
+  const f = fixture()
+  const editor = createGitFileEditor(f.client, '/repo', { path: 'a.txt', source: 'worktree' })
+  await loaded(editor)
+  f.root = '/different'
+  f.disk = 'wrong file'
+  await editor.reloadIfClean()
+  expect(editor.getSnapshot().error).toContain('checkout changed')
+  expect(editor.getSnapshot()).toMatchObject({ root: '/repo', text: 'before', base: 'before' })
+  f.root = '/repo'
+  f.disk = 'before'
+  await editor.reloadIfClean()
+  expect(editor.getSnapshot().error).toBeNull()
 })

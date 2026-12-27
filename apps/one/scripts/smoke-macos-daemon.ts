@@ -45,6 +45,7 @@ import { managedDaemonEnvironment } from '../src/managed-daemon-environment'
 import { newTask, prepareNewTask } from '../src/new-task'
 import { discoverTaskDirectories } from '../src/projects'
 import { discoverProjectScripts, projectScriptCommand, projectScriptLocations } from '../src/project-scripts'
+import { createGitFileEditor } from '../src/git-file-editor-store'
 import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
@@ -321,6 +322,36 @@ async function checkRejectedCommitPush(context: CommitContext, upstream: string,
   return head
 }
 
+async function checkEditorRefresh(client: WakuClient, cwd: string) {
+  const path = 'staged.txt'
+  const editor = createGitFileEditor(client, cwd, { path, source: 'worktree' })
+  try {
+    const ready = Promise.withResolvers<void>()
+    const unsubscribe = editor.subscribe(() => {
+      if (!editor.getSnapshot().loading) ready.resolve()
+    })
+    editor.start()
+    await ready.promise
+    unsubscribe()
+    if (editor.getSnapshot().text !== 'original\n')
+      throw new Error('The editor did not load the worktree file.')
+    await writeFile(join(cwd, path), 'external edit\n')
+    await editor.reloadIfClean()
+    if (editor.getSnapshot().text !== 'external edit\n')
+      throw new Error('The clean editor did not refresh from the daemon.')
+    editor.edit('unsaved text\n')
+    await writeFile(join(cwd, path), 'reviewed change\n')
+    await editor.reloadIfClean()
+    await editor.save()
+    if (!editor.hasPendingChanges() || editor.getSnapshot().text !== 'unsaved text\n' ||
+        !editor.getSnapshot().error?.includes('changed on disk') ||
+        await readFile(join(cwd, path), 'utf8') !== 'reviewed change\n')
+      throw new Error('An external edit was overwritten or the unsaved buffer was lost.')
+  } finally {
+    editor.dispose()
+  }
+}
+
 async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
   const worktree = remote?.cwd ?? join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
@@ -338,7 +369,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     current: () => client.connected,
   }
   const stagedPath = join(worktree, 'staged.txt')
-  await writeFile(stagedPath, 'reviewed change\n')
+  await checkEditorRefresh(client, worktree)
   await writeFile(join(worktree, 'unstaged.txt'), 'unreviewed change\n')
   await mutateFile('stageFile', 'staged.txt')
   const stagedState = await loadCommitReview(context)

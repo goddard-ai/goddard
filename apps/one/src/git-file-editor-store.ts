@@ -23,6 +23,7 @@ export function createGitFileEditor(
 ) {
   let currentClient = client
   let loadGeneration = 0
+  let reading = false
   let connectionGeneration = 0
   let unsubscribeConnection: (() => void) | undefined
   let watching = false
@@ -42,32 +43,45 @@ export function createGitFileEditor(
   let pending = false
   function update(patch: Partial<State>) {
     state = { ...state, ...patch }
-    const next = state.saving || state.uncertain || (state.base !== null && state.text !== state.base)
+    const next =
+      state.saving || state.uncertain || (state.base !== null && state.text !== state.base)
     if (pending !== next) {
       pending = next
       pendingChanged?.(pending)
     }
     for (const listener of listeners) listener()
   }
+  function cancelRefresh() {
+    if (state.base === null || !reading) return
+    loadGeneration++
+    reading = false
+  }
   function watchConnection() {
     if (typeof currentClient.subscribeConnectionState !== 'function') return
+    let reconnecting = false
     unsubscribeConnection = currentClient.subscribeConnectionState((status) => {
-      if (status === 'connected') return
+      if (status === 'connected') {
+        if (reconnecting && target.source === 'worktree') void reloadIfClean()
+        reconnecting = false
+        return
+      }
+      reconnecting = true
+      cancelRefresh()
       connectionGeneration++
       if (state.observed !== null) update({ observed: null })
     })
   }
   async function load() {
     const generation = ++loadGeneration
-    update({ loading: true, error: null })
+    reading = true
+    // A refresh must leave the mounted editor, selection and save shortcut intact.
+    if (state.base === null) update({ loading: true, error: null })
     try {
       const file = await openGitFile(currentClient, cwd, target)
       if (generation !== loadGeneration) return
-      // An edit may arrive after a clean preview reload has started.
-      if (pending) {
-        update({ loading: false })
-        return
-      }
+      if (state.root !== null && state.root !== file.root)
+        throw new Error('The checkout changed. Reopen the file before saving.')
+      if (state.base === file.content && state.origin === file.origin && !state.error) return
       update({
         root: file.root,
         origin: file.origin,
@@ -82,7 +96,12 @@ export function createGitFileEditor(
         loading: false,
         error: cause instanceof Error ? cause.message : 'Could not load the file.',
       })
+    } finally {
+      if (generation === loadGeneration) reading = false
     }
+  }
+  function reloadIfClean() {
+    if (!pending && !reading && !state.loading) return load()
   }
   return {
     getSnapshot: () => state,
@@ -97,12 +116,15 @@ export function createGitFileEditor(
       unsubscribeConnection?.()
       unsubscribeConnection = undefined
       currentClient = next
+      cancelRefresh()
       connectionGeneration++
       if (state.observed !== null) update({ observed: null })
       if (watching) watchConnection()
       if (state.base === null) void load()
+      else if (target.source === 'worktree') void reloadIfClean()
     },
     dispose() {
+      cancelRefresh()
       unsubscribeConnection?.()
       unsubscribeConnection = undefined
       watching = false
@@ -114,14 +136,15 @@ export function createGitFileEditor(
       }
       if (loadGeneration === 0) void load()
     },
-    reloadIfClean() {
-      if (!pending && !state.loading) void load()
-    },
+    reloadIfClean,
     retryLoad() {
       if (state.base === null && !state.loading) void load()
     },
     edit(text: string) {
-      if (state.base !== null && target.source === 'worktree') update({ text })
+      if (state.base === null || target.source !== 'worktree' || state.text === text) return
+      // Even a completed save can become clean again before a stale read returns.
+      cancelRefresh()
+      update({ text })
     },
     async save() {
       if (state.loading || state.saving || state.uncertain || state.base === null || !state.root)

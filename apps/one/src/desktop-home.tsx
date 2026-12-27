@@ -7894,7 +7894,6 @@ function DesktopWorkspace() {
             treeOwner={remoteFinderEditorOwner(remoteFileRequest.identity)}
             taskId={remoteFileRequest.sessionId}
             privateTask={remoteFileRequest.privateTask}
-            workspaceRevision={0}
             target={remoteFileRequest.target}
             fileAnnotations={remoteFileRequest.draftProjectId ? {
               store: remoteDraftStore(remoteFileRequest.identity),
@@ -8005,7 +8004,6 @@ function DesktopWorkspace() {
               treeScope={fileToOpen.standalone ? null : primaryTreeScope}
               treeOwner={daemonIdentity}
               privateTask={!!selectedTask.incognito}
-              workspaceRevision={0}
               target={fileToOpen.target}
               onOpen={(target) =>
                 setFileToOpen((current) =>
@@ -8243,7 +8241,6 @@ function DesktopWorkspace() {
               treeScope={previewOwner.treeScope}
               treeOwner={previewOwner.scope}
               privateTask={previewOwner.privateTask}
-              workspaceRevision={0}
               target={projectFile.target}
               onOpen={(target) => setProjectFile((current) =>
                 current?.id === projectFile.id ? { ...current, id: crypto.randomUUID(), target } : current,
