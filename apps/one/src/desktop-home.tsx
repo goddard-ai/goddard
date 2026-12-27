@@ -155,7 +155,12 @@ import { bindRemoteDrafts } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { PermissionCard, UserInputCard } from './attention-card'
-import { PromptDeliveryUncertainError, sendPrompt } from './send-prompt'
+import {
+  loadComposerTarget,
+  needsFollowUpQueue,
+  PromptDeliveryUncertainError,
+  sendPrompt,
+} from './send-prompt'
 import { restoreRewindDraft } from './restore-rewind-draft'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { FollowUpList } from './follow-up-list'
@@ -7720,19 +7725,25 @@ function DesktopWorkspace() {
                 refreshWorkspace.current?.()
                 return
               }
-              const current = await connectedClient.request({
-                type: 'hydrateSession',
-                sessionId: task.id,
-              })
-              if (current.type !== 'session' || !current.session)
-                throw new Error('Could not load the task.')
-              if (
-                ['connecting', 'working', 'waiting', 'background'].includes(current.session.status)
-              ) {
+              const checkTarget = () => {
+                if (connectedClientRef.current !== connectedClient || !connectedClient.connected)
+                  throw new Error('The daemon connection changed.')
+                if (
+                  !followUps$.allowsComposerSend(task.id, connectedClient) ||
+                  rewindRunning.current.has(task.id) ||
+                  !rewindFlowRef.current ||
+                  rewindFlowRef.current.pending(task.id)
+                )
+                  throw new Error('Wait for task recovery before sending.')
+              }
+              checkTarget()
+              const current = await loadComposerTarget(connectedClient, task, steer)
+              checkTarget()
+              if (needsFollowUpQueue(current)) {
                 const id = steer
-                  ? await followUps$.enqueueSteer(current.session, text, attachments, annotations)
-                  : await followUps$.enqueue(current.session, text, attachments, annotations)
-                return current.session.incognito ? undefined : id
+                  ? await followUps$.enqueueSteer(current, text, attachments, annotations)
+                  : await followUps$.enqueue(current, text, attachments, annotations)
+                return current.incognito ? undefined : id
               }
               await sendPrompt(
                 connectedClient,
@@ -7748,6 +7759,7 @@ function DesktopWorkspace() {
                 false,
                 undefined,
                 annotations,
+                checkTarget,
               )
               refreshWorkspace.current?.()
               if (selectedTaskRef.current?.id === task.id) void transcript$.retry(connectedClient)

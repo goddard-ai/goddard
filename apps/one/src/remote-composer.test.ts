@@ -163,6 +163,10 @@ test('remote direct and queued command and annotation delivery preserves separat
 test('remote queueing checks ownership and provider settings before resolving annotations', async () => {
   for (const change of [
     { workspace: { kind: 'worktree', path: '/remote', adoptedBy: 'next' } },
+    { workspace: { kind: 'worktree', path: '/other' } },
+    { workspace: { kind: 'worktree', path: '/remote', branch: 'changed' } },
+    { workspace: { kind: 'local' } },
+    { history_generation: 2 },
     { provider: 'claude' },
   ]) {
     const calls: string[] = []
@@ -181,9 +185,43 @@ test('remote queueing checks ownership and provider settings before resolving an
       async () => [],
     )
     await expect(actions.send(task, '/review', [], false, annotated('/review'))).rejects.toThrow(
-      /workspace|settings changed/,
+      /workspace|settings changed|history changed/,
     )
     expect(calls).toEqual(['hydrateSession'])
+  }
+})
+
+test('a checkout move during command discovery blocks both remote follow-ups and steers', async () => {
+  for (const steer of [false, true]) {
+    const calls: string[] = []
+    let moved = false
+    const client = {
+      connected: true,
+      async request(command: any) {
+        calls.push(command.type)
+        if (command.type === 'getSettings') return { type: 'settings', settings: {} }
+        if (command.type === 'hydrateSession')
+          return {
+            type: 'session',
+            session: {
+              ...task, status: 'working',
+              workspace: moved ? { kind: 'worktree', path: '/other' } : task.workspace,
+            },
+          }
+        if (command.operation?.type === 'discoverSlashCommands') {
+          moved = true
+          return { type: 'workspace', result: { type: 'slashCommands', commands: [] } }
+        }
+        throw new Error(command.type)
+      },
+    } as unknown as WakuClient
+    const queue = {
+      enqueue: async () => calls.push('queue'),
+      enqueueSteer: async () => calls.push('steer'),
+    } as unknown as ReturnType<typeof createFollowUpStore>
+    const actions = remoteComposerActions(client, () => true, async () => {}, () => {}, async () => [], queue)
+    await expect(actions.send(task, '/review', [], steer)).rejects.toThrow('workspace changed')
+    expect(calls).toEqual(['hydrateSession', 'getSettings', 'workspace', 'hydrateSession'])
   }
 })
 

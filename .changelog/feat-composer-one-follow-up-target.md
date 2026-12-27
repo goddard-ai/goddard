@@ -1,0 +1,1 @@
+- If a task moves to another checkout or its history is rewound while you compose, the One desktop preview keeps the draft instead of queuing it against the changed task.

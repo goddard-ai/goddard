@@ -1,11 +1,10 @@
 import type { PendingSubmission, remoteSubmission } from './remote-submission'
-import { sameSessionRuntimeOptions } from '@waku/client'
 import type { AgentSession, MessageAttachment, QueuedMessage, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
 import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
-import { sendRemotePrompt } from './send-prompt'
+import { loadComposerTarget, needsFollowUpQueue, sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
 import { stopOwnedTask } from './stop-recovering-task'
 
@@ -61,25 +60,10 @@ export function remoteComposerActions(
       }
       if (recovery && (recovery.journal.read() || recovery.journal.sending()))
         throw new Error('Check the previous remote submission first.')
-      const response = await activeSend().request({ type: 'hydrateSession', sessionId: task.id })
+      let session = await loadComposerTarget(activeSend(), task, steer)
       activeSend()
-      if (
-        response.type !== 'session' ||
-        !response.session ||
-        response.session.id !== task.id ||
-        response.session.project_id !== task.project_id ||
-        !!response.session.incognito !== !!task.incognito ||
-        response.session.archived_at != null
-      )
-        throw new Error('The remote task is unavailable.')
-      const workspace = response.session.workspace
-      if (workspace?.kind === 'worktree' && workspace.adoptedBy)
-        throw new Error('This task cannot be resumed in its current workspace.')
-      if (!sameSessionRuntimeOptions(task, response.session))
-        throw new Error('Task settings changed. Reload the task before sending.')
       annotations = commandPresentation(text, annotations)
       if (annotations) {
-        const session = response.session
         let root = session.workspace?.kind === 'worktree' ? session.workspace.path : undefined
         if (!root) {
           const catalog = await activeSend().request({ type: 'loadTaskState' })
@@ -95,14 +79,19 @@ export function remoteComposerActions(
           attachments,
           annotations,
         )
-        activeSend()
+        // Direct sends hydrate again in submitPrompt. Queued sends need the
+        // same check after command discovery, including the original steer turn.
+        if (needsFollowUpQueue(session)) {
+          session = await loadComposerTarget(activeSend(), session, steer)
+          activeSend()
+        }
       }
-      if (['connecting', 'working', 'waiting', 'background'].includes(response.session.status)) {
+      if (needsFollowUpQueue(session)) {
         if (!queue) throw new Error('The remote queue is unavailable.')
         const id = steer
-          ? await queue.enqueueSteer(response.session, text, attachments, annotations)
-          : await queue.enqueue(response.session, text, attachments, annotations)
-        return response.session.incognito ? undefined : id
+          ? await queue.enqueueSteer(session, text, attachments, annotations)
+          : await queue.enqueue(session, text, attachments, annotations)
+        return session.incognito ? undefined : id
       }
       if (recovery && task.incognito) throw new Error('Incognito drafts cannot be persisted.')
       let pending: PendingSubmission | undefined

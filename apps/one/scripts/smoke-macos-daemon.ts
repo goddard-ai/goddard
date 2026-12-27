@@ -44,7 +44,7 @@ import { moveTaskToWorktree } from '../src/move-task-worktree'
 import { createRemoteDaemons } from '../src/remote-daemons'
 import { remoteCheckoutCurrent, remoteGitTarget } from '../src/remote-git'
 import { inspectMessageRewind } from '../src/rewind-preflight'
-import { sendPrompt } from '../src/send-prompt'
+import { loadComposerTarget, sendPrompt } from '../src/send-prompt'
 import { checkReclaimSpace } from './smoke-reclaim-space'
 import { daemonSwitch } from '../src/daemon-settings'
 import { checkDisabledDraft, setFixtureDrafts } from './smoke-drafts'
@@ -1283,6 +1283,7 @@ async function checkRewind(client: WakuClient, task: AgentSession, cwd: string) 
     result.session.messages.some((message) => message.id === target.messageId) ||
     await readFile(file, 'utf8') !== 'original\n'
   ) throw new Error('The rewind did not restore both the workspace and conversation.')
+  await rejects(loadComposerTarget(client, reviewed.task), /history changed/)
 }
 
 async function checkRemoteTerminals(

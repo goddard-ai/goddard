@@ -78,6 +78,51 @@ function matchesMaterializedWorktree(actual: MaterializedWorktree, expected: Mat
     !actual.adoptedBy && !actual.borrowed
 }
 
+function assertPromptTarget(selected: AgentSession, task: AgentSession, prepared?: PreparedPrompt) {
+  const expectedWorkspace = selected.workspace ?? { kind: 'local' }
+  const currentWorkspace = task.workspace ?? { kind: 'local' }
+  const samePreparedWorktree = expectedWorkspace.kind === 'newWorktree' &&
+    currentWorkspace.kind === 'worktree' && prepared?.materializedWorktree &&
+    matchesMaterializedWorktree(currentWorkspace, prepared.materializedWorktree.workspace)
+  if (
+    task.id !== selected.id ||
+    task.project_id !== selected.project_id ||
+    !!task.incognito !== !!selected.incognito ||
+    (expectedWorkspace.kind !== currentWorkspace.kind && !samePreparedWorktree) ||
+    (expectedWorkspace.kind === 'worktree' && currentWorkspace.kind === 'worktree' &&
+      (expectedWorkspace.path !== currentWorkspace.path ||
+        (expectedWorkspace.branch ?? null) !== (currentWorkspace.branch ?? null))) ||
+    (expectedWorkspace.kind === 'newWorktree' && currentWorkspace.kind === 'newWorktree' &&
+      (expectedWorkspace.baseBranch ?? null) !== (currentWorkspace.baseBranch ?? null))
+  )
+    throw new Error('The task workspace changed. Reload the task before sending.')
+  if ((selected.history_generation ?? 0) !== (task.history_generation ?? 0))
+    throw new Error('Task history changed. Reload the task before sending.')
+  if (!sameSessionRuntimeOptions(selected, task))
+    throw new Error('Task settings changed. Reload the task before sending.')
+  if (task.archived_at != null || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy))
+    throw new Error('This task cannot be resumed in its current workspace.')
+}
+
+export function needsFollowUpQueue(task: AgentSession) {
+  return ['connecting', 'working', 'waiting', 'background'].includes(task.status)
+}
+
+// Queueing bypasses submitPrompt. Validate the task the user was composing
+// against before using fresh status to choose a direct send, follow-up or steer.
+export async function loadComposerTarget(client: WakuClient, selected: AgentSession, steer = false) {
+  const reply = await client.request({ type: 'hydrateSession', sessionId: selected.id })
+  if (reply.type !== 'session' || !reply.session) throw new Error('Could not load the task.')
+  assertPromptTarget(selected, reply.session)
+  const expected = selected.turns.at(-1)
+  if (steer && expected?.status === 'running') {
+    const current = reply.session.turns.at(-1)
+    if (current?.id !== expected.id || current?.status !== 'running')
+      throw new Error('The active turn changed. Review the task before steering.')
+  }
+  return reply.session
+}
+
 export function sendRemotePrompt(
   client: WakuClient,
   task: AgentSession,
@@ -127,35 +172,9 @@ async function submitPrompt(
   if (hydrated.type !== 'session' || !hydrated.session) throw new Error('Could not load the task.')
   let task = hydrated.session
   if (rewindReplacement) assertRewindSendMatches(selected, task, true)
-  const expectedWorkspace = selected.workspace ?? { kind: 'local' }
-  const currentWorkspace = task.workspace ?? { kind: 'local' }
-  const samePreparedWorktree = expectedWorkspace.kind === 'newWorktree' &&
-    currentWorkspace.kind === 'worktree' && prepared?.materializedWorktree &&
-    matchesMaterializedWorktree(currentWorkspace, prepared.materializedWorktree.workspace)
-  if (
-    task.id !== selected.id ||
-    task.project_id !== selected.project_id ||
-    !!task.incognito !== !!selected.incognito ||
-    (expectedWorkspace.kind !== currentWorkspace.kind && !samePreparedWorktree) ||
-    (expectedWorkspace.kind === 'worktree' && currentWorkspace.kind === 'worktree' &&
-      (expectedWorkspace.path !== currentWorkspace.path ||
-        (expectedWorkspace.branch ?? null) !== (currentWorkspace.branch ?? null))) ||
-    (expectedWorkspace.kind === 'newWorktree' && currentWorkspace.kind === 'newWorktree' &&
-      (expectedWorkspace.baseBranch ?? null) !== (currentWorkspace.baseBranch ?? null))
-  )
-    throw new Error('The task workspace changed. Reload the task before sending.')
-  if (!sameSessionRuntimeOptions(selected, task))
-    throw new Error('Task settings changed. Reload the task before sending.')
-  if (task.archived_at || (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy))
-    throw new Error('This task cannot be resumed in its current workspace.')
-  if (
-    !prepared &&
-    (task.status === 'connecting' ||
-      task.status === 'working' ||
-      task.status === 'waiting' ||
-      task.status === 'background')
-  )
-    throw new Error('Queueing messages while a task is running is not available yet.')
+  assertPromptTarget(selected, task, prepared)
+  if (!prepared && needsFollowUpQueue(task))
+    throw new Error('The task started running. Review the task before sending again.')
   if (
     prepared &&
     (task.turns.at(-1)?.id !== prepared.turnId ||

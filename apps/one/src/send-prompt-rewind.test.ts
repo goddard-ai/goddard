@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
-import { sendPrompt } from './send-prompt'
+import { loadComposerTarget, sendPrompt } from './send-prompt'
 import { newTask, prepareNewTask } from './new-task'
 
 const replacement = { turnId: 'replacement-turn', messageId: 'replacement-message' }
@@ -89,6 +89,41 @@ test('a stale composer cannot send into a changed project or checkout', async ()
     const item = fixture(1, change)
     await expect(sendPrompt(item.client, item.selected, 'queued from the old checkout', async () => {}))
       .rejects.toThrow('task workspace changed')
+    expect(item.calls).toEqual(['hydrateSession'])
+  }
+})
+
+test('an ordinary message cannot follow a rewind into a different history', async () => {
+  const item = fixture(1, task => ({ ...task, history_generation: 5 }))
+  await expect(sendPrompt(item.client, item.selected, 'stale', async () => {}))
+    .rejects.toThrow('history changed')
+  expect(item.calls).toEqual(['hydrateSession'])
+})
+
+test('steering stays bound to the running turn while follow-ups can span turns', async () => {
+  for (const status of ['completed', 'running'] as const) {
+    const item = fixture(1, task => ({
+      ...task,
+      turns: [{ ...task.turns[0]!, id: status === 'running' ? 'next' : 'retained', status }],
+    }))
+    item.selected.turns[0]!.status = 'running'
+    await expect(loadComposerTarget(item.client, item.selected, true)).rejects.toThrow('active turn changed')
+    expect(item.calls).toEqual(['hydrateSession'])
+  }
+  const item = fixture(1)
+  item.selected.turns[0]!.status = 'running'
+  expect((await loadComposerTarget(item.client, item.selected)).turns.at(-1)?.id).toBe('other')
+})
+
+test('composer queue preflight accepts live activity but rejects changed delivery scope', async () => {
+  const active = fixture(1, task => ({ ...task, status: 'working' }))
+  expect((await loadComposerTarget(active.client, active.selected)).status).toBe('working')
+  for (const change of [
+    { incognito: true }, { archived_at: 123 }, { project_id: 'other' }, { model: 'other' },
+    { workspace: { kind: 'worktree' as const, name: 'work', path: '/work', adoptedBy: 'next' } },
+  ]) {
+    const item = fixture(1, task => ({ ...task, ...change, status: 'working' }))
+    await expect(loadComposerTarget(item.client, item.selected)).rejects.toThrow()
     expect(item.calls).toEqual(['hydrateSession'])
   }
 })
