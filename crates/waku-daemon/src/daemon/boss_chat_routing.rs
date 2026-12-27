@@ -1136,6 +1136,14 @@ impl WakuBackend {
             return Ok(saved.routing.clone());
         }
 
+        // A panel send names the coordinator's request directly. Do not
+        // reinterpret its text as a control or reclassify a question.
+        if let (Some(request_id), None) = (prompt.reply_to, prompt.reply_appearance) {
+            return self.boss.route_chat_prompt(prompt.id, Routing::Classified {
+                request_id,
+                intent: Intent::FollowUp,
+            });
+        }
         let direct = prompt.reply_to.map(|parent| explicit_reply(&state, parent, &prompt.text));
         // A selected blocker already identifies the work, even for an investigation.
         let replies_to_blocker = prompt.reply_to.is_some_and(|parent| {
@@ -1951,7 +1959,7 @@ mod tests {
         drop(tx);
         let driver = backend.sessions.lock()[&coordinator].driver.clone();
         super::super::tests::runtime_generation_forward(
-            &backend, coordinator, runtime_id, rx, EventSink::detached(), driver,
+            &backend, coordinator, runtime_id, rx, EventSink::detached(), driver.clone(),
         );
         let state = backend.boss.document();
         let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
@@ -1964,6 +1972,38 @@ mod tests {
             assert_eq!(accepted.attachments, attachments);
             assert!(!session.queued_messages.iter().any(|row| row.id == reply.id));
         }
+
+        // A direct panel send survives Clear and reopens this question
+        // without another routing evaluation or a second provider turn on retry.
+        assert_eq!(request.status, RequestStatus::Completed);
+        backend.boss.clear_chat().unwrap();
+        let panel = Prompt {
+            id: Uuid::new_v4(),
+            text: "Continue the review".into(),
+            reply_to: Some(id),
+            reply_appearance: None,
+            full_access_source: None,
+            submitted_at: 0,
+            project_id: None,
+            routing: Routing::Pending,
+        };
+        let mut runtime = runtime_generation_entry(Uuid::new_v4(), capture.clone(), &root);
+        runtime.driver = driver;
+        backend.sessions.lock().insert(coordinator, runtime);
+        for _ in 0..2 {
+            assert_eq!(
+                backend.submit_chat_prompt(
+                    panel.clone(), None, files.clone(), &EventSink::detached(),
+                ).unwrap(),
+                Routing::Classified { request_id: id, intent: Intent::FollowUp },
+            );
+        }
+        assert_eq!(backend.boss.chat_coordinator_status(coordinator), Some(RequestStatus::Active));
+        let delivered = capture.prompts.lock();
+        assert_eq!(delivered.len(), 2);
+        assert!(delivered[1].ends_with(&panel.text));
+        assert_eq!(capture.prompt_attachments.lock().last(), files.last());
+        drop(delivered);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }

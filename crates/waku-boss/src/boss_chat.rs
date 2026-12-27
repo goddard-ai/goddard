@@ -103,6 +103,16 @@ impl BossService {
                     "Boss Chat submission ID already belongs to a different prompt"
                 );
             }
+            // A request panel addresses the request itself, even after Clear
+            // removed its opening appearance. Only accept known coordinators.
+            if let (Some(id), None) = (prompt.reply_to, prompt.reply_appearance) {
+                ensure!(
+                    state.chat_requests.iter().any(|request| {
+                        request.id == id && request.coordinator_session.is_some()
+                    }),
+                    "unknown Boss Chat request coordinator"
+                );
+            }
             if let Some((source, message)) = submission {
                 if let Some(saved) = state
                     .chat_submissions
@@ -154,7 +164,7 @@ impl BossService {
                             appearance_id,
                         },
                     )?),
-                    (None, None) => None,
+                    (_, None) => None,
                     _ => anyhow::bail!("reply requires both event and appearance"),
                 };
                 // A retry after Clear can finish intake but cannot recreate the row.
@@ -188,7 +198,7 @@ impl BossService {
                         "unknown reply appearance"
                     );
                 }
-                (None, None) => {}
+                (_, None) => {}
                 _ => anyhow::bail!("reply requires both event and appearance"),
             }
             state.chat_appearances.push(original_appearance(prompt.id));

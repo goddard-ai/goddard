@@ -454,6 +454,15 @@ impl Waku {
         })
     }
 
+    /// Request panels show a task transcript, but their coordinator can
+    /// retire between sends. Boss Chat owns reopening and durable delivery.
+    pub(in crate::app) fn boss_submission_key_for(&self, session: &AgentSession) -> Option<DaemonKey> {
+        if self.boss_ui.request_sessions.contains(&session.id) {
+            return Some(self.daemons.session_owner(session.id));
+        }
+        self.boss_chat_key_for(session)
+    }
+
     /// Resolve an armed send on its owning daemon before any runtime-scoped
     /// send or queue decision. Neither Boss nor catalog pushes need to arrive.
     pub(in crate::app) fn submit_routed_boss_chat(
@@ -464,6 +473,18 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         use waku_protocol::boss_chat::{APPROVE_PROPOSAL, Prompt, Routing};
+        let panel_request = if self.boss_ui.request_sessions.contains(&session) {
+            let Some(request) = self.boss_ui.states.get(&key).and_then(|state| {
+                state.chat_requests.iter().find(|row| row.coordinator_session == Some(session))
+            }) else {
+                self.restore_composer_submission(session, submission, cx);
+                self.show_toast(tr!("boss.unreachable"));
+                return;
+            };
+            Some(request.id)
+        } else {
+            None
+        };
         let approval = submission.prompt == APPROVE_PROPOSAL && submission.boss_reply.is_some();
         let Some(client) = self.daemons.supervisor(key).map(|daemon| daemon.client()) else {
             if !approval {
@@ -481,7 +502,8 @@ impl Waku {
         } else {
             let (source, full_access) = submission.boss_chat_access
                 .unwrap_or_else(|| (session, self.boss_chat_has_full_access(session)));
-            retry_payload.full_access_source = full_access.then_some(source);
+            // A coordinator's runtime mode cannot grant Boss Chat access.
+            retry_payload.full_access_source = (panel_request.is_none() && full_access).then_some(source);
             submission.queued_id.unwrap_or_else(Uuid::new_v4)
         };
         submission.queued_id = Some(id);
@@ -496,7 +518,7 @@ impl Waku {
             text: submission.prompt.clone(),
             submitted_at: 0,
             project_id: None,
-            reply_to: submission.boss_reply.map(|target| target.event_id),
+            reply_to: submission.boss_reply.map(|target| target.event_id).or(panel_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
             full_access_source: retry_payload.full_access_source,
             routing: Routing::Pending,
@@ -548,6 +570,7 @@ impl Waku {
                 // The visible chat can be idle while a separate coordinator runs.
                 // Keep the acknowledged prompt visible until its stored copy arrives.
                 if recorded
+                    && panel_request.is_none()
                     && let Some(preview) = preview
                     && let Some(chat) = this.state.session_mut(session)
                     && !chat.messages.iter().any(|message| message.id == id)
@@ -561,7 +584,7 @@ impl Waku {
                             .boss_ui
                             .states
                             .get(&key)
-                            .is_some_and(|state| state.session_id == Some(session))
+                            .is_some_and(|state| panel_request.is_some() || state.session_id == Some(session))
                     {
                         let retries = this.boss_ui.chat_retry.entry(key).or_default();
                         retries.retain(|(retry_id, _)| *retry_id != id);

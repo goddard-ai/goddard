@@ -12,6 +12,7 @@ pub struct Prompt {
     pub text: String,
     pub submitted_at: u64,
     pub project_id: Option<Uuid>,
+    // A quoted event with its appearance, or a request ID alone for a direct panel send.
     pub reply_to: Option<Uuid>,
     pub reply_appearance: Option<Uuid>,
     /// Originating Boss Chat session when the human selected Full access at send.

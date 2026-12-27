@@ -1,0 +1,1 @@
+- Send follow-ups from a Boss request panel even after the request has finished.

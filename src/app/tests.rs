@@ -1337,6 +1337,7 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         std::slice::from_ref(&atom),
     );
     let composer = ComposerSubmission {
+        boss_chat_access: None,
         boss_reply: None,
         configuration: None,
         prompt: format!(
@@ -16527,6 +16528,57 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_request_composer_routes_send_and_steer_after_completion(cx: &mut gpui::TestAppContext) {
+        use waku_client::boss::{BossOperation, BossResult};
+        use waku_protocol::boss_chat::{RequestStatus, Routing};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (request, _) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let Command::Boss { operation: BossOperation::SubmitChatPrompt { .. } } = command
+            else { return None; };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Boss {
+                    result: BossResult::ChatRouting { routing: Routing::Routed { request_id: request } },
+                },
+            })
+        }));
+        update_app(vcx, &view, |waku, _, cx| {
+            let mut snapshot = daemon.boss.lock();
+            snapshot.chat_requests.last_mut().unwrap().status = RequestStatus::Completed;
+            snapshot.revision += 1;
+            waku.boss_tx.send((waku_client::DaemonKey::Local, snapshot.clone())).unwrap();
+            drop(snapshot);
+            waku.drain_boss_events(cx);
+            let coordinator = waku.state.session_mut(ids.first).unwrap();
+            coordinator.detail_loaded = true;
+            coordinator.runtime_mode = crate::model::RuntimeMode::FullAccess;
+            waku.submit_composer_submission_to(ids.first, ComposerSubmission::plain("Continue".into()), cx);
+            waku.steer_session_submission(ids.first, ComposerSubmission::plain("Include tests".into()), cx);
+        });
+        let submissions = || daemon.commands_for(Uuid::nil()).into_iter().filter_map(|command| {
+            match command {
+                Command::Boss { operation: BossOperation::SubmitChatPrompt { prompt, .. } } => Some(prompt),
+                _ => None,
+            }
+        }).collect::<Vec<_>>();
+        wait_for(vcx, &view, |_| submissions().len() == 2);
+        let mut prompts = submissions();
+        prompts.sort_by(|a, b| a.text.cmp(&b.text));
+        assert_eq!(prompts[0].text, "Continue");
+        assert_eq!(prompts[1].text, "Include tests");
+        assert_ne!(prompts[0].id, prompts[1].id);
+        for prompt in prompts {
+            assert_eq!(prompt.reply_to, Some(request));
+            assert_eq!(prompt.reply_appearance, None);
+            assert_eq!(prompt.full_access_source, None);
+        }
+        assert!(!daemon.commands_for(ids.first).iter().any(|command| matches!(
+            command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. } | Command::Steer { .. }
+        )));
+    }
+
+    #[gpui::test]
     fn boss_chat_completed_request_collapses_again_after_reopening(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::RequestStatus;
@@ -16613,10 +16665,20 @@ mod live_employee_approvals {
         });
         update_app(vcx, &view, |waku, window, cx| {
             waku.send_side_chat_prompt(ids.first, "Focus on shortcuts.".into(), false, cx);
+            // Only Boss Chat queues this input. A second desktop queue entry
+            // could replay it after the current coordinator finishes.
             let target = waku.state.session_mut(ids.first).unwrap();
-            assert!(target.queued_messages.iter().any(|message| message.content == "Focus on shortcuts."));
+            assert!(!target.queued_messages.iter().any(|message| message.content == "Focus on shortcuts."));
             let focus = waku.transcript_control_focus(format!("boss-request-stop-{follow_up}"), cx);
             window.focus(&focus, cx);
+        });
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
+                command,
+                Command::Boss {
+                    operation: waku_client::boss::BossOperation::SubmitChatPrompt { prompt, .. },
+                } if prompt.reply_to == Some(request) && prompt.text == "Focus on shortcuts."
+            ))
         });
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |_| {

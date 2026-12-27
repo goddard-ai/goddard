@@ -7596,7 +7596,7 @@ impl Waku {
         if self.response_fork_preparations.contains_key(&session.id) {
             return;
         }
-        if !submission.hidden && let Some(key) = self.boss_chat_key_for(session) {
+        if !submission.hidden && let Some(key) = self.boss_submission_key_for(session) {
             let session_id = session.id;
             self.retire_press_to_talk_bubble(session_id, cx);
             self.submit_routed_boss_chat(key, session_id, submission, cx);
@@ -7747,7 +7747,7 @@ impl Waku {
                 },
             );
         }
-        if !submission.hidden && let Some(key) = self.boss_chat_key_for(&session) {
+        if !submission.hidden && let Some(key) = self.boss_submission_key_for(&session) {
             self.submit_routed_boss_chat(key, session.id, submission, cx);
             return;
         }
@@ -7836,7 +7836,7 @@ impl Waku {
         if !submission.hidden
             && let Some(key) = self.state.sessions.iter()
                 .find(|session| session.id == session_id)
-                .and_then(|session| self.boss_chat_key_for(session))
+                .and_then(|session| self.boss_submission_key_for(session))
         {
             self.submit_routed_boss_chat(key, session_id, submission, cx);
             return;
