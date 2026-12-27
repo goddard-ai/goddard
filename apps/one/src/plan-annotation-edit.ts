@@ -1,4 +1,5 @@
 import type { AgentSession, ComposerDraftAnnotation } from '@waku/client'
+import { composerDraftTarget } from './composer-drafts'
 import { annotationQuote } from './annotation-submission'
 import { planPassage } from './plan-annotation'
 import {
@@ -26,27 +27,47 @@ function editTarget(item: ComposerDraftAnnotation, version: number) {
 export function existingPlanPassage(store: Store, passage: AnnotationPassage): AnnotationPassage {
   const file = passage.file
   if (!file?.plan_session) return passage
-  const { items, version } = snapshot(store, file.plan_session)
+  return existingPassage(store, file.plan_session, passage)
+}
+
+export type FileAnnotations = {
+  store: Store
+  task: Task & { draftProjectId?: string }
+  current: () => boolean
+}
+
+export function existingFilePassage(owner: FileAnnotations, passage: AnnotationPassage) {
+  if (!passage.file || passage.file.plan_session || !owner.current()) return passage
+  const target = composerDraftTarget(owner.task, owner.task.draftProjectId)
+  return existingPassage(owner.store, target.id, passage)
+}
+
+function existingPassage(store: Store, id: string, passage: AnnotationPassage): AnnotationPassage {
+  const { items, version } = snapshot(store, id)
   if (version == null) return passage
-  const existing = items.findLast((item) => {
-    const pin = item.file
-    if (
-      !pin ||
-      pin.plan_session !== file.plan_session ||
-      pin.path !== file.path ||
-      pin.start !== file.start ||
-      pin.end !== file.end ||
-      pin.start_line !== file.start_line ||
-      pin.end_line !== file.end_line
-    )
-      return false
-    try {
-      return annotationQuote(item) === passage.text
-    } catch {
-      return false
-    }
-  })
+  const existing = items.findLast((item) => matchesPassage(item, passage))
   return existing ? { ...passage, editing: editTarget(existing, version) } : passage
+}
+
+function matchesPassage(item: ComposerDraftAnnotation, passage: AnnotationPassage) {
+  const file = passage.file
+  if (!file) return false
+  const pin = item.file
+  if (
+    !pin ||
+    (pin.plan_session ?? null) !== (file.plan_session ?? null) ||
+    pin.path !== file.path ||
+    pin.start !== file.start ||
+    pin.end !== file.end ||
+    pin.start_line !== file.start_line ||
+    pin.end_line !== file.end_line
+  )
+    return false
+  try {
+    return annotationQuote(item) === passage.text
+  } catch {
+    return false
+  }
 }
 
 // A collapsed native selection reports a UTF-16 caret within the pressed
@@ -117,12 +138,34 @@ export function savePlanPassage(
 ) {
   if (passage.file?.plan_session !== task.id)
     throw new Error('The planning task changed. Select the passage again.')
+  return savePassage(store, task, passage, comment)
+}
+
+export function saveFilePassage(
+  owner: FileAnnotations,
+  passage: AnnotationPassage,
+  comment: string | null,
+) {
+  if (!owner.current() || !passage.file || passage.file.plan_session)
+    throw new Error('The task changed. Select the passage again.')
+  return savePassage(owner.store, owner.task, passage, comment)
+}
+
+function savePassage(
+  store: Store,
+  owner: FileAnnotations['task'],
+  passage: AnnotationPassage,
+  comment: string | null,
+) {
+  const task = composerDraftTarget(owner, owner.draftProjectId)
   if (store.sending[task.id] || store.uncertain[task.id])
     throw new Error('Wait for the current prompt to finish sending.')
   const edit = passage.editing
   if (!edit) {
     if (comment === null) return Promise.resolve()
-    return appendPassageToDraft(store, task, passage, comment)
+    if (existingPassage(store, task.id, passage).editing)
+      throw new Error('The draft changed. Select the passage again.')
+    return appendPassageToDraft(store, owner, passage, comment)
   }
   const { items, version } = snapshot(store, task.id)
   const index = items.findIndex((item) => item.id === edit.id)
@@ -130,9 +173,8 @@ export function savePlanPassage(
   if (
     version !== edit.version ||
     !item ||
-    item.file?.plan_session !== task.id ||
-    item.file.path !== passage.file.path ||
-    annotationQuote(item) !== passage.text
+    !matchesPassage(item, passage) ||
+    (item.comment ?? '') !== edit.comment
   )
     throw new Error('The draft changed. Select the passage again.')
   if (comment === edit.comment) return Promise.resolve()

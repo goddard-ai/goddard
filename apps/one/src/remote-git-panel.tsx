@@ -7,7 +7,6 @@ import { useSnapshot } from 'onyxia/valtio'
 import { saveResolutionDraft } from './git-sync'
 import { GitPanel } from './git-panel'
 import { remoteDraftStore } from './remote-composer'
-import { appendPassageToDraft } from './transcript-annotation'
 import { remoteFinderEditorOwner, type RemoteFileRequest } from './remote-file-finder'
 import { remoteCheckoutCurrent, remoteGitPanelKey, remoteGitTarget } from './remote-git'
 import type { RemoteWorkspace } from './remote-workspace-mount'
@@ -158,12 +157,7 @@ export function RemoteGitPanel({
       onFileOpenConsumed={() => {
         if (openFile) onFileOpenConsumed?.(openFile.id)
       }}
-      onAnnotateFile={(passage, comment) => {
-        if (!current()) throw new Error('The task changed. Select the passage again.')
-        void appendPassageToDraft(remoteDraftStore(git.identity), task, passage, comment).catch(
-          () => {},
-        )
-      }}
+      fileAnnotations={{ store: remoteDraftStore(git.identity), task, current: () => current() }}
       onBackgroundWarning={onBackgroundWarning}
       onWorkspaceChanged={() => {
         if (!current()) return

@@ -20,6 +20,7 @@ import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
+import { existingFilePassage, saveFilePassage, type FileAnnotations } from './plan-annotation-edit'
 import { markdownPassage, markdownSelection } from './plan-annotation'
 import { AnnotationOffer, annotationSelection } from './annotation-offer'
 import {
@@ -44,7 +45,7 @@ export function GitFilePreview({
   target,
   onOpen,
   onClose,
-  onAnnotate,
+  fileAnnotations,
 }: {
   client: WakuClient
   cwd: string
@@ -57,7 +58,7 @@ export function GitFilePreview({
   target: GitFileTarget
   onOpen: (target: GitFileTarget) => void
   onClose: () => void
-  onAnnotate?: (passage: AnnotationPassage, comment: string) => void
+  fileAnnotations?: FileAnnotations
 }) {
   const key = editorKey(daemon, cwd, target)
   const editor = useMemo(() => fileEditors.acquire(client, daemon, cwd, target), [key])
@@ -230,6 +231,17 @@ export function GitFilePreview({
   }, [lineJumpKey, canJump])
   const dirty = state.base !== null && state.text !== state.base
   const annotationPath = state.root ? annotationWorkspacePath(cwd, state.root, target.path) : null
+  function saveAnnotation(passage: AnnotationPassage, comment: string | null) {
+    if (!fileAnnotations) return
+    const failed = (cause: unknown) =>
+      setAnnotationError(cause instanceof Error ? cause.message : 'Could not save annotation.')
+    try {
+      void saveFilePassage(fileAnnotations, passage, comment).catch(failed)
+      setAnnotationError(null)
+    } catch (cause) {
+      failed(cause)
+    }
+  }
   function openMarkdownLink(url: string) {
     setPreviewError(null)
     const file = state.root && markdownPreviewWorkspaceFile(state.root, target.path, url)
@@ -424,7 +436,7 @@ export function GitFilePreview({
               )}
             </div>
           )}
-          {onAnnotate && target.source === 'worktree' && annotationPath && state.base !== null && (
+          {fileAnnotations && target.source === 'worktree' && annotationPath && state.base !== null && (
             <AnnotationOffer
               key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask, showMarkdown, showWireframe])}
               owner={body}
@@ -443,7 +455,7 @@ export function GitFilePreview({
                   }
                   setAnnotationError(null)
                   if (event.type === 'pointerup' && !root.contains(document.activeElement)) root.focus()
-                  return passage
+                  return existingFilePassage(fileAnnotations, passage)
                 }
                 const field = input.current
                 if (
@@ -461,12 +473,13 @@ export function GitFilePreview({
                   field.selectionEnd == null
                 )
                   return null
-                return selectedFilePassage(
+                const passage = selectedFilePassage(
                   annotationPath,
                   text,
                   field.selectionStart,
                   field.selectionEnd,
                 )
+                return passage && existingFilePassage(fileAnnotations, passage)
               }}
               clear={() => {
                 if (showMarkdown) return annotationSelection()?.removeAllRanges()
@@ -474,16 +487,8 @@ export function GitFilePreview({
                 if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd)
               }}
               focus={() => (showMarkdown ? preview.current : input.current)?.focus()}
-              commit={(passage, comment) => {
-                try {
-                  onAnnotate(passage, comment)
-                  setAnnotationError(null)
-                } catch (cause) {
-                  setAnnotationError(
-                    cause instanceof Error ? cause.message : 'Could not add annotation.',
-                  )
-                }
-              }}
+              commit={saveAnnotation}
+              remove={(passage) => saveAnnotation(passage, null)}
             />
           )}
           {annotationError && <p role="alert">{annotationError}</p>}

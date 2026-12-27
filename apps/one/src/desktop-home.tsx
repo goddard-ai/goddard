@@ -2695,16 +2695,6 @@ function DesktopWorkspace() {
     desktopPreferences.taskReadDelaySeconds,
   ])
   selectedTaskRef.current = selectedTask
-  function annotateLocalFile(passage: AnnotationPassage, comment: string) {
-    const current = selectedTaskRef.current
-    if (
-      !selectedTask || !connectedClient || connectedClientRef.current !== connectedClient ||
-      current?.id !== selectedTask.id || !!current.incognito !== !!selectedTask.incognito
-    )
-      throw new Error('The task changed. Select the passage again.')
-    const draftProjectId = draftTask?.id === current.id ? draftTask.project_id : undefined
-    void appendPassageToDraft(drafts$, { ...current, draftProjectId }, passage, comment).catch(() => {})
-  }
   useEffect(() => {
     const task = selectedTaskRef.current
     if (!connectedClient || !task || phase !== 'connected' || draftTask?.id === task.id) {
@@ -7253,13 +7243,14 @@ function DesktopWorkspace() {
             privateTask={remoteFileRequest.privateTask}
             workspaceRevision={0}
             target={remoteFileRequest.target}
-            onAnnotate={remoteFileRequest.draftProjectId ? (passage, comment) => {
-              if (!remoteFileRequest.current()) throw new Error('The draft changed. Select the passage again.')
-              void appendPassageToDraft(remoteDraftStore(remoteFileRequest.identity), {
+            fileAnnotations={remoteFileRequest.draftProjectId ? {
+              store: remoteDraftStore(remoteFileRequest.identity),
+              task: {
                 id: remoteFileRequest.sessionId,
                 draftProjectId: remoteFileRequest.draftProjectId,
                 incognito: remoteFileRequest.privateTask,
-              }, passage, comment).catch(() => {})
+              },
+              current: remoteFileRequest.current,
             } : undefined}
             onOpen={(target) => setRemoteFileRequest((current) =>
               current?.id === remoteFileRequest.id && current.current()
@@ -7302,7 +7293,17 @@ function DesktopWorkspace() {
           treeScope={primaryTreeScope}
           treeOwner={daemonIdentity}
           task={selectedTask}
-          onAnnotateFile={annotateLocalFile}
+          fileAnnotations={{
+            store: drafts$,
+            task: {
+              id: selectedTask.id,
+              incognito: selectedTask.incognito,
+              draftProjectId: draftTask?.id === selectedTask.id ? draftTask.project_id : undefined,
+            },
+            current: () => connectedClientRef.current === connectedClient &&
+              selectedTaskRef.current?.id === selectedTask.id &&
+              !!selectedTaskRef.current.incognito === !!selectedTask.incognito,
+          }}
           openFile={
             allowFilePreview && fileToOpen?.plannedBase === undefined &&
             fileToOpen?.taskId === selectedTask.id &&

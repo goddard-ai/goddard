@@ -1,9 +1,15 @@
 import { expect, test } from 'bun:test'
 import type { Command, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
-import { planPassage } from './plan-annotation'
-import { existingPlanPassage, pressedPlanPassage, savePlanPassage } from './plan-annotation-edit'
-import { pinPassage, type TranscriptSelection } from './transcript-annotation'
+import { markdownPassage, planPassage } from './plan-annotation'
+import {
+  existingFilePassage,
+  saveFilePassage,
+  existingPlanPassage,
+  pressedPlanPassage,
+  savePlanPassage,
+} from './plan-annotation-edit'
+import { selectedFilePassage, pinPassage, type TranscriptSelection } from './transcript-annotation'
 
 const task = { id: '11111111-1111-1111-1111-111111111111' }
 const path = 'plans/app.md'
@@ -92,4 +98,62 @@ test('Option-click uses the pressed text line only when no live annotation was h
   expect(f.press(200, true)).toBeNull()
   f.store.beginSend(task.id)
   expect(() => savePlanPassage(f.store, task, f.press(13)!, null)).toThrow('finish sending')
+})
+
+test('worktree preview and source edit the same pin without touching a matching plan quote', async () => {
+  const f = await fixture()
+  const owner = { store: f.store, task, current: () => true }
+  const preview = markdownPassage(path, source, 'Second')!
+  expect(existingFilePassage(owner, preview).editing).toBeUndefined()
+  await saveFilePassage(owner, preview, 'file note')
+  const start = source.indexOf('Second')
+  const field = selectedFilePassage(path, source, start, start + 6)!
+  const edit = existingFilePassage(owner, field)
+  expect(edit.editing?.comment).toBe('file note')
+  await saveFilePassage(owner, edit, 'revised')
+  expect(f.draft().annotations).toHaveLength(3)
+  expect(f.draft().annotations?.[2]?.spans[0]?.row).toBe('file-preview-' + path)
+  const reopened = existingFilePassage(owner, preview)
+  expect(reopened.editing?.comment).toBe('revised')
+  await saveFilePassage(owner, reopened, null)
+  expect(JSON.parse(JSON.stringify(f.draft().annotations))).toEqual([f.previous, f.pin])
+  expect(f.draft().text).toBe('draft')
+})
+
+test('file edits reject a changed draft, retired checkout and mismatched file range', async () => {
+  const f = await fixture()
+  const owner = { store: f.store, task, current: () => true }
+  const first = selectedFilePassage(path, 'text text', 0, 4)!
+  await saveFilePassage(owner, first, 'initial')
+  expect(() => saveFilePassage(owner, first, 'duplicate')).toThrow('draft changed')
+  const edit = existingFilePassage(owner, first)
+  const second = selectedFilePassage(path, 'text text', 5, 9)!
+  expect(existingFilePassage(owner, second).editing).toBeUndefined()
+  expect(() => saveFilePassage(owner, { ...second, editing: edit.editing }, null)).toThrow(
+    'draft changed',
+  )
+  expect(() => saveFilePassage({ ...owner, current: () => false }, edit, null)).toThrow(
+    'task changed',
+  )
+  expect(() => saveFilePassage(owner, selected, '')).toThrow('task changed')
+  await saveFilePassage(owner, edit, 'newer')
+  expect(() => saveFilePassage(owner, edit, 'stale')).toThrow('draft changed')
+  expect(existingFilePassage(owner, first).editing?.comment).toBe('newer')
+})
+
+test('private project draft file comments remain local and separate from task quotes', async () => {
+  const f = await fixture()
+  const owner = {
+    store: f.store,
+    task: { ...task, incognito: true, draftProjectId: 'project' },
+    current: () => true,
+  }
+  const quote = markdownPassage(path, source, 'First')!
+  await saveFilePassage(owner, quote, 'private')
+  const edit = existingFilePassage(owner, quote)
+  expect(edit.editing?.comment).toBe('private')
+  await saveFilePassage(owner, edit, null)
+  expect(existingFilePassage(owner, quote).editing).toBeUndefined()
+  expect(f.writes).toHaveLength(0)
+  expect(f.draft().annotations).toHaveLength(2)
 })
