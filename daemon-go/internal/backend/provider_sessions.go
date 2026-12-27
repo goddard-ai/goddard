@@ -41,6 +41,7 @@ type nativeTurn struct {
 	Number       int     `json:"turn_count"`
 	Status       string  `json:"status"`
 	Started      bool    `json:"provider_turn_started"`
+	ResumeAt     string  `json:"provider_resume_at,omitempty"`
 	Interruption string  `json:"interruption,omitempty"`
 	Start        uint64  `json:"started_at"`
 	End          *uint64 `json:"completed_at"`
@@ -143,6 +144,11 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 		directory := resumeDirectory(*cwd)
 		var history nativeHistory
 		switch provider {
+		case "claude":
+			history, err = loadClaudeSession(ctx, *cursor.SessionID)
+			if err != nil {
+				return nil, err
+			}
 		case "pi", "ohMyPi":
 			if cursor.SessionFile == nil {
 				return nil, errors.New("native session file required")
@@ -176,6 +182,8 @@ func (b *FixtureProviderProbeBackend) providerSessions(ctx context.Context, kind
 	}
 	var items []nativeSessionSummary
 	switch provider {
+	case "claude":
+		items, err = listClaudeSessions(ctx, int(min(*limit, 500)))
 	case "pi", "ohMyPi":
 		items, err = listPiFiles(ctx, provider)
 	case "cursor", "devin", "fx", "goose", "droid":

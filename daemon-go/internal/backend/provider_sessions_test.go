@@ -20,11 +20,12 @@ func nativeSessionFixture(t *testing.T) (*FixtureProviderProbeBackend, string, s
 	t.Setenv("PI_CODING_AGENT_DIR", root)
 	t.Setenv("PI_CODING_AGENT_SESSION_DIR", filepath.Join(root, "sessions"))
 	t.Setenv("HOME", root)
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
 	t.Setenv("KIMI_CODE_HOME", filepath.Join(root, "kimi-home"))
 	t.Setenv("GROK_HOME", filepath.Join(root, "grok-home"))
 	t.Setenv("PATH", root+string(os.PathListSeparator)+os.Getenv("PATH"))
 	overrides := map[string]string{}
-	for _, provider := range []string{"pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
+	for _, provider := range []string{"claude", "pi", "ohMyPi", "kimi", "grok", "cursor", "devin", "droid", "fx", "goose"} {
 		bin := provider
 		if provider == "cursor" {
 			bin = "cursor-agent"
@@ -199,6 +200,45 @@ func TestNativeSessionsMatchRust(t *testing.T) {
 		}
 	}
 
+	const claudeID = "11111111-1111-4111-8111-111111111111"
+	dir := filepath.Join(root, "projects", "fixture")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	transcript := fmt.Sprintf(`{"type":"user","uuid":"a","cwd":%q,"message":{"content":"start"},"timestamp":"2024-01-01T01:02:03Z"}
+{"type":"assistant","uuid":"abandoned","parentUuid":"a","message":{"content":"abandoned"}}
+{"type":"assistant","uuid":"b","parentUuid":"a","message":{"content":[{"type":"thinking","text":"private"},{"type":"text","text":"first"}]},"timestamp":"2024-01-01T01:02:04Z"}
+{"type":"user","uuid":"c","parentUuid":"b","message":{"content":[{"type":"tool_result","content":"hidden"}]},"timestamp":"2024-01-01T01:02:05Z"}
+{"type":"assistant","uuid":"d","parentUuid":"c","message":{"content":"second"},"timestamp":"2024-01-01T01:02:06Z"}
+{"type":"user","uuid":"e","parentUuid":"d","message":{"content":[{"type":"image"}]},"timestamp":"2024-01-01T01:02:07Z"}
+{"type":"assistant","uuid":"side","isSidechain":true,"message":{"content":"ignore"}}
+{"type":"ai-title","aiTitle":"generated"}
+{"type":"custom-title","customTitle":" CLI title "}
+`, root)
+	if err := os.WriteFile(filepath.Join(dir, claudeID+".jsonl"), []byte(transcript), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for j, cmd := range []map[string]any{
+		{"type": "listProviderSessions", "provider": "claude", "limit": 10},
+		{"type": "loadProviderSession", "cursor": map[string]string{"provider": "claude", "sessionId": claudeID}, "cwd": root},
+		{"type": "listProviderSessions", "provider": "claude", "limit": 10},
+		{"type": "listProviderSessions", "provider": "claude", "limit": 10},
+	} {
+		if j >= 2 {
+			body := ""
+			if j == 3 {
+				body = fmt.Sprintf(`{"timestamp":1650000000000,"display":"initial","project":%q,"sessionId":%q}`, filepath.Join(root, "moved"), claudeID)
+			}
+			if err := os.WriteFile(filepath.Join(root, "history.jsonl"), []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		got, want := request(goClient, 3550+j, cmd), request(rustClient, 3550+j, cmd)
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("Claude %d Go=%v Rust=%v", j, got, want)
+		}
+	}
+
 	for i, provider := range []string{"grok", "kimi"} {
 		folder := filepath.Join(root, provider+"-home", "sessions", "workspace")
 		file := "state.json"
@@ -273,3 +313,30 @@ for line in sys.stdin:
         raise AssertionError(method)
     send(id=req["id"],result=result)
 `
+
+func TestClaudeReplayBounds(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", root)
+	dir := filepath.Join(root, "projects", "one")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fixtureID+".jsonl")
+	var body strings.Builder
+	for i := 1; i <= 101; i++ {
+		fmt.Fprintf(&body, `{"type":"user","uuid":"%d","parentUuid":"%d","message":{"content":"prompt %d"},"timestamp":"1970-01-01T00:00:00Z"}`+"\n", i, i-1, i)
+	}
+	if err := os.WriteFile(path, []byte(body.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := loadClaudeSession(t.Context(), fixtureID)
+	if err != nil || len(h.Turns) != 101 || len(h.Messages) != 100 || h.Messages[0].Content != "prompt 2" || h.Messages[0].TurnID != h.Turns[1].ID || h.Turns[0].Start != 0 || h.Turns[100].ResumeAt != "101" {
+		t.Fatalf("turn retention or resume marker mismatch: turns=%d messages=%d err=%v", len(h.Turns), len(h.Messages), err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"user","uuid":"a","parentUuid":"a"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadClaudeSession(t.Context(), fixtureID); err == nil {
+		t.Fatal("accepted cyclic Claude transcript")
+	}
+}
