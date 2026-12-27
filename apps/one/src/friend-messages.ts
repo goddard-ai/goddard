@@ -13,6 +13,7 @@ export function watchFriendMessages(
   menu: (value: FriendMenu | null) => void,
   prompt: (value: FriendPrompt | null) => void,
   report: (message: string) => void,
+  snapshot?: (state: FriendsState | null) => void,
 ) {
   let recipients: Recipient[] = []
   let pending: FriendPrompt | null = null
@@ -75,6 +76,7 @@ export function watchFriendMessages(
   }
 
   const stop = watchFriends(client, (state) => {
+    snapshot?.(state)
     if (state) return apply(state)
     recipients = []
     cancel()

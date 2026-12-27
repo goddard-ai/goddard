@@ -174,6 +174,9 @@ export function DaemonSettingsPage({
   changeFriends,
   gitPreferences,
   changeGitExperimentSetting,
+  initialFriends,
+  localFiles,
+  openFriendChat,
   initialExperiments,
   catalogs,
   client,
@@ -187,6 +190,9 @@ export function DaemonSettingsPage({
   changeFriends(enabled: boolean): boolean
   gitPreferences: GitPreferences
   changeGitExperimentSetting(field: GitExperiment, enabled: boolean): boolean
+  initialFriends: boolean
+  localFiles: boolean
+  openFriendChat(id: string): Promise<boolean>
   initialExperiments: boolean
   catalogs: WorkspaceCatalogs
   client: WakuClient | null
@@ -198,7 +204,7 @@ export function DaemonSettingsPage({
 }) {
   const [query, setQuery] = useState('')
   const [page, setPage] = useState<'experiments' | 'daemon' | 'computer' | 'friends'>(
-    initialExperiments ? 'experiments' : 'daemon',
+    initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
   )
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => {
@@ -352,7 +358,7 @@ export function DaemonSettingsPage({
               <AlertDialog.Title className={styles.title}>
                 {active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
               </AlertDialog.Title>
-              {active === 'friends' && <FriendSettingsPage client={client} query={query} />}
+              {active === 'friends' && <FriendSettingsPage local={localFiles} openChat={openFriendChat} client={client} query={query} />}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}

@@ -1,0 +1,53 @@
+import { css } from '../styled-system/css/index.mjs'
+const field = {
+  width: '100%',
+  minWidth: 0,
+  paddingInline: '16px',
+  color: 'var(--text)',
+  background: 'transparent',
+  border: 0,
+} as const
+export default {
+  card: css({
+    display: 'flex',
+    flexDirection: 'column',
+    width: '100%',
+    maxWidth: '420px',
+    overflow: 'hidden',
+    borderRadius: '21px',
+    background: 'var(--composer)',
+    color: 'var(--text)',
+    boxShadow: 'xl',
+  }),
+  heading: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '9px',
+    height: '48px',
+    paddingInline: '16px',
+    fontSize: '14px',
+  }),
+  file: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    marginInline: '12px',
+    paddingInline: '10px',
+    height: '30px',
+    borderRadius: '8px',
+    background: 'var(--selected)',
+    color: 'var(--text-secondary)',
+    fontSize: '12.5px',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+    _hover: { textDecoration: 'underline' },
+  }),
+  label: css({ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }),
+  title: css({ ...field, height: '38px', fontSize: '13px' }),
+  note: css({
+    ...field,
+    height: '76px',
+    paddingBlock: '10px',
+    fontSize: '14px',
+    lineHeight: '21px',
+  }),
+}

@@ -61,6 +61,7 @@ import { syncProjects, type PickerConflict, type SyncResolution } from './palett
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
+import { TransferIndicator } from './transfer-indicator'
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -774,7 +775,7 @@ function DesktopWorkspace() {
   )
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
-  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | null>(null)
+  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | null>(null)
   const [pushRecovery, setPushRecovery] = useState<PushRecovery | null>(null)
   const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
@@ -5780,6 +5781,7 @@ function DesktopWorkspace() {
     <AutoResolveSync.Provider value={autoResolveSync}>
     <PrepareSyncDraft.Provider value={prepareSyncDraft}>
     <FileWireframes.Provider value={fileWireframes}>
+      <FriendMessageProvider client={desktopPreferences.friendsEnabled ? connectedClient : null} report={pushNotice}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
@@ -6243,6 +6245,7 @@ function DesktopWorkspace() {
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
+        <TransferIndicator open={() => setDaemonSettings('friends')} />
         </aside>
       </SidebarOptionProvider>}
 
@@ -6330,7 +6333,6 @@ function DesktopWorkspace() {
         ) : [],
         choose: chooseSurface,
       }}>
-      <FriendMessageProvider client={desktopPreferences.friendsEnabled ? connectedClient : null} report={pushNotice}>
       <TaskOrCommit terminalWidth={showSideTerminal ? terminalWidth : 0} hidden={inboxOpen && desktopPreferences.githubInbox}>
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
@@ -7391,7 +7393,6 @@ function DesktopWorkspace() {
         )}
         </div>
       </TaskOrCommit>
-      </FriendMessageProvider>
       {taskPanel === 'chooser' && taskPanelAvailable && <SurfaceChooser />}
       {panelTabs.tabs.map(tab => tab.kind === 'browser' && (
         <BrowserPage key={tab.id} tab={tab} active={activeTab?.id === tab.id} rename={renameBrowserTab} />
@@ -7781,6 +7782,14 @@ function DesktopWorkspace() {
           client={connectedClient}
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
+          initialFriends={daemonSettings === 'friends'}
+          localFiles={daemonConfig.kind === 'unconfigured'}
+          openFriendChat={async (id) => {
+            if (connectedClientRef.current !== connectedClient) return false
+            if (await openPaletteTask(id) !== true) return false
+            setDaemonSettings(null)
+            return true
+          }}
           initialExperiments={daemonSettings === 'experiments'}
           add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}
@@ -8101,6 +8110,7 @@ function DesktopWorkspace() {
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
+      </FriendMessageProvider>
     </FileWireframes.Provider>
     </PrepareSyncDraft.Provider>
     </AutoResolveSync.Provider>

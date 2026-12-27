@@ -1,9 +1,11 @@
 import type { WakuClient } from '@waku/client'
+import { transferProgress } from './friend-transfers'
 import { AlertDialog } from 'one/ui'
 import { createContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { watchFriendMessages, type FriendMenu, type FriendPrompt } from './friend-messages'
 import styles from './archive-dialog.style'
 
+export const TransferProgress = createContext<ReturnType<typeof transferProgress>>(null)
 export const FriendMessages = createContext<FriendMenu | null>(null)
 
 export function FriendMessageProvider({
@@ -15,21 +17,29 @@ export function FriendMessageProvider({
   report(message: string): void
   children: ReactNode
 }) {
+  const [progress, setProgress] = useState<ReturnType<typeof transferProgress>>(null)
   const [menu, setMenu] = useState<FriendMenu | null>(null)
   const [prompt, setPrompt] = useState<FriendPrompt | null>(null)
   const notice = useRef(report)
   notice.current = report
   useLayoutEffect(() => {
     if (!client) {
+      setProgress(null)
       setMenu(null)
       setPrompt(null)
       return
     }
-    return watchFriendMessages(client, setMenu, setPrompt, (message) => notice.current(message))
+    return watchFriendMessages(
+      client,
+      setMenu,
+      setPrompt,
+      (message) => notice.current(message),
+      (state) => setProgress(transferProgress(state?.transfers ?? [])),
+    )
   }, [client])
   return (
     <FriendMessages.Provider value={menu}>
-      {children}
+      <TransferProgress.Provider value={progress}>{children}</TransferProgress.Provider>
       {prompt && (
         <AlertDialog.Root
           open

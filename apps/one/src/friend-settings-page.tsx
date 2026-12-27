@@ -3,6 +3,10 @@ import type { Command, FriendsState, FriendInfo, WakuClient } from '@waku/client
 import { One } from 'one'
 import { AlertDialog, Input, Menu } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
+import { activeTransfer, transferStatus, revealTransfer, type FileOffer } from './friend-transfers'
+import { FriendFileDialog } from './friend-file-dialog'
+import { pickFriendFile } from './attachment-picker.macos'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { watchFriends } from './friend-messages'
 import { friendCards, friendRequest, friendRows, sameFriend, friendStatus } from './friend-settings'
 import styles from './friend-settings-page.style'
@@ -51,7 +55,11 @@ function Card({ field, children }: { field: keyof typeof friendCards; children: 
 export function FriendSettingsPage({
   client,
   query,
+  local,
+  openChat,
 }: {
+  local: boolean
+  openChat(id: string): Promise<boolean>
   client: WakuClient | null
   query: string
 }) {
@@ -81,14 +89,27 @@ export function FriendSettingsPage({
       </Button>
     )
   if (!state) return <div role="status">Loading…</div>
-  return <Contacts key={visit} state={state} client={client} query={query} />
+  return (
+    <Contacts
+      local={local}
+      openChat={openChat}
+      key={visit}
+      state={state}
+      client={client}
+      query={query}
+    />
+  )
 }
 
 function Contacts({
   client,
   state,
   query,
+  local,
+  openChat,
 }: {
+  local: boolean
+  openChat(id: string): Promise<boolean>
   client: WakuClient
   state: FriendsState
   query: string
@@ -103,6 +124,30 @@ function Contacts({
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState<{ id: string; value: string }>()
+  const [offer, setOffer] = useState<FileOffer>()
+  const latest = useRef(state)
+  useLayoutEffect(() => {
+    latest.current = state
+  }, [state])
+  async function pick(friend: FriendInfo) {
+    if (!local || pending.current) return
+    pending.current = true
+    setBusy(true)
+    setError('')
+    try {
+      const file = await pickFriendFile()
+      if (file && active.current && client.connected && sameFriend(latest.current.friends, friend))
+        setOffer({ ...file, friend })
+    } catch {
+      if (active.current) setError('Could not select a file or folder.')
+    } finally {
+      pending.current = false
+      if (active.current) setBusy(false)
+    }
+  }
+  useEffect(() => {
+    if (offer && (!local || !sameFriend(state.friends, offer.friend))) setOffer(undefined)
+  }, [offer, state, local])
   const [remove, setRemove] = useState<FriendInfo>()
   const pending = useRef(false)
   const active = useRef(false)
@@ -313,6 +358,16 @@ function Contacts({
                   {friend.nickname || friend.name}
                   <div className={styles.hint}>{friendStatus(friend, Date.now())}</div>
                 </div>
+                {local && (
+                  <button
+                    type="button"
+                    className={styles.send}
+                    disabled={busy}
+                    onClick={() => void pick(friend)}
+                  >
+                    Send file or folder…
+                  </button>
+                )}
                 <Menu.Root>
                   <Menu.Trigger
                     className={styles.button}
@@ -343,6 +398,83 @@ function Contacts({
                     </Menu.Item>
                   </Menu.Popup>
                 </Menu.Root>
+              </div>
+            )
+          })}
+        </section>
+      )}
+      {offer && local && (
+        <FriendFileDialog
+          offer={offer}
+          close={() => setOffer(undefined)}
+          send={(command) => {
+            if (sameFriend(latest.current.friends, offer.friend)) void run(command)
+          }}
+        />
+      )}
+      {rows.transfers && (searching || state.transfers.length > 0) && (
+        <section className={styles.card}>
+          <h2 className={styles.title}>Transfers</h2>
+          {state.transfers.map((t) => {
+            const peer = state.friends.find((f) => f.nodeId === t.peerId)
+            const path = revealTransfer(t, local)
+            const incoming = t.direction === 'incoming'
+            return (
+              <div key={t.id} className={styles.row}>
+                <svg
+                  width="13"
+                  height="13"
+                  role="img"
+                  aria-label={incoming ? 'Incoming' : 'Outgoing'}
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d={incoming ? 'M12 5v14m-7-7 7 7 7-7' : 'M12 19V5m-7 7 7-7 7 7'} />
+                </svg>
+                <div className={styles.name}>
+                  <div className={styles.transferTitle}>{t.title}</div>
+                  <div className={styles.meta}>
+                    {peer?.nickname || peer?.name || t.peerName} · {transferStatus(t)}
+                  </div>
+                </div>
+                {t.sessionId && (
+                  <Button
+                    type="button"
+                    onClick={async () => {
+                      if (!(await openChat(t.sessionId!).catch(() => false)))
+                        setError('Could not open the chat.')
+                    }}
+                  >
+                    Open chat
+                  </Button>
+                )}
+                {path && (
+                  <Button
+                    type="button"
+                    onClick={() => {
+                      try {
+                        revealWorkspacePath(path)
+                      } catch {
+                        setError('Could not reveal the folder.')
+                      }
+                    }}
+                  >
+                    Show in Finder
+                  </Button>
+                )}
+                {activeTransfer(t) && (
+                  <Button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void run({ type: 'cancelTransfer', transferId: t.id })}
+                  >
+                    Cancel
+                  </Button>
+                )}
               </div>
             )
           })}

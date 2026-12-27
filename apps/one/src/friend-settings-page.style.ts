@@ -59,6 +59,27 @@ export default {
     borderRadius: '6px',
     fontSize: '13px',
   }),
+  transferTitle: css({
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontWeight: 400,
+  }),
+  meta: css({
+    fontSize: 'calc(11.5px * var(--ui-font-scale, 1))',
+    fontWeight: 400,
+    color: 'var(--text-tertiary)',
+  }),
+  send: css({
+    ...focus,
+    height: '28px',
+    paddingInline: '9px',
+    borderRadius: '6px',
+    background: 'var(--inverse)',
+    color: 'var(--on-inverse)',
+    fontSize: 'calc(12.5px * var(--ui-font-scale, 1))',
+    cursor: 'default',
+  }),
   button: css({
     ...focus,
     ...row,

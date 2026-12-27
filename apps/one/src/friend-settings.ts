@@ -29,7 +29,8 @@ export function friendRows(query: string) {
     code: matches(friendCards.code.join(' ')),
     add: matches(friendCards.add.join(' ')),
     requests: matches('requests accept decline withdraw'),
-    list: matches('share send receive file transfer peer online presence nickname'),
+    list: matches('share send receive file peer online presence nickname'),
+    transfers: matches('transfers'),
   }
 }
 
