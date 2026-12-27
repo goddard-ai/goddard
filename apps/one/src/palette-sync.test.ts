@@ -1,6 +1,9 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient, RepoBranch } from '@waku/client'
 import {
+  includeStoppedTargets,
+  pickerConflict,
+  preparePickerResolution,
   loadSyncTargets,
   syncTargets,
   syncProjectOrder,
@@ -22,6 +25,8 @@ function fixture() {
   const calls: any[] = []
   const records = new Map<string, string>()
   const storage = {
+    get length() { return records.size },
+    key: (index: number) => [...records.keys()][index] ?? null,
     getItem: (key: string) => records.get(key) ?? null,
     setItem: (k: string, v: string) => records.set(k, v),
     removeItem: (k: string) => records.delete(k),
@@ -31,6 +36,9 @@ function fixture() {
     branch: 'topic',
     tracking: 'origin/topic',
     conflict: false,
+    stopped: false,
+    detached: 'stopped',
+    progress: 'merge' as 'merge' | 'rebase',
     pulled: false,
     afterPull: () => {},
     origin: 'example',
@@ -70,13 +78,24 @@ function fixture() {
         case 'push':
           if (state.rejectPush) throw new Error('Push rejected')
           return result({ type: 'ack' })
+        case 'inspectBranchMetadata':
+          return result({
+            type: 'branchMetadata',
+            snapshot: state.stopped && state.progress === 'rebase'
+              ? { current: null, detached_head: state.detached }
+              : { current: state.branch, detached_head: null },
+          })
+        case 'abortSync':
+          state.stopped = false
+          return result({ type: 'ack' })
         case 'pullUpstream':
+          state.stopped = state.conflict
           state.pulled = true
           state.afterPull()
           return result({
             type: 'pull',
             outcome: state.conflict
-              ? { conflict: { in_progress: 'merge', files: ['file'] } }
+              ? { conflict: { in_progress: state.progress, files: ['file'] } }
               : state.upToDate ? { upToDate: { upstream: state.tracking } } : 'clean',
           })
         default:
@@ -243,4 +262,59 @@ test('a fetch advancing the tracking ref during the final push check stops publi
   }
   await expect(syncCheckout(scope, target, false, storage)).rejects.toThrow('Upstream changed')
   expect(calls.some((call) => call.type === 'push')).toBe(false)
+})
+
+test('a detached checkout reappears only in its picker and a clean merge retry publishes it', async () => {
+  const { scope, state, storage, calls, records } = fixture()
+  state.conflict = true
+  state.progress = 'rebase'
+  await syncCheckout(scope, target, false, storage)
+  const stopped = pickerConflict(scope, target.cwd, storage)!
+  expect(stopped.canMerge).toBe(true)
+  expect(includeStoppedTargets(scope, [], storage)).toEqual([
+    { ...stopped.target, recovery: stopped.record },
+  ])
+  expect(includeStoppedTargets({ ...scope, daemon: 'other' }, [], storage)).toEqual([])
+  expect(includeStoppedTargets({ ...scope, cwd: '/other' }, [], storage)).toEqual([])
+  state.conflict = false
+  await syncCheckout(scope, target, true, storage, { kind: 'merge', record: stopped.record })
+  expect(calls.filter((op) => op.type === 'push').map((op) => op.cwd)).toEqual([target.cwd])
+  expect(records.size).toBe(0)
+})
+
+test('chat recovery checks the stopped HEAD, preserves failed drafts and consumes only its own attempt', async () => {
+  const { scope, state, storage, records } = fixture()
+  state.conflict = true
+  state.progress = 'rebase'
+  await syncCheckout(scope, target, false, storage)
+  const stopped = pickerConflict(scope, target.cwd, storage)!
+  const prompts: string[] = []
+  const open = async (prompt: string) => { prompts.push(prompt) }
+  state.detached = 'another'
+  await expect(preparePickerResolution(stopped, storage, open)).rejects.toThrow('no longer matches')
+  state.detached = 'stopped'
+  await expect(preparePickerResolution(stopped, storage, async () => {
+    throw new Error('draft failed')
+  })).rejects.toThrow('draft failed')
+  expect(pickerConflict(scope, target.cwd, storage)?.record).toBe(stopped.record)
+  await preparePickerResolution(stopped, storage, open)
+  await expect(preparePickerResolution(stopped, storage, open)).rejects.toThrow('changed')
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toContain('continue the rebase')
+  expect(records.size).toBe(0)
+})
+
+test('replacing a remote under the same project ID cannot adopt a stopped picker sync', async () => {
+  const { scope, state, storage, calls } = fixture()
+  state.conflict = true
+  const original = { ...scope, remoteOwner: 'first transport' }
+  const replacement = { ...scope, remoteOwner: 'second transport' }
+  await syncCheckout(original, target, true, storage)
+  const stopped = pickerConflict(original, target.cwd, storage)!
+  expect(pickerConflict(replacement, target.cwd, storage)).toBeNull()
+  await expect(syncCheckout(replacement, target, true, storage, {
+    kind: 'abort', record: stopped.record,
+  })).rejects.toThrow('owner')
+  expect(calls.some((op) => op.type === 'abortSync')).toBeFalse()
+  expect(pickerConflict(original, target.cwd, storage)?.record).toBe(stopped.record)
 })

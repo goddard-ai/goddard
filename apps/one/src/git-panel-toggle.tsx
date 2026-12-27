@@ -1,7 +1,14 @@
 import { Tooltip } from 'one/ui'
 import styles from './git-panel-toggle.style'
+import type { PickerConflict } from './palette-sync'
 import type { TaskPanel } from './task-panel'
 import { createContext, useContext } from 'react'
+
+export const PrepareSyncDraft = createContext<(
+  recovery: PickerConflict,
+  prompt: string,
+  current: () => boolean,
+) => Promise<void>>(async () => { throw new Error('Could not open the checkout draft.') })
 
 export const GitPanelEnabled = createContext(false)
 

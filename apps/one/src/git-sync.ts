@@ -8,6 +8,7 @@ type SyncRecord = {
   completedHead?: string | null
   stoppedHead?: string
   resolvingBase?: true
+  picker?: string
   target: Target
   conflict?: { in_progress: 'merge' | 'rebase'; files: string[] }
 }
@@ -36,6 +37,8 @@ function decode(raw: string): SyncRecord | null {
       return null
     if ('resolvingBase' in row &&
         (row.resolvingBase !== true || !row.conflict || !('destination' in row.target))) return null
+    if ('picker' in row && (typeof row.picker !== 'string' || !row.picker ||
+        'destination' in row.target || !row.conflict)) return null
     const conflict = row.conflict
     if (
       conflict &&
@@ -48,6 +51,12 @@ function decode(raw: string): SyncRecord | null {
   } catch {
     return null
   }
+}
+
+export function pickerConflictTarget(raw: string) {
+  const record = decode(raw)
+  if (!record?.picker || !record.conflict || 'destination' in record.target) return null
+  return record.target
 }
 
 export function syncDetails(raw: string | null) {
@@ -63,6 +72,7 @@ export function syncDetails(raw: string | null) {
       : {}),
     conflict,
     resolvingBase: record?.resolvingBase,
+    picker: record?.picker,
     canMerge: !record?.resolvingBase && conflict?.in_progress === 'rebase' && !!record?.stoppedHead,
     detail: conflict
       ? 'Conflict during ' +
@@ -121,6 +131,17 @@ async function branchIdentity(client: WakuClient, cwd: string) {
     : null
 }
 
+export async function checkPickerConflict(client: WakuClient, cwd: string, raw: string) {
+  const record = decode(raw)
+  if (!record?.picker || !record.conflict || 'destination' in record.target)
+    throw new Error('The selected sync conflict changed.')
+  const identity = await branchIdentity(client, cwd)
+  if (!identity || (record.conflict.in_progress === 'rebase'
+    ? !record.stoppedHead || identity.current !== null || identity.detached_head !== record.stoppedHead
+    : identity.current !== record.target.branch || identity.detached_head))
+    throw new Error('The checkout no longer matches the stopped sync.')
+}
+
 /** Handing a base conflict to chat commits the linked tasks to the new base.
  * Keep a retryable record across partial sidebar saves and draft failures. */
 export async function resolveSyncInChat(
@@ -170,7 +191,7 @@ export async function resolveSyncInChat(
 
 type Action =
   | { kind: 'base'; target: BaseTarget }
-  | { kind: 'sync'; reviewed: GitPanelSnapshot; strategy?: 'merge' | 'rebase' }
+  | { kind: 'sync'; reviewed: GitPanelSnapshot; strategy?: 'merge' | 'rebase'; picker?: string }
   | { kind: 'abort' | 'merge' | 'save'; record: string }
 
 export async function runGitSync(
@@ -324,7 +345,8 @@ export async function runGitSync(
     throw new Error('The daemon did not confirm the sync.')
   const outcome = reply.result.outcome
   if (typeof outcome === 'object' && 'conflict' in outcome) {
-    const record = { attempt, target, conflict: outcome.conflict }
+    const picker = action.kind === 'sync' ? action.picker : previous?.picker
+    const record = { attempt, target, conflict: outcome.conflict, picker }
     update(JSON.stringify(record))
     // The initiating panel can close while Git is running. Only the final
     // identity read may outlive it, never an abort, retry or metadata write.

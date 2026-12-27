@@ -49,6 +49,7 @@ export function paletteGit(
   notify: (message: string) => void,
   refresh: (conflict: boolean) => void,
   restoreFocus: () => void,
+  remoteOwner?: string | null,
 ) {
   if (!client?.connected || task?.archived_at != null || task?.workspace?.kind === 'newWorktree')
     return null
@@ -62,16 +63,20 @@ export function paletteGit(
   const commitKey = 'goddard.one.pending-commit:' + checkout
   let pendingCommit: string | null = null
   let recovery: string | null = null
-  if (!task) {
-    try {
-      recovery = localStorage.getItem(key)
+  try {
+    const saved = localStorage.getItem(key)
+    if (syncDetails(saved)?.picker) {
+      recovery = saved
+    } else if (!task) {
+      recovery = saved
       pendingCommit = localStorage.getItem(commitKey)
-    } catch {
-      return null
     }
     // A task owns base-change recovery. Never dismiss it from an unrelated terminal.
     if (syncDetails(recovery)?.destination) return null
+  } catch {
+    return null
   }
+  const stoppedPicker = !!syncDetails(recovery)?.picker
   function available() {
     try {
       return (
@@ -85,7 +90,7 @@ export function paletteGit(
       return false
     }
   }
-  if (!available()) return null
+  if (!stoppedPicker && !available()) return null
   async function execute(
     action: GitAction | RecoveryAction | 'land' | { destination: string; reviewedBranch?: string },
   ) {
@@ -191,10 +196,10 @@ export function paletteGit(
     }
   }
   return {
-    syncScope: { client, daemon, cwd, current },
-    base,
+    syncScope: { client, daemon, cwd, current, remoteOwner },
+    base: stoppedPicker ? null : base,
     client,
-    canChange,
+    canChange: !stoppedPicker && canChange,
     cwd,
     commit:
       recovery === null
@@ -213,10 +218,10 @@ export function paletteGit(
           }
         : null,
     land:
-      task && workspace
+      !stoppedPicker && task && workspace
         ? { client, taskId: task.id, cwd, base, current, run: () => execute('land') }
         : null,
-    commands: pendingCommit === null ? paletteGitEntries(recovery) : [],
+    commands: !stoppedPicker && pendingCommit === null ? paletteGitEntries(recovery) : [],
     run: (action: GitAction | RecoveryAction) => execute(action),
     id: JSON.stringify([checkout, task?.id, base]),
     load: () => baseChoices(client, cwd, base),

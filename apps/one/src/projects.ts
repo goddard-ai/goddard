@@ -2,9 +2,15 @@ import type { Project, WakuClient } from '@waku/client'
 import { terminalHome } from './terminal-home'
 
 /** Register the daemon's resolved path, or reuse the existing project. */
-export async function addProject(client: WakuClient, path: string, temporary = false): Promise<Project> {
+export async function addProject(
+  client: WakuClient,
+  path: string,
+  temporary = false,
+  stillCurrent: () => boolean = () => true,
+): Promise<Project> {
   const current = await client.request({ type: 'loadTaskState' })
   if (current.type !== 'taskState') throw new Error('Could not load projects.')
+  if (!stillCurrent()) throw new Error('The selected checkout changed.')
   const existing = current.projects.find((project) => project.path === path)
   if (existing) return existing
   const project = newProject(path, temporary)

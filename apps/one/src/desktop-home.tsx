@@ -29,7 +29,8 @@ import {
 import type { ComposerDraft, CustomCommand } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
-import { syncProjects } from './palette-sync'
+import { syncProjects, type PickerConflict } from './palette-sync'
+import { PickerConflictDialog } from './palette-sync-conflict'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
@@ -193,7 +194,7 @@ import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { taskPanelElement, taskPanelShortcut, type TaskPanel } from './task-panel'
 import { resolutionDraftText } from './git-sync'
-import { GitPanelEnabled, TaskPanelToggles } from './git-panel-toggle'
+import { GitPanelEnabled, PrepareSyncDraft, TaskPanelToggles } from './git-panel-toggle'
 import { RemoteTranscript, useRemoteSelection } from './remote-transcript'
 import { TranscriptView } from './transcript-view'
 import type { TerminalActions } from './terminal-checkout'
@@ -674,6 +675,7 @@ function DesktopWorkspace() {
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | null>(null)
+  const [syncConflict, setSyncConflict] = useState<PickerConflict | null>(null)
   const [paletteMode, setCommandPaletteOpen] = useState<boolean | 'sync'>(false)
   const commandPaletteOpen = Boolean(paletteMode)
   const syncPreviousFocus = useRef<HTMLElement | null>(null)
@@ -2450,7 +2452,7 @@ function DesktopWorkspace() {
       notify, (conflict) => {
         if (conflict && desktopPreferences.gitPanel) setTaskPanel('git')
         void remotes.connect(hostId).catch(() => {})
-      }, () => remoteFocus.current?.())
+      }, () => remoteFocus.current?.(), paletteRemoteScope)
   }
   const remoteReplies = remoteRow && remoteWorkspace?.catalogs.repliesFor(remoteRow.target.identity)
   useEffect(() => {
@@ -4365,6 +4367,46 @@ function DesktopWorkspace() {
     setFinderProjectPickerOpen(purpose)
   }
 
+  async function prepareSyncDraft(
+    { scope, target }: PickerConflict,
+    prompt: string,
+    current: () => boolean,
+  ) {
+    const { client } = scope
+    const project = await addProject(client, target.cwd, true, current)
+    if (!current() || project.path !== target.cwd || project.kind === 'friends')
+      throw new Error('The selected sync checkout changed.')
+    if (client === connectedClientRef.current) {
+      const existing = Object.values(localCatalog.current.draftTasks).find(
+        (draft) => draft.project_id === project.id && !draft.incognito,
+      )
+      if (existing && (preparedDrafts.current.has(existing.id) ||
+          (existing.workspace && existing.workspace.kind !== 'local')))
+        throw new Error('The project draft is bound to another checkout. Finish it before resolving here.')
+      if (drafts$.status !== 'ready' && drafts$.status !== 'disabled')
+        throw new Error('The project draft is still loading.')
+      setTaskState((state) => state && !state.projects.some((row) => row.id === project.id)
+        ? { ...state, projects: [...state.projects, project] } : state)
+      startDraft(project.id, true, { linkedPrompt: prompt })
+      refreshWorkspace.current?.()
+      return
+    }
+    const remote = remoteWorkspace
+    const host = remote && Object.keys(remote.catalogs.hosts).find(
+      (id) => remote.catalogs.clientFor(id) === client,
+    )
+    const identity = host && remote?.catalogs.identityFor(host)
+    if (!remote || !host || !identity) throw new Error('The remote checkout is unavailable.')
+    await remote.remotes.connect(host)
+    if (!current() || remote.catalogs.identityFor(host) !== identity ||
+        remote.catalogs.clientFor(host) !== client ||
+        !remote.catalogs.hosts[host]?.catalog?.projects.some(
+          (row) => row.id === project.id && row.path === target.cwd,
+        ) || !startRemoteProjectDraft(host, identity, project.id, { linkedPrompt: prompt }))
+      throw new Error('Could not open the remote checkout draft.')
+    remoteFocus.current?.()
+  }
+
   function startRemoteProjectDraft(hostId: string, identity: object, projectId: string, options?:
     Parameters<WorkspaceCatalogs['startRemoteDraft']>[3],
   ) {
@@ -5028,6 +5070,7 @@ function DesktopWorkspace() {
       enabled={desktopPreferences.githubInbox}
       deliverAlert={githubInboxDelivery}
     >
+    <PrepareSyncDraft.Provider value={prepareSyncDraft}>
     <GitPanelEnabled.Provider value={desktopPreferences.gitPanel}>
     <main className="workspace" ref={workspaceElement}>
       <DesktopSidePanelLayout.Provider value={{
@@ -7020,6 +7063,16 @@ function DesktopWorkspace() {
           close={() => setCustomCommandsPage(null)}
         />
       )}
+      {syncConflict && (
+        <PickerConflictDialog
+          key={syncConflict.record}
+          recovery={syncConflict}
+          change={(next) => setSyncConflict((current) => current === syncConflict ? next : current)}
+          prepare={(prompt, current) => prepareSyncDraft(syncConflict, prompt, current)}
+          notify={(message) =>
+            setTaskToast(({ version }) => ({ message, version: version + 1, archive: false }))}
+        />
+      )}
       {commandPaletteOpen && (
         <CommandPalette
           startSync={paletteMode === 'sync'}
@@ -7033,8 +7086,13 @@ function DesktopWorkspace() {
               connectedClient,
               () => connectedClientRef.current,
               remoteWorkspace?.catalogs,
+              async (host, identity) => remoteWorkspace?.remotes.terminalScopeFor(host, identity),
             ),
             merge: desktopPreferences.syncWithMerge,
+            recover: (conflict) => {
+              setTaskToast(({ version }) => ({ message: '', version, archive: false }))
+              setSyncConflict(conflict)
+            },
             notify: (message) =>
               setTaskToast(({ version }) => ({ message, version: version + 1, archive: false })),
             refresh: () => refreshWorkspace.current?.(),
@@ -7231,6 +7289,7 @@ function DesktopWorkspace() {
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
+    </PrepareSyncDraft.Provider>
     </GithubInboxProvider>
   )
 }

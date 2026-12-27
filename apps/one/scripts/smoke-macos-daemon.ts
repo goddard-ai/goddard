@@ -21,7 +21,7 @@ import { gitPanelPrimary } from '../src/git-panel-primary'
 import { loadCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
-import { syncCheckout } from '../src/palette-sync'
+import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
 import { pushReviewedBranch } from '../src/git-push'
 import { resolveSyncInChat, runGitSync, syncDetails } from '../src/git-sync'
 import { createManagedDaemon } from '../src/managed-daemon'
@@ -339,11 +339,11 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(peer, 'add', '--', 'incoming.txt')
   git(peer, 'commit', '-m', 'Incoming sync change')
   git(peer, 'push', 'origin', 'smoke-worktree')
-  await syncCheckout(
-    { client, daemon: context.checkout, cwd: worktree, current: context.current },
-    { cwd: worktree, branch: 'smoke-worktree', upstream: 'origin/smoke-worktree', current: true },
-    false, storage,
-  )
+  const pickerScope = { client, daemon: context.checkout, cwd: worktree, current: context.current }
+  const pickerTarget = {
+    cwd: worktree, branch: 'smoke-worktree', upstream: 'origin/smoke-worktree', current: true,
+  }
+  await syncCheckout(pickerScope, pickerTarget, false, storage)
   const published = git(upstream, 'rev-parse', 'refs/heads/smoke-worktree')
   if (published === beforeSync || published !== git(worktree, 'rev-parse', 'HEAD') ||
       git(upstream, 'show', 'smoke-worktree:outgoing.txt') !== 'outgoing\n' ||
@@ -423,6 +423,26 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   ) throw new Error('Retrying as a merge did not replace the stopped rebase with a merge conflict.')
   await rejects(sync({ kind: 'abort', record: stopped }), /selected checkout or pending sync changed/)
   await abortConflict(mergeRecord)
+
+  await syncCheckout(pickerScope, pickerTarget, false, storage)
+  const pickerRebase = pickerConflict(pickerScope, worktree, storage)
+  if (!pickerRebase?.canMerge) throw new Error('Missing picker rebase recovery.')
+  await syncCheckout(pickerScope, pickerTarget, true, storage, {
+    kind: 'merge', record: pickerRebase.record,
+  })
+  const pickerMerge = pickerConflict(pickerScope, worktree, storage)
+  if (pickerMerge?.conflict.in_progress !== 'merge') throw new Error('Missing picker merge recovery.')
+  await rejects(preparePickerResolution(pickerMerge, storage, async (prompt) => {
+    if (!prompt.includes('complete the merge')) throw new Error('Missing merge instructions.')
+    throw new Error('Draft unavailable')
+  }), /Draft unavailable/)
+  await syncCheckout(pickerScope, pickerTarget, true, storage, {
+    kind: 'abort', record: pickerMerge.record,
+  })
+  if (storage.length || git(worktree, 'rev-parse', 'HEAD') !== localHead ||
+      git(worktree, 'status', '--porcelain') ||
+      git(upstream, 'rev-parse', 'refs/heads/smoke-worktree') !== git(peer, 'rev-parse', 'HEAD'))
+    throw new Error('Picker recovery failed to restore the checkout or changed the remote.')
 
   const ignoredPath = 'local output.log'
   await writeFile(join(worktree, ignoredPath), 'generated fixture output\n')

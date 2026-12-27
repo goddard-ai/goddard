@@ -16,12 +16,14 @@ export function GitSyncConflict({
   disabled,
   onFile,
   onAction,
+  onDismiss,
 }: {
   conflict: { in_progress: 'merge' | 'rebase'; files: string[] }
   destination?: string
   canMerge: boolean
   disabled: boolean
   onFile: (path: string) => void
+  onDismiss?: () => void
   onAction: (action: 'abort' | 'merge' | 'resolve') => void
 }) {
   const [open, setOpen] = useState(true)
@@ -30,6 +32,10 @@ export function GitSyncConflict({
     card.current?.focus()
   }, [])
   const rebase = conflict.in_progress === 'rebase'
+  function dismiss() {
+    setOpen(false)
+    onDismiss?.()
+  }
   function choose(action: 'abort' | 'merge' | 'resolve') {
     if (disabled) return
     setOpen(false)
@@ -37,7 +43,7 @@ export function GitSyncConflict({
   }
 
   return (
-    <AlertDialog.Root open={open} onOpenChange={setOpen}>
+    <AlertDialog.Root open={open} onOpenChange={(next) => { if (!next) dismiss() }}>
       <AlertDialog.Viewport>
         <AlertDialog.Backdrop />
         <AlertDialog.Popup
@@ -49,7 +55,7 @@ export function GitSyncConflict({
             if (event.key === 'Escape') {
               event.preventDefault()
               event.stopPropagation()
-              setOpen(false)
+              dismiss()
               return
             }
             if (event.key !== 'Enter' || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey ||

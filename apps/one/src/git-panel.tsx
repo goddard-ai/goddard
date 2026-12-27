@@ -3,7 +3,8 @@ import { GitActionIcon } from './git-action-icon'
 import { gitPanelPrimary } from './git-panel-primary'
 import { createButton } from 'onyxia/pandacss'
 import { useTaskPanelHandoff, WaitingTaskPanel } from './task-panel-focus'
-import { GitPanelEnabled } from './git-panel-toggle'
+import { pickerConflict, preparePickerResolution, syncCheckout } from './palette-sync'
+import { GitPanelEnabled, PrepareSyncDraft } from './git-panel-toggle'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { reviewNavigation } from './review-navigation'
 import { useCommitOverview } from './git-commit-overview'
@@ -209,6 +210,31 @@ function ReadyGitPanel({
   const [syncState, setSyncState] = useState(readSyncState)
   const conflict = useMemo(() => syncDetails(syncState), [syncState])
   const resolutionPrompt = syncResolutionPrompt(syncState)
+  const prepareDraft = useContext(PrepareSyncDraft)
+  async function recoverPicker(kind: 'resolve' | 'merge' | 'abort') {
+    try {
+      const scope = {
+        client, daemon, cwd, current: activeCheckout,
+        remoteOwner: remoteRecoveryScope,
+      }
+      const stopped = pickerConflict(scope, cwd, localStorage)
+      if (!stopped || stopped.record !== syncState)
+        throw new Error('The selected sync conflict changed.')
+      setActionError(null)
+      if (kind === 'resolve') {
+        await preparePickerResolution(stopped, localStorage, (prompt, current) =>
+          prepareDraft(stopped, prompt, current),
+        )
+      } else {
+        const result = await syncCheckout(scope, stopped.target, true, localStorage, {
+          kind, record: stopped.record,
+        })
+        setNotice(result)
+      }
+    } catch (cause) {
+      reportGitIssue('sync', cause instanceof Error ? cause.message : 'Could not recover the sync.')
+    }
+  }
   const [pendingCommit, setPendingCommit] = useState(() => readPendingCommit(commitKey))
   const uncertain = pendingCommit !== null
   useEffect(
@@ -311,6 +337,7 @@ function ReadyGitPanel({
 
   async function sync(kind: 'sync' | 'merge' | 'abort' | 'save' = 'sync') {
     if (!activeCheckout() || busy.current || landingBusy) return
+    if (conflict?.picker && (kind === 'merge' || kind === 'abort')) return recoverPicker(kind)
     const action =
       kind === 'sync'
         ? !loading && !uncertain && !syncState && snapshot?.upstream && snapshot.upstream.behind > 0
@@ -361,6 +388,7 @@ function ReadyGitPanel({
 
   async function resolveInChat() {
     if (!syncState || !resolutionPrompt || !activeCheckout() || busy.current || landingBusy) return
+    if (conflict?.picker) return recoverPicker('resolve')
     const finish = beginGitOperation(checkout)
     if (!finish) return
     busy.current = true
@@ -935,7 +963,7 @@ function ReadyGitPanel({
             onWorkspaceChanged()
           }}
         />
-        {syncState && conflict?.conflict && !conflict.resolvingBase && !overview && (
+        {syncState && conflict?.conflict && !conflict.picker && !conflict.resolvingBase && !overview && (
           <GitSyncConflict
             key={syncState}
             conflict={conflict.conflict}

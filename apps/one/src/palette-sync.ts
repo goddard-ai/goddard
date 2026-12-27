@@ -2,11 +2,26 @@ import type { BranchUpstreamSnapshot, Project, RepoBranch, WakuClient } from '@w
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { isProjectlessPath } from './projectless'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
+import { claimRemoteGitOwner, remoteGitOwnerMatches } from './remote-git-owner'
 import { pushReviewedBranch } from './git-push'
-import { runGitSync } from './git-sync'
+import {
+  checkPickerConflict,
+  pickerConflictTarget,
+  replaceSyncRecord,
+  runGitSync,
+  syncDetails,
+  syncResolutionPrompt,
+} from './git-sync'
 
-export type SyncScope = { daemon: string; client: WakuClient; cwd: string; current: () => boolean }
+export type SyncScope = {
+  daemon: string
+  client: WakuClient
+  cwd: string
+  current: () => boolean
+  remoteOwner?: string | null
+}
 export type SyncProject = SyncScope & {
+  resolveOwner?: () => Promise<string | null>
   projectId: string
   selected?: boolean
   recent?: number
@@ -15,7 +30,7 @@ export type SyncProject = SyncScope & {
   host?: string
   status?: BranchUpstreamSnapshot
 }
-export type SyncTarget = { branch: string; upstream: string; cwd: string; current: boolean }
+export type SyncTarget = { branch: string; upstream: string; cwd: string; current: boolean; recovery?: string }
 
 export function syncProjects(
   projects: readonly Project[],
@@ -23,6 +38,7 @@ export function syncProjects(
   client: WakuClient | null,
   currentClient: () => WakuClient | null,
   catalogs?: WorkspaceCatalogs,
+  transportFor?: (host: string, identity: object) => Promise<string | null | undefined>,
 ) {
   const result: SyncProject[] = []
   if (client?.connected)
@@ -51,6 +67,11 @@ export function syncProjects(
       result.push({
         daemon,
         client: remote,
+        remoteOwner: null,
+        resolveOwner: async () => {
+          const transport = await transportFor?.(hostId, identity)
+          return transport ? JSON.stringify(['remote', transport]) : null
+        },
         cwd: project.path,
         projectId: JSON.stringify([hostId, project.id]),
         id: daemon,
@@ -113,29 +134,90 @@ export async function loadSyncTargets(scope: SyncScope, session: boolean) {
     : null
 }
 
+export type PickerConflict = {
+  scope: SyncScope
+  checkout: string
+  target: SyncTarget
+  record: string
+  conflict: { in_progress: 'rebase' | 'merge'; files: string[] }
+  canMerge: boolean
+}
+
+function ownsCheckout(scope: SyncScope, checkout: string, storage: Storage) {
+  return scope.remoteOwner === undefined ||
+    (!!scope.remoteOwner && remoteGitOwnerMatches(storage, checkout, scope.remoteOwner))
+}
+
+export function pickerConflict(scope: SyncScope, cwd: string, storage: Storage): PickerConflict | null {
+  const checkout = JSON.stringify([scope.daemon, cwd])
+  const record = storage.getItem('goddard.one.pending-sync:' + checkout)
+  if (!record || !ownsCheckout(scope, checkout, storage) || !scope.current() || !scope.client.connected) return null
+  const target = pickerConflictTarget(record)
+  const details = syncDetails(record)
+  if (!target || !details?.conflict) return null
+  return {
+    scope, checkout, record, conflict: details.conflict, canMerge: details.canMerge,
+    target: { ...target, cwd, current: scope.cwd === cwd },
+  }
+}
+
+// Detached worktrees disappear from listRepoBranches. Offer only the stopped
+// attempts launched from this picker, and never turn a stale row into a pull.
+export function includeStoppedTargets(scope: SyncScope, entries: SyncTarget[], storage: Storage) {
+  const stopped: SyncTarget[] = []
+  const prefix = 'goddard.one.pending-sync:'
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (!key?.startsWith(prefix)) continue
+    let pair: unknown
+    try {
+      pair = JSON.parse(key.slice(prefix.length))
+    } catch {
+      continue
+    }
+    if (!Array.isArray(pair) || pair[0] !== scope.daemon || typeof pair[1] !== 'string') continue
+    const cwd = pair[1]
+    const pending = pickerConflict(scope, cwd, storage)
+    if (pending && (cwd === scope.cwd || syncDetails(pending.record)?.picker === scope.cwd))
+      stopped.push({ ...pending.target, recovery: pending.record })
+  }
+  return [...stopped, ...entries.filter((entry) => !stopped.some((row) => row.cwd === entry.cwd))]
+}
+
 export async function syncCheckout(
   scope: SyncScope,
   target: SyncTarget,
   merge: boolean,
   storage: Storage,
+  recovery?: { kind: 'abort' | 'merge'; record: string },
 ) {
   const { client, daemon } = scope
   const { cwd, branch, upstream } = target
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
+  if (scope.remoteOwner !== undefined && (!scope.current() || !client.connected ||
+      !scope.remoteOwner || claimRemoteGitOwner(storage, checkout, scope.remoteOwner) !== 'ready'))
+    throw new Error('Check the remote checkout owner before syncing.')
   const current = () =>
+    ownsCheckout(scope, checkout, storage) &&
     scope.current() &&
     client.connected &&
     storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
     storage.getItem('goddard.one.legacy-landing:' + checkout) === null
   const panel = gitPanelFor(checkout)
-  if (!current() || storage.getItem(key) !== null || (panel && !panel.available()))
+  const stopped = recovery && pickerConflictTarget(recovery.record)
+  if (recovery && (!stopped || stopped.branch !== branch || stopped.upstream !== upstream))
+    throw new Error('The selected sync conflict changed.')
+  if (!current() || storage.getItem(key) !== (recovery?.record ?? null) ||
+      (!recovery && panel && !panel.available()))
     throw new Error('Check the connection and any pending Git operation before syncing.')
   const finish = beginGitOperation(checkout)
   if (!finish) throw new Error('Another Git operation is still running')
   const visit = watchGitCheckout(client, current)
   try {
     panel?.changing(true)
+    if (recovery?.kind === 'abort')
+      return await runGitSync(client, cwd, null, recovery, storage, key, visit.current)
     const reply = await client.request({
       type: 'workspace',
       operation: { type: 'inspectGitPanel', cwd, base: null },
@@ -144,8 +226,7 @@ export async function syncCheckout(
       reply.type === 'workspace' && reply.result.type === 'gitPanel' ? reply.result.snapshot : null
     if (
       !snapshot ||
-      snapshot.branch !== branch ||
-      snapshot.upstream?.name !== upstream ||
+      (!recovery && (snapshot.branch !== branch || snapshot.upstream?.name !== upstream)) ||
       !visit.current()
     )
       throw new Error('The branch or upstream changed. Review the checkout before syncing.')
@@ -153,7 +234,7 @@ export async function syncCheckout(
       client,
       cwd,
       null,
-      { kind: 'sync', reviewed: snapshot, strategy: merge ? 'merge' : 'rebase' },
+      recovery ?? { kind: 'sync', reviewed: snapshot, strategy: merge ? 'merge' : 'rebase', picker: scope.cwd },
       storage,
       key,
       visit.current,
@@ -179,6 +260,40 @@ export async function syncCheckout(
       await pushReviewedBranch(client, cwd, null, pulled, canPublish, 'sync')
     }
     return result
+  } finally {
+    visit.stop()
+    finish()
+    panel?.changing(false)
+  }
+}
+
+export async function preparePickerResolution(
+  recovery: PickerConflict,
+  storage: Storage,
+  open: (prompt: string, current: () => boolean) => Promise<void>,
+) {
+  const { scope, checkout, target, record } = recovery
+  const key = 'goddard.one.pending-sync:' + checkout
+  const current = () => scope.client.connected && scope.current() &&
+    ownsCheckout(scope, checkout, storage) &&
+    storage.getItem(key) === record &&
+    storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
+    storage.getItem('goddard.one.legacy-landing:' + checkout) === null
+  const prompt = syncResolutionPrompt(record)
+  if (checkout !== JSON.stringify([scope.daemon, target.cwd]) ||
+      !current() || !prompt || !pickerConflictTarget(record))
+    throw new Error('The selected sync conflict changed.')
+  const finish = beginGitOperation(checkout)
+  if (!finish) throw new Error('Another Git operation is still running.')
+  const visit = watchGitCheckout(scope.client, current)
+  const panel = gitPanelFor(checkout)
+  try {
+    panel?.changing(true)
+    await checkPickerConflict(scope.client, target.cwd, record)
+    if (!visit.current()) throw new Error('The selected sync conflict changed.')
+    await open(prompt, visit.current)
+    // Opening the new chat intentionally ends the original selection.
+    replaceSyncRecord(storage, key, record, null)
   } finally {
     visit.stop()
     finish()

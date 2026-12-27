@@ -4,8 +4,11 @@ import { createButton } from 'onyxia/pandacss'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { paletteKey } from './palette-navigation'
 import {
+  includeStoppedTargets,
   loadSyncTargets,
   probeProject,
+  pickerConflict,
+  type PickerConflict,
   syncCheckout,
   syncProjectOrder,
   type SyncProject,
@@ -20,6 +23,7 @@ export type SyncPickerContext = {
   projects: SyncProject[]
   merge: boolean
   notify: (text: string) => void
+  recover: (conflict: PickerConflict) => void
   refresh: () => void
 }
 const Row = createButton(() => styles.row)
@@ -53,17 +57,17 @@ export function SyncPicker({
     let active = true
     input.current?.focus()
     if (scope) {
-      void loadSyncTargets(scope, scope === context.scope).then(
-        (entries) => {
+      void loadSyncTargets(scope, scope === context.scope)
+        .then((entries) => {
           if (!active) return
-          if (entries) setTargets(entries)
+          const rows = includeStoppedTargets(scope, entries ?? [], localStorage)
+          if (entries || rows.length) setTargets(rows)
           else if (scope === context.scope && projects.length) setScope(undefined)
           else setError('Not a Git repository')
-        },
-        (cause) => {
+        })
+        .catch((cause) => {
           if (active) setError(cause instanceof Error ? cause.message : 'Could not load branches.')
-        },
-      )
+        })
     } else {
       for (const project of context.projects) {
         void probeProject(project)
@@ -118,18 +122,32 @@ export function SyncPicker({
   }, [selected, index])
   async function activate(row: Choice, keepOpen = false) {
     if (busy.current) return
-    if (row.project && !keepOpen) {
-      setScope(row.project)
-      setQuery('')
-      setCursor(null)
-      setTargets(null)
-      setError('')
-      return
-    }
-    const owner = row.project ?? scope
+    let owner = row.project ?? scope
     if (!owner || !owner.current()) return context.notify('The selected checkout changed.')
     busy.current = true
+    let started = false
     try {
+      if (row.project?.resolveOwner) {
+        const remoteOwner = await row.project.resolveOwner()
+        if (!remoteOwner || !owner.current()) throw new Error('The remote checkout changed.')
+        owner = { ...owner, remoteOwner }
+      }
+      const stopped = pickerConflict(owner, row.target?.cwd ?? owner.cwd, localStorage)
+      if (row.target?.recovery && row.target.recovery !== stopped?.record)
+        return context.notify('The selected sync conflict changed.')
+      if (stopped) {
+        close()
+        context.recover(stopped)
+        return
+      }
+      if (row.project && !keepOpen) {
+        setScope(owner)
+        setQuery('')
+        setCursor(null)
+        setTargets(null)
+        setError('')
+        return
+      }
       let target = row.target
       if (row.project) {
         const status = row.project.status ?? (await probeProject(row.project))
@@ -142,20 +160,23 @@ export function SyncPicker({
         }
       }
       if (!target) return
+      started = true
       if (!keepOpen) close()
       context.notify('Syncing ' + target.branch + '…')
       const result = await syncCheckout(owner, target, context.merge, localStorage)
-      context.notify(
-        result
-          ? 'Synced ' + target.branch
-          : 'Git conflict in ' + target.cwd + '. Open Git there to recover.',
-      )
+      if (result) context.notify('Synced ' + target.branch)
+      else {
+        const conflict = pickerConflict(owner, target.cwd, localStorage)
+        if (!conflict) return context.notify('Sync stopped. Reconnect to the checkout to review conflicts.')
+        if (keepOpen) close()
+        context.recover(conflict)
+      }
     } catch (cause) {
       context.notify(cause instanceof Error ? cause.message : 'Could not sync branch.')
     } finally {
       busy.current = false
-      context.refresh()
-      if (keepOpen) setRevision((n) => n + 1)
+      if (started) context.refresh()
+      if (started && keepOpen) setRevision((n) => n + 1)
     }
   }
   const placeholder = scope ? 'Search branches' : 'Select a project to sync…'
