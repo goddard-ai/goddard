@@ -356,12 +356,19 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   ) throw new Error('Rejecting a stale review changed the index, HEAD, or commit recovery state.')
 
   const fresh = await loadCommitReview(context)
-  // Lose only the response, after the daemon has performed the real commit.
+  // The two panel snapshots can verify HEAD without a history reply.
+  // Lose the commit acknowledgement too, after the real commit succeeds.
+  const owner = remote ?? {
+    ...context,
+    task: prepareNewTask(newTask(crypto.randomUUID()), 'Review fixture').task,
+  }
   const interrupted = {
     get connected() { return client.connected },
     subscribeConnectionState: client.subscribeConnectionState.bind(client),
     async request(...args: Parameters<WakuClient['request']>) {
       const reply = await client.request(...args)
+      if (reply.type === 'workspace' && reply.result.type === 'commits')
+        throw new Error('Fixture dropped the history response.')
       if (args[0].type === 'workspace' && args[0].operation.type === 'commit' &&
           reply.type === 'workspace' && reply.result.type === 'ack')
         throw new Error('Fixture dropped the commit acknowledgment.')
@@ -369,13 +376,15 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     },
   } as WakuClient
   await rejects(
-    runCommitAction({ ...context, client: interrupted }, fresh, 'commit',
+    runCommitAction({ ...owner, client: interrupted }, fresh, 'commit',
       'Review fixture change', false, storage),
     /dropped the commit acknowledgment/,
   )
   const receipt = storage.getItem('goddard.one.pending-commit:' + context.checkout)
   if (!receipt) throw new Error('An unconfirmed commit did not leave a review record.')
-  const recovery = await loadCommitRecovery(context, receipt, storage)
+  const recovery = await loadCommitRecovery(owner, receipt, storage)
+  if (!remote && recovery.intent?.headBefore !== movedHead.trim())
+    throw new Error('The receipt lost the reviewed parent after a missing history reply.')
   if (recovery.branch !== 'smoke-worktree' || recovery.head !== git(worktree, 'rev-parse', 'HEAD').trim() ||
       recovery.head === movedHead.trim() || storage.length !== 1)
     throw new Error('Commit recovery did not show the actual new HEAD on the selected branch.')
@@ -386,6 +395,9 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   if (git(worktree, 'rev-list', '--count', movedHead.trim() + '..HEAD').trim() !== '1' ||
       acknowledgeCommit(context.checkout, receipt, context.current, storage).error || storage.length)
     throw new Error('Commit recovery duplicated a commit or failed to clear its own record.')
+  const resumed = await resumeCommitReview(owner, recovery, storage)
+  if (resumed.message || git(worktree, 'rev-parse', 'HEAD').trim() !== recovery.head)
+    throw new Error('Recovery reused a completed commit subject or replayed the commit.')
   if (
     git(worktree, 'show', 'HEAD:staged.txt') !== 'reviewed change\n' ||
     await readFile(join(worktree, 'staged.txt'), 'utf8') !== 'working copy change\n' ||

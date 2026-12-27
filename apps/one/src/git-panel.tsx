@@ -39,6 +39,7 @@ import {
   acknowledgeCommit,
   clearCommitIntent,
   readPendingCommit,
+  recoverCommitDraft,
   parseCommitIntent,
   readCommitHead,
   saveCommitIntent,
@@ -271,7 +272,15 @@ function ReadyGitPanel({
     () => (task.incognito ? null : parseCommitIntent(pendingCommit, task.id)),
     [task.id, task.incognito, pendingCommit],
   )
-  const [message, setMessage] = useState(() => (commitIntent ? commitIntent.message : ''))
+  // A user edit (including clearing the input) always wins over receipt text.
+  const [draft, setMessage] = useState<string | typeof commitIntent>(null)
+  const message = typeof draft === 'string'
+    ? draft
+    : recoverCommitDraft(
+        uncertain ? commitIntent : draft,
+        task,
+        snapshot?.head ?? baseline?.historyHead,
+      ).message
   const [pendingLabel, setPendingLabel] = useState<string | null>(null)
   const [confirmAll, setConfirmAll] = useState<CommitBaseline & {
     workingPatch: ReviewedPatch
@@ -642,7 +651,10 @@ function ReadyGitPanel({
       if (!clearCommitIntent(localStorage, commitKey, receipt))
         throw new Error('Commit confirmed. Another pending commit needs review.')
     } catch (cause) {
-      if (receipt) setPendingCommit(readPendingCommit(commitKey) ?? receipt)
+      if (receipt) {
+        setMessage(null)
+        setPendingCommit(readPendingCommit(commitKey) ?? receipt)
+      }
       reportGitIssue('commit', cause instanceof Error ? cause.message : 'Could not confirm the commit.')
     } finally {
       visit.stop()
@@ -1233,6 +1245,11 @@ function ReadyGitPanel({
                 const result = acknowledgeCommit(checkout, pendingCommit, activeCheckout)
                 setPendingCommit(result.receipt)
                 setActionError(result.error)
+                if (!result.error) {
+                  setMessage((previous) => typeof previous === 'string' ? previous : commitIntent)
+                  setLoading(true)
+                  setRevision((value) => value + 1)
+                }
               }}
             >
               I checked the history

@@ -7,6 +7,7 @@ import {
   clearCommitIntent,
   parseCommitIntent,
   readCommitHead,
+  recoverCommitDraft,
   saveCommitIntent,
 } from './git-commit-journal'
 
@@ -35,6 +36,25 @@ test('commit recovery distinguishes an unborn branch from unavailable history', 
       '/work',
     ),
   ).toBeUndefined()
+})
+
+test('a recovered subject follows the reviewed parent, including a confirmed first commit', () => {
+  const task = { id: 'owner', incognito: false }
+  const intent = {
+    version: 1 as const,
+    taskId: task.id,
+    message: 'Initial work',
+    includeUnstaged: false,
+    headBefore: null,
+  }
+  expect(recoverCommitDraft(intent, task, null)).toEqual({ message: 'Initial work', include: false })
+  expect(recoverCommitDraft(intent, task, 'new').message).toBe('')
+  expect(recoverCommitDraft(intent, task, undefined).message).toBe('')
+  expect(recoverCommitDraft({ ...intent, headBefore: undefined }, task, undefined).message).toBe('')
+  for (const other of [null, { ...task, id: 'other' }, { ...task, incognito: true }]) {
+    expect(recoverCommitDraft(intent, other, null)).toEqual({ message: '', include: true })
+  }
+  expect(recoverCommitDraft({ ...intent, taskId: undefined }, task, null).message).toBe('')
 })
 
 test('recovers a pending commit message without persisting incognito text', () => {

@@ -5,6 +5,7 @@ import {
   parseCommitIntent,
   readCommitHead,
   readCommitTip,
+  recoverCommitDraft,
   saveCommitIntent,
 } from './git-commit-journal'
 import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
@@ -117,16 +118,7 @@ export async function resumeCommitReview(context: CommitContext, recovery: Recov
     if (!visit.current() || !samePushTarget(recovery.target, review.reviewed) ||
         (head !== undefined && head !== recovery.head))
       throw new Error(changed)
-    // Legacy receipts can be reviewed, but have no owner for draft restoration.
-    const intent = context.task && !context.task.incognito && recovery.intent?.taskId === context.task.id
-      ? recovery.intent : null
-    // Never put the previous subject on a new commit after HEAD moved.
-    const reuse = intent && intent.headBefore !== undefined && intent.headBefore === head
-    return {
-      review,
-      message: reuse ? intent.message : '',
-      include: intent?.includeUnstaged ?? true,
-    }
+    return { review, ...recoverCommitDraft(recovery.intent, context.task, head) }
   } finally {
     visit.stop()
   }

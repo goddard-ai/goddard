@@ -1,4 +1,4 @@
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { pendingGitOperation } from './git-operation'
 
 type CommitIntent = {
@@ -8,6 +8,21 @@ type CommitIntent = {
   message: string
   includeUnstaged: boolean
   headBefore?: string | null
+}
+
+// A receipt describes the attempted commit. Its subject is only a draft
+// for the same non-private task while the reviewed parent is unchanged.
+export function recoverCommitDraft(
+  intent: CommitIntent | null,
+  task: Pick<AgentSession, 'id' | 'incognito'> | null,
+  head: string | null | undefined,
+) {
+  if (!task || task.incognito || !intent?.taskId || intent.taskId !== task.id)
+    return { message: '', include: true }
+  return {
+    message: head !== undefined && intent.headBefore === head ? intent.message : '',
+    include: intent.includeUnstaged,
+  }
 }
 
 /** An empty history is distinct from an unavailable history. */
