@@ -12,6 +12,7 @@ import (
 )
 
 type syncJob struct {
+	peer, origin        string
 	id, action, alertID string
 	targets             []string
 	poll                bool
@@ -70,6 +71,9 @@ func (n *Network) syncState() (projects, error) {
 		return p, err
 	}
 	p.Links = slices.DeleteFunc(p.Links, func(l link) bool { _, ok := d.Friends[l.Peer]; return !ok })
+	unknown := func(sh share) bool { _, ok := d.Friends[sh.Peer]; return !ok }
+	p.Outgoing = slices.DeleteFunc(p.Outgoing, unknown)
+	p.Incoming = slices.DeleteFunc(p.Incoming, unknown)
 	return p, nil
 }
 
@@ -125,7 +129,9 @@ func (n *Network) sendPushNotice(l link, names []string) {
 	if !safeOrigin(l.Origin) {
 		return
 	}
-	body := row{"origin_url": l.Origin, "branches": names}
+	n.sendNotice(l.Peer, row{"PushNotice": row{"origin_url": l.Origin, "branches": names}})
+}
+func (n *Network) sendNotice(peer string, body row) {
 	n.linkMu.Lock()
 	if n.ctx.Err() != nil {
 		n.linkMu.Unlock()
@@ -137,19 +143,79 @@ func (n *Network) sendPushNotice(l link, names []string) {
 		defer n.linkSends.Done()
 		ctx, cancel := context.WithTimeout(n.ctx, 60*time.Second)
 		defer cancel()
-		_, _ = n.exchange(ctx, l.Peer, row{"PushNotice": body})
+		_, _ = n.exchange(ctx, peer, body)
 	}()
 }
 
-func (n *Network) NotifyPush(origin string, names []string) {
+func (p projects) reviewPeers(origin string) map[string]bool {
+	peers := map[string]bool{}
+	key := NormalizeOrigin(origin)
+	for _, l := range p.Links {
+		if NormalizeOrigin(l.Origin) == key {
+			peers[l.Peer] = true
+		}
+	}
+	for _, shares := range [][]share{p.Incoming, p.Outgoing} {
+		for _, sh := range shares {
+			if NormalizeOrigin(sh.Origin) == key {
+				peers[sh.Peer] = true
+			}
+		}
+	}
+	return peers
+}
+
+func (n *Network) notifyOrigin(origin string, body row) {
+	if !safeOrigin(origin) {
+		return
+	}
 	p, err := n.syncState()
 	if err != nil {
 		return
 	}
+	for peer := range p.reviewPeers(origin) {
+		n.sendNotice(peer, body)
+	}
+}
+
+func (n *Network) NotifyPush(origin string, names []string) {
+	n.notifyOrigin(origin, row{"PushNotice": row{"origin_url": origin, "branches": slices.Clone(names)}})
+}
+
+func (n *Network) NotifyReview(origin string, notes bool) {
+	if notes {
+		n.notifyOrigin(origin, row{"RefNotice": row{"origin_url": origin, "refs": []string{"refs/notes/qa"}}})
+	}
+	if n.ReviewChanged != nil && safeOrigin(origin) {
+		n.ReviewChanged(origin)
+	}
+}
+
+// A peer can hint that QA notes changed. Only the known notes ref and local
+// checkout matches are used for a fetch, regardless of other supplied refs.
+func (n *Network) refreshNotes(p projects, peer, origin string) {
+	if !safeOrigin(origin) || !p.reviewPeers(origin)[peer] {
+		return
+	}
+	paths := map[string]bool{}
+	key := NormalizeOrigin(origin)
 	for _, l := range p.Links {
-		if NormalizeOrigin(l.Origin) == NormalizeOrigin(origin) {
-			n.sendPushNotice(l, slices.Clone(names))
+		if NormalizeOrigin(l.Origin) == key {
+			paths[l.Repo] = true
 		}
+	}
+	for _, sh := range p.Incoming {
+		if sh.MatchedPath != nil && NormalizeOrigin(sh.Origin) == key {
+			paths[*sh.MatchedPath] = true
+		}
+	}
+	if n.FetchReviewNotes != nil {
+		for path := range paths {
+			n.FetchReviewNotes(n.ctx, path, origin)
+		}
+	}
+	if n.ReviewChanged != nil {
+		n.ReviewChanged(origin)
 	}
 }
 
@@ -161,6 +227,10 @@ func (n *Network) runSync(job syncJob, tips map[Checkout]*Tips) {
 	defer s.gitMu.Unlock()
 	p, err := n.syncState()
 	if err != nil {
+		return
+	}
+	if job.action == "notes" {
+		n.refreshNotes(p, job.peer, job.origin)
 		return
 	}
 	active := map[Checkout]bool{}

@@ -35,7 +35,8 @@ type SequencedEvent struct {
 
 // HubMessage shares one ordered queue for sequenced events and controls.
 type HubMessage struct {
-	Type string
+	OriginURL string
+	Type      string
 	SequencedEvent
 	Revoked     bool
 	Settings    json.RawMessage
@@ -88,6 +89,11 @@ func (m HubMessage) MarshalJSON() ([]byte, error) {
 			Type  string          `json:"type"`
 			State json.RawMessage `json:"state"`
 		}{m.Type, m.Friends})
+	case "reviewChanged":
+		return json.Marshal(struct {
+			Type   string `json:"type"`
+			Origin string `json:"originUrl"`
+		}{m.Type, m.OriginURL})
 	case "friendSessionClosed":
 		return json.Marshal(struct {
 			Type      string `json:"type"`
@@ -274,6 +280,10 @@ func (h *Hub) BroadcastAutomationsChanged(state json.RawMessage) {
 // BroadcastPairingChanged sends a credential-free pairing snapshot to desktop feeds.
 func (h *Hub) BroadcastPairingChanged(state json.RawMessage) {
 	h.broadcastDesktop(HubMessage{Type: "pairingChanged", Pairing: slices.Clone(state)})
+}
+
+func (h *Hub) BroadcastReviewChanged(origin string) {
+	h.broadcastDesktop(HubMessage{Type: "reviewChanged", OriginURL: origin})
 }
 
 func (h *Hub) BroadcastFriendsChanged(state json.RawMessage) {

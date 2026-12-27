@@ -250,6 +250,9 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	peers.Repositories = backend.FriendRepositories(state.Live)
 	peers.ListSessions = backend.FriendSessionSource(state.Live)
 	peers.SetSessionHub(hub, state.Live.Hydrate)
+	peers.FetchReviewNotes = workspaceFiles.FetchReviewNotes
+	peers.ReviewChanged = hub.BroadcastReviewChanged
+	workspaceFiles.NotifyReview = peers.NotifyReview
 	peers.StartSync(backend.FriendGit{Dir: friendStore.Dir})
 	workspaceFiles.NotifyPush = peers.NotifyPush
 	defer peers.Close()

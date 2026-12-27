@@ -30,6 +30,7 @@ type WorkspaceFileBackend struct {
 	integrations           repositoryIntegrationGate
 	landingQueue           *landingQueue
 	OnLandingActivity      func(error)
+	NotifyReview           func(origin string, notes bool)
 	NotifyPush             func(origin string, branches []string)
 	ReadSubmissionSettings func() ([]byte, error)
 	SubmissionDataRoot     string
@@ -117,6 +118,11 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 			return nil, errors.New("an agent credential may only run agent commands")
 		}
 		return workspaceDiffOperation(ctx, action, fields["operation"])
+	case "reviewQueue", "reviewApprove", "reviewReject", "reviewPromote":
+		if agent != "" {
+			return nil, errors.New("an agent credential may only run agent commands")
+		}
+		return b.workspaceReview(ctx, action, fields["operation"])
 	case "listCommits", "listBaseCommits", "listUpstreamCommits", "searchCommits", "commitEntry":
 		if agent != "" {
 			return nil, errors.New("an agent credential may only run agent commands")

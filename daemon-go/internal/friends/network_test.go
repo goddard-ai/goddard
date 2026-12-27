@@ -34,9 +34,13 @@ func TestIrohFriendRequests(t *testing.T) {
 	}
 	t.Cleanup(func() { db.Close() })
 	live := storage.NewLiveSessions(db)
+	reviewFetch := make(chan [2]string, 2)
 	makePeer := func(name string) (*Network, string) {
 		store := &Store{Dir: t.TempDir(), DefaultName: name}
 		n := NewNetwork(ctx, store, binary)
+		if name == "Alice" {
+			n.FetchReviewNotes = func(_ context.Context, path, origin string) { reviewFetch <- [2]string{path, origin} }
+		}
 		n.StartSync(&recordGit{calls: make(chan Checkout, 16)})
 		if name == "Bob" {
 			store.Dir = filepath.Join(root, "share")
@@ -70,6 +74,7 @@ func TestIrohFriendRequests(t *testing.T) {
 			err := json.Unmarshal([]byte(`{"id":"`+id+`","title":"Shared session","project_id":"00000000-0000-4000-8000-000000000002","provider":"codex","status":"idle","runtime_mode":"auto","created_at":123,"updated_at":123}`), &snapshot)
 			return snapshot, err
 		})
+		n.ReviewChanged = hub.BroadcastReviewChanged
 		n.loopback = true
 		n.portFor = func(id string) uint16 { return ports[id] }
 		t.Cleanup(n.Close)
@@ -210,6 +215,30 @@ func TestIrohFriendRequests(t *testing.T) {
 		}
 	}
 	waitShare(false)
+	// Notes are shared before either side creates a branch sync link.
+	reviewSub, err := a.sessions.hub.Subscribe(transport.Admission{Primary: true}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.NotifyReview(origin, true)
+	select {
+	case got := <-reviewFetch:
+		if got != [2]string{"/local", origin} {
+			t.Fatal("wrong notes checkout", got)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing notes fetch")
+	}
+	select {
+	case m := <-reviewSub.Messages:
+		raw, err := json.Marshal(m)
+		if err != nil || string(raw) != `{"type":"reviewChanged","originUrl":"https://host/owner/repo.git"}` {
+			t.Fatal("review change event", string(raw), err)
+		}
+	case <-ctx.Done():
+		t.Fatal("missing review change")
+	}
+	a.sessions.hub.Unsubscribe(reviewSub)
 	testSyncHandshake(t, ctx, a, b, alice, bob, origin)
 	if _, err = a.Sessions(ctx, bob, origin); err == nil {
 		t.Fatal("sessions on by default")

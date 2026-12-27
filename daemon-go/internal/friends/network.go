@@ -11,15 +11,17 @@ import (
 )
 
 type Network struct {
-	sessions    sessionStreams
-	linkMu      sync.Mutex
-	linkSends   sync.WaitGroup
-	linkQueue   map[[2]string]bool
-	jobs        chan syncJob
-	worker      sync.WaitGroup
-	git         Git
-	ReceiveFile func(context.Context, string, string, string, string, *string, uint64) (string, error)
-	downloads   sync.WaitGroup
+	FetchReviewNotes func(context.Context, string, string)
+	ReviewChanged    func(string)
+	sessions         sessionStreams
+	linkMu           sync.Mutex
+	linkSends        sync.WaitGroup
+	linkQueue        map[[2]string]bool
+	jobs             chan syncJob
+	worker           sync.WaitGroup
+	git              Git
+	ReceiveFile      func(context.Context, string, string, string, string, *string, uint64) (string, error)
+	downloads        sync.WaitGroup
 
 	ReceiveChat   func(context.Context, string, string, string, string) (string, error)
 	Cleanup       func(context.Context, IntegrationCleanup) error
@@ -116,6 +118,10 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		return "Ack"
 	}
 	var requestBody struct {
+		RefNotice *struct {
+			Origin string `json:"origin_url"`
+			Refs   []string
+		}
 		PushNotice *struct {
 			Origin   string `json:"origin_url"`
 			Branches []string
@@ -136,6 +142,12 @@ func (n *Network) receive(ctx context.Context, msg event) any {
 		}
 	}
 	if json.Unmarshal(msg.Body, &requestBody) != nil {
+		return nil
+	}
+	if hint := requestBody.RefNotice; hint != nil {
+		if slices.Contains(hint.Refs, "refs/notes/qa") && n.queueSync(syncJob{action: "notes", peer: msg.Peer, origin: hint.Origin}) == nil {
+			return "Ack"
+		}
 		return nil
 	}
 	if hint := requestBody.PushNotice; hint != nil {
