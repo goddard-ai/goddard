@@ -881,6 +881,13 @@ fn sidebar_landed_group_sorts_by_landing_time(cx: &mut gpui::TestAppContext) {
         let rows = this.sidebar_rows_cached();
         assert!(!rows.contains(&fold));
         assert!(rows.contains(&SidebarRow::Session(oldest)));
+
+        this.state.boss_experiment_enabled = true;
+        let employee = this.state.sessions.iter_mut().find(|task| task.id == first).unwrap();
+        employee.boss_managed = true;
+        this.set_sidebar_group_collapsed(SidebarGroup::Landed, true, cx);
+        this.reveal_landed_or_dormant_sidebar_session(first, cx);
+        assert!(this.sidebar_collapsed_groups.contains(&SidebarGroup::Landed));
         cx.notify();
     });
 }

@@ -4443,8 +4443,9 @@ impl Waku {
         }
     }
 
-    /// A landed task opens its group on selection. A dormant task stays dormant
-    /// but needs a visible row to highlight. Under Date grouping dormant sessions sit
+    /// A landed task opens its group unless it belongs to an employee.
+    /// A dormant task stays dormant but needs a visible row to highlight.
+    /// Under Date grouping dormant sessions sit
     /// in the Dormant section, so it opens and reveals older tasks if needed.
     /// Under Project grouping the session's dormant tail raises its reveal count
     /// far enough to include the row. Neither wakes the task.
@@ -4466,6 +4467,9 @@ impl Waku {
             && !self.session_is_rushed(session_id)
             && sidebar_landed_recency(session).is_some()
         {
+            if self.session_is_employee(session) {
+                return;
+            }
             self.set_sidebar_group_collapsed(SidebarGroup::Landed, false, cx);
             let rows = self.sidebar_rows_cached();
             if !rows.contains(&SidebarRow::Session(session_id))

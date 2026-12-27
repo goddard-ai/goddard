@@ -1,0 +1,1 @@
+- Opening a landed employee no longer expands the Landed group in the sidebar.
