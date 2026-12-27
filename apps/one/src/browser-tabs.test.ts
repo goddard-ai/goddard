@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { openPanelTab, closePanelTab, labelPanelTab, type PanelTabs } from './panel-tabs'
-import { browserAddress } from './browser-tabs'
+import { browserAddress, searchUrl } from './browser-tabs'
 
 test('browser addresses distinguish local servers, domains, and search terms', () => {
   expect(browserAddress(' localhost:3000/api ')).toBe('http://localhost:3000/api')
@@ -71,4 +71,10 @@ test('empty browser pages have their own history identity and no implicit search
   const next = openPanelTab(named, { ...blank, id: 'second' })
   expect(next.selected[blank.scope]).toBe('second')
   expect(closePanelTab(next, next.tabs[1])).toEqual(named)
+})
+
+test('selection searches treat URLs as literal queries', () => {
+  expect(searchUrl('https://example.com/?x=a b')).toBe(
+    'https://www.google.com/search?q=https%3A%2F%2Fexample.com%2F%3Fx%3Da+b',
+  )
 })

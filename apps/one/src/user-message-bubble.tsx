@@ -7,6 +7,7 @@ import styles from './user-message-bubble.style'
 const Expand = createButton(() => styles.expand)
 
 type Props = {
+  menuEnabled: boolean
   source: string
   expanded: boolean
   onExpand: () => void
@@ -14,11 +15,19 @@ type Props = {
 }
 
 export function MessageBubble({ user, ...props }: Props & { user: boolean }) {
-  if (!user) return <div className="transcript-message">{props.children}</div>
+  if (!user)
+    return (
+      <div
+        className={`transcript-message ${styles.message}`}
+        tabIndex={props.menuEnabled ? 0 : undefined}
+      >
+        {props.children}
+      </div>
+    )
   return <UserMessageBubble {...props} />
 }
 
-function UserMessageBubble({ source, expanded, onExpand, children }: Props) {
+function UserMessageBubble({ menuEnabled, source, expanded, onExpand, children }: Props) {
   const table = useMemo(() => hasMessageTable(source), [source])
   const bubble = useRef<HTMLDivElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
@@ -37,7 +46,7 @@ function UserMessageBubble({ source, expanded, onExpand, children }: Props) {
     <div
       ref={bubble}
       className={styles.bubble}
-      tabIndex={-1}
+      tabIndex={menuEnabled ? 0 : -1}
       data-table={table ? 'true' : undefined}
     >
       <div className={styles.viewport} style={{ maxHeight }}>

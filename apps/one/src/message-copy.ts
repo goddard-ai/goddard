@@ -183,3 +183,16 @@ export function assistantCopies(data: SavedTranscript): Map<string, string> {
   }
   return result
 }
+
+// Match GPUI's fenced_code, including an unfinished final fence.
+export function messageCode(content: string) {
+  if (!content.includes('```')) return ''
+  const segments = content.split('```')
+  const blocks: string[] = []
+  for (let i = 1; i < segments.length; i += 2) {
+    const fenced = segments[i]!
+    const code = fenced.slice(fenced.indexOf('\n') + 1).trimEnd()
+    if (code) blocks.push(code)
+  }
+  return blocks.join('\n\n')
+}

@@ -6850,6 +6850,17 @@ function DesktopWorkspace() {
               rewindReplacementRecorded === rewindPending?.replacement?.messageId &&
               rewindPending?.target.taskId === selectedTask.id
             }
+            onComposeMessage={(text) => {
+              if (connectedClientRef.current !== connectedClient ||
+                selectedTaskRef.current?.id !== selectedTask.id ||
+                !!selectedTaskRef.current.incognito !== !!selectedTask.incognito) return
+              drafts$.edit(selectedTask, text)
+              void drafts$.save(selectedTask).catch(() => {})
+              setComposerFocus((current) => ({
+                taskId: selectedTask.id,
+                sequence: (current?.sequence ?? 0) + 1,
+              }))
+            }}
             onBeginRewind={(target) => void beginRewind(target)}
             onChangeRewind={(text) =>
               setRewindEdits((current) => {

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Message } from '@waku/client'
-import { assistantCopies, canCopyMessage } from './message-copy'
+import { assistantCopies, canCopyMessage, messageCode } from './message-copy'
 import type { SavedTranscript } from './transcript-data'
 
 test('only offers copy when the complete message is available', () => {
@@ -49,4 +49,10 @@ test('copies the complete settled answer, excluding earlier work, and rejects in
     assistantCopies(make([...entries.slice(0, -1), msg('b', 'short', 'assistant', 100)], false))
       .size,
   ).toBe(0)
+})
+
+test('Copy Code collects all backtick fences without language tags or surrounding prose', () => {
+  expect(messageCode('a `word` and ~~~text\nb\n~~~')).toBe('')
+  expect(messageCode('before ```ts\n  x()  \n``` text ```\n \n```\n```sh\nls\n')).toBe('  x()\n\nls')
+  expect(messageCode('```inline```')).toBe('inline')
 })

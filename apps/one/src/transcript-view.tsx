@@ -9,6 +9,8 @@ import {
   atomVisibleText,
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
+import { annotationSelection } from './annotation-offer'
+import { MessageMenu } from './message-menu'
 import { MessageBubble } from './user-message-bubble'
 import { TranscriptMarkdown } from './transcript-code-block'
 import { useCommitOverview } from './git-commit-overview'
@@ -165,6 +167,7 @@ export function TranscriptView({
   forkRecoveryChecking,
   onClearForkRecovery,
   onCheckForkRecovery,
+  onComposeMessage,
   onFork,
   rewindEdit,
   onBeginRewind,
@@ -222,6 +225,7 @@ export function TranscriptView({
   forkRecoveryChecking?: boolean
   onClearForkRecovery?: () => void
   onCheckForkRecovery?: () => void
+  onComposeMessage?: (text: string) => void
   onFork?: (turnCount: number, turnId: string, historyGeneration: number) => void
   rewindEdit?: { target: RewindTarget; text: string; busy: boolean; error: string | null }
   onBeginRewind: (target: RewindTarget) => void
@@ -233,6 +237,18 @@ export function TranscriptView({
   onClearRewind: () => void
   onRestoreRewind: () => void
 }) {
+  const surface = useRef<HTMLDivElement | null>(null)
+  const [hasSelection, setHasSelection] = useState(false)
+  const ownedSelection = useCallback(() => {
+    const owner = surface.current
+    const selection = annotationSelection()
+    if (!owner || !selection || selection.isCollapsed || !selection.anchorNode ||
+      !selection.focusNode || !owner.contains(selection.anchorNode) ||
+      !owner.contains(selection.focusNode)) return null
+    return selection
+  }, [])
+  const readSelection = useCallback(() => ownedSelection()?.toString() ?? '', [ownedSelection])
+  const updateSelection = () => setHasSelection(!!ownedSelection())
   const [previewError, setPreviewError] = useState<string | null>(null)
   const referenceRevision = useSnapshot(composerWorkItemRevision).value
   const progress = useSnapshot(landingProgress(client, task))
@@ -768,6 +784,33 @@ export function TranscriptView({
       const rewindTurn = row.message.turn_id
         ? rewindTurns.find((turn) => turn.id === row.message.turn_id)
         : undefined
+      const copyText = !row.message.streaming &&
+        ((canCopyMessage(row.message, row.partial) &&
+          row.payload?.available !== false && !row.payload?.truncated) ||
+          responseCopies.has(row.message.id))
+        ? replacement ?? responseCopies.get(row.message.id) ?? messageCopyText(row.message)
+        : undefined
+      const turnId = row.message.turn_id
+      const beginRewind = !rewindEdit && row.message.role === 'user' && turnId &&
+        !row.partial && firstUserInTurn.get(turnId) === row.message.id &&
+        rewindTurn && rewindRefs?.has(rewindTurn.turn_count) && rewindHeader && workspacePath &&
+        (task.status === 'idle' || task.status === 'failed')
+        ? () => onBeginRewind({
+            taskId: task.id,
+            messageId: row.message.id,
+            turnId: rewindTurn.id,
+            turnCount: rewindTurn.turn_count,
+            historyGeneration: rewindGeneration,
+            cwd: workspacePath,
+          })
+        : undefined
+      const forkCount = turnId ? responseForks.get(turnId) : undefined
+      const fork = row.message.role === 'assistant' && turnId && responseCopies.has(row.message.id) &&
+        onFork && forkCount !== undefined && rewindHeader
+        ? () => {
+            if (!forking) onFork(forkCount, turnId, rewindGeneration)
+          }
+        : undefined
       const reviewCwd = referencePath ?? workspacePath
       const checkpoint = rewindTurn?.checkpoint ?? (
         capturedCheckpoint && rewindTurn && capturedCheckpoint.turnId === rewindTurn.id &&
@@ -818,37 +861,47 @@ export function TranscriptView({
               onSubmit={onSubmitRewind}
             />
           ) : row.message.role !== 'user' || content.trim() ? (
-            <MessageBubble
-              user={row.message.role === 'user'}
-              source={content}
-              expanded={expanded.has(row.key)}
-              onExpand={() => setExpanded((previous) => new Set([...previous, row.key]))}
+            <MessageMenu
+              selection={hasSelection ? readSelection : undefined}
+              text={copyText}
+              onCompose={row.message.role === 'user' && !rewindEdit ? onComposeMessage : undefined}
+              onRewind={beginRewind}
+              onFork={fork}
+              forking={forking}
             >
-              <TranscriptMarkdown
+              <MessageBubble
+                menuEnabled={!!copyText || !!beginRewind || !!fork}
+                user={row.message.role === 'user'}
                 source={content}
-                run={onRunCodeBlock}
-                commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
-                commitCwd={referencePath ?? workspacePath ?? undefined}
-                commitContext={row.message.turn_id ? turnReferences.get(row.message.turn_id) : undefined}
-                commitWindow={data.kind === 'window' && data.window.hasMoreBefore &&
-                    row.message.turn_id && data.window.entries[0]?.turnId === row.message.turn_id
-                  ? data.window : undefined}
-                commitTurnId={row.message.turn_id ?? undefined}
-                onCommit={(cwd, commit) => {
-                  if (!client?.connected) return
-                  const focus = document.activeElement as HTMLElement | null
-                  const request: CommitRequest = {
-                    client, cwd, commit, local: revealLocalAttachments,
-                    restore: () => focus?.focus(),
-                  }
-                  openedCommit.current = request
-                  commitDispatch({ type: 'open', request })
-                }}
-                onLinkPress={onLinkPress && ((target) => {
-                  openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
-                })}
-              />
-            </MessageBubble>
+                expanded={expanded.has(row.key)}
+                onExpand={() => setExpanded((previous) => new Set([...previous, row.key]))}
+              >
+                <TranscriptMarkdown
+                  source={content}
+                  run={onRunCodeBlock}
+                  commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
+                  commitCwd={referencePath ?? workspacePath ?? undefined}
+                  commitContext={row.message.turn_id ? turnReferences.get(row.message.turn_id) : undefined}
+                  commitWindow={data.kind === 'window' && data.window.hasMoreBefore &&
+                      row.message.turn_id && data.window.entries[0]?.turnId === row.message.turn_id
+                    ? data.window : undefined}
+                  commitTurnId={row.message.turn_id ?? undefined}
+                  onCommit={(cwd, commit) => {
+                    if (!client?.connected) return
+                    const focus = document.activeElement as HTMLElement | null
+                    const request: CommitRequest = {
+                      client, cwd, commit, local: revealLocalAttachments,
+                      restore: () => focus?.focus(),
+                    }
+                    openedCommit.current = request
+                    commitDispatch({ type: 'open', request })
+                  }}
+                  onLinkPress={onLinkPress && ((target) => {
+                    openLink(target, row.message.role === 'assistant' ? row.message.turn_id : undefined)
+                  })}
+                />
+              </MessageBubble>
+            </MessageMenu>
           ) : null}
           {row.message.role !== 'user' && attachments}
           {removablePreviews?.has(row.message.id) && onRemovePreview && (
@@ -870,100 +923,61 @@ export function TranscriptView({
           {removablePreviews?.has(row.message.id) && previewError && (
             <div role="alert">{previewError}</div>
           )}
-          {!row.message.streaming &&
-            ((canCopyMessage(row.message, row.partial) &&
-              row.payload?.available !== false &&
-              !row.payload?.truncated) ||
-              responseCopies.has(row.message.id)) && (
-              <CopyMessage
-                content={replacement ?? responseCopies.get(row.message.id) ?? messageCopyText(row.message)}
-              />
-            )}
+          {copyText !== undefined && <CopyMessage content={copyText} />}
           {row.message.role === 'user' && (
             <WorkItemReferenceChips client={client} cwd={referencePath ?? workspacePath} content={content} />
           )}
-          {!rewindEdit &&
-            row.message.role === 'user' &&
-            row.message.turn_id &&
-            !row.partial &&
-            firstUserInTurn.get(row.message.turn_id) === row.message.id &&
-            rewindTurn &&
-            rewindRefs?.has(rewindTurn.turn_count) &&
-            rewindHeader &&
-            workspacePath &&
-            (task.status === 'idle' || task.status === 'failed') && (
-              <Tooltip.Root>
-                <Tooltip.Trigger
-                  className={styles.copyButton()}
-                  aria-label="Revert to here"
-                  onClick={() =>
-                    onBeginRewind({
-                      taskId: task.id,
-                      messageId: row.message.id,
-                      turnId: rewindTurn.id,
-                      turnCount: rewindTurn.turn_count,
-                      historyGeneration: rewindGeneration,
-                      cwd: workspacePath,
-                    })
-                  }
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 14 14"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
-                  >
-                    <g transform="translate(1.7999 1.7996)">
-                      <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
-                      <path d="m6.7601 1.5602 2.0801 2.0801" />
-                    </g>
-                  </svg>
-                </Tooltip.Trigger>
-                <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
-                  Revert to here
-                </Tooltip.Popup>
-              </Tooltip.Root>
-            )}
-          {row.message.role === 'assistant' &&
-            row.message.turn_id &&
-            responseCopies.has(row.message.id) &&
-            onFork && responseForks.has(row.message.turn_id) && (
-              <CopyButton
-                type="button"
-                aria-label="Fork from response"
-                disabled={forking}
-                onClick={() => {
-                  const header =
-                    live?.session ??
-                    (data.kind === 'legacy' ? data.session : data.window.sessionHeader)
-                  if (header)
-                    onFork(
-                      responseForks.get(row.message.turn_id!)!,
-                      row.message.turn_id!,
-                      header.history_generation ?? 0,
-                    )
-                }}
+          {beginRewind && (
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                className={styles.copyButton()}
+                aria-label="Revert to here"
+                onClick={beginRewind}
               >
                 <svg
-                  viewBox="0 0 24 24"
+                  width="14"
+                  height="14"
+                  viewBox="0 0 14 14"
                   fill="none"
                   stroke="currentColor"
-                  strokeWidth="2"
+                  strokeWidth="1.2"
                   strokeLinecap="round"
-                  strokeLinejoin="round"
                   aria-hidden="true"
                 >
-                  <path d="M2 12h9L21 2" />
-                  <path d="M13 2h8v8" />
-                  <path d="m13 14 8 8" />
-                  <path d="M13 22h8v-8" />
+                  <g transform="translate(1.7999 1.7996)">
+                    <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
+                    <path d="m6.7601 1.5602 2.0801 2.0801" />
+                  </g>
                 </svg>
-              </CopyButton>
-            )}
+              </Tooltip.Trigger>
+              <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
+                Revert to here
+              </Tooltip.Popup>
+            </Tooltip.Root>
+          )}
+          {fork && (
+            <CopyButton
+              type="button"
+              aria-label="Fork from response"
+              disabled={forking}
+              onClick={fork}
+            >
+              <svg
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2 12h9L21 2" />
+                <path d="M13 2h8v8" />
+                <path d="m13 14 8 8" />
+                <path d="M13 22h8v-8" />
+              </svg>
+            </CopyButton>
+          )}
           {row.partial &&
             (row.payload?.available ? (
               <button
@@ -1013,10 +1027,13 @@ export function TranscriptView({
       outputFind,
       outputReveal,
       responseCopies,
+      hasSelection,
+      readSelection,
       responseForks,
       data,
       live,
       forking,
+      onComposeMessage,
       onFork,
       rewindEdit,
       rewindPending,
@@ -1046,7 +1063,17 @@ export function TranscriptView({
   )
   const hasEarlier = data.kind === 'window' && data.window.hasMoreBefore
   return (
-    <div className="transcript-surface" data-annotation-transcript tabIndex={-1}>
+    <div
+      ref={surface}
+      className="transcript-surface"
+      data-annotation-transcript
+      tabIndex={-1}
+      onPointerUp={updateSelection}
+      onKeyUp={updateSelection}
+      onPointerDown={(event) => {
+        if (event.button === 2) updateSelection()
+      }}
+    >
       {linkError && <div role="alert">{linkError}</div>}
       {rewindPending && !rewindEdit?.busy && (
         <div className="transcript-status" role="alert">

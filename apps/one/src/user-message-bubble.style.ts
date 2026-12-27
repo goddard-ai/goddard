@@ -1,6 +1,9 @@
 import { css } from '../styled-system/css/index.mjs'
 
 export default {
+  message: css({
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   bubble: css({
     display: 'flex',
     flexDirection: 'column',

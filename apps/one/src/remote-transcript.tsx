@@ -533,6 +533,14 @@ export function RemoteTranscript({
             }}
             client={client}
             task={task as AgentSession}
+            onComposeMessage={(text) => {
+              const catalog = workspace.remotes.state.hosts[hostId]?.catalog
+              const latest = catalog && 'type' in catalog && catalog.sessions.find((row) => row.id === sessionId)
+              if (!current() || !latest || !!latest.incognito !== !!task.incognito) return
+              drafts.edit(latest, text)
+              void drafts.save(latest).catch(() => {})
+              setFocus((n) => (n ?? 0) + 1)
+            }}
             onRunCodeBlock={dock && git ? (command) => {
               if (current() && git.current() && git.client.connected) dock.runCommand(command)
             } : undefined}
