@@ -5,6 +5,7 @@ import { insertWorkItemMention, workItemMentionTrigger } from './composer-work-i
 import {
   composerSelection,
   createComposerEditHistory,
+  wrapComposerSelection,
   type ComposerSelection,
 } from './composer-edit-history'
 import { composerListEdit } from './composer-list'
@@ -128,4 +129,69 @@ test('palette insertion cannot restore a stale field or its selection into a new
     end: 5,
     direction: 'backward',
   })
+})
+
+test('either delimiter wraps a multiline selection and preserves UTF-16 offsets and direction', () => {
+  const value = 'say 🙂\nword aloud'
+  const field = { value, selectionStart: 4, selectionEnd: 11, selectionDirection: 'backward' }
+  for (const pair of ['()', '[]', '{}', '""', "''", '``']) {
+    for (const key of pair) {
+      const wrap = wrapComposerSelection({ key, metaKey: false, ctrlKey: false }, value, field)!
+      expect(wrap.before).toEqual({ value, start: 4, end: 11, direction: 'backward' })
+      expect(wrap.after).toEqual({
+        value: 'say ' + pair[0] + '🙂\nword' + pair[1] + ' aloud',
+        start: 5,
+        end: 12,
+        direction: 'backward',
+      })
+    }
+  }
+})
+
+test('nested delimiter edits undo and redo one pair at a time', () => {
+  const history = createComposerEditHistory()
+  let selection: ComposerSelection = { value: 'foo', start: 0, end: 3 }
+  let version = 1
+  for (const key of [']', '(']) {
+    const wrap = wrapComposerSelection({ key, metaKey: false, ctrlKey: false }, selection.value, {
+      value: selection.value,
+      selectionStart: selection.start,
+      selectionEnd: selection.end,
+      selectionDirection: null,
+    })!
+    selection = wrap.after
+    history.record(version, version + 1, wrap.before, wrap.after)
+    version++
+  }
+  const move = (forward: boolean) => {
+    expect(
+      history.move(version, selection.value, forward, (edit) => {
+        selection = edit
+        return ++version
+      }),
+    ).toBe(true)
+    expect(selection.value.slice(selection.start, selection.end)).toBe('foo')
+    return selection.value
+  }
+  expect(selection.value).toBe('[(foo)]')
+  expect(move(false)).toBe('[foo]')
+  expect(move(false)).toBe('foo')
+  expect(move(true)).toBe('[foo]')
+  expect(move(true)).toBe('[(foo)]')
+})
+
+test('plain typing, stale values, empty selections, shortcuts and clipboard delimiters stay native', () => {
+  const event = { key: '(', metaKey: false, ctrlKey: false }
+  const field = { value: 'foo', selectionStart: 0, selectionEnd: 3, selectionDirection: null }
+  for (const change of [
+    { key: 'a' },
+    { key: '<' },
+    { key: '()' },
+    { ctrlKey: true },
+    { metaKey: true },
+  ])
+    expect(wrapComposerSelection({ ...event, ...change }, 'foo', field)).toBeNull()
+  expect(wrapComposerSelection(event, 'bar', field)).toBeNull()
+  expect(wrapComposerSelection(event, 'foo', { ...field, selectionEnd: 0 })).toBeNull()
+  expect(composerPasteEdit('(', null, field)).toEqual({ kind: 'native' })
 })

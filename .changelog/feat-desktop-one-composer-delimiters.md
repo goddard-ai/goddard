@@ -1,0 +1,1 @@
+- In the One composer, typing a quote, backtick, or either side of a bracket pair wraps the selected text and keeps it selected.

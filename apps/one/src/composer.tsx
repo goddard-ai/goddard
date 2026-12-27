@@ -36,7 +36,12 @@ import { AttachmentPreview } from './attachment-preview'
 import { PromptDeliveryUncertainError } from './send-prompt'
 import { importPastedFiles, importPastedText } from './attachments'
 import { createAttachmentVisit, importComposerAttachments } from './composer-attachment-import'
-import { composerSelection, createComposerEditHistory, type ComposerSelection } from './composer-edit-history'
+import {
+  composerSelection,
+  createComposerEditHistory,
+  wrapComposerSelection,
+  type ComposerSelection,
+} from './composer-edit-history'
 import { composerListEdit, composerListKey } from './composer-list'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
@@ -921,6 +926,19 @@ function EditableComposer({
                 event.stopPropagation()
               }
               return
+            }
+            if (editable && event.key.length === 1 && !event.defaultPrevented) {
+              const field = input.current as HTMLTextAreaElement | null
+              const current = store.drafts[draftTarget.id]
+              const wrap = field && current && wrapComposerSelection(event, current.draft.text ?? '', field)
+              if (field && current && wrap) {
+                event.preventDefault()
+                event.stopPropagation()
+                const version = current.version
+                const next = writeSelection(field, wrap.after)
+                editHistory.record(version, next, wrap.before, wrap.after)
+                return
+              }
             }
             const action = composerListKey(event, process.env.ONE_PLATFORM === 'macos')
             if (action) {
