@@ -1045,7 +1045,6 @@ impl WakuBackend {
             .find(|session| session.id == source)
             .context("Boss Chat session is unavailable")?;
         let mut session = AgentSession::new(template.project_id, template.provider);
-        session.title = "Boss request".into();
         session.boss_managed = true;
         session.agent_rename_allowed = false;
         session.runtime_mode = template.runtime_mode;
@@ -2049,6 +2048,12 @@ mod tests {
         assert_eq!(second_driver.prompts.lock().len(), 1);
         assert_eq!(first_driver.prompt_attachments.lock().as_slice(), &[attachment]);
         assert!(first_driver.prompts.lock()[0].contains(&first.text));
+        {
+            let mut state = backend.task_state.lock();
+            let task = state.session_mut(first_id).unwrap();
+            assert!(task.set_provider_title(Some("Test suite review".into())));
+            assert_eq!(task.display_title(), "Test suite review");
+        }
 
         // The provider can appear idle before the persisted active turn
         // settles. The queue must park once and leave the scheduler free

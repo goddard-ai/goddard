@@ -5941,7 +5941,17 @@ impl Waku {
             .sessions
             .iter()
             .find(|task| task.id == session)
-            .map(super::sidebar::localized_session_title)
+            .and_then(|task| {
+                // Older coordinators stored "Boss request" as a manual title.
+                match task.title.as_str() {
+                    "Boss request" | AgentSession::DEFAULT_TITLE | "" => {
+                        task.auto_title.as_deref().filter(|_| !task.auto_title_is_prompt)
+                    }
+                    title => Some(title),
+                }
+            })
+            .filter(|title| !title.trim().is_empty())
+            .map(str::to_owned)
             .unwrap_or_else(|| {
                 let origin = reader
                     .prompts

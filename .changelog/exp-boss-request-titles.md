@@ -1,0 +1,1 @@
+- Boss Chat request cards show the generated task title and use the original request while the title is pending.
