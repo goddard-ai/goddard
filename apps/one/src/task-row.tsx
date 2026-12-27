@@ -9,7 +9,8 @@ import styles from './desktop-home.style'
 import rowStyles from './task-row.style'
 import { useSidebarOption } from './sidebar-option'
 import { sidebarModelDetail, sidebarProviderModels } from './sidebar-model-detail'
-import { providerMarks } from './provider-marks'
+import type { providerMarks } from './provider-marks'
+import { ProviderMark } from './provider-mark'
 import {
   invalidateSidebarPullRequests,
   readSidebarPullRequest,
@@ -18,35 +19,6 @@ import {
 } from './sidebar-pull-request'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { usePullRequestUnread } from './github-inbox'
-
-const marks: Record<
-  string,
-  {
-    viewBox: string
-    paths: readonly {
-      d: string
-      fillRule?: 'nonzero' | 'evenodd'
-      clipRule?: 'nonzero' | 'evenodd'
-      fillOpacity?: string
-    }[]
-  }
-> = providerMarks
-
-function ProviderMark({ name }: { name: keyof typeof providerMarks }) {
-  const mark = marks[name]!
-  return (
-    <svg
-      className={rowStyles.providerIcon}
-      viewBox={mark.viewBox}
-      fill="currentColor"
-      aria-hidden="true"
-    >
-      {mark.paths.map((path, index) => (
-        <path key={index} {...path} />
-      ))}
-    </svg>
-  )
-}
 
 function DetailIcon({ icon }: { icon: SidebarTaskDetail['icon'] | 'fork' }) {
   if (icon === 'folder')
@@ -126,7 +98,7 @@ function TaskDetail({
     <span className={rowStyles.detail}>
       {model ? (
         <>
-          <ProviderMark name={model.icon} />
+          <ProviderMark name={model.icon} className={rowStyles.providerIcon} />
           <span className={rowStyles.detailText}>{model.label}</span>
         </>
       ) : (

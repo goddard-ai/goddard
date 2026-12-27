@@ -1,3 +1,5 @@
+import { StatusNotice } from './status-notice'
+import { noticeLayout } from './transcript-notice'
 import { ActivityDetails, ActivityReasoning, ActivitySection } from './activity-detail'
 import { foldLabel, turnFolds, visibleTranscript, type DisplayRow } from './transcript-folds'
 import { ActivityGroupHeader, ActivityHeader, TurnFoldHeader } from './activity-header'
@@ -649,17 +651,19 @@ export function TranscriptView({
     (row: DisplayRow) => {
       if (row.kind === 'turn-fold')
         return (
-          <TurnFoldHeader
-            open={openTurns.has(row.turn.id)}
-            onToggle={() => toggleTurn(row.turn.id, row.key)}
-          >
-            {foldLabel(row.turn)}
-          </TurnFoldHeader>
+          <div className="transcript-activity">
+            <TurnFoldHeader
+              open={openTurns.has(row.turn.id)}
+              onToggle={() => toggleTurn(row.turn.id, row.key)}
+            >
+              {foldLabel(row.turn)}
+            </TurnFoldHeader>
+          </div>
         )
       if (row.kind === 'activity-group') {
         const isGroupOpen = groupOpen(expanded, row)
         return (
-          <div className={styles.activityGroup}>
+          <div className={`transcript-activity ${styles.activityGroup}`}>
             <ActivityGroupHeader
               open={isGroupOpen}
               onToggle={() => setExpanded((previous) => setDisclosure(previous, row.key, !isGroupOpen))}
@@ -843,6 +847,7 @@ export function TranscriptView({
             }
           />
         )
+      const notice = noticeLayout(row.message)
       const edit = rewindEdit?.target.messageId === row.message.id ? rewindEdit : undefined
       // Only project the edit into this bubble. The daemon still owns the original
       // message until it confirms the rewind and the replacement submission.
@@ -927,6 +932,16 @@ export function TranscriptView({
               onCancel={onCancelRewind}
               onSubmit={onSubmitRewind}
             />
+          ) : notice ? (
+            <MessageMenu
+              selection={hasSelection ? readSelection : undefined}
+              assistant={row.message.role === 'assistant'}
+              text={row.partial ? undefined : content}
+              onFork={fork}
+              forking={forking}
+            >
+              <StatusNotice {...notice} content={content} provider={task.provider} open={onLinkPress} />
+            </MessageMenu>
           ) : row.message.role !== 'user' || content.trim() ? (
             <MessageMenu
               selection={hasSelection ? readSelection : undefined}
@@ -1079,6 +1094,7 @@ export function TranscriptView({
     [
       expanded,
       openTurns,
+      task.provider,
       toggleTurn,
       landingMessage,
       progress,
