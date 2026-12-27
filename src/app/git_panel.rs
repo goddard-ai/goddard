@@ -324,6 +324,8 @@ pub(super) struct GitPanelState {
     /// New-task drafts list the selected base branch rather than the
     /// currently checked-out branch.
     pub commits_from_base: bool,
+    /// Browsing history never changes the draft's starting ref.
+    preview_override: Option<String>,
     /// `git log` returned a short page — the history is exhausted.
     pub commits_exhausted: bool,
     /// The collapsed upstream section above the log: commits the tracking
@@ -339,6 +341,15 @@ pub(super) struct GitPanelState {
     pub commits_scrollbar: Rc<ScrollbarState>,
     pub action_focus: FocusHandle,
     pub land_focus: FocusHandle,
+}
+
+impl GitPanelState {
+    fn history_base(&self) -> Option<String> {
+        self.preview_override
+            .as_ref()
+            .or(self.commit_base.as_ref())
+            .cloned()
+    }
 }
 
 struct GitCommitSearch {
@@ -842,6 +853,7 @@ impl Waku {
             commits_loading: false,
             commit_base,
             commits_from_base,
+            preview_override: None,
             commits_exhausted: false,
             upstream_expanded: false,
             upstream_commits: Vec::new(),
@@ -881,9 +893,10 @@ impl Waku {
     /// Whether the visible workspace chooser is still selecting the base for
     /// a new task rather than the checked-out branch of an existing session.
     fn selected_session_commits_from_base(&self) -> bool {
-        self.selected_session().is_some_and(|session| {
-            super::worktrees::workspace_picks_base(&session.workspace, Some(session))
-        })
+        self.standalone_git_panel_terminal().is_none()
+            && self.selected_session().is_some_and(|session| {
+                super::worktrees::workspace_picks_base(&session.workspace, Some(session))
+            })
     }
 
     /// The agent invocation for generated commit messages — the same
@@ -952,9 +965,12 @@ impl Waku {
         let Some(panel) = self.git_panel.as_mut() else {
             return;
         };
-        panel.id = Uuid::new_v4();
-        if panel.workspace != workspace {
+        if history_changed {
             panel.commit_search.file = None;
+            panel.commit_search.all_refs = false;
+            panel.preview_override = None;
+        }
+        if panel.workspace != workspace {
             panel.history_maximized = false;
             panel.expand_clean = false;
         }
@@ -963,6 +979,30 @@ impl Waku {
         panel.commit_base = commit_base;
         panel.commits_from_base = commits_from_base;
         panel.invocation = invocation;
+        self.reset_git_panel_target(history_changed, cx);
+    }
+
+    fn browse_git_preview(&mut self, id: Uuid, branch: Option<String>, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.as_mut() else {
+            return;
+        };
+        if panel.id != id || !panel.commits_from_base || panel.preview_override == branch {
+            return;
+        }
+        panel.preview_override = branch;
+        panel.commit_search.all_refs = false;
+        self.reset_git_panel_target(true, cx);
+    }
+
+    fn reset_git_panel_target(&mut self, history_changed: bool, cx: &mut Context<Self>) {
+        let Some(panel) = self.git_panel.as_mut() else {
+            return;
+        };
+        panel.id = Uuid::new_v4();
+        panel.upstream_expanded = false;
+        self.git_panel_unstaged_prompt = false;
+        self.git_panel_land_prompt = None;
+        self.git_panel_sync_conflict = None;
         panel.snapshot = None;
         panel.error = None;
         // Fetches in flight for the old checkout are discarded by the id
@@ -992,6 +1032,15 @@ impl Waku {
         let Some(panel) = self.git_panel.as_mut() else {
             return;
         };
+        // A draft can share the local checkout's path. Its status and
+        // mutation controls must never be loaded for a base preview.
+        if panel.commits_from_base {
+            let workspace = panel.workspace.clone();
+            if self.branch_snapshots.peek(&workspace).is_none() {
+                self.branch_snapshot_for_workspace(&workspace, cx);
+            }
+            return;
+        }
         if panel.snapshot_loading {
             return;
         }
@@ -1172,7 +1221,7 @@ impl Waku {
         panel.commits_loading = true;
         let panel_id = panel.id;
         let workspace = panel.workspace.clone();
-        let base = panel.commit_base.clone();
+        let base = panel.history_base();
         let commits_from_base = panel.commits_from_base;
         let Some(client) = self.workspace_client_for_path(&workspace) else {
             if let Some(panel) = self.git_panel.as_mut() {
@@ -1212,6 +1261,9 @@ impl Waku {
                 panel.commits_loading = false;
                 match result {
                     Ok(WorkspaceResult::Commits { entries }) => {
+                        if panel.commits_from_base {
+                            panel.error = None;
+                        }
                         panel.commits_exhausted = entries.len() < limit;
                         if append {
                             panel.commits.extend(entries);
@@ -1268,7 +1320,7 @@ impl Waku {
             CommitSearchScope::AllRefs
         } else if panel.commits_from_base {
             CommitSearchScope::Base {
-                branch: panel.commit_base.clone(),
+                branch: panel.history_base(),
             }
         } else {
             CommitSearchScope::Head
@@ -1354,7 +1406,7 @@ impl Waku {
         let Some(panel) = self
             .git_panel
             .as_ref()
-            .filter(|panel| panel.snapshot.is_some())
+            .filter(|panel| panel.commits_from_base || panel.snapshot.is_some())
         else {
             return false;
         };
@@ -4128,9 +4180,12 @@ impl Waku {
                         cx,
                     ))
             })
-            .when(self.git_panel.is_some(), |element| {
-                element.child(self.render_git_panel_top(width, window, cx))
-            })
+            .when(
+                self.git_panel.as_ref().is_some_and(|panel| {
+                    !panel.commits_from_base || self.git_commit_overview_visible()
+                }),
+                |element| element.child(self.render_git_panel_top(width, window, cx)),
+            )
             .child(self.render_git_panel_body(width, cx))
     }
 
@@ -4636,7 +4691,10 @@ impl Waku {
             let scrolled = -panel.commits_scroll.offset().y;
             panel.commits_scroll.max_offset().y - scrolled <= px(160.0)
         };
-        if commits_near_end && !panel.commit_search.active() {
+        if commits_near_end
+            && !panel.commit_search.active()
+            && !(panel.commits_from_base && panel.error.is_some())
+        {
             self.ensure_more_git_panel_commits(cx);
         }
         let Some(panel) = self.git_panel.as_ref() else {
@@ -4645,6 +4703,17 @@ impl Waku {
 
         let mut body = div().flex_1().min_h_0().flex().flex_col();
         match panel.snapshot.as_ref() {
+            None if panel.commits_from_base => {
+                if let Some(error) = &panel.error {
+                    body = body.child(
+                        div()
+                            .p(px(10.0))
+                            .text_size(sp(12.0))
+                            .text_color(theme.danger)
+                            .child(error.clone()),
+                    );
+                }
+            }
             None if panel.snapshot_loading && panel.error.is_none() => {
                 body = body.child(div().flex_1().flex().items_center().justify_center().child(
                     motion::spin(icon("icons/loader-circle.svg", 14.0, theme.text_tertiary)),
@@ -5661,14 +5730,121 @@ impl Waku {
         section.into_any_element()
     }
 
+    fn previewing_git_base(&self) -> bool {
+        self.git_panel
+            .as_ref()
+            .is_some_and(|panel| panel.commits_from_base)
+    }
+
+    pub(super) fn git_panel_origin(&self) -> Option<&str> {
+        let panel = self.git_panel.as_ref()?;
+        if panel.commits_from_base {
+            self.selected_branch_snapshot()?.origin_url.as_deref()
+        } else {
+            panel.snapshot.as_ref()?.origin_url.as_deref()
+        }
+    }
+
+    fn preview_base_label(&self, panel: &GitPanelState) -> String {
+        panel
+            .commit_base
+            .clone()
+            .or_else(|| {
+                let snapshot = self.selected_branch_snapshot()?;
+                // Worktree creation uses origin/HEAD even when its local branch is missing.
+                if let Some(remote) = &snapshot.remote_default
+                    && snapshot.default_branch.as_ref() != Some(remote)
+                {
+                    return Some(format!("origin/{remote}"));
+                }
+                snapshot
+                    .default_branch
+                    .clone()
+                    .or_else(|| snapshot.detached_head.clone())
+            })
+            .unwrap_or_else(|| tr!("git_panel.search_default_base"))
+    }
+
+    fn render_git_preview_branch(
+        &self,
+        panel: &GitPanelState,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = Theme::current(cx);
+        let handle = self.menu_handle("git-preview-branch", cx);
+        let weak = cx.entity().downgrade();
+        let id = panel.id;
+        let base = self.preview_base_label(panel);
+        let current = panel.preview_override.clone();
+        let label = current.clone().unwrap_or_else(|| base.clone());
+        let branches = self.branch_snapshots.peek(&panel.workspace);
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .px(px(10.0))
+            .pb(px(6.0))
+            .child(icon("icons/git-branch.svg", 11.0, theme.text_tertiary))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(sp(12.0))
+                    .text_color(theme.text_secondary)
+                    .child(if current.is_none() {
+                        tr!("git_panel.base_branch")
+                    } else {
+                        tr!("git_panel.browsing")
+                    }),
+            )
+            .child(dropdown_menu(
+                MenuChip::new("git-preview-branch")
+                    .label(label.clone())
+                    .tooltip(label)
+                    .height(px(26.0))
+                    .min_w_0()
+                    .outlined()
+                    .selected(handle.is_open()),
+                "git-preview-branch-menu",
+                &handle,
+                MenuAlign::BelowRight,
+                move |_| {
+                    let item = |label: String, branch: Option<String>| {
+                        let weak = weak.clone();
+                        let selected = current == branch;
+                        MenuItem::new(label, move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.browse_git_preview(id, branch.clone(), cx)
+                            });
+                        })
+                        .selected(selected)
+                    };
+                    let mut items = vec![item(
+                        format!("{} ({})", base, tr!("git_panel.base_branch")),
+                        None,
+                    )];
+                    if let Some(Ok(Some(snapshot))) = branches.as_deref() {
+                        items.extend(
+                            snapshot
+                                .branches
+                                .iter()
+                                .filter(|entry| entry.name != base)
+                                .map(|entry| item(entry.name.clone(), Some(entry.name.clone()))),
+                        );
+                    }
+                    items
+                },
+            ))
+            .into_any_element()
+    }
+
     fn render_git_commit_search_input(&self, panel: &GitPanelState, cx: &mut Context<Self>) -> Div {
         let theme = Theme::current(cx);
         let handle = self.menu_handle("git-commit-search-scope", cx);
         let branch_scope = if panel.commits_from_base {
             panel
-                .commit_base
+                .preview_override
                 .clone()
-                .unwrap_or_else(|| tr!("git_panel.search_default_base"))
+                .unwrap_or_else(|| self.preview_base_label(panel))
         } else {
             panel
                 .snapshot
@@ -5905,11 +6081,14 @@ impl Waku {
                 tr!("git_panel.commits"),
                 &theme,
             ))
+            .when(panel.commits_from_base, |section| {
+                section.child(self.render_git_preview_branch(panel, cx))
+            })
             .when_some(panel.snapshot.as_ref(), |section, snapshot| {
                 section.child(Self::git_panel_branch_row(snapshot, &theme))
             })
             .when(
-                panel.snapshot.is_some() || panel.snapshot_loading,
+                panel.commits_from_base || panel.snapshot.is_some() || panel.snapshot_loading,
                 |section| section.child(self.render_git_commit_search_input(panel, cx)),
             )
             .child(
@@ -6761,10 +6940,7 @@ impl Waku {
         // `…/commit/<sha>` and `#<n>` issue links only make sense when the
         // workspace's origin remote is a github.com repository.
         let github_base = self
-            .git_panel
-            .as_ref()
-            .and_then(|panel| panel.snapshot.as_ref())
-            .and_then(|snapshot| snapshot.origin_url.as_deref())
+            .git_panel_origin()
             .and_then(branches::github_remote_base);
         let (subject_text, subject_linked) = linkified_commit_text(
             "git-panel-commit-modal-subject-text",
@@ -7122,21 +7298,25 @@ impl Waku {
                             .text_color(theme.danger)
                             .child(format!("-{}", file.deletions)),
                     )
-                    .child(
-                        icon_button(
-                            SharedString::from(format!(
-                                "git-panel-commit-modal-open-{}",
-                                line.file_index
+                    .when(!self.previewing_git_base(), |row| {
+                        row.child(
+                            icon_button(
+                                SharedString::from(format!(
+                                    "git-panel-commit-modal-open-{}",
+                                    line.file_index
+                                )),
+                                "icons/external-link.svg",
+                                theme,
+                            )
+                            .tooltip(Tooltip::text(self.open_commit_file_tooltip()))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.open_commit_file(&open_path, None, cx);
+                                    cx.stop_propagation();
+                                },
                             )),
-                            "icons/external-link.svg",
-                            theme,
                         )
-                        .tooltip(Tooltip::text(self.open_commit_file_tooltip()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_commit_file(&open_path, None, cx);
-                            cx.stop_propagation();
-                        })),
-                    )
+                    })
                     .hover(|style| style.bg(theme.overlay_strong))
                     .focus_visible(|style| style.bg(theme.focus_highlight()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -7176,6 +7356,9 @@ impl Waku {
                 let Some(file) = snapshot.files.get(line.file_index) else {
                     return row;
                 };
+                if self.previewing_git_base() {
+                    return row;
+                }
                 // A double-click opens the file at the row's shown line —
                 // the postimage number, falling back to the preimage for
                 // deletions.

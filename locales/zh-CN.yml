@@ -2012,6 +2012,8 @@ git_panel.resize_history: "双击或按 Enter 键最大化或恢复历史记录"
 git_panel.file_history: "显示文件历史记录"
 git_panel.search_commits: 搜索提交
 git_panel.clear_search: 清除提交搜索
+git_panel.base_branch: 基准分支
+git_panel.browsing: 正在浏览
 git_panel.search_default_base: 默认基准分支
 git_panel.search_all_refs: 所有分支和标签
 git_panel.searching_commits: 正在搜索提交…

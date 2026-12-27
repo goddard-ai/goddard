@@ -430,6 +430,7 @@ impl Waku {
                             // worktree is its cwd now.
                             if waku.state.selected_session == Some(session_id) {
                                 waku.ensure_right_panel_terminals(cx);
+                                waku.sync_git_panel_workspace(cx);
                             }
                             if created.lfs_skipped {
                                 waku.show_toast(tr!("session.worktree_lfs_skipped"));

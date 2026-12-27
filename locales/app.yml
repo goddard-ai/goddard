@@ -4943,6 +4943,10 @@ git_panel.search_commits:
   en: Search commits
 git_panel.clear_search:
   en: Clear commit search
+git_panel.base_branch:
+  en: Base branch
+git_panel.browsing:
+  en: Browsing
 git_panel.search_default_base:
   en: Default base
 git_panel.search_all_refs:

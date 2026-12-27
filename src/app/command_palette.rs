@@ -3401,14 +3401,12 @@ impl Waku {
         }
         if self.git_commit_overview_visible()
             && let Some(diff) = self.git_panel_commit_diff.as_ref()
-            && let Some(panel) = self
+            && self
                 .git_panel
                 .as_ref()
-                .filter(|panel| panel.workspace == diff.workspace)
-            && let Some(base) = panel
-                .snapshot
-                .as_ref()
-                .and_then(|snapshot| snapshot.origin_url.as_deref())
+                .is_some_and(|panel| panel.workspace == diff.workspace)
+            && let Some(base) = self
+                .git_panel_origin()
                 .and_then(branches::github_remote_base)
         {
             let mut item = CommandPaletteItem::command(

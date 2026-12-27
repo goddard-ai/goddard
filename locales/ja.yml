@@ -2059,6 +2059,8 @@ git_panel.resize_history: "ダブルクリックまたは Enter で履歴を最�
 git_panel.file_history: "ファイルの履歴を表示"
 git_panel.search_commits: コミットを検索
 git_panel.clear_search: コミット検索をクリア
+git_panel.base_branch: ベースブランチ
+git_panel.browsing: 閲覧中
 git_panel.search_default_base: デフォルトのベース
 git_panel.search_all_refs: すべてのブランチとタグ
 git_panel.searching_commits: コミットを検索中…

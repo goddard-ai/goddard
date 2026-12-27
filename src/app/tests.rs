@@ -11341,6 +11341,139 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn git_panel_browses_draft_bases_without_switching_the_checkout(cx: &mut gpui::TestAppContext) {
+        use super::super::SessionWorkspace;
+        use waku_client::git::{BranchEntry, BranchSnapshot, CommitEntry};
+        use waku_client::workspace::{WorkspaceOperation, WorkspaceResult};
+
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("project"));
+        std::fs::create_dir_all(&project.path).unwrap();
+        let draft = |branch: &str| SessionWorkspace::NewWorktree {
+            base_branch: Some(branch.to_owned()),
+        };
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.workspace = draft("main");
+        let id = session.id;
+        let daemon = FakeDaemon::start(
+            dir,
+            project.clone(),
+            vec![session.clone()],
+            boss_state(None, Vec::new()),
+        );
+        *daemon.response_hook.lock() = Some(Arc::new(|_, command| {
+            let Command::Workspace { operation } = command else {
+                return None;
+            };
+            let result = match operation {
+                WorkspaceOperation::InspectBranches { cwd } => WorkspaceResult::Branches {
+                    snapshot: Some(BranchSnapshot {
+                        repository: cwd.clone(),
+                        current: Some("local".into()),
+                        branches: vec![BranchEntry {
+                            name: "other".into(),
+                            checked_out_elsewhere: true,
+                            last_commit_at: None,
+                        }],
+                        detached_head: None,
+                        default_branch: None,
+                        remote_default: None,
+                        origin_url: None,
+                        upstream: None,
+                        additions: 1,
+                        deletions: 0,
+                        can_pull: false,
+                    }),
+                },
+                WorkspaceOperation::InspectGitPanel { .. } => WorkspaceResult::GitPanel {
+                    snapshot: Some(Default::default()),
+                },
+                WorkspaceOperation::ListCommits { .. } => WorkspaceResult::Commits {
+                    entries: Vec::new(),
+                },
+                WorkspaceOperation::ListBaseCommits {
+                    base: Some(base), ..
+                } => WorkspaceResult::Commits {
+                    entries: vec![CommitEntry {
+                        sha: "1".repeat(40),
+                        short_sha: "1".repeat(7),
+                        subject: base.clone(),
+                        body: String::new(),
+                        author: "Author".into(),
+                        author_email: String::new(),
+                        authored_at: 0,
+                        additions: 0,
+                        deletions: 0,
+                    }],
+                },
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace { result },
+            })
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::ui::menu::init(cx);
+            waku_ui::input::init(cx);
+            cx.set_reduce_motion(true);
+            waku.state.git_panel_enabled = true;
+            waku.state.selected_project = Some(project.id);
+            waku.state.selected_session = Some(id);
+            waku.state.projects = vec![project];
+            waku.state.sessions = vec![session];
+            waku.sync_right_panel_owner(cx);
+            waku.set_git_panel_visible(true, window, cx);
+        });
+        let showing = |waku: &Waku, branch: &str| {
+            waku.git_panel.as_ref().is_some_and(|panel| {
+                panel.snapshot.is_none()
+                    && panel
+                        .commits
+                        .first()
+                        .is_some_and(|entry| entry.subject == branch)
+            })
+        };
+        wait_for(vcx, &view, |waku| {
+            showing(waku, "main") && waku.selected_branch_snapshot().is_some()
+        });
+        vcx.run_until_parked();
+        vcx.update(|window, cx| window.simulate_next_frame(cx));
+        assert!(vcx.debug_bounds("git-panel").is_some());
+        let menu = update_app(vcx, &view, |waku, window, cx| {
+            let menu = waku.menu_handle("git-preview-branch", cx);
+            window.focus(menu.trigger_focus_handle(), cx);
+            menu
+        });
+        vcx.simulate_keystrokes("enter");
+        // Dropdowns focus the card two frames after the trigger opens.
+        for _ in 0..2 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+        }
+        assert!(menu.is_open());
+        vcx.update(|window, _| assert!(menu.focus_handle().is_focused(window)));
+        vcx.simulate_keystrokes("end");
+        vcx.simulate_keystrokes("enter");
+        assert!(!menu.is_open());
+        wait_for(vcx, &view, |waku| showing(waku, "other"));
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.selected_session().unwrap().workspace, draft("main"));
+            assert!(waku.choose_workspace_branch("dev".into(), cx));
+        });
+        wait_for(vcx, &view, |waku| showing(waku, "dev"));
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.select_workspace_for(id, SessionWorkspace::Local, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel
+                .as_ref()
+                .is_some_and(|panel| panel.snapshot.is_some())
+        });
+    }
+
+    #[gpui::test]
     fn git_panel_shortcuts_navigate_history_search_and_commit_overview(
         cx: &mut gpui::TestAppContext,
     ) {

@@ -1,0 +1,1 @@
+- On New task, the Git panel previews the selected worktree base and lets you browse other branches without changing where the task starts.
