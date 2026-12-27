@@ -6986,6 +6986,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(2.0))
+            .my(px(1.0))
             // Keep letter fallbacks sized for the small avatar box.
             .text_size(sp(18.0))
             .children(faces.into_iter().map(|(identity, expired)| {
