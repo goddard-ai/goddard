@@ -1,4 +1,3 @@
-import { acknowledgeCommit } from './git-commit-journal'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
@@ -325,9 +324,8 @@ test('an uncertain task commit reopens read-only and shows the original scope an
     expect(f.calls.filter((op) => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
     expect(f.values.size).toBe(1)
     expect(context.available()).toBe(false)
-    expect(acknowledgeCommit(context.checkout, receipt, context.current, f.storage).error).toBeNull()
+    const resumed = await resumeCommitReview(context, review, f.storage, receipt)
     expect(context.available()).toBe(true)
-    const resumed = await resumeCommitReview(context, review, f.storage)
     expect(resumed.message).toBe('')
     expect(resumed.include).toBe(false)
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
@@ -609,31 +607,54 @@ test('recovery restores only the owning task subject on an unchanged HEAD', asyn
       f.state.next = { ...f.state.next, head: 'def' }
     }
     const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
-    await expect(resumeCommitReview(f.context, recovery, f.storage)).rejects.toThrow('changed')
-    expect(acknowledgeCommit('remote', receipt, f.context.current, f.storage).error).toBeNull()
-    const resumed = await resumeCommitReview(f.context, recovery, f.storage)
+    const resumed = await resumeCommitReview(f.context, recovery, f.storage, receipt)
     expect(resumed.message).toBe(mode === 'same' ? 'My subject' : '')
     expect(resumed.include).toBe(['other', 'private', 'legacy'].includes(mode))
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
   }
 })
 
+test('an interrupted acknowledgement preserves the draft until a fresh review succeeds', async () => {
+  const f = fixture()
+  f.context.task = { id: 'owner' } as AgentSession
+  f.state.lost = true
+  await expect(f.run('commit', 'Keep this draft')).rejects.toThrow('Disconnected')
+  const key = 'goddard.one.pending-commit:remote'
+  const receipt = f.values.get(key)!
+  const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+  const pending = resumeCommitReview(f.context, recovery, f.storage, receipt)
+  f.reconnect()
+  await expect(pending).rejects.toThrow('changed')
+  expect(f.values.get(key)).toBe(receipt)
+  const reopened = await loadCommitRecovery(f.context, receipt, f.storage)
+  const resumed = await resumeCommitReview(f.context, reopened, f.storage, receipt)
+  expect(resumed.message).toBe('Keep this draft')
+  expect(f.values.has(key)).toBeFalse()
+  expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
+})
+
 test('a changed destination, HEAD, selection or pending operation blocks resumed commit review', async () => {
-  for (const change of ['head', 'remote', 'receipt', 'sync', 'task', 'reconnect']) {
+  for (const change of ['head', 'history', 'remote', 'receipt', 'sync', 'task', 'reconnect']) {
     const f = fixture()
     f.state.lost = true
     await expect(f.run('both')).rejects.toThrow('Disconnected')
     const receipt = [...f.values.values()][0]!
     const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
-    expect(acknowledgeCommit('remote', receipt, f.context.current, f.storage).error).toBeNull()
     if (change === 'head') f.state.next = { ...f.state.next, head: 'another' }
+    if (change === 'history') {
+      f.state.next = { ...f.state.next, head: undefined }
+      f.state.afterHead = () => { throw new Error('History unavailable') }
+    }
     if (change === 'remote') f.state.next = { ...f.state.next, origin_url: 'another' }
-    const pending = resumeCommitReview(f.context, recovery, f.storage)
+    const pending = resumeCommitReview(f.context, recovery, f.storage, receipt)
     if (change === 'receipt') f.values.set('goddard.one.pending-commit:remote', 'new')
     if (change === 'sync') f.values.set('goddard.one.pending-sync:remote', 'new')
     if (change === 'task') f.state.active = false
     if (change === 'reconnect') f.reconnect()
     await expect(pending).rejects.toThrow('changed')
+    expect(f.values.get('goddard.one.pending-commit:remote')).toBe(
+      change === 'receipt' ? 'new' : receipt,
+    )
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
   }
 })

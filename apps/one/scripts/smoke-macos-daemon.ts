@@ -21,7 +21,6 @@ import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
 import { gitPanelPrimary } from '../src/git-panel-primary'
-import { acknowledgeCommit } from '../src/git-commit-journal'
 import { loadCommitRecovery, loadCommitReview, resumeCommitReview, runCommitAction, type CommitContext } from '../src/git-dialog-actions'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
@@ -211,9 +210,9 @@ async function checkRejectedCommitPush(context: CommitContext, upstream: string,
       git(cwd, 'rev-parse', 'HEAD^') !== before || git(cwd, 'log', '-1', '--format=%s').trim() !== subject)
     throw new Error('The rejected push must leave one local commit and an unchanged upstream.')
   const recovery = await loadCommitRecovery(context, receipt, storage)
-  if (recovery.head !== head.trim() || acknowledgeCommit(checkout, receipt, context.current, storage).error)
+  if (recovery.head !== head.trim())
     throw new Error('The commit dialog could not acknowledge the new local HEAD.')
-  const resumed = await resumeCommitReview(context, recovery, storage)
+  const resumed = await resumeCommitReview(context, recovery, storage, receipt)
   if (resumed.message || resumed.review.counts.has_staged || !resumed.review.counts.can_push ||
       git(upstream, 'rev-parse', branch) !== before || storage.length)
     throw new Error('Review did not offer the pending push separately from the completed commit.')
@@ -367,6 +366,8 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     subscribeConnectionState: client.subscribeConnectionState.bind(client),
     async request(...args: Parameters<WakuClient['request']>) {
       const reply = await client.request(...args)
+      if (reply.type === 'workspace' && reply.result.type === 'commitSnapshot')
+        throw new Error('Fixture dropped the recovery snapshot.')
       if (reply.type === 'workspace' && reply.result.type === 'commits')
         throw new Error('Fixture dropped the history response.')
       if (args[0].type === 'workspace' && args[0].operation.type === 'commit' &&
@@ -392,10 +393,16 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     runCommitAction(context, fresh, 'commit', 'Review fixture change', false, storage),
     /pending Git operations/,
   )
-  if (git(worktree, 'rev-list', '--count', movedHead.trim() + '..HEAD').trim() !== '1' ||
-      acknowledgeCommit(context.checkout, receipt, context.current, storage).error || storage.length)
+  await rejects(
+    resumeCommitReview({ ...owner, client: interrupted }, recovery, storage, receipt),
+    /dropped the recovery snapshot/,
+  )
+  if (storage.getItem('goddard.one.pending-commit:' + context.checkout) !== receipt)
+    throw new Error('Interrupted review lost the pending commit record.')
+  const reopened = await loadCommitRecovery(owner, receipt, storage)
+  const resumed = await resumeCommitReview(owner, reopened, storage, receipt)
+  if (git(worktree, 'rev-list', '--count', movedHead.trim() + '..HEAD').trim() !== '1' || storage.length)
     throw new Error('Commit recovery duplicated a commit or failed to clear its own record.')
-  const resumed = await resumeCommitReview(owner, recovery, storage)
   if (resumed.message || git(worktree, 'rev-parse', 'HEAD').trim() !== recovery.head)
     throw new Error('Recovery reused a completed commit subject or replayed the commit.')
   if (

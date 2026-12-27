@@ -13,7 +13,7 @@ import {
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
-import { acknowledgeCommit, readPendingCommit } from './git-commit-journal'
+import { readPendingCommit } from './git-commit-journal'
 import panel from './git-panel.style'
 import styles from './git-commit-dialog.style'
 
@@ -35,7 +35,10 @@ export function GitCommitDialog({
   const [recovery, setRecovery] = useState<Awaited<ReturnType<typeof loadCommitRecovery>> | null>(
     null,
   )
-  const [acknowledged, setAcknowledged] = useState<typeof recovery>(null)
+  const [acknowledged, setAcknowledged] = useState<{
+    recovery: NonNullable<typeof recovery>
+    receipt: string
+  } | null>(null)
   const [includeChanges, setInclude] = useState(true)
   const include = recovery?.intent?.includeUnstaged ?? includeChanges
   const [message, setMessage] = useState('')
@@ -58,8 +61,14 @@ export function GitCommitDialog({
     async function load() {
       try {
         if (receipt === null && acknowledged) {
-          const next = await resumeCommitReview(context, acknowledged, localStorage)
+          const next = await resumeCommitReview(
+            { ...context, current: () => active && alive.current && context.current() },
+            acknowledged.recovery,
+            localStorage,
+            acknowledged.receipt,
+          )
           if (!active) return
+          gitPanelFor(checkout)?.changing(false)
           setMessage(next.message)
           setInclude(next.include)
           setReview(next.review)
@@ -74,8 +83,12 @@ export function GitCommitDialog({
           setError('Could not read commit state. Check local storage and try again.')
         }
       } catch (cause) {
-        if (active)
-          setError(cause instanceof Error ? cause.message : 'Could not review the commit.')
+        if (!active) return
+        if (acknowledged) {
+          setAcknowledged(null)
+          setReceipt(readPendingCommit(key))
+        }
+        setError(cause instanceof Error ? cause.message : 'Could not review the commit.')
       }
     }
     void load()
@@ -260,23 +273,12 @@ export function GitCommitDialog({
                 type="button"
                 disabled={pending !== null || !recovery}
                 onClick={() => {
-                  const result = acknowledgeCommit(
-                    checkout,
-                    receipt,
-                    () => context.client.connected && context.current(),
-                  )
-                  if (result.error) {
-                    if (result.receipt !== receipt) setRecovery(null)
-                    setReceipt(result.receipt)
-                    setError(result.error)
-                    return
-                  }
-                  setAcknowledged(recovery)
+                  if (!recovery || receipt === undefined) return
+                  setAcknowledged({ recovery, receipt })
                   setRecovery(null)
                   setMessage('')
                   setError(null)
                   setReceipt(null)
-                  gitPanelFor(checkout)?.changing(false)
                 }}
               >
                 I checked the commit

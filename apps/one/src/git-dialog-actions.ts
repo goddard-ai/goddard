@@ -1,6 +1,7 @@
 import { pendingGitOperation, watchGitCheckout } from './git-operation'
 import type { AgentSession, WakuClient } from '@waku/client'
 import {
+  acknowledgeCommit,
   clearCommitIntent,
   parseCommitIntent,
   readCommitHead,
@@ -103,21 +104,35 @@ type Recovery = Awaited<ReturnType<typeof loadCommitRecovery>>
 
 // Acknowledging a receipt does not authorize a retry. Rebuild both patch
 // baselines before offering any actions on the checkout the user inspected.
-export async function resumeCommitReview(context: CommitContext, recovery: Recovery, storage: Storage) {
+export async function resumeCommitReview(
+  context: CommitContext,
+  recovery: Recovery,
+  storage: Storage,
+  receipt: string,
+) {
   const { client, checkout } = context
   const visit = watchGitCheckout(client, () =>
     client.connected && context.current() && !pendingGitOperation(checkout) &&
-    storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
+    storage.getItem('goddard.one.pending-commit:' + checkout) === receipt &&
     storage.getItem('goddard.one.pending-sync:' + checkout) === null,
   )
   const changed = 'The checkout changed during recovery. Reopen the dialog to review it.'
   try {
     if (!visit.current()) throw new Error(changed)
     const review = await loadCommitReview({ ...context, current: visit.current })
-    const head = review.reviewed.head ?? review.historyHead
+    let head = review.reviewed.head ?? review.historyHead
+    // A clean legacy checkout skips the baseline history read. Confirm its
+    // tip too before consuming a receipt that showed a known parent.
+    if (head === undefined && recovery.head !== undefined && visit.current() &&
+        !review.reviewed.can_push && !review.reviewed.staged.length && !review.reviewed.unstaged.length)
+      head = await readCommitHead(client, context.cwd)
     if (!visit.current() || !samePushTarget(recovery.target, review.reviewed) ||
-        (head !== undefined && head !== recovery.head))
+        head !== recovery.head)
       throw new Error(changed)
+    // Keep the original receipt blocking other mutations until all reads succeed.
+    // A disconnect or a closed dialog must leave the draft available on reopen.
+    const result = acknowledgeCommit(checkout, receipt, visit.current, storage)
+    if (result.error) throw new Error(result.error)
     return { review, ...recoverCommitDraft(recovery.intent, context.task, head) }
   } finally {
     visit.stop()

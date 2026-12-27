@@ -1,0 +1,1 @@
+- In the One desktop preview, the commit dialog keeps your saved message if reviewing an interrupted commit loses its connection.
