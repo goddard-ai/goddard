@@ -14,9 +14,11 @@ export type InputDraft = {
 
 export function PermissionCard({
   permission,
+  pinned = false,
   onRespond,
 }: {
   permission: PendingPermission
+  pinned?: boolean
   onRespond: (requestId: string, optionId: string) => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
@@ -33,15 +35,17 @@ export function PermissionCard({
     }
   }
   return (
-    <div className={styles.card}>
+    <div className={pinned ? styles.anchor : styles.card}>
       <section
-        className={styles.surface}
+        aria-label={permission.title}
+        className={pinned ? styles.pinned : styles.surface}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           const deny = permission.options.find((option) => !option.allow)
           if (deny) {
+            event.preventDefault()
             event.stopPropagation()
-            void respond(deny.id)
+            if (!event.repeat) void respond(deny.id)
           }
         }}
       >
@@ -63,11 +67,16 @@ export function PermissionCard({
           </svg>
           {permission.title}
         </div>
-        {permission.detail && <div className={styles.permissionDetail}>{permission.detail}</div>}
+        {permission.detail && (
+          <div data-request-detail="" className={styles.permissionDetail}>
+            {permission.detail}
+          </div>
+        )}
         <div className={styles.actions}>
           {permission.options.map((option) => (
             <Button
               key={option.id}
+              data-choice={option.allow ? 'allow' : 'deny'}
               type="button"
               disabled={busy}
               onClick={() => {

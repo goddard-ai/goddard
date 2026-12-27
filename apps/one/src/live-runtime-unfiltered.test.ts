@@ -53,6 +53,7 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
   } as AgentSession
   let listener!: (event: SequencedEvent) => void
   let resolveWindow!: (value: unknown) => void
+  const replies: unknown[] = []
   const commands: string[] = []
   const client = {
     connected: true,
@@ -63,8 +64,12 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
       listener = next
       return () => {}
     },
-    request(command: any) {
+    request(command: any, taskId?: string, runtimeId?: string) {
       commands.push(command.type)
+      if (command.type === 'respond') {
+        replies.push({ command, taskId, runtimeId })
+        return Promise.resolve({ type: 'ack' })
+      }
       if (command.type === 'attachSession')
         return Promise.resolve({
           type: 'sessionRuntime',
@@ -95,6 +100,20 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
     event: {
       kind: 'permission',
       payload: { requestId: 'approval', title: 'Approve', options: [] },
+    },
+  })
+  listener({
+    ...event(4, ''),
+    event: {
+      kind: 'permission',
+      payload: {
+        requestId: 'agent-archive-1',
+        title: 'Archive task?',
+        options: [
+          { id: 'archive', label: 'Archive', allow: true },
+          { id: 'deny', label: 'Deny', allow: false },
+        ],
+      },
     },
   })
   listener(event(5, 'already included'))
@@ -136,6 +155,37 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
   await tick()
   expect(live.live?.session.messages[0]?.content).toBe('hello world')
   expect(live.permission?.requestId).toBe('approval')
+  expect(live.daemonRequest?.requestId).toBe('agent-archive-1')
+  await live.respondPermission('agent-archive-1', 'deny')
+  expect(replies).toEqual([
+    {
+      command: { type: 'respond', requestId: 'agent-archive-1', optionId: 'deny' },
+      taskId: 'task',
+      runtimeId: 'runtime',
+    },
+  ])
+  expect(live.daemonRequest).toBeNull()
+  expect(live.permission?.requestId).toBe('approval')
+  await expect(live.respondPermission('agent-archive-1', 'archive')).rejects.toThrow(
+    'no longer active',
+  )
+  // Another client can settle the provider permission while a new proposal is pinned.
+  listener({
+    ...event(7, ''),
+    event: { kind: 'permission', payload: { requestId: 'agent-rename-2' } },
+  })
+  listener({
+    ...event(8, ''),
+    event: { kind: 'requestSettled', payload: { requestId: 'approval' } },
+  })
+  expect(live.permission).toBeNull()
+  expect(live.daemonRequest?.requestId).toBe('agent-rename-2')
+  listener({
+    ...event(9, ''),
+    event: { kind: 'requestSettled', payload: { requestId: 'agent-rename-2' } },
+  })
+  expect(live.daemonRequest).toBeNull()
+  expect(replies).toHaveLength(1)
   expect(live.supportsSteer).toBe(true)
   expect(commands.filter((command) => command === 'setTaskView')).toHaveLength(0)
   live.clear()

@@ -2804,9 +2804,9 @@ function DesktopWorkspace() {
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
   const permission =
-    live.taskId === selectedTaskId
-      ? ((live.permission ?? live.daemonRequest) as PendingPermission | null)
-      : null
+    live.taskId === selectedTaskId ? (live.permission as PendingPermission | null) : null
+  const daemonRequest =
+    live.taskId === selectedTaskId ? (live.daemonRequest as PendingPermission | null) : null
   const connectionLabel = {
     unconfigured: 'Not connected',
     connecting: 'Connecting…',
@@ -6703,6 +6703,14 @@ function DesktopWorkspace() {
         {showSideTerminal && !remoteSelected && <TerminalPanelResize />}
         </div>
         <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
+        {daemonRequest && (
+          <PermissionCard
+            pinned
+            key={JSON.stringify([daemonIdentity, selectedTaskId, live.runtimeId, daemonRequest.requestId])}
+            permission={daemonRequest}
+            onRespond={live$.respondPermission}
+          />
+        )}
         {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
           <TranscriptFind
             key={transcriptFind.revision}
@@ -7198,6 +7206,7 @@ function DesktopWorkspace() {
             escapeBlocked={Boolean(
               userInput ||
               permission ||
+              daemonRequest ||
               imageViewerOpen ||
               projectPickerOpen ||
               commandPaletteOpen ||

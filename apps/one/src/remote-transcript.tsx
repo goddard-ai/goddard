@@ -386,7 +386,8 @@ export function RemoteTranscript({
       ? selection.attention(hostId, sessionId, runtime.runtimeId)
       : null
   const input = runtime.userInput as PendingUserInput | null
-  const permission = (runtime.permission ?? runtime.daemonRequest) as PendingPermission | null
+  const permission = runtime.permission as PendingPermission | null
+  const daemonRequest = runtime.daemonRequest as PendingPermission | null
   const requestKey = JSON.stringify([
     hostId,
     sessionId,
@@ -446,6 +447,14 @@ export function RemoteTranscript({
         />
       )}
       <div ref={body} className={styles.taskBody}>
+        {attention && daemonRequest && (
+          <PermissionCard
+            pinned
+            key={JSON.stringify([hostId, sessionId, runtime.runtimeId, daemonRequest.requestId])}
+            permission={daemonRequest}
+            onRespond={attention.respondPermission}
+          />
+        )}
         {findOpen && client && !offline && (
           <TranscriptFind
             key={key + ':find:' + findRequest.revision}
@@ -727,7 +736,7 @@ export function RemoteTranscript({
           focusRequest={focus}
           onFocusHandled={() => setFocus(undefined)}
           key={key + ':composer'}
-          escapeBlocked={findOpen}
+          escapeBlocked={!!(findOpen || input || permission || daemonRequest)}
           task={task as AgentSession}
           store={drafts}
           client={client}
