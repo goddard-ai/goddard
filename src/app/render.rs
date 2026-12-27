@@ -48,11 +48,15 @@ pub(super) enum MainScreen {
 
 /// A single outline over the docked or peeking sidebar. Keep its width out
 /// of the panel measurement so resizing never shifts the content column.
+/// Extend past the window vertically so it clips the horizontal edges.
 #[track_caller]
 fn sidebar_seam(theme: &Theme) -> Div {
     div()
         .absolute()
-        .inset_0()
+        .left_0()
+        .right_0()
+        .top(px(-1.))
+        .bottom(px(-1.))
         .rounded_tr(px(12.))
         .rounded_br(px(12.))
         .border_r(hairline())
