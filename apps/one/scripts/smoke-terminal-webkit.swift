@@ -2,7 +2,11 @@ import AppKit
 import WebKit
 
 @MainActor
-final class TerminalSmoke: NSObject, WKScriptMessageHandler {
+final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        failure = "Terminal WebKit process terminated."
+        finished = true
+    }
     var commandRequests = 0
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
@@ -11,6 +15,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
     var failure: String?
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard !finished, let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "resize", let cols = body["cols"] as? Int {
+            message.webView?.evaluateJavaScript("window.gridCols = \(cols); true")
+        }
         if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
             failure = body["message"] as? String ?? "Terminal startup failed."
@@ -60,22 +67,50 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
                             const rows = grid.querySelectorAll('.term-scrollback-row').length;
                             const concealed = text.includes('hidden-history') || text.includes('concealed-fixture');
                             const cleared = window.terminalPreparePaste() === false && window.getSelection().isCollapsed;
-                            // A daemon replay can arrive before the renderer gets another frame.
-                            window.terminalReset();
-                            window.terminalWrite(btoa('replay-start' + '\\r\\nreplayed'.repeat(100) + 'replay-end'));
-                            function checkReplay() {
-                                if (!grid.textContent.includes('replay-end')) {
-                                    requestAnimationFrame(checkReplay);
+                            if (window.failDecode) {
+                                // Overflow Ghostty's page budget in a wide pane between paints.
+                                for (let i = 0; i < 16; i++) {
+                                    const lines = Array.from({ length: 1000 }, (_, n) => 'roll-' + (1000 * i + n));
+                                    window.terminalWrite(btoa('\\r\\n' + lines.join('\\r\\n')));
+                                }
+                                requestAnimationFrame(checkRollover);
+                            } else checkReconnect();
+                            function checkRollover() {
+                                if (!grid.lastElementChild.textContent.includes('roll-15999')) {
+                                    requestAnimationFrame(checkRollover);
                                     return;
                                 }
-                                window.terminalSelectAll();
-                                const selected = window.getSelection().toString();
-                                const replayed = selected.includes('replay-start') && !selected.includes('more');
-                                window.webkit.messageHandlers.terminal.postMessage({
-                                    type: 'selectionCheck', full, cleared, concealed, rows, replayed
-                                });
+                                const expected = window.terminalScrollback().split('\\n');
+                                const rendered = grid.querySelectorAll('.term-row');
+                                if (window.gridCols < 300 || expected.length !== rendered.length ||
+                                    expected.length <= 10000 || !expected.every((line, i) =>
+                                        line === rendered[i].textContent.trimEnd())) {
+                                    window.webkit.messageHandlers.terminal.postMessage({
+                                        type: 'error', message: 'History diverged at ' + window.gridCols +
+                                            ' columns: ' + rendered.length + ' rendered, ' + expected.length + ' retained.'
+                                    });
+                                    return;
+                                }
+                                checkReconnect();
                             }
-                            requestAnimationFrame(checkReplay);
+                            function checkReconnect() {
+                                // A daemon replay can arrive before the renderer gets another frame.
+                                window.terminalReset();
+                                window.terminalWrite(btoa('replay-start' + '\\r\\nreplayed'.repeat(100) + 'replay-end'));
+                                function checkReplay() {
+                                    if (!grid.textContent.includes('replay-end')) {
+                                        requestAnimationFrame(checkReplay);
+                                        return;
+                                    }
+                                    window.terminalSelectAll();
+                                    const selected = window.getSelection().toString();
+                                    const replayed = selected.includes('replay-start') && !selected.includes('more');
+                                    window.webkit.messageHandlers.terminal.postMessage({
+                                        type: 'selectionCheck', full, cleared, concealed, rows, replayed
+                                    });
+                                }
+                                requestAnimationFrame(checkReplay);
+                            }
                         }
                         requestAnimationFrame(checkSelection);
                         return window.searchReplies >= 4 && window.workerBlocked;
@@ -105,6 +140,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
             }
             webView.evaluateJavaScript("""
                 (() => {
+                    window.gridCols ??= \(cols);
                     window.terminalWrite(btoa('One terminal smoke'));
                     if (!window.terminalScrollback().includes('One terminal smoke'))
                         return 'Terminal output was not present in scrollback.';
@@ -195,17 +231,22 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler {
 func checkTerminal(_ html: String, failDecode: Bool) {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = .nonPersistent()
+    // Keep long overflow checks running while the test view is offscreen.
+    if #available(macOS 14, *) { config.preferences.inactiveSchedulingPolicy = .none }
     // An offscreen WKWebView suspends animation frames. Let WTerm flush its grid.
     config.userContentController.addUserScript(WKUserScript(source: """
+        window.addEventListener('error', event => {
+        });
         window.failDecode = \(failDecode);
         window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16);
         window.cancelAnimationFrame = clearTimeout;
         """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let smoke = TerminalSmoke()
     config.userContentController.add(smoke, name: "terminal")
-    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 480), configuration: config)
+    let view = WKWebView(frame: NSRect(x: 0, y: 0, width: failDecode ? 3000 : 800, height: 480), configuration: config)
+    view.navigationDelegate = smoke
     view.loadHTMLString(html, baseURL: nil)
-    let deadline = Date().addingTimeInterval(15)
+    let deadline = Date().addingTimeInterval(20)
     while !smoke.finished && Date() < deadline {
         RunLoop.current.run(until: Date().addingTimeInterval(0.025))
     }
@@ -224,5 +265,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }

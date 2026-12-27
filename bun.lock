@@ -148,6 +148,7 @@
   ],
   "patchedDependencies": {
     "@mattermost/react-native-paste-input@2.0.1": "patches/@mattermost%2Freact-native-paste-input@2.0.1.patch",
+    "@wterm/dom@0.3.3": "patches/@wterm%2Fdom@0.3.3.patch",
     "expo-libghostty@0.8.1": "patches/expo-libghostty@0.8.1.patch",
     "re2js@2.11.0": "patches/re2js@2.11.0.patch",
   },

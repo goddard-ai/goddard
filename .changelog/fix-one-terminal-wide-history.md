@@ -1,0 +1,1 @@
+- Wide One terminal panes retain more scrollback, and Find and Select All follow new output as older history expires.

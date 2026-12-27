@@ -8,7 +8,8 @@ import '@wterm/dom/css'
 import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { commandContext } from './command-context'
-import { historyBytes, historyRows, terminalScrollback } from './scrollback'
+import { historyBytes, terminalScrollback } from './scrollback'
+import { scrollbackWindow } from './scrollback-window'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
 import {
@@ -87,24 +88,6 @@ window.addEventListener('mouseup', (event) => {
   const text = selectedOutput()
   if (text) send({ type: 'copySelection', text })
 })
-
-// WTerm inserts history immediately before its live rows. Trim only overflow
-// at the head so Find, Select All and scrolling share the same history window.
-// Watching direct children skips cell updates and avoids rescanning old rows.
-function limitGridHistory(container: HTMLElement, core: GhosttyCore) {
-  const grid = container.querySelector<HTMLElement>('.term-grid')
-  if (!grid) return
-  const trim = () => {
-    const limit = historyRows + core.getRows()
-    while (grid.childElementCount > limit) {
-      const first = grid.firstElementChild
-      if (!first?.classList.contains('term-scrollback-row')) break
-      first.remove()
-    }
-  }
-  new MutationObserver(trim).observe(grid, { childList: true })
-  trim()
-}
 
 function selectedOutput() {
   const grid = container.querySelector('.term-grid')
@@ -269,7 +252,7 @@ void (async () => {
     })
     let rebuilding = false
     const terminal = new WTerm(container, {
-      core,
+      core: Object.assign(core, { scrollbackWindow }),
       autoResize: true,
       cursorBlink: true,
       onData: (data) => send({ type: 'input', data }),
@@ -303,7 +286,6 @@ void (async () => {
       terminal.write(terminalPaletteSequence(palette))
     }
     await terminal.init()
-    limitGridHistory(container, core)
     // WTerm observes container resizes, but a font change leaves its box unchanged.
     window.terminalSetFontSize = (size) => {
       if (container.style.getPropertyValue('--term-font-size') === size + 'px') return

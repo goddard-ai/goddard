@@ -52,7 +52,7 @@ test('live history keeps the last 10,000 rows in addition to the viewport', asyn
     wasmPath: 'data:application/wasm;base64,' + wasm.toString('base64'),
     scrollbackLimit: historyBytes,
   })
-  core.init(120, 24)
+  core.init(300, 24)
   core.writeString(Array.from({ length: 10100 }, (_, i) => 'row' + i).join('\r\n'))
   const lines = terminalScrollback(core).split('\n')
   expect(lines).toHaveLength(10024)
