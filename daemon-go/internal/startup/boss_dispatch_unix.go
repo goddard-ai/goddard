@@ -21,6 +21,7 @@ import (
 
 // BossDispatchConfig supplies the daemon's resource and provider authorities.
 type BossDispatchConfig struct {
+	ReadSettings           func() ([]byte, error)
 	CoordinatorAgentHelper string
 	Broker                 *resourcebroker.Broker
 	ValidatePath           func(string) (string, error)
@@ -350,8 +351,10 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 	}
 	automations := backend.AutomationReads{Path: filepath.Join(owner.Root(), "automations.json")}
 	runtime.Fallback = &backend.BossViewBackend{
-		Enabled:  func(context.Context) bool { return true },
-		Activate: func(context.Context) error { wake(); return nil },
+		ReadSettings: cfg.ReadSettings,
+		History:      &backend.AgentHistoryBackend{DB: db, Sessions: runtime.Sessions},
+		Enabled:      func(context.Context) bool { return true },
+		Activate:     func(context.Context) error { wake(); return nil },
 		ConfigureProjectSubmission: func(ctx context.Context, caller, reference string, enabled *bool, branch *string) error {
 			var authorize func(context.Context, *sql.Conn) error
 			if caller != "" {

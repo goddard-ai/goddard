@@ -6,6 +6,7 @@
 # Build the broker oracle with: mbx build -p waku-base --example resource_broker_oracle
 # Build the transcript oracle with: mbx build -p waku-store --example transcript_store_oracle
 # Build the model cache oracle with: mbx build -p waku-protocol --example model_cache_oracle
+# Build search oracles with: mbx build -p waku-store --example agent_search_oracle --example agent_history_oracle
 # Build the session oracle with: mbx build -p waku-protocol --example session_model_oracle
 # Build the driver wire oracle with: mbx build -p waku-protocol --example driver_wire_oracle
 set -eu
@@ -20,6 +21,8 @@ GODDARD_RESOURCE_BROKER_ORACLE=${GODDARD_RESOURCE_BROKER_ORACLE:-"$project_dir/t
 GODDARD_TRANSCRIPT_STORE_ORACLE=${GODDARD_TRANSCRIPT_STORE_ORACLE:-"$project_dir/target/debug/examples/transcript_store_oracle"}
 GODDARD_COMPAT_MODEL_ORACLE=${GODDARD_COMPAT_MODEL_ORACLE:-"$project_dir/target/debug/examples/model_cache_oracle"}
 GODDARD_SESSION_MODEL_ORACLE=${GODDARD_SESSION_MODEL_ORACLE:-"$project_dir/target/debug/examples/session_model_oracle"}
+GODDARD_AGENT_SEARCH_ORACLE=${GODDARD_AGENT_SEARCH_ORACLE:-"$project_dir/target/debug/examples/agent_search_oracle"}
+GODDARD_AGENT_HISTORY_ORACLE=${GODDARD_AGENT_HISTORY_ORACLE:-"$project_dir/target/debug/examples/agent_history_oracle"}
 GODDARD_DRIVER_WIRE_ORACLE=${GODDARD_DRIVER_WIRE_ORACLE:-"$project_dir/target/debug/examples/driver_wire_oracle"}
 # The tests run from daemon-go, so preserve relative overrides from the caller.
 case $GODDARD_COMPAT_DAEMON in /*) ;; *) GODDARD_COMPAT_DAEMON="$PWD/$GODDARD_COMPAT_DAEMON" ;; esac
@@ -31,14 +34,17 @@ case $GODDARD_RESOURCE_BROKER_ORACLE in /*) ;; *) GODDARD_RESOURCE_BROKER_ORACLE
 case $GODDARD_TRANSCRIPT_STORE_ORACLE in /*) ;; *) GODDARD_TRANSCRIPT_STORE_ORACLE="$PWD/$GODDARD_TRANSCRIPT_STORE_ORACLE" ;; esac
 case $GODDARD_COMPAT_MODEL_ORACLE in /*) ;; *) GODDARD_COMPAT_MODEL_ORACLE="$PWD/$GODDARD_COMPAT_MODEL_ORACLE" ;; esac
 case $GODDARD_SESSION_MODEL_ORACLE in /*) ;; *) GODDARD_SESSION_MODEL_ORACLE="$PWD/$GODDARD_SESSION_MODEL_ORACLE" ;; esac
+case $GODDARD_AGENT_SEARCH_ORACLE in /*) ;; *) GODDARD_AGENT_SEARCH_ORACLE="$PWD/$GODDARD_AGENT_SEARCH_ORACLE" ;; esac
+case $GODDARD_AGENT_HISTORY_ORACLE in /*) ;; *) GODDARD_AGENT_HISTORY_ORACLE="$PWD/$GODDARD_AGENT_HISTORY_ORACLE" ;; esac
 case $GODDARD_DRIVER_WIRE_ORACLE in /*) ;; *) GODDARD_DRIVER_WIRE_ORACLE="$PWD/$GODDARD_DRIVER_WIRE_ORACLE" ;; esac
-for executable in "$GODDARD_COMPAT_DAEMON" "$GODDARD_RUNTIME_FIXTURE_BINARY" "$GODDARD_RUNTIME_HOST_BINARY" "$GODDARD_AGENT_CLI_BINARY" "$GODDARD_PROJECTION_ORACLE" "$GODDARD_RESOURCE_BROKER_ORACLE" "$GODDARD_TRANSCRIPT_STORE_ORACLE" "$GODDARD_COMPAT_MODEL_ORACLE" "$GODDARD_SESSION_MODEL_ORACLE" "$GODDARD_DRIVER_WIRE_ORACLE"; do
+for executable in "$GODDARD_COMPAT_DAEMON" "$GODDARD_RUNTIME_FIXTURE_BINARY" "$GODDARD_RUNTIME_HOST_BINARY" "$GODDARD_AGENT_CLI_BINARY" "$GODDARD_PROJECTION_ORACLE" "$GODDARD_RESOURCE_BROKER_ORACLE" "$GODDARD_TRANSCRIPT_STORE_ORACLE" "$GODDARD_COMPAT_MODEL_ORACLE" "$GODDARD_SESSION_MODEL_ORACLE" "$GODDARD_AGENT_SEARCH_ORACLE" "$GODDARD_AGENT_HISTORY_ORACLE" "$GODDARD_DRIVER_WIRE_ORACLE"; do
     if [ ! -f "$executable" ] || [ ! -x "$executable" ]; then
         printf 'Required compatibility executable is unavailable: %s\n' "$executable" >&2
         exit 1
     fi
 done
 export GODDARD_COMPAT_DAEMON GODDARD_RUNTIME_FIXTURE_BINARY GODDARD_RUNTIME_HOST_BINARY GODDARD_AGENT_CLI_BINARY GODDARD_PROJECTION_ORACLE GODDARD_RESOURCE_BROKER_ORACLE
+export GODDARD_AGENT_SEARCH_ORACLE GODDARD_AGENT_HISTORY_ORACLE
 export GODDARD_TRANSCRIPT_STORE_ORACLE GODDARD_COMPAT_MODEL_ORACLE GODDARD_SESSION_MODEL_ORACLE GODDARD_DRIVER_WIRE_ORACLE
 cd "$project_dir/daemon-go"
 go test -race -count=1 ./...

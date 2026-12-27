@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -178,7 +179,59 @@ func TestAgentHistoryScopeAndCoverage(t *testing.T) {
 	if err = live.Put(row); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = search(map[string]any{"query": "visible"}); err == nil {
-		t.Fatal("managed authority accepted")
+	result, err = search(map[string]any{"query": "visible"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = result["hits"].([]any)
+	if len(hits) != 1 || hits[0].(map[string]any)["taskId"] != fixtureID || result["coverage"].(map[string]any)["excludedByAccess"] != float64(1) {
+		t.Fatal("ordinary task did not exclude managed history")
+	}
+	roster := fmt.Sprintf(`{"identity":{"id":"%s","name":"Casey"},"employees":[
+ {"sessionId":"%s","identity":{"name":"Manager"}},
+ {"sessionId":"%s","identity":{"name":"Reviewer"},"supervisorId":"%s","jobTitle":"Review","state":"expired"}],
+ "retiredEmployees":[{"sessionId":"%s","identity":{"name":"Reviewer Two"},"state":"expired"}]}`, foreignProject, fixtureID, archived, fixtureID, foreign)
+	if _, err := boss.SaveSnapshot(t.Context(), db, nil, json.RawMessage(roster)); err != nil {
+		t.Fatal(err)
+	}
+	result, err = search(map[string]any{"query": "visible", "person": "review", "kind": "employee"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits = result["hits"].([]any)
+	if len(hits) != 1 || result["coverage"].(map[string]any)["excludedByAccess"] != float64(1) {
+		t.Fatal("employee scope included retired record")
+	}
+	hit := hits[0].(map[string]any)
+	if hit["person"] != "Reviewer" || hit["jobTitle"] != "Review" || hit["employeeExpired"] != true || hit["archived"] != true {
+		t.Fatal("archived employee attribution lost")
+	}
+	if _, err := b.search(t.Context(), json.RawMessage(`{"type":"historySearch","query":"visible"}`), fixtureID, "", true); err == nil {
+		t.Fatal("employee obtained global Boss history")
+	}
+	raw, err := b.search(t.Context(), json.RawMessage(`{"type":"historySearch","query":"visible","person":"Reviewer Two"}`), "", "", true)
+	if err != nil || !strings.Contains(string(raw), foreign) {
+		t.Fatalf("human could not find retired employee: %v", err)
+	}
+
+	// The first settings check occurs after reading the supervisor grant.
+	// Revoke it before the scan and require the release check to catch it.
+	calls := 0
+	b.ToolsEnabled = func() bool {
+		calls++
+		if calls == 1 {
+			_, rev, err := boss.ReadSnapshot(t.Context(), db)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := strings.Replace(roster, `"supervisorId":"`+fixtureID+`"`, `"supervisorId":"`+foreign+`"`, 1)
+			if _, err := boss.SaveSnapshot(t.Context(), db, &rev, json.RawMessage(next)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return true
+	}
+	if _, err := search(map[string]any{"query": "visible", "person": "Reviewer"}); err == nil || !strings.Contains(err.Error(), "scope changed") {
+		t.Fatalf("revoked supervision leaked history: %v", err)
 	}
 }

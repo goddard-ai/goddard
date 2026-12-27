@@ -3,10 +3,12 @@ package backend
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/providers"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
@@ -14,8 +16,9 @@ import (
 )
 
 // AgentReadBackend supplies the scoped transcript pull used by side chats and
-// agent tools. The fixture has no Boss authority and rejects managed tasks.
+// agent tools.
 type AgentReadBackend struct {
+	DB           *sql.DB
 	Sessions     *storage.LiveSessions
 	ToolsEnabled func() bool
 	Fallback     transport.RequestBackend
@@ -36,7 +39,23 @@ func (b *AgentReadBackend) Handle(ctx context.Context, request transport.Request
 		}
 		return b.Fallback.Handle(ctx, request, agent)
 	}
-	fields, err = exactObject(request.Command, "type", "taskId", "threadId", "provider", "turn")
+	return b.read(ctx, request.Command, agent, false)
+}
+
+func (b *AgentReadBackend) read(ctx context.Context, command json.RawMessage, agent string, bossOperation bool) (json.RawMessage, error) {
+	var fields map[string]json.RawMessage
+	var err error
+	if bossOperation {
+		fields, err = bossOperationFields(command, "type", "sessionId", "turn")
+		if err == nil {
+			if fields["sessionId"] == nil || string(fields["sessionId"]) == "null" {
+				return nil, errors.New("missing transcript session")
+			}
+			fields["taskId"] = fields["sessionId"]
+		}
+	} else {
+		fields, err = exactObject(command, "type", "taskId", "threadId", "provider", "turn")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -92,34 +111,50 @@ func (b *AgentReadBackend) Handle(ctx context.Context, request transport.Request
 	if err != nil {
 		return nil, err
 	}
-	targetRow, err := b.Sessions.Get(target)
-	if err != nil {
-		return nil, err
-	}
-	if targetRow == nil {
-		return nil, fmt.Errorf("task %s is unknown to the daemon", target)
-	}
-	var callerRow map[string]json.RawMessage
-	if caller != "" {
-		callerRow, err = b.Sessions.Get(caller)
-		if err != nil {
-			return nil, err
+	authorize := func() error {
+		if !b.Sessions.HasSession(target) {
+			return fmt.Errorf("task %s is unknown to the daemon", target)
 		}
-	}
-	managed := func(row map[string]json.RawMessage) bool {
-		var value bool
-		_ = json.Unmarshal(row["boss_managed"], &value)
-		return value
-	}
-	if managed(targetRow) || managed(callerRow) {
-		return nil, errors.New("fixture does not support Boss-managed transcript authority")
-	}
-	var parent string
-	if callerRow != nil {
+		var callerRow map[string]json.RawMessage
+		var err error
+		var roster boss.TranscriptRoster
+		if b.DB != nil {
+			roster, err = boss.ReadTranscriptRoster(ctx, b.DB)
+			if err != nil {
+				return err
+			}
+		}
+		managed := roster.Managed(caller) || roster.Managed(target)
+		if (bossOperation || managed) && !roster.CanRead(caller, target) {
+			return errors.New("persona does not grant access to this transcript")
+		}
+		if managed {
+			return nil
+		}
+		if caller != "" && caller != target {
+			callerRow, err = b.Sessions.Get(caller)
+			if err != nil {
+				return err
+			}
+		}
+		if b.DB == nil {
+			targetRow, err := b.Sessions.Get(target)
+			if err != nil {
+				return err
+			}
+			if string(targetRow["boss_managed"]) == "true" || string(callerRow["boss_managed"]) == "true" {
+				return errors.New("Boss transcript authority unavailable")
+			}
+		}
+		var parent string
 		_ = json.Unmarshal(callerRow["side_chat_of"], &parent)
+		if caller != target && parent != target && (b.ToolsEnabled == nil || !b.ToolsEnabled()) {
+			return errors.New("agent tools are disabled")
+		}
+		return nil
 	}
-	if caller != target && parent != target && (b.ToolsEnabled == nil || !b.ToolsEnabled()) {
-		return nil, errors.New("agent tools are disabled")
+	if err := authorize(); err != nil {
+		return nil, err
 	}
 	session, err := b.Sessions.Hydrate(ctx, target)
 	if err != nil {
@@ -128,12 +163,16 @@ func (b *AgentReadBackend) Handle(ctx context.Context, request transport.Request
 	if session == nil {
 		return nil, fmt.Errorf("task %s is unknown to the daemon", target)
 	}
-	if managed(session) {
-		return nil, errors.New("fixture does not support Boss-managed transcript authority")
+	if err := authorize(); err != nil {
+		return nil, err
 	}
 	transcript, err := buildAgentTranscript(session, turn)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentSessionTranscript", "transcript": transcript}})
+	payload := map[string]any{"type": "agentSessionTranscript", "transcript": transcript}
+	if bossOperation {
+		payload = map[string]any{"type": "boss", "result": map[string]any{"type": "transcript", "transcript": transcript}}
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": payload})
 }

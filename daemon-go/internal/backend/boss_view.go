@@ -13,6 +13,8 @@ import (
 // service active, including waking the queue and chains on first activation.
 // Snapshot returns the service's current detached document after activation.
 type BossViewBackend struct {
+	History                    *AgentHistoryBackend
+	ReadSettings               func() ([]byte, error)
 	Enabled                    func(context.Context) bool
 	Activate                   func(context.Context) error
 	Snapshot                   func(context.Context) (json.RawMessage, error)
@@ -49,6 +51,43 @@ func (b *BossViewBackend) Handle(ctx context.Context, request transport.Request,
 	}
 	if err = json.Unmarshal(operation["type"], &kind); err != nil {
 		return nil, err
+	}
+	if (kind == "transcript" || kind == "historySearch") && b.History != nil {
+		if b.Enabled == nil || !b.Enabled(ctx) || b.ReadSettings == nil || b.Activate == nil || b.History.DB == nil {
+			return nil, errors.New("Boss history service is unavailable")
+		}
+		raw, err := b.ReadSettings()
+		var settings struct {
+			Boss    bool `json:"boss_experiment_enabled"`
+			Counsel bool `json:"counsel_experiment_enabled"`
+			Tools   bool `json:"agent_tools_enabled"`
+		}
+		settings.Boss = true
+		if err != nil || json.Unmarshal(raw, &settings) != nil || !settings.Boss {
+			return nil, errors.New("Boss is disabled by the experiment setting")
+		}
+		if agent != "" {
+			if b.FenceCaller != nil {
+				if err := b.FenceCaller(ctx, agent); err != nil {
+					return nil, err
+				}
+			}
+			authority, err := boss.ReadSearchAuthority(ctx, b.History.DB, agent)
+			if err != nil {
+				return nil, err
+			}
+			if authority.Counsel && !settings.Counsel {
+				return nil, errors.New("Counsel is disabled by the experiment setting")
+			}
+		}
+		if err := b.Activate(ctx); err != nil {
+			return nil, err
+		}
+		if kind == "transcript" {
+			reads := AgentReadBackend{DB: b.History.DB, Sessions: b.History.Sessions, ToolsEnabled: func() bool { return settings.Tools }}
+			return reads.read(ctx, fields["operation"], agent, true)
+		}
+		return b.History.search(ctx, fields["operation"], agent, "", true)
 	}
 	if kind == "open" && b.Open != nil {
 		if agent != "" {

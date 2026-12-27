@@ -303,6 +303,14 @@ func testCandidate(t *testing.T, host string) {
 		if !strings.Contains(string(hits), `"taskId":"`+task+`"`) {
 			t.Fatal("agent search missing caller's project")
 		}
+		transcript := send("20000000-0000-4000-8000-000000000819", map[string]any{"type": "agentReadSession", "taskId": task})
+		if !strings.Contains(string(transcript), "first prompt") {
+			t.Fatal("missing saved transcript")
+		}
+		history := send("20000000-0000-4000-8000-000000000820", map[string]any{"type": "agentHistorySearch", "query": "first prompt"})
+		if !strings.Contains(string(history), `"taskId":"`+task+`"`) {
+			t.Fatal("agent history lost saved task")
+		}
 		skillDir := filepath.Join(home, ".agents", "skills", "fixture")
 		if err := os.MkdirAll(skillDir, 0700); err != nil {
 			t.Fatal(err)
@@ -426,6 +434,14 @@ func testCandidate(t *testing.T, host string) {
 			return reply.Result.Session.ID
 		}
 		firstChat := openChat("20000000-0000-4000-8000-000000000034")
+		bossHistory := send("20000000-0000-4000-8000-000000000821", map[string]any{"type": "boss", "operation": map[string]any{"type": "historySearch", "query": "first prompt"}})
+		if !strings.Contains(string(bossHistory), `"taskId":"`+task+`"`) || !strings.Contains(string(bossHistory), `"type":"historySearch"`) {
+			t.Fatal("Boss history missed ordinary task")
+		}
+		bossTranscript := send("20000000-0000-4000-8000-000000000822", map[string]any{"type": "boss", "operation": map[string]any{"type": "transcript", "sessionId": task}})
+		if !strings.Contains(string(bossTranscript), "first prompt") || !strings.Contains(string(bossTranscript), `"type":"transcript"`) {
+			t.Fatal("Boss transcript did not open history hit")
+		}
 		if reopened := openChat("20000000-0000-4000-8000-000000000035"); reopened != firstChat {
 			t.Fatalf("Boss reopen replaced %s with %s", firstChat, reopened)
 		}

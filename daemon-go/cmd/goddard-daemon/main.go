@@ -154,15 +154,18 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	workspaceFiles.ReadSubmissionSettings = readSettings
 	workspaceFiles.SubmissionDataRoot = root
 	workspaceFiles.SubmissionProjectless = projectless
-	search := &backend.AgentSearchBackend{DB: state.DB, Sessions: state.Live, Fallback: assets, ToolsEnabled: func() bool {
+	toolsEnabled := func() bool {
 		raw, err := readSettings()
 		var settings struct {
 			Enabled bool `json:"agent_tools_enabled"`
 		}
 		return err == nil && json.Unmarshal(raw, &settings) == nil && settings.Enabled
-	}}
+	}
+	search := &backend.AgentSearchBackend{DB: state.DB, Sessions: state.Live, Fallback: assets, ToolsEnabled: toolsEnabled}
+	history := &backend.AgentHistoryBackend{DB: state.DB, Sessions: state.Live, ToolsEnabled: toolsEnabled, Fallback: search}
+	agentReads := &backend.AgentReadBackend{DB: state.DB, Sessions: state.Live, Fallback: history, ToolsEnabled: toolsEnabled}
 	drafts := &backend.ComposerDraftBackend{
-		Store: storage.NewComposerDraftStore(root), Fallback: search,
+		Store: storage.NewComposerDraftStore(root), Fallback: agentReads,
 		Enabled: func(context.Context) bool {
 			raw, err := readSettings()
 			if err != nil {

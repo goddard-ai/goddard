@@ -3,9 +3,11 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
+	"github.com/goddard-ai/goddard/daemon-go/internal/boss"
 	"github.com/goddard-ai/goddard/daemon-go/internal/storage"
 	"github.com/goddard-ai/goddard/daemon-go/internal/transport"
 )
@@ -47,10 +49,10 @@ func TestAgentReadScopeAndThreadResolution(t *testing.T) {
 	if err = live.Put(other); err != nil {
 		t.Fatal(err)
 	}
-	boss := clone(managed)
-	boss["provider_cursor"] = json.RawMessage(`null`)
-	boss["boss_managed"] = json.RawMessage(`true`)
-	if err = live.Put(boss); err != nil {
+	managedRow := clone(managed)
+	managedRow["provider_cursor"] = json.RawMessage(`null`)
+	managedRow["boss_managed"] = json.RawMessage(`true`)
+	if err = live.Put(managedRow); err != nil {
 		t.Fatal(err)
 	}
 	enabled := false
@@ -102,5 +104,34 @@ func TestAgentReadScopeAndThreadResolution(t *testing.T) {
 	}
 	if _, err := read("", map[string]any{"type": "agentReadSession"}); err == nil {
 		t.Fatal("unscoped read without target accepted")
+	}
+
+	b.DB = db
+	enabled = false
+	roster := fmt.Sprintf(`{"employees":[{"sessionId":"%s"},{"sessionId":"%s","supervisorId":"%s"},{"sessionId":"%s","supervisorId":"%s"}]}`, fixtureID, foreign, fixtureID, managed, foreign)
+	rev, err := boss.SaveSnapshot(t.Context(), db, nil, json.RawMessage(roster))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := map[string]any{"type": "agentReadSession", "taskId": managed}
+	if got, err := read(fixtureID, cmd); err != nil || got.TaskID != managed {
+		t.Fatalf("indirect supervisor denied: %v", err)
+	}
+	if _, err := read(managed, map[string]any{"type": "agentReadSession", "taskId": fixtureID}); err == nil {
+		t.Fatal("employee read supervisor")
+	}
+	if _, err := read(side, cmd); err == nil {
+		t.Fatal("unrelated caller read managed task")
+	}
+	if _, err := read("", cmd); err != nil {
+		t.Fatalf("human denied managed task: %v", err)
+	}
+	// Change the chain to a cycle detached from the former supervisor.
+	roster = strings.Replace(roster, `"supervisorId":"`+fixtureID+`"`, `"supervisorId":"`+managed+`"`, 1)
+	if _, err := boss.SaveSnapshot(t.Context(), db, &rev, json.RawMessage(roster)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := read(fixtureID, cmd); err == nil {
+		t.Fatal("stale grant survived supervision change")
 	}
 }

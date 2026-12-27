@@ -31,7 +31,7 @@ func startBoss(ctx context.Context, state *startup.State, runtime *backend.Stabl
 		return nil, err
 	}
 	return startup.StartBossDispatch(ctx, state.DB, state.Owner, runtime, startup.BossDispatchConfig{
-		Broker: broker, ValidatePath: bossWorkspace, CoordinatorAgentHelper: helper,
+		ReadSettings: readSettings, Broker: broker, ValidatePath: bossWorkspace, CoordinatorAgentHelper: helper,
 		ResolveBinary: configuredProviderResolver(probe, readSettings),
 		Summon: func(gate *boss.PromptAuthorityGate, wake func()) *backend.BossSummonBackend {
 			return startup.BossSummon(state.DB, runtime, gate, wake, bossWorkspace)

@@ -102,7 +102,18 @@ func (b *AgentHistoryBackend) Handle(ctx context.Context, request transport.Requ
 		}
 		return b.Fallback.Handle(ctx, request, agent)
 	}
-	fields, err := exactObject(request.Command, "type", "query", "project", "person", "after", "before", "kind", "limit", "offset")
+	return b.search(ctx, request.Command, agent, request.SessionID, false)
+}
+
+func (b *AgentHistoryBackend) search(ctx context.Context, raw json.RawMessage, agent, sessionID string, bossOperation bool) (json.RawMessage, error) {
+	names := []string{"type", "query", "project", "person", "after", "before", "kind", "limit", "offset"}
+	var fields map[string]json.RawMessage
+	var err error
+	if bossOperation {
+		fields, err = bossOperationFields(raw, names...)
+	} else {
+		fields, err = exactObject(raw, names...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -172,122 +183,56 @@ func (b *AgentHistoryBackend) Handle(ctx context.Context, request transport.Requ
 	if len(terms) == 0 && project == nil && person == nil && filterKind == nil && after == nil && before == nil {
 		return nil, errors.New("history search needs query text or at least one filter")
 	}
-	if b.ToolsEnabled == nil || !b.ToolsEnabled() {
-		return nil, errors.New("agent tools are disabled")
-	}
 	if b.DB == nil || b.Sessions == nil {
 		return nil, errors.New("history search is unavailable")
 	}
 	caller := agent
-	if caller == "" {
-		caller = request.SessionID
+	if caller == "" && !bossOperation {
+		caller = sessionID
 	}
-	caller, err = wireuuid.Normalize(caller)
-	if err != nil || caller == nilTask {
-		return nil, errors.New("history search needs a calling task to scope to")
-	}
-	projects, entries := b.Sessions.CatalogSnapshot()
-	sessions := map[string]map[string]json.RawMessage{}
-	for _, entry := range entries {
-		var id string
-		if json.Unmarshal(entry.Projection["id"], &id) == nil {
-			sessions[id] = entry.Projection
+	if caller != "" || !bossOperation {
+		caller, err = wireuuid.Normalize(caller)
+		if err != nil || caller == nilTask {
+			return nil, errors.New("history search needs a calling task to scope to")
 		}
 	}
-	callerRow := sessions[caller]
-	if callerRow == nil {
-		return nil, fmt.Errorf("task %s is unknown to the daemon", caller)
+	scope := func() (historyScope, error) {
+		return b.historyScope(ctx, caller, agent != "", bossOperation, project, person, filterKind)
 	}
-	var own string
-	var managed bool
-	_ = json.Unmarshal(callerRow["project_id"], &own)
-	_ = json.Unmarshal(callerRow["boss_managed"], &managed)
-	if managed {
-		return nil, errors.New("fixture does not support Boss-managed history authority")
+	initial, err := scope()
+	if err != nil {
+		return nil, err
 	}
-	name := ""
-	for _, p := range projects {
-		if p.ID == own {
-			name = p.Name
-			break
-		}
-	}
-	if project != nil {
-		resolved := ""
-		if id, e := wireuuid.Normalize(*project); e == nil {
-			for _, p := range projects {
-				if p.ID == id {
-					resolved = id
-					break
-				}
-			}
-		} else {
-			for _, p := range projects {
-				if asciiSearchLower(p.Name) == asciiSearchLower(*project) {
-					resolved = p.ID
-					break
-				}
-			}
-		}
-		if resolved != own {
-			return nil, fmt.Errorf("project `%s` is not this task's project", *project)
-		}
-	}
-	// Person and managed-record classification require the Boss roster, which
-	// the experimental fixture deliberately does not own.
-	if person != nil {
-		return nil, errors.New("fixture does not support history person resolution")
-	}
-	ids := []string{}
-	for id, row := range sessions {
-		var p string
-		var isManaged bool
-		_ = json.Unmarshal(row["project_id"], &p)
-		if p != own {
-			continue
-		}
-		_ = json.Unmarshal(row["boss_managed"], &isManaged)
-		planning := bytes.TrimSpace(row["planning"])
-		if isManaged || len(planning) > 0 && !bytes.Equal(planning, []byte("null")) {
-			return nil, errors.New("fixture does not support Boss-managed history authority")
-		}
-		if filterKind == nil || *filterKind == "task" {
-			ids = append(ids, id)
-		}
+	ids := make([]string, 0, len(initial.allowed))
+	scanned := map[string]bool{}
+	for id := range initial.allowed {
+		ids = append(ids, id)
+		scanned[initial.kinds[id]] = true
 	}
 	rows, total, err := searchHistoryMessages(ctx, b.DB, terms, after, before, limit, offset, ids)
 	if err != nil {
 		return nil, err
 	}
-	// Recheck scope after the scan before returning transcript content.
-	_, entries = b.Sessions.CatalogSnapshot()
-	current := map[string]map[string]json.RawMessage{}
-	for _, entry := range entries {
-		var id string
-		if json.Unmarshal(entry.Projection["id"], &id) == nil {
-			current[id] = entry.Projection
-		}
+	current, err := scope()
+	if err != nil {
+		return nil, err
 	}
-	valid := func(row map[string]json.RawMessage) bool {
-		if row == nil {
-			return false
-		}
-		var p string
-		var m bool
-		_ = json.Unmarshal(row["project_id"], &p)
-		_ = json.Unmarshal(row["boss_managed"], &m)
-		planning := bytes.TrimSpace(row["planning"])
-		return p == own && !m && (len(planning) == 0 || bytes.Equal(planning, []byte("null")))
-	}
-	if !valid(current[caller]) {
-		return nil, errors.New("history search scope changed")
-	}
-	hits := []map[string]any{}
-	for _, row := range rows {
-		state := current[row.SessionID]
-		if !valid(state) {
+	// Recheck every scanned identity, including records contributing only to totals.
+	for _, id := range ids {
+		if current.sessions[id] != nil && !current.allowed[id] {
 			return nil, errors.New("history search scope changed")
 		}
+	}
+	gone := 0
+	hits := []map[string]any{}
+	for _, row := range rows {
+		state := current.sessions[row.SessionID]
+		if state == nil {
+			gone++
+			continue
+		}
+		var projectID string
+		_ = json.Unmarshal(state["project_id"], &projectID)
 		var status string
 		var created, updated uint64
 		var archived *uint64
@@ -295,27 +240,49 @@ func (b *AgentHistoryBackend) Handle(ctx context.Context, request transport.Requ
 		_ = json.Unmarshal(state["created_at"], &created)
 		_ = json.Unmarshal(state["updated_at"], &updated)
 		_ = json.Unmarshal(state["archived_at"], &archived)
-		hit := map[string]any{"taskId": row.SessionID, "kind": "task", "title": historyTitle(state), "project": name, "status": status, "archived": archived != nil, "createdAt": created, "updatedAt": updated, "messageId": row.MessageID, "role": row.Source, "excerpt": row.Excerpt, "excerptMatched": row.ExcerptMatched, "excerptAt": row.CreatedAt, "matchedTerms": row.MatchedTerms, "titleMatched": row.TitleMatched, "matchedMessages": row.MatchedMessages}
-		if row.SentByTask != nil {
-			if sender := current[*row.SentByTask]; sender != nil {
-				hit["recordedBy"] = historyTitle(sender)
-			}
+		hit := map[string]any{"taskId": row.SessionID, "kind": current.kinds[row.SessionID], "title": historyTitle(state),
+			"project": current.projects[projectID], "status": status, "archived": archived != nil,
+			"createdAt": created, "updatedAt": updated,
+			"messageId": row.MessageID, "role": row.Source,
+			"excerpt": row.Excerpt, "excerptMatched": row.ExcerptMatched, "excerptAt": row.CreatedAt,
+			"matchedTerms": row.MatchedTerms, "titleMatched": row.TitleMatched, "matchedMessages": row.MatchedMessages,
 		}
+		current.addIdentity(hit, row)
 		hits = append(hits, hit)
 	}
 	notes := []string{"archived records are purged about 30 days after archiving; purged or never-retained records cannot appear"}
 	if dropped {
 		notes = append(notes, "the query kept its first 24 terms; later terms were dropped")
 	}
+	if initial.excluded > 0 {
+		notes = append(notes, fmt.Sprintf("%d records inside the requested scope are outside this credential's access and were not searched", initial.excluded))
+	}
+	if person != nil && initial.personMatches > 1 {
+		notes = append(notes, fmt.Sprintf("person `%s` matched %d identities — their records are combined", *person, initial.personMatches))
+	}
+	if gone > 0 {
+		notes = append(notes, fmt.Sprintf("%d matched records left the live list while the search ran", gone))
+	}
 	kinds := []string{}
-	if len(ids) > 0 {
-		kinds = append(kinds, "task")
+	for _, kind := range []string{"task", "employee", "boss", "plan"} {
+		if scanned[kind] {
+			kinds = append(kinds, kind)
+		}
 	}
 	returned := uint64(len(hits))
 	truncated := offset+returned < total
-	coverage := map[string]any{"scope": fmt.Sprintf("project '%s' — its task transcripts, including archived records", name), "includesArchived": true, "kinds": kinds, "sourcesScanned": len(ids), "sourcesMatched": total, "returned": returned, "truncated": truncated, "excludedByAccess": 0, "notes": notes}
+	coverage := map[string]any{"scope": initial.description, "includesArchived": true, "kinds": kinds,
+		"sourcesScanned": len(ids), "sourcesMatched": total,
+		"returned": returned, "truncated": truncated,
+		"excludedByAccess": initial.excluded, "notes": notes,
+	}
 	if truncated {
 		coverage["nextOffset"] = offset + returned
 	}
-	return json.Marshal(map[string]any{"status": "ok", "payload": map[string]any{"type": "agentHistorySearch", "result": map[string]any{"query": *query, "hits": hits, "coverage": coverage}}})
+	result := map[string]any{"query": *query, "hits": hits, "coverage": coverage}
+	payload := map[string]any{"type": "agentHistorySearch", "result": result}
+	if bossOperation {
+		payload = map[string]any{"type": "boss", "result": map[string]any{"type": "historySearch", "result": result}}
+	}
+	return json.Marshal(map[string]any{"status": "ok", "payload": payload})
 }
