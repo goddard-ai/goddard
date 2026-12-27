@@ -28,8 +28,19 @@ export function planPassage(
   text: string,
   context?: string,
 ): AnnotationPassage | null {
+  if (!session) return null
+  return markdownPassage(path, source, text, context, session)
+}
+
+export function markdownPassage(
+  path: string,
+  source: string,
+  text: string,
+  context?: string,
+  session?: string,
+): AnnotationPassage | null {
   const quote = flat(text)
-  if (!quote || !session) return null
+  if (!quote) return null
   const tree = fromMarkdown(source, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] })
   let painted = ''
   const blocks = tree.children.flatMap((node, index) => {
@@ -74,13 +85,13 @@ export function planPassage(
     blockIndex: first.index,
     file: {
       ...passage.file,
-      plan_session: session,
+      ...(session ? { plan_session: session } : {}),
       ...(exact ? { source: text } : { start: 0, end: 0 }),
     },
   }
 }
 
-export function planSelection(selection: TranscriptSelection | null, owner: Element) {
+export function markdownSelection(selection: TranscriptSelection | null, owner: Element) {
   if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return null
   const { anchorNode, focusNode } = selection
   if (!anchorNode || !focusNode || !owner.contains(anchorNode) || !owner.contains(focusNode))

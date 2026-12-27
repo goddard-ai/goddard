@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { Command, WakuClient } from '@waku/client'
-import { planPassage, planSelection } from './plan-annotation'
+import { markdownPassage, planPassage, markdownSelection } from './plan-annotation'
 import { appendPassageToDraft, pinPassage, type TranscriptSelection } from './transcript-annotation'
 import { prepareAnnotationSubmission } from './annotation-submission'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -72,9 +72,9 @@ test('selection endpoints must both belong to the plan panel', () => {
     toString: () => 'here',
     removeAllRanges() {},
   } as TranscriptSelection
-  expect(planSelection(selection, owner)).toEqual({ text: 'here', context: 'text here' })
-  expect(planSelection({ ...selection, focusNode: {} as Element }, owner)).toBeNull()
-  expect(planSelection({ ...selection, isCollapsed: true }, owner)).toBeNull()
+  expect(markdownSelection(selection, owner)).toEqual({ text: 'here', context: 'text here' })
+  expect(markdownSelection({ ...selection, focusNode: {} as Element }, owner)).toBeNull()
+  expect(markdownSelection({ ...selection, isCollapsed: true }, owner)).toBeNull()
 })
 
 test('plan annotations are staged only on their owning draft and preserve previous quotes', async () => {
@@ -119,4 +119,35 @@ test('plan annotations are staged only on their owning draft and preserve previo
       },
     ],
   })
+})
+
+test('worktree preview quotes use file rows and UTF-8 ranges without a plan owner', () => {
+  const passage = markdownPassage('docs/readme.md', '# Café\n\nReview 😀 here', '😀 here')!
+  const annotation = pinPassage([], passage, 'explain')
+  expect(annotation.file).toEqual({
+    path: 'docs/readme.md',
+    start: 16,
+    end: 25,
+    source: '😀 here',
+    start_line: 3,
+    end_line: 3,
+  })
+  expect(annotation.spans[0]).toMatchObject({
+    row: 'file-preview-docs/readme.md',
+    index: 65536,
+    text: '😀 here',
+    end: 9,
+  })
+  expect(prepareAnnotationSubmission([annotation], '').providerPrefix).toContain('@docs/readme.md')
+})
+
+test('worktree quotes crossing formatting keep the painted text and covering lines', () => {
+  const source = 'A **bold** [label](hidden.md)\n\nNext paragraph'
+  const passage = markdownPassage('a.md', source, 'bold label\n\nNext')!
+  const annotation = pinPassage([], passage, '')
+  expect(annotation.file).toEqual({ path: 'a.md', start: 0, end: 0, start_line: 1, end_line: 3 })
+  expect(annotation.spans[0].row).toBe('file-preview-a.md')
+  expect(prepareAnnotationSubmission([annotation], '').providerPrefix).toContain('bold label')
+  expect(markdownPassage('a.md', source, 'hidden.md')).toBeNull()
+  expect(markdownPassage('a.md', 'repeat\n\nrepeat', 'repeat')).toBeNull()
 })

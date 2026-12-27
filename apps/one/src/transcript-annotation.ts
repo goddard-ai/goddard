@@ -109,7 +109,7 @@ export function pinPassage(
         row: passage.file?.plan_session
           ? 'plan-preview-' + passage.file.plan_session
           : passage.file
-            ? 'file:' + passage.file.path
+            ? (passage.blockIndex != null ? 'file-preview-' : 'file:') + passage.file.path
             : 'message-' + passage.messageId,
         index: (passage.blockIndex ?? 0) * 65536,
         start: 0,

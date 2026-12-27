@@ -20,7 +20,8 @@ import { WorkspaceTree } from './workspace-tree'
 import { fileTreeParents } from './workspace-tree-data'
 import { workspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
-import { AnnotationOffer } from './annotation-offer'
+import { markdownPassage, markdownSelection } from './plan-annotation'
+import { AnnotationOffer, annotationSelection } from './annotation-offer'
 import {
   annotationWorkspacePath,
   selectedFilePassage,
@@ -101,6 +102,7 @@ export function GitFilePreview({
   }, [tree, cwd, repository, target.path, target.root])
   const input = useRef<HTMLTextAreaElement | null>(null)
   const body = useRef<HTMLDivElement | null>(null)
+  const preview = useRef<HTMLDivElement | null>(null)
   const lineInput = useRef<HTMLInputElement>(null)
   const lineJumpKey = JSON.stringify([key, taskId, privateTask])
   const [lineJump, setLineJump] = useState<{
@@ -424,9 +426,25 @@ export function GitFilePreview({
           )}
           {onAnnotate && target.source === 'worktree' && annotationPath && state.base !== null && (
             <AnnotationOffer
-              key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask])}
+              key={JSON.stringify([daemon, cwd, taskId, target.path, privateTask, showMarkdown, showWireframe])}
               owner={body}
               read={(event) => {
+                if (showMarkdown) {
+                  const root = preview.current
+                  const target = event.type === 'keydown' ? document.activeElement : event.target as Node
+                  if (!root || !root.contains(target) || state.text !== editor.getSnapshot().text) return null
+                  const selection = markdownSelection(annotationSelection(), root)
+                  if (!selection) return null
+                  const passage = markdownPassage(annotationPath, state.text, selection.text, selection.context)
+                  if (!passage) {
+                    if (event.type === 'keydown')
+                      setAnnotationError('Select a longer passage to locate it in the file.')
+                    return null
+                  }
+                  setAnnotationError(null)
+                  if (event.type === 'pointerup' && !root.contains(document.activeElement)) root.focus()
+                  return passage
+                }
                 const field = input.current
                 if (
                   !field ||
@@ -451,10 +469,11 @@ export function GitFilePreview({
                 )
               }}
               clear={() => {
+                if (showMarkdown) return annotationSelection()?.removeAllRanges()
                 const field = input.current
                 if (field) field.setSelectionRange(field.selectionEnd, field.selectionEnd)
               }}
-              focus={() => input.current?.focus()}
+              focus={() => (showMarkdown ? preview.current : input.current)?.focus()}
               commit={(passage, comment) => {
                 try {
                   onAnnotate(passage, comment)
@@ -477,9 +496,9 @@ export function GitFilePreview({
           ) : showWireframe && wireframeFile ? (
             <FileWireframeView key={lineJumpKey} owner={wireframeFile} path={target.path} text={state.text} />
           ) : showMarkdown ? (
-            <div className={styles.markdown} aria-label="Markdown preview">
+            <div ref={preview} tabIndex={0} className={styles.markdown} aria-label="Markdown preview">
               {previewError && <p role="alert">{previewError}</p>}
-              <Markdown source={state.text} onLinkPress={openMarkdownLink} />
+              <Markdown userSelect="text" source={state.text} onLinkPress={openMarkdownLink} />
             </div>
           ) : target.source !== 'worktree' ? (
             <TextArea

@@ -6,7 +6,7 @@ import { DesktopSidePanel } from './desktop-side-panel'
 import { AnnotationOffer, annotationSelection } from './annotation-offer'
 import { existingPlanPassage, pressedPlanPassage } from './plan-annotation-edit'
 import type { createComposerDraftStore } from './composer-draft-store'
-import { planPassage, planSelection } from './plan-annotation'
+import { planPassage, markdownSelection } from './plan-annotation'
 import type { AnnotationPassage } from './transcript-annotation'
 import { SurfaceStrip } from './surface-chooser'
 import {
@@ -221,7 +221,7 @@ function PlanReader({
             const start = press.current
             press.current = null
             const selection = annotationSelection()
-            const selected = planSelection(selection, root)
+            const selected = markdownSelection(selection, root)
             if (!selected) {
               const pointer = event as PointerEvent
               if (
