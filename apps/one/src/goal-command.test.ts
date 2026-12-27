@@ -4,6 +4,7 @@ import type { CompactTarget } from './compact-context'
 import { newTask } from './new-task'
 import {
   dispatchGoal,
+  pauseNativeGoalForDecision,
   goalAction,
   goalUsage,
   saveObjective,
@@ -177,4 +178,58 @@ test('an acknowledged clear that did not persist reports a conflict', async () =
   state.session.thread_goal = { ...goal, managedId: 'original' }
   state.ignoreSave = true
   await expect(submit('/goal clear')).rejects.toThrow('not cleared')
+})
+
+test('a decision pauses only the still-current native goal after runtime attachment', async () => {
+  for (const change of [
+    'none',
+    'queue',
+    'new-turn',
+    'goal',
+    'rewind',
+    'busy',
+    'offline',
+    'managed',
+  ]) {
+    const { target, state, calls } = fixture()
+    const task = {
+      ...target.task,
+      thread_goal: { ...goal, status: 'active' as const },
+      turns: [{ id: 'turn', status: 'completed' } as AgentSession['turns'][number]],
+    }
+    state.session = task
+    const changed = await pauseNativeGoalForDecision(
+      target.client,
+      task,
+      target.current,
+      async () => {
+        if (change === 'queue')
+          state.session = { ...task, queued_messages: [{ id: 'queued' } as any] }
+        if (change === 'new-turn')
+          state.session = { ...task, turns: [{ ...task.turns[0]!, id: 'replacement' }] }
+        if (change === 'goal')
+          state.session = { ...task, thread_goal: { ...task.thread_goal, objective: 'different' } }
+        if (change === 'rewind') state.session = { ...task, history_generation: 1 }
+        if (change === 'busy') state.session = { ...task, status: 'working' }
+        if (change === 'offline') state.active = false
+        if (change === 'managed')
+          state.session = { ...task, thread_goal: { ...task.thread_goal, managedId: 'managed' } }
+      },
+    )
+    expect(changed).toBe(change === 'none')
+    expect(calls.filter((c) => c.command.type === 'goal')).toEqual(
+      change === 'none'
+        ? [
+            {
+              id: task.id,
+              runtime: 'owner',
+              command: {
+                type: 'goal',
+                operation: { kind: 'set', objective: null, status: 'paused', replace: false },
+              },
+            },
+          ]
+        : [],
+    )
+  }
 })

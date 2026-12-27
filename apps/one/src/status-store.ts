@@ -92,6 +92,7 @@ export async function witnessStatus(client: WakuClient, task: AgentSession, sett
       generation: task.history_generation ?? 0,
       ...verdict,
     }
+    return verdict.visible.some((marker) => marker.id === 'decision')
   } catch {
     // Missing verdicts leave ordinary composer and transcript behavior intact.
   } finally {

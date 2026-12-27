@@ -7,6 +7,7 @@ import {
   type GoalOperation,
   type SlashCommand,
   type ThreadGoal,
+  type WakuClient,
 } from '@waku/client'
 import { discoverTaskCommands } from './command-submission'
 import type { CompactTarget } from './compact-context'
@@ -227,6 +228,94 @@ export async function dispatchGoal(
     }
     const result = await client.request({ type: 'goal', operation }, task.id, runtime)
     if (result.type !== 'ack') throw new Error('Could not confirm the goal request.')
+  })
+}
+
+// A turn-status answer can arrive well after the user has resumed work.
+// Recheck the turn, queue and goal after attaching, just before dispatch.
+export async function pauseNativeGoalForDecision(
+  client: WakuClient,
+  task: AgentSession,
+  current: () => boolean,
+  observe: () => Promise<void>,
+) {
+  const goal = task.thread_goal
+  const turn = task.turns.at(-1)
+  const active = () => current() && client.connected
+  if (
+    !active() ||
+    task.provider !== 'codex' ||
+    goal?.status !== 'active' ||
+    goal.managedId ||
+    turn?.status !== 'completed' ||
+    task.queued_messages?.length ||
+    task.incognito ||
+    task.boss_managed ||
+    task.planning ||
+    task.status !== 'idle' ||
+    task.archived_at != null ||
+    task.workspace?.kind === 'newWorktree' ||
+    (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
+  )
+    return false
+  const objective = goal.objective
+  const turnId = turn.id
+  async function latest() {
+    if (!active()) return false
+    const response = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    const fresh = response.type === 'session' && response.session
+    return (
+      active() &&
+      !!fresh &&
+      fresh.id === task.id &&
+      fresh.project_id === task.project_id &&
+      fresh.status === 'idle' &&
+      !fresh.queued_messages?.length &&
+      !fresh.incognito &&
+      !fresh.boss_managed &&
+      !fresh.planning &&
+      fresh.archived_at == null &&
+      fresh.thread_goal?.status === 'active' &&
+      !fresh.thread_goal.managedId &&
+      fresh.thread_goal.objective === objective &&
+      fresh.turns.at(-1)?.id === turnId &&
+      fresh.turns.at(-1)?.status === 'completed' &&
+      (fresh.history_generation ?? 0) === (task.history_generation ?? 0) &&
+      JSON.stringify(fresh.workspace) === JSON.stringify(task.workspace) &&
+      sameSessionRuntimeOptions(fresh, task)
+    )
+  }
+  return withWorkspaceUse(task.id, async () => {
+    if (!(await latest())) return false
+    const attached = await client.request({ type: 'attachSession' }, task.id)
+    if (!active() || attached.type !== 'sessionRuntime') return false
+    let runtime = attached.runtimeId
+    if (!runtime) {
+      const catalog = await client.request({ type: 'loadTaskState' })
+      const project =
+        catalog.type === 'taskState' && catalog.projects.find((row) => row.id === task.project_id)
+      if (!project || !(await latest())) return false
+      const cwd = task.workspace?.kind === 'worktree' ? task.workspace.path : project.path
+      runtime = await startTaskRuntime(
+        client,
+        task,
+        cwd,
+        () => {
+          if (!active()) throw new Error('The task changed before the goal could pause.')
+        },
+        'ifAbsent',
+      )
+    }
+    if (!active()) return false
+    await observe()
+    if (!(await latest())) return false
+    const result = await client.request(
+      { type: 'goal', operation: goalStatus('paused') },
+      task.id,
+      runtime,
+    )
+    if (result.type !== 'ack') throw new Error('Could not confirm the goal pause.')
+    return true
   })
 }
 

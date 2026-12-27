@@ -1,3 +1,4 @@
+import { pauseNativeGoalForDecision } from './goal-command'
 import { forgetStatus, witnessStatus } from './status-store'
 import { forgetPredictions, witnessTurn } from './next-action'
 import { createTitleReviewer } from './title-quality'
@@ -372,7 +373,7 @@ export function createFollowUpStore(
       // Only settle a turn this connection saw running. Opening history must never launch work.
       const settled = !busy && activeTurns.has(taskId)
       witnessTurn(current, task, settled)
-      void witnessStatus(current, task, settled)
+      const status = witnessStatus(current, task, settled)
       if (busy) activeTurns.add(taskId)
       else if (activeTurns.delete(taskId)) {
         const valid = () =>
@@ -381,13 +382,21 @@ export function createFollowUpStore(
         void reviewTitle(current, task, valid).then(changed => {
           if (changed && valid()) onChange()
         })
-        if (task.thread_goal?.managedId && !queue.length) void settleManagedGoal(
-          current,
-          task,
-          valid,
-          () => beforeDispatch(taskId),
-          () => observe(task, current),
-        ).then(
+        if (task.thread_goal?.status === 'active' && !queue.length) void status.then(needsDecision => {
+          if (!valid()) return false
+          if (!task.thread_goal?.managedId) {
+            if (!needsDecision) return false
+            return pauseNativeGoalForDecision(current, task, valid, () => observe(task, current))
+          }
+          return settleManagedGoal(
+            current,
+            task,
+            valid,
+            () => beforeDispatch(taskId),
+            () => observe(task, current),
+            needsDecision,
+          )
+        }).then(
           (changed) => {
             if (changed && valid()) {
               onChange()

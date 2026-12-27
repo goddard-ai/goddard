@@ -1,0 +1,1 @@
+- In One, active goals pause when Jev identifies a decision that needs your input.

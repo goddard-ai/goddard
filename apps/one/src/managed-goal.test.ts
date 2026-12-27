@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
+import { suggestions } from './suggestion-settings'
 import { newTask } from './new-task'
 import { createFollowUpStore } from './follow-up-store'
 import {
@@ -56,6 +57,24 @@ function fixture() {
         case 'claimManagedGoalTurn':
           return { type: 'managedGoalTurnClaimed', claimed: state.claim }
         case 'evaluate':
+          if (command.feature === 'turn-status')
+            return {
+              type: 'evaluation',
+              evaluation: {
+                answers: {
+                  ending: {
+                    type: 'choice',
+                    choice: 'awaiting-input',
+                    probabilities: { 'awaiting-input': 0.8 },
+                  },
+                  'awaiting-input-kind': {
+                    type: 'choice',
+                    choice: 'decision',
+                    probabilities: { decision: 0.7 },
+                  },
+                },
+              },
+            }
           state.onEvaluate()
           return {
             type: 'evaluation',
@@ -239,5 +258,33 @@ test('parked goal starts require the claim and yield to actual user input', asyn
         prompt: entry.content,
       })
     } else expect(calls.some((c) => c.command.type === 'saveTaskState')).toBe(false)
+  }
+})
+
+test('a witnessed decision claims the managed turn and pauses before any hidden continuation', async () => {
+  const enabled = suggestions.state.markers
+  suggestions.state.markers = true
+  const { client, task, state, calls } = fixture()
+  const queue = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+  )
+  try {
+    queue.setClient(client)
+    state.task = { ...task, status: 'working' }
+    await queue.refresh(task.id)
+    state.task = task
+    await queue.refresh(task.id)
+    await Bun.sleep(0)
+    expect(state.task.thread_goal).toMatchObject({ status: 'paused', managedLastTurn: 'turn' })
+    expect(calls.filter((c) => c.command.type === 'claimManagedGoalTurn')).toHaveLength(1)
+    expect(
+      calls.filter((c) => c.command.type === 'evaluate').map((c) => c.command.feature),
+    ).toEqual(['turn-status'])
+    expect(calls.some((c) => c.command.type === 'promptWithConfiguration')).toBe(false)
+  } finally {
+    queue.setClient(null)
+    suggestions.state.markers = enabled
   }
 })

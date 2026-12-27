@@ -163,16 +163,20 @@ export async function settleManagedGoal(
   current: () => boolean,
   beforeDispatch: () => Promise<void>,
   observe: () => Promise<void>,
+  needsDecision = false,
 ) {
   const parked = parkedGoal(task)
   const settled = parked ?? settledGoal(task)
   if (!settled || !current()) return false
   const { goalId, turnId, objective } = settled
   let status: ThreadGoalStatus | null
-  if ('entry' in settled) {
+  // A confirmed user decision supersedes the ordinary continuation check.
+  // Claim the turn even when pausing so another client cannot send a reminder.
+  const pause = needsDecision && !parked && task.turns.at(-1)?.status === 'completed'
+  if ('entry' in settled || pause) {
     const claim = await client.request({ type: 'claimManagedGoalTurn', goalId, turnId }, task.id)
     if (claim.type !== 'managedGoalTurnClaimed' || !claim.claimed) return false
-    status = 'active'
+    status = pause ? 'paused' : 'active'
   } else status = await evaluateGoal(client, task, settled, current)
   if (!status || !current()) return false
   async function reload(expectParked = false) {
