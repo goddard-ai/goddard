@@ -1939,6 +1939,9 @@ async function runSmoke() {
       client.disconnect()
       client = await connect(daemon, true)
       return client
+    }, async () => {
+      const sibling = await connect(daemon, true)
+      return { client: sibling, async close() { sibling.disconnect() } }
     })
     client.disconnect()
     await daemon.stop()
@@ -2143,7 +2146,7 @@ async function runSmoke() {
   await checkDirectRemote(address, task, project)
   if (process.env.GODDARD_ONE_SMOKE_SSH === '1') {
     for (const release of ['missing', 'valid', 'bad-checksum'] as const)
-      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect) => {
+      await checkSshRemote(resolve(bundle), task, project, release, async (client, directory, reconnect, openSibling) => {
         const repository = join(directory, 'git-review')
         const worktree = join(directory, 'git-review-worktree')
         await createRepository(repository)
@@ -2205,7 +2208,7 @@ async function runSmoke() {
         await mkdir(attentionDirectory)
         const attentionCheckout = join(attentionDirectory, 'project')
         await createRepository(attentionCheckout)
-        await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect)
+        await checkAttention(await reconnect(), attentionDirectory, attentionCheckout, reconnect, openSibling)
         const firstRepository = join(directory, 'first-prompt')
         await createRepository(firstRepository)
         await checkRemoteFirstPrompt(

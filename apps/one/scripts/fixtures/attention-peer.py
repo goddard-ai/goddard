@@ -35,11 +35,21 @@ for line in sys.stdin:
             "method": "item/commandExecution/requestApproval",
             "params": {**scope, "itemId": "example", "command": "example-command"},
         })
-    elif method is None and request in ("approval", "input"):
+    elif method is None and request in ("approval", "scope", "input"):
         with open("decisions.jsonl", "a") as log:
             log.write(json.dumps(message) + "\n")
         notify("serverRequest/resolved", requestId=request)
         if request == "approval":
+            emit({
+                "id": "scope",
+                "method": "item/tool/requestUserInput",
+                "params": {
+                    **scope,
+                    "itemId": "scope",
+                    "questions": [{"id": "note", "question": "Which project?"}],
+                },
+            })
+        elif request == "scope":
             emit({
                 "id": "input",
                 "method": "item/tool/requestUserInput",

@@ -88,25 +88,31 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
   )
   const first = { hostId: 'a', identity: {}, projectId: 'project', sessionId: 'same' }
   const answers: string[] = []
-  selection.live.respondPermission = async (_id, option) => {
-    answers.push(option)
+  function displayPermission() {
+    Object.assign(selection.live, {
+      runtimeId: 'runtime',
+      permission: { requestId: 'request', title: 'Permission', detail: '', options: [] },
+      async respondPermission(_id: string, option: string) {
+        answers.push(option)
+      },
+    })
   }
   await selection.select(first)
-  selection.live.runtimeId = 'runtime'
-  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
+  displayPermission()
   const old = selection.attention('a', 'same', 'runtime')!
-  old.drafts.set('question', { index: 0, custom: { text: 'first' }, selections: {} })
+  old.drafts.set('question', {
+    owner: { requestId: 'question' },
+    index: 0, custom: { text: 'first' }, selections: {},
+  })
   await selection.select({ ...first, hostId: 'b', identity: {} })
-  selection.live.runtimeId = 'runtime'
-  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
+  displayPermission()
   const current = selection.attention('b', 'same', 'runtime')!
   expect(current.drafts.size).toBe(0)
   await expect(old.respondPermission('request', 'allow')).rejects.toThrow('no longer active')
   await current.respondPermission('request', 'deny')
   expect(answers).toEqual(['deny'])
   await selection.select(first)
-  selection.live.runtimeId = 'runtime'
-  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
+  displayPermission()
   expect(selection.attention('a', 'same', 'runtime')!.drafts.get('question')?.custom.text).toBe(
     'first',
   )

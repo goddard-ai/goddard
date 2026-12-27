@@ -148,7 +148,7 @@ import {
 } from './sidebar-tasks'
 import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
-import type { InputDraft } from './attention-card'
+import type { InputDraft } from './input-draft'
 import { useImageViewerOpen } from './image-viewer'
 import { bindAttention } from './live-runtime-store'
 import { createDaemonServiceRegistry } from './daemon-services'

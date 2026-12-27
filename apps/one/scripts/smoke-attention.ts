@@ -13,6 +13,7 @@ export async function checkAttention(
   directory: string,
   checkout: string,
   reconnect: () => Promise<WakuClient>,
+  openSibling: () => Promise<{ client: WakuClient; close(): Promise<void> }>,
 ) {
   const fixture = new URL('./fixtures/attention-peer.py', import.meta.url)
   const { binary, settings } = await configurePeer(client, directory, fixture)
@@ -53,7 +54,30 @@ export async function checkAttention(
     equal(live.permission?.requestId, permission.requestId)
     await rejects(old.respondPermission(permission.requestId, 'accept'), /no longer active/)
     await bindAttention(live, () => true).respondPermission(permission.requestId, 'decline')
-    await waitFor('questions', () => !!live.userInput)
+    await waitFor('initial question', () => !!live.userInput)
+    const initial = live.userInput!
+    equal(initial.questions[0]?.question, 'Which project?')
+    const stale = bindAttention(live, () => true)
+    const sibling = await openSibling()
+    const other = createLiveRuntimeStore(() => {})
+    try {
+      const reply = await sibling.client.request({ type: 'hydrateSession', sessionId: task.id })
+      ok(reply.type === 'session' && reply.session)
+      await other.open(sibling.client, reply.session)
+      await waitFor('same question in second client', () => other.userInput?.requestId === initial.requestId)
+      await bindAttention(other, () => true).respondUserInput(initial.requestId, [
+        { questionId: 'note', answers: ['Desktop'] },
+      ])
+      await waitFor('replacement in both clients', () =>
+        live.userInput?.questions.length === 2 && other.userInput?.questions.length === 2)
+      equal(live.userInput?.requestId, other.userInput?.requestId)
+      await rejects(stale.respondUserInput(initial.requestId, [
+        { questionId: 'note', answers: ['Old draft'] },
+      ]), /no longer active/)
+    } finally {
+      other.clear()
+      await sibling.close()
+    }
     const input = live.userInput!
     deepEqual(input.questions.map((q) => q.id), ['target', 'note'])
     const previous = bindAttention(live, () => true)
@@ -75,6 +99,7 @@ export async function checkAttention(
     const replies = (await readFile(join(checkout, 'decisions.jsonl'), 'utf8')).trim().split('\n')
     deepEqual(replies.map((line) => JSON.parse(line)), [
       { id: 'approval', result: { decision: 'decline' } },
+      { id: 'scope', result: { answers: { note: { answers: ['Desktop'] } } } },
       { id: 'input', result: { answers: {
         target: { answers: ['Worktree'] }, note: { answers: ['Review the staged changes'] },
       } } },

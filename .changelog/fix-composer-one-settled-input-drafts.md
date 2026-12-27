@@ -1,0 +1,1 @@
+- One discards unfinished answers when another client settles a question, even if the provider reuses its ID and wording.

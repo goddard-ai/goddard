@@ -1,7 +1,7 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { proxy, readonly, subscribe } from 'onyxia/valtio'
 import type { TranscriptPosition } from './transcript-position'
-import type { InputDraft } from './attention-card'
+import type { InputDraft } from './input-draft'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
 import { bindAttention, createLiveRuntimeStore } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'

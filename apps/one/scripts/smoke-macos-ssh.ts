@@ -37,6 +37,7 @@ export async function checkSshRemote(
   release: 'missing' | 'valid' | 'bad-checksum',
   checkWorktree?: (
     client: WakuClient, directory: string, reconnect: () => Promise<WakuClient>,
+    openSibling: () => Promise<{ client: WakuClient; close(): Promise<void> }>,
   ) => Promise<void>,
 ) {
   // Use a short path for OpenSSH control sockets.
@@ -152,23 +153,26 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
       while (!(await reader.read()).done) {}
     })().catch(() => {})
 
-    const control = join(directory, 'master')
+    const controls: string[] = []
     const fixtureOptions = [
       '-F', '/dev/null', '-p', String(port), '-i', clientKey,
       '-o', 'IdentitiesOnly=yes', '-o', 'IdentityAgent=none',
       '-o', 'StrictHostKeyChecking=yes', '-o', `UserKnownHostsFile=${known}`,
       '-o', 'GlobalKnownHostsFile=/dev/null',
     ]
-    let forwardPort = 0
+    const forwardPorts = new Set<number>()
     const system: SshSystem = {
       async createControlDirectory() {
+        const control = join(directory, 'master-' + controls.length)
+        controls.push(control)
         await mkdir(control)
         return control
       },
       removeControlDirectory: (path) => rm(path, { recursive: true }),
       controlExists: existsSync,
       async allocatePort(signal) {
-        forwardPort = await allocatePort(signal)
+        const forwardPort = await allocatePort(signal)
+        forwardPorts.add(forwardPort)
         return forwardPort
       },
       daemonPath() {
@@ -234,14 +238,14 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     if (release === 'bad-checksum') {
       await rejects(() => open(host, false, connectionDeadline()), /Could not connect to the remote host over SSH/)
       checkReleaseRequests()
-      if (existsSync(bin) || existsSync(pidFile) || existsSync(control) || forwardPort)
+      if (existsSync(bin) || existsSync(pidFile) || controls.some((path) => existsSync(path)) || forwardPorts.size)
         throw new Error('A rejected release archive left an installation, daemon, or SSH connection.')
       return
     }
     const interactive = Boolean(passphrase)
     if (interactive) {
       await rejects(() => open(host, true, connectionDeadline()), RemoteAuthCancelled)
-      if (promptCount !== 1 || requestedArtifacts.length || existsSync(control))
+      if (promptCount !== 1 || requestedArtifacts.length || controls.some((path) => existsSync(path)))
         throw new Error('Cancelling SSH authentication left provisioning or a control connection.')
       cancelPrompt = false
     }
@@ -314,6 +318,10 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
           reconnected = await open(host, interactive, connectionDeadline())
           extraConnections++
           return reconnected.client
+        }, async () => {
+          const sibling = await open(host, interactive, connectionDeadline())
+          extraConnections++
+          return { client: sibling.client, async close() { await sibling.close() } }
         })
       }
       if (await readFile(pidFile, 'utf8') !== pid)
@@ -324,12 +332,14 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
     checkReleaseRequests()
     if (promptCount !== (interactive ? 3 + extraConnections : 0))
       throw new Error('OpenSSH issued the wrong number of key passphrase prompts.')
-    if (existsSync(control)) throw new Error('One left behind the SSH control directory.')
-    await rejects(() => Bun.connect({
-      hostname: '127.0.0.1',
-      port: forwardPort,
-      socket: { open(socket) { socket.end() }, data() {} },
-    }), { code: 'ECONNREFUSED' })
+    if (controls.some((path) => existsSync(path))) throw new Error('One left behind the SSH control directory.')
+    for (const port of forwardPorts) {
+      await rejects(() => Bun.connect({
+        hostname: '127.0.0.1',
+        port,
+        socket: { open(socket) { socket.end() }, data() {} },
+      }), { code: 'ECONNREFUSED' })
+    }
   } finally {
     await releases.stop(true)
     if (server) {

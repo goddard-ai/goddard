@@ -1,6 +1,8 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, SequencedEvent, WakuClient } from '@waku/client'
 import { bindAttention, createLiveRuntimeStore } from './live-runtime-store'
+import { snapshot } from 'onyxia/valtio'
+import { finishInputDraft, readInputDraft, saveInputDraft, type InputDraft } from './input-draft'
 import { newTask } from './new-task'
 import { registerMissingRuntime } from './missing-runtime'
 
@@ -230,7 +232,28 @@ test('unfiltered runtime attaches across the bounded snapshot cursor without dup
   const departed = bindAttention(live, () => false)
   await expect(departed.respondPermission('same', 'allow')).rejects.toThrow('no longer active')
   expect(replies).toHaveLength(5)
+
+  // The rendered snapshot owns the draft. A second client can answer the
+  // question before React unmounts it, even when its replacement is identical.
+  const drafts = new Map<string, InputDraft>()
+  const owner = live.userInput!
+  expect(snapshot(live).userInput).toBe(owner)
+  const draft = { owner, index: 0, selections: {}, custom: { q: 'private draft' } }
+  saveInputDraft(drafts, 'key', draft)
+  expect(readInputDraft(drafts, 'key')?.custom.q).toBe('private draft')
+  listener({
+    ...event(16, ''),
+    event: { kind: 'requestSettled', payload: { requestId: 'agent-ask-same' } },
+  })
+  input(17, 'Fourth')
+  saveInputDraft(drafts, 'key', draft)
+  expect(readInputDraft(drafts, 'key')).toBeUndefined()
+  const replacement = { ...draft, owner: live.userInput!, custom: { q: 'replacement draft' } }
+  saveInputDraft(drafts, 'key', replacement)
+  finishInputDraft(drafts, 'key', owner)
+  expect(readInputDraft(drafts, 'key')).toEqual(replacement)
   live.clear()
+  expect(readInputDraft(drafts, 'key')).toEqual(replacement)
 })
 
 test('unfiltered runtime never guesses a missing snapshot cursor', async () => {

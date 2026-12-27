@@ -1,3 +1,4 @@
+import { retireInput } from './input-draft'
 import { planMeter } from './plan-usage'
 import { updatePreviews, type Preview } from './computer-preview'
 import { computerAppGrant, hasComputerGrant, rememberComputerGrant } from './computer-approval'
@@ -461,6 +462,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       target.runtimeId,
     )
     if (response.type !== 'ack') throw new Error('The daemon did not accept the input response.')
+    retireInput(input)
     if (connection === target && state$.userInput === input) state$.userInput = null
   }
 
@@ -477,6 +479,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         : { type: 'clarifyUserInput' as const, requestId, content }
     const response = await target.client.request(command, target.taskId, target.runtimeId)
     if (response.type !== 'ack') throw new Error('The daemon did not accept the input action.')
+    retireInput(input)
     if (connection === target && state$.userInput === input) state$.userInput = null
   }
 
@@ -643,13 +646,17 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
             state$.daemonRequest = result.daemonRequest
           }
           if (result.userInput !== undefined) {
+            retireInput(state$.userInput)
             state$.userInputRevision++
-            state$.userInput = result.userInput
+            state$.userInput = result.userInput ? ref(result.userInput) : null
           }
           if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
           if (result.settledRequestId === state$.daemonRequest?.requestId)
             state$.daemonRequest = null
-          if (result.settledRequestId === state$.userInput?.requestId) state$.userInput = null
+          if (state$.userInput && result.settledRequestId === state$.userInput.requestId) {
+            retireInput(state$.userInput)
+            state$.userInput = null
+          }
           if (result.error) state$.error = result.error
           if (result.settled || result.removeRuntime) settled()
         },
@@ -721,6 +728,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         state$.previews = []
         state$.permission = null
         state$.daemonRequest = null
+        retireInput(state$.userInput)
         state$.userInput = null
         state$.loadingEarlier = false
         state$.loadingPayload = null

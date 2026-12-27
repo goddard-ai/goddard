@@ -1,16 +1,11 @@
 import styles from './attention-card.style'
 import type { PendingPermission, PendingUserInput, UserInputAnswer } from '@waku/client'
 import { TextArea } from 'one/ui'
-import { useEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
+import { finishInputDraft, readInputDraft, saveInputDraft, type InputDraft } from './input-draft'
 
 const Button = createButton(styles.button)
-
-export type InputDraft = {
-  index: number
-  selections: Record<string, string[]>
-  custom: Record<string, string>
-}
 
 export function PermissionCard({
   permission,
@@ -112,26 +107,20 @@ export function UserInputCard({
   drafts: Map<string, InputDraft>
 }) {
   const [index, setIndex] = useState(() =>
-    Math.min(drafts.get(draftKey)?.index ?? 0, Math.max(0, input.questions.length - 1)),
+    Math.min(readInputDraft(drafts, draftKey)?.index ?? 0, Math.max(0, input.questions.length - 1)),
   )
   const [selections, setSelections] = useState<Record<string, string[]>>(
-    () => drafts.get(draftKey)?.selections ?? {},
+    () => readInputDraft(drafts, draftKey)?.selections ?? {},
   )
   const [custom, setCustom] = useState<Record<string, string>>(
-    () => drafts.get(draftKey)?.custom ?? {},
+    () => readInputDraft(drafts, draftKey)?.custom ?? {},
   )
-  const latest = useRef<InputDraft>({ index, selections, custom })
-  const settled = useRef(false)
-  latest.current = { index, selections, custom }
-  useEffect(
-    () => () => {
-      if (settled.current) return
-      drafts.delete(draftKey)
-      drafts.set(draftKey, latest.current)
-      if (drafts.size > 32) drafts.delete(drafts.keys().next().value!)
-    },
-    [draftKey, drafts],
-  )
+  const latest = useRef<InputDraft>({ owner: input, index, selections, custom })
+  latest.current = { owner: input, index, selections, custom }
+  useLayoutEffect(() => {
+    drafts.delete(draftKey)
+    return () => saveInputDraft(drafts, draftKey, latest.current)
+  }, [draftKey, drafts, input])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const question = input.questions[index]
@@ -169,8 +158,7 @@ export function UserInputCard({
             : (selections[item.id] ?? []),
         })),
       )
-      settled.current = true
-      drafts.delete(draftKey)
+      finishInputDraft(drafts, draftKey, input)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not send answers.')
       setBusy(false)
@@ -182,8 +170,7 @@ export function UserInputCard({
     setError(null)
     try {
       await action()
-      settled.current = true
-      drafts.delete(draftKey)
+      finishInputDraft(drafts, draftKey, input)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Could not respond to the request.')
       setBusy(false)
