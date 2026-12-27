@@ -1,0 +1,1 @@
+- In the One desktop preview, open a local project or worktree from the task header and choose which installed app to use next time.

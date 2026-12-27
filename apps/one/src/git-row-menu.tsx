@@ -1,3 +1,4 @@
+import { GitActionIcon } from './git-action-icon'
 import { ContextMenu, Popover } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { Fragment, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react'
@@ -11,6 +12,7 @@ export type GitRowAction = {
   separatorBefore?: boolean
   icon?: ReactNode
   shortcut?: string
+  checked?: boolean
 }
 
 const Item = createButton(() => styles.keyboardItem)
@@ -88,7 +90,9 @@ export function KeyboardMenuPopup({
   label,
   actions,
   close,
+  align = 'start',
 }: {
+  align?: 'start' | 'end'
   anchor: HTMLElement
   label: string
   actions: GitRowAction[]
@@ -117,7 +121,7 @@ export function KeyboardMenuPopup({
         aria-label={label}
         className={styles.menu}
         side="bottom"
-        align="start"
+        align={align}
         sideOffset={4}
         onKeyDown={(event) => {
           event.stopPropagation()
@@ -147,7 +151,8 @@ export function KeyboardMenuPopup({
                 buttons.current[index] = node
               }}
               type="button"
-              role="menuitem"
+              role={action.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={action.checked}
               tabIndex={-1}
               disabled={action.disabled}
               onClick={() => {
@@ -158,6 +163,7 @@ export function KeyboardMenuPopup({
             >
               {action.icon}
               {action.label}
+              {action.checked && <span className={styles.shortcut}><GitActionIcon name="check" size={14} /></span>}
               {action.shortcut && <span className={styles.shortcut}>{action.shortcut}</span>}
             </Item>
           </Fragment>

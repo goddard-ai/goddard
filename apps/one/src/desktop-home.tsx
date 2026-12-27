@@ -180,6 +180,8 @@ import { restoreQueuedFollowUp } from './queued-follow-up-edit'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
+import { ProjectOpenIn } from './project-open-in'
+import { projectOpenPath } from './workspace-open-preference'
 import { createProjectlessProject, isProjectlessPath } from './projectless'
 import { MissingProjectFolder } from './missing-project-folder'
 import { useProjectLocations } from './project-locations.macos'
@@ -2803,6 +2805,9 @@ function DesktopWorkspace() {
   }, [attentionNavigation, viewedTask?.id, viewedTask?.status, viewedTask?.last_reply_at, unseen$,
     remoteSelected, remoteRow, remoteReplies])
 
+  const taskProjectPath = selectedTask
+    ? projects.find(project => project.id === selectedTask.project_id)?.path
+    : undefined
   const gitCwd =
     selectedTask?.workspace?.kind === 'worktree'
       ? selectedTask.workspace.adoptedBy
@@ -2810,7 +2815,12 @@ function DesktopWorkspace() {
         : selectedTask.workspace.path
       : selectedTask?.workspace?.kind === 'newWorktree'
         ? null
-        : (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+        : (taskProjectPath ?? null)
+  const openProjectPath = projectOpenPath(
+    daemonConfig.kind === 'unconfigured' && !!connectedClient && !remoteSelected && !selectedTerminalId,
+    selectedTask,
+    selectedTask ? taskProjectPath : focusedProject?.path,
+  )
   const terminalRoot = terminalFileRoot(selectedTerminalId, paneGroups, terminals, paneZoom, paneFocus)
   const terminalHost = terminalRoot ? terminals.find(item => item.id === terminalRoot.pane)?.remote : undefined
   const terminalFinderClient = terminalHost ? terminalHosts.client(terminalHost) : connectedClient
@@ -2828,7 +2838,7 @@ function DesktopWorkspace() {
     finderProject?.path ??
     gitCwd ??
     (finderBase !== undefined
-      ? (projects.find((project) => project.id === selectedTask?.project_id)?.path ?? null)
+      ? (taskProjectPath ?? null)
       : null)
   const allowFilePreview = taskPanel === 'files' || taskPanel === 'git'
   const standaloneFileCwd = allowFilePreview && fileToOpen?.taskId === selectedTask?.id &&
@@ -7021,7 +7031,14 @@ function DesktopWorkspace() {
           />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
-          {selectedTask ? taskTitle(selectedTask.title, selectedTask.auto_title) : ''}
+          {selectedTask && (
+            <span className={openProjectPath ? styles.taskTitle : undefined}>
+              {taskTitle(selectedTask.title, selectedTask.auto_title)}
+            </span>
+          )}
+          {openProjectPath && (
+            <ProjectOpenIn key={openProjectPath} path={openProjectPath} onError={setWorkspaceError} />
+          )}
           {gitCwd &&
             connectedClient &&
             selectedTask &&

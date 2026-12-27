@@ -799,6 +799,16 @@
     "ja": "ターミナル",
     "zh-CN": "终端"
   },
+  "open_in.open": {
+    "en": "Open project in %{app}",
+    "ja": "プロジェクトを %{app} で開く",
+    "zh-CN": "用%{app}打开项目"
+  },
+  "open_in.choose": {
+    "en": "Open project in…",
+    "ja": "プロジェクトを開くアプリを選択…",
+    "zh-CN": "选择打开项目的应用…"
+  },
   "commit.message_placeholder": {
     "en": "Commit message (leave blank to generate)…",
     "ja": "コミットメッセージ（空欄の場合は自動生成）…",

@@ -1,6 +1,6 @@
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { commitEditorPath, editorLine } from './git-editor'
-import { detectFileApp, openEditorFile } from './workspace-open-in.macos'
+import { useFileApp, openEditorFile } from './workspace-open-in.macos'
 import { useContext, useLayoutEffect, useState, useEffect, useMemo, useRef } from 'react'
 import { Tooltip, VirtualList } from 'one/ui'
 import type { VirtualListHandle } from 'one'
@@ -148,7 +148,7 @@ function CommitStack({
   const list = useRef<VirtualListHandle>(null)
   const { collapsed, request, jump, selected } = view
   const { items, headers } = useMemo(() => diffStack(files, collapsed), [files, collapsed])
-  const [app, setApp] = useState<ReturnType<typeof detectFileApp>>()
+  const app = useFileApp(request.local)
   const [error, setError] = useState<string | null>(null)
   const ticket = useRef(0)
   useLayoutEffect(
@@ -157,9 +157,6 @@ function CommitStack({
     },
     [request],
   )
-  useEffect(() => {
-    if (request.local) setApp(detectFileApp())
-  }, [request])
   const locale = useContext(DesktopLanguage)
   const label = app ? desktopText(locale, 'git_panel.open_file_in', { app: app.label }) : desktopText(locale, 'git_panel.open_file')
   async function open(path: string, line?: number) {

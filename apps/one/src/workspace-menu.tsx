@@ -9,9 +9,8 @@ import { ContextMenu } from 'one/ui'
 import { readWorkspaceFileForCopy } from './workspace-tree-actions-core'
 import { revealWorkspacePath, saveWorkspacePathAs } from './workspace-tree-actions.macos'
 import {
-  detectWorkspaceOpenApps,
+  useWorkspaceOpenApps,
   openWorkspacePathInApp,
-  type WorkspaceOpenApp,
 } from './workspace-open-in.macos'
 import styles from './workspace-menu.style'
 
@@ -62,20 +61,9 @@ export function useWorkspaceMenu(
     )
   }
   const [actionMessage, setActionMessage] = useState<string | null>(null)
-  const [openApps, setOpenApps] = useState<{
-    apps: WorkspaceOpenApp[]
-    preferred?: WorkspaceOpenApp
-  }>({ apps: [] })
   const actionGeneration = useRef(0)
   const [requestedApps, setRequestedApps] = useState(!deferApps)
-  useEffect(() => {
-    if (!local || !requestedApps) return
-    try {
-      setOpenApps(detectWorkspaceOpenApps())
-    } catch {
-      setOpenApps({ apps: [] })
-    }
-  }, [local, requestedApps])
+  const openApps = useWorkspaceOpenApps(local && requestedApps)
   useLayoutEffect(() => {
     const unsubscribe = client.subscribeConnectionState((state) => {
       if (state !== 'connected') actionGeneration.current++

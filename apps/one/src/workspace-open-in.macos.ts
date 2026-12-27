@@ -1,3 +1,6 @@
+import { useEffect, useState } from 'react'
+import { useSnapshot } from 'onyxia/valtio'
+import { createOpenPreference, preferredWorkspaceApp } from './workspace-open-preference'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
 import { preferredFileApp, editorLineURL } from './git-editor'
 import { NSBitmapImageRep, NSWorkspace, NSWorkspace_OpenConfiguration } from 'one/macos/AppKit'
@@ -66,10 +69,15 @@ export function bundleIcon(bundleId: string) {
   return path ? applicationIcon(path) : null
 }
 
-export function detectWorkspaceOpenApps(): {
-  apps: WorkspaceOpenApp[]
-  preferred: WorkspaceOpenApp | undefined
-} {
+const preference = createOpenPreference(
+  () => daemonSettingsDirectory() ?? 'preview',
+  () => localStorage,
+  preferredAppId,
+)
+
+let installedApps: WorkspaceOpenApp[] | undefined
+function detectWorkspaceOpenApps() {
+  if (installedApps) return installedApps
   const workspace = NSWorkspace.shared
   const apps = catalog.flatMap(([id, label, bundles]) => {
     for (const bundle of bundles) {
@@ -81,14 +89,28 @@ export function detectWorkspaceOpenApps(): {
     }
     return []
   })
-  const preferredId = preferredAppId()
-  return {
-    apps,
-    preferred:
-      apps.find((app) => app.id === preferredId) ??
-      apps.find((app) => app.id === 'finder') ??
-      apps[0],
-  }
+  installedApps = apps
+  return apps
+}
+
+export function useWorkspaceOpenApps(enabled: boolean) {
+  const [apps, setApps] = useState<WorkspaceOpenApp[]>([])
+  const { id } = useSnapshot(preference.state)
+  useEffect(() => {
+    if (!enabled) return
+    try {
+      preference.load()
+      setApps(detectWorkspaceOpenApps())
+    } catch {
+      setApps([])
+    }
+  }, [enabled])
+  return enabled ? { apps, preferred: preferredWorkspaceApp(apps, id ?? null) } : { apps: [] }
+}
+
+export function openProjectInApp(path: string, app: WorkspaceOpenApp) {
+  preference.choose(app.id)
+  return openWorkspacePathInApp(path, app)
 }
 
 export async function openWorkspacePathInApp(path: string, app: WorkspaceOpenApp): Promise<void> {
@@ -103,7 +125,7 @@ export async function openWorkspacePathInApp(path: string, app: WorkspaceOpenApp
 }
 
 type FileApp = Omit<WorkspaceOpenApp, 'icon'>
-export function detectFileApp() {
+function detectFileApp() {
   const workspace = NSWorkspace.shared
   const installed: FileApp[] = []
   for (const [id, label, bundles] of catalog) {
@@ -114,7 +136,16 @@ export function detectFileApp() {
       break
     }
   }
-  return preferredFileApp(installed, preferredAppId())
+  return preferredFileApp(installed, preference.load())
+}
+
+export function useFileApp(local: boolean) {
+  const { id } = useSnapshot(preference.state)
+  const [app, setApp] = useState<FileApp>()
+  useEffect(() => {
+    if (local) setApp(detectFileApp())
+  }, [local, id])
+  return local ? app : undefined
 }
 
 export async function openEditorFile(path: string, app: FileApp | undefined, line?: number) {
