@@ -16,7 +16,7 @@ type checkoutStatus struct {
 }
 
 func workspaceCheckoutOperation(ctx context.Context, action string, raw json.RawMessage) (json.RawMessage, error) {
-	fields, err := exactObject(raw, "type", "cwd", "base", "path", "git_ref")
+	fields, err := exactObject(raw, "type", "cwd", "base", "path", "git_ref", "eligibility_only")
 	if err != nil {
 		return nil, err
 	}
@@ -30,10 +30,17 @@ func workspaceCheckoutOperation(ctx context.Context, action string, raw json.Raw
 	if action == "inspectCommit" {
 		return inspectCommit(ctx, cwd)
 	}
-	if action == "inspectCheckoutStatus" || action == "inspectGitPanel" {
+	if action == "inspectArchivePreview" || action == "inspectCheckoutStatus" || action == "inspectGitPanel" {
 		var base *string
 		if value := fields["base"]; value != nil && json.Unmarshal(value, &base) != nil {
 			return nil, errors.New("invalid workspace base branch")
+		}
+		if action == "inspectArchivePreview" {
+			var eligibility bool
+			if raw := fields["eligibility_only"]; raw != nil && (string(raw) == "null" || json.Unmarshal(raw, &eligibility) != nil) {
+				return nil, errors.New("invalid eligibility flag")
+			}
+			return archivePreview(ctx, cwd, base, eligibility)
 		}
 		if action == "inspectGitPanel" {
 			snapshot, err := inspectWorkspaceGitPanel(ctx, cwd, base)
@@ -160,25 +167,25 @@ func readCheckoutStatus(ctx context.Context, cwd string, base *string) (*checkou
 	if err != nil {
 		return nil, err
 	}
-	count, err := checkoutOnlyCount(ctx, cwd, base)
+	subjects, err := checkoutOnlySubjects(ctx, cwd, base)
 	if err != nil {
 		return nil, err
 	}
-	return &checkoutStatus{UncommittedChanges: dirty != "", UnpushedCommits: count}, nil
+	return &checkoutStatus{UncommittedChanges: dirty != "", UnpushedCommits: uint64(len(subjects))}, nil
 }
 
-func checkoutOnlyCount(ctx context.Context, cwd string, base *string) (uint64, error) {
+func checkoutOnlySubjects(ctx context.Context, cwd string, base *string) ([]string, error) {
 	remotes, err := branchRequired(ctx, cwd, "remote")
 	if err != nil || remotes == "" {
-		return 0, err
+		return []string{}, err
 	}
 	head, err := branchOptional(ctx, cwd, "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil || head == nil {
-		return 0, err
+		return []string{}, err
 	}
 	current, err := branchOptional(ctx, cwd, "symbolic-ref", "-q", "HEAD")
 	if err != nil {
-		return 0, err
+		return []string{}, err
 	}
 	args := []string{"log", "--format=%H%x00%s", *head, "--not"}
 	if current != nil {
@@ -188,33 +195,41 @@ func checkoutOnlyCount(ctx context.Context, cwd string, base *string) (uint64, e
 	}
 	log, err := branchRequired(ctx, cwd, append(args, "--branches", "--tags", "--remotes", "--")...)
 	if err != nil {
-		return 0, err
+		return []string{}, err
 	}
-	commits := make(map[string]struct{})
+	type commit struct{ sha, subject string }
+	var commits []commit
 	for _, line := range strings.Split(log, "\n") {
 		if sha, subject, ok := strings.Cut(line, "\x00"); ok && strings.TrimSpace(subject) != "" {
-			commits[sha] = struct{}{}
+			commits = append(commits, commit{sha, subject})
 		}
 	}
 	if len(commits) == 0 {
-		return 0, nil
+		return []string{}, nil
 	}
 	land, err := checkoutLandBase(ctx, cwd, current, base)
 	if err != nil {
-		return 0, err
+		return []string{}, err
 	}
+	landed := map[string]bool{}
 	if land != "" {
 		log, err := branchRequired(ctx, cwd, "cherry", "refs/heads/"+land, *head)
 		if err != nil {
-			return 0, err
+			return []string{}, err
 		}
 		for _, line := range strings.Split(log, "\n") {
 			if sha, ok := strings.CutPrefix(line, "- "); ok {
-				delete(commits, sha)
+				landed[sha] = true
 			}
 		}
 	}
-	return uint64(len(commits)), nil
+	subjects := make([]string, 0, len(commits))
+	for _, entry := range commits {
+		if !landed[entry.sha] {
+			subjects = append(subjects, entry.subject)
+		}
+	}
+	return subjects, nil
 }
 
 func checkoutLandBase(ctx context.Context, cwd string, current, recorded *string) (string, error) {
@@ -321,4 +336,46 @@ func inspectCommit(ctx context.Context, cwd string) (json.RawMessage, error) {
 		"staged_additions": index.Additions, "staged_deletions": index.Deletions,
 		"has_staged": staged, "has_unstaged": unstaged, "can_push": canPush,
 	}})
+}
+
+func archivePreview(ctx context.Context, cwd string, base *string, eligibility bool) (json.RawMessage, error) {
+	files := []map[string]string{}
+	subjects := []string{}
+	result := func() (json.RawMessage, error) {
+		return workspaceResult(map[string]any{"type": "archivePreview", "preview": map[string]any{"files": files, "unpushed_commits": subjects}})
+	}
+	if _, err := os.Stat(cwd); os.IsNotExist(err) {
+		return result()
+	} else if err != nil {
+		return nil, err
+	}
+	inside, err := gitPanelOptional(ctx, cwd, "rev-parse", "--is-inside-work-tree")
+	if err != nil {
+		return nil, err
+	}
+	if inside == nil || *inside != "true" {
+		return workspaceResult(map[string]any{"type": "archivePreview", "preview": nil})
+	}
+	flag := "--untracked-files=all"
+	if eligibility {
+		flag = "--untracked-files=normal"
+	}
+	raw, err := gitPanelRaw(ctx, cwd, "status", "--porcelain=v1", flag)
+	if err != nil {
+		return nil, err
+	}
+	for line := range strings.SplitSeq(strings.TrimRight(raw, " \r\n\t"), "\n") {
+		if len(line) < 3 {
+			continue
+		}
+		files = append(files, map[string]string{"status": strings.TrimSpace(line[:3]), "path": line[3:]})
+		if eligibility {
+			return result()
+		}
+	}
+	subjects, err = checkoutOnlySubjects(ctx, cwd, base)
+	if err != nil {
+		return nil, err
+	}
+	return result()
 }
