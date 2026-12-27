@@ -854,6 +854,11 @@
     "ja": "確認なしでコマンドの実行と編集を許可します",
     "zh-CN": "无需确认即可执行命令和修改文件"
   },
+  "mode.choose": {
+    "en": "Choose a mode",
+    "ja": "モードを選択",
+    "zh-CN": "选择模式"
+  },
   "full_access.confirm_title": {
     "en": "Enable Full access?",
     "ja": "フルアクセスを有効にしますか？",

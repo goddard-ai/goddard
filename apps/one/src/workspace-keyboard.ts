@@ -112,7 +112,7 @@ export function effortKeys(
     ]).map((keys) => ({ keys, action: 'environment' as const }))
     const sequence = shortcutSequence<'forward' | 'environment'>()
     return {
-      hint: undefined,
+      hint: controls.length ? shortcutLabel(controls[controls.length - 1]!.keys) : undefined,
       reset: sequence.reset,
       match(event: KeyboardEvent) {
         return sequence.match(

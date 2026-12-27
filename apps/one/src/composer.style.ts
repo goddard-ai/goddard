@@ -118,8 +118,9 @@ export default {
   }),
   actions: css({
     display: 'flex',
-    justifyContent: 'flex-end',
-    gap: '8px',
+    alignItems: 'center',
+    marginInline: '-4px',
+    gap: '4px',
     marginTop: '8px',
   }),
 }

@@ -174,6 +174,7 @@ const keys = [
   'full_access.confirm_description',
   'full_access.confirm_effect',
   'full_access.confirm_enable',
+  'mode.choose',
   'mode.supervised',
   'mode.supervised_description',
   'mode.auto_accept_edits',

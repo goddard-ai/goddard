@@ -224,8 +224,7 @@ export function RemoteDraftComposer({
             )
           }
         />
-        {client && (
-          <ModelOptions
+        <ModelOptions
             accessScope={remoteScope}
             client={client}
             task={draft}
@@ -235,8 +234,7 @@ export function RemoteDraftComposer({
                 throw new Error('The draft has changed.')
               setDraft((previous) => previous.id === draft.id ? { ...previous, ...patch } : previous)
             }}
-          />
-        )}
+        >
         <Composer
           promptHandle={promptHandle}
           onSubmittedPrompt={onSubmittedPrompt}
@@ -395,6 +393,7 @@ export function RemoteDraftComposer({
             void reveal(task.id).catch(() => setNotice('Message sent. Reconnect to open the task.'))
           }}
         />
+        </ModelOptions>
       </div>
     </>
   )

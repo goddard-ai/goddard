@@ -4,7 +4,6 @@ export default {
   chip: css({
     height: '24px',
     minWidth: 0,
-    marginRight: 'auto',
     alignSelf: 'center',
     display: 'flex',
     alignItems: 'center',

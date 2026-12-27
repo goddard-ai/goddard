@@ -5,7 +5,7 @@ import {
   lastEnvironment,
   type EnvironmentSettings,
 } from './execution-environment'
-import { AccessPicker } from './access-picker'
+import { AccessPicker, ComposerAccess } from './access-picker'
 import { changeAccess } from './access-mode'
 import { DesktopLanguage } from './desktop-language'
 import { KeyboardChoicePicker } from './workspace-keyboard-picker'
@@ -42,25 +42,30 @@ type Patch = Pick<
   | 'route_decision'
 >
 
+type Options = {
+  client: WakuClient | null
+  task: AgentSession
+  disabled: boolean
+  target?: CompactTarget | null
+  accessScope: string | null
+  transcriptReady?: boolean
+  liveStatus?: AgentSession['status']
+  terminalFocused?: () => boolean
+  onChange?: (patch: Partial<Patch>) => Promise<void>
+}
+
 export function ModelOptions({
+  children,
   client,
   task,
   disabled,
   target,
   accessScope,
+  transcriptReady,
   liveStatus,
   terminalFocused,
   onChange,
-}: {
-  client: WakuClient
-  task: AgentSession
-  disabled: boolean
-  target?: CompactTarget | null
-  accessScope: string | null
-  liveStatus?: AgentSession['status']
-  terminalFocused?: () => boolean
-  onChange?: (patch: Partial<Patch>) => Promise<void>
-}) {
+}: Options & { children: React.ReactNode }) {
   const locale = useContext(DesktopLanguage)
   const [catalog, setCatalog] = useState<{
     client: WakuClient
@@ -76,6 +81,7 @@ export function ModelOptions({
     let active = true
     setCatalog(undefined)
     setError(null)
+    if (!client) return
     const lookup = keyboardOnly
       ? sidebarProviderModels(client, task.provider, () => active)
       : providerModels(client, task.provider)
@@ -100,7 +106,7 @@ export function ModelOptions({
     last: NonNullable<AgentSession['environment']>
   }>()
   useEffect(() => {
-    if (!client.connected) return
+    if (!client?.connected) return
     let active = true
     const last = lastEnvironment(accessScope)
     void client
@@ -123,7 +129,7 @@ export function ModelOptions({
     return () => {
       active = false
     }
-  }, [client, client.connected, accessScope, task.id])
+  }, [client, client?.connected, accessScope, task.id])
   const environments =
     environmentState?.client === client && environmentState.scope === accessScope
       ? environmentOptions(locale, task, draft, environmentState.settings, environmentState.last)
@@ -188,10 +194,14 @@ export function ModelOptions({
     values: Map<ProviderKind, Awaited<ReturnType<typeof favoriteCatalog>>>
   }>()
   const cycleEnabled =
-    !!(slots.length || recent.length) && !disabled && !locked && target !== null && client.connected
+    !!(slots.length || recent.length) &&
+    !disabled &&
+    !locked &&
+    target !== null &&
+    client?.connected
   useEffect(() => {
     setCatalogs(undefined)
-    if (!cycleEnabled) return
+    if (!cycleEnabled || !client) return
     let active = true
     const kinds = new Set<ProviderKind>()
     for (const item of [...slots, ...recent])
@@ -223,7 +233,7 @@ export function ModelOptions({
     latest.current = { target, onChange, terminalFocused, saving }
   })
   useLayoutEffect(() => {
-    if (!cycleEnabled) return
+    if (!cycleEnabled || !client) return
     const profile = favoriteKeys(desktopShortcutProfile())
     let mounted = true
     let pending = false
@@ -234,7 +244,7 @@ export function ModelOptions({
         event.defaultPrevented ||
         event.isComposing ||
         latest.current.terminalFocused?.() ||
-        !client.connected ||
+        !client?.connected ||
         latest.current.saving ||
         pending
       ) {
@@ -280,7 +290,7 @@ export function ModelOptions({
         fillDefault,
       )
         .then(async (result) => {
-          if (!result || !current() || !client.connected) return
+          if (!result || !current() || !client?.connected) return
           const { latest: session, patch } = result
           if (session.model)
             windows.set(modelKey(session.provider, session.model), session.context_window ?? null)
@@ -341,51 +351,51 @@ export function ModelOptions({
           catalogs.hints,
         )
       : []
+  const access = (
+    <AccessPicker
+      key={JSON.stringify([accessScope, task.id, task.runtime_mode, locked])}
+      showChip={task.detail_loaded !== false || !!transcriptReady}
+      environments={environments}
+      chooseEnvironment={(value) => {
+        if (
+          !draft ||
+          !onChange ||
+          saving ||
+          locked ||
+          !client?.connected ||
+          !environments.some((row) => row.value === value && !row.disabled)
+        )
+          return
+        setSaving(true)
+        setError(null)
+        void onChange({ environment: value, sandboxed: false })
+          .then(() => rememberEnvironment(accessScope, value))
+          .catch((cause) =>
+            setError(cause instanceof Error ? cause.message : 'Could not change the environment.'),
+          )
+          .finally(() => setSaving(false))
+      }}
+      project={task.project_id}
+      scope={accessScope}
+      mode={task.runtime_mode}
+      blocked={target === null || disabled || !client?.connected}
+      disabled={locked || saving}
+      choose={async (mode) => {
+        if (locked || saving || !client?.connected) return false
+        setSaving(true)
+        try {
+          if (target) return await changeAccess(target, mode)
+          if (!onChange) return false
+          await onChange({ runtime_mode: mode })
+          return true
+        } finally {
+          setSaving(false)
+        }
+      }}
+    />
+  )
   const picker = (
     <>
-      {target !== null && !disabled && client.connected && (
-        <AccessPicker
-          key={JSON.stringify([accessScope, task.id, task.runtime_mode, locked])}
-          environments={environments}
-          chooseEnvironment={(value) => {
-            if (
-              !draft ||
-              !onChange ||
-              saving ||
-              locked ||
-              !client.connected ||
-              !environments.some((row) => row.value === value && !row.disabled)
-            )
-              return
-            setSaving(true)
-            setError(null)
-            void onChange({ environment: value, sandboxed: false })
-              .then(() => rememberEnvironment(accessScope, value))
-              .catch((cause) =>
-                setError(
-                  cause instanceof Error ? cause.message : 'Could not change the environment.',
-                ),
-              )
-              .finally(() => setSaving(false))
-          }}
-          project={task.project_id}
-          scope={accessScope}
-          mode={task.runtime_mode}
-          disabled={locked || saving}
-          choose={async (mode) => {
-            if (locked || saving || !client.connected) return false
-            setSaving(true)
-            try {
-              if (target) return await changeAccess(target, mode)
-              if (!onChange) return false
-              await onChange({ runtime_mode: mode })
-              return true
-            } finally {
-              setSaving(false)
-            }
-          }}
-        />
-      )}
       {choices.length > 0 && (
         <KeyboardChoicePicker
           key={JSON.stringify([
@@ -418,7 +428,7 @@ export function ModelOptions({
           ])}
           mode="effort"
           rows={efforts}
-          blocked={disabled || saving || !client.connected}
+          blocked={disabled || saving || !client?.connected}
           disabled={locked}
           terminalFocused={terminalFocused}
           choose={(row) => {
@@ -428,14 +438,12 @@ export function ModelOptions({
       )}
     </>
   )
-  if (keyboardOnly)
-    return (
-      <>
-        {picker}
-        {error && <div role="alert">{error}</div>}
-      </>
-    )
-  return (
+  const controls = !client ? null : keyboardOnly ? (
+    <>
+      {picker}
+      {error && <div role="alert">{error}</div>}
+    </>
+  ) : (
     <div className={styles.root}>
       {picker}
       <label>
@@ -531,5 +539,11 @@ export function ModelOptions({
         </span>
       )}
     </div>
+  )
+  return (
+    <>
+      {controls}
+      <ComposerAccess.Provider value={access}>{children}</ComposerAccess.Provider>
+    </>
   )
 }

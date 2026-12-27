@@ -1,7 +1,14 @@
+import { environmentOptions } from './execution-environment'
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { CompactTarget } from './compact-context'
-import { accessOptions, accessPreferences, changeAccess, importAccessDefaults } from './access-mode'
+import {
+  accessMenu,
+  accessOptions,
+  accessPreferences,
+  changeAccess,
+  importAccessDefaults,
+} from './access-mode'
 import { newTask } from './new-task'
 import { effortKeys, openChoices } from './workspace-keyboard'
 import { withWorkspaceUse } from './workspace-use'
@@ -133,4 +140,40 @@ test('a rejected close blocks the new mode, and sends wait through a successful 
   const submit = withWorkspaceUse(target.task.id, async () => order.push('sent'))
   await Promise.all([change, submit])
   expect(order).toEqual(['saved', 'sent'])
+})
+
+test('the access chip keeps the mode label when a VM or cloud replaces its icon', () => {
+  const task = newTask('project')
+  const enabled = { sandbox_experiment_enabled: true }
+  for (const [value, icon] of [
+    ['local', 'pencil'],
+    ['sandbox', 'container'],
+    ['cloud', 'cloud-upload'],
+  ] as const) {
+    const environments = environmentOptions('en', task, true, enabled, value)
+    const menu = accessMenu('en', 'autoAcceptEdits', environments, false)
+    expect(menu.icon).toBe(icon)
+    expect(menu.label).toBe('Auto-accept edits')
+    expect(menu.environmentLabel).toBe(
+      value === 'local' ? undefined : value === 'sandbox' ? 'Sandbox VM' : 'Codex Cloud',
+    )
+    expect(menu.modes.filter((row) => row.selected).map((row) => row.value)).toEqual([
+      'autoAcceptEdits',
+    ])
+  }
+  expect(accessMenu('en', 'fullAccess', [], false).icon).toBe('lock-open')
+})
+test('an idle started task can change access but only reports its environment', () => {
+  const environments = environmentOptions(
+    'en',
+    newTask('project'),
+    false,
+    { sandbox_experiment_enabled: true },
+    'sandbox',
+  )
+  const idle = accessMenu('en', 'ask', environments, false)
+  expect(idle.environments.every((row) => row.disabled)).toBe(true)
+  expect(idle.modes.every((row) => !row.disabled)).toBe(true)
+  expect(accessMenu('en', 'ask', environments, true).modes.every((row) => row.disabled)).toBe(true)
+  expect(effortKeys(undefined, 'access').hint).toBe('⌘.')
 })

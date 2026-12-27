@@ -770,18 +770,17 @@ export function RemoteTranscript({
         />
         {taskLinkError && <div role="alert">{taskLinkError}</div>}
         {annotationError && <div role="alert">{annotationError}</div>}
-        {client && compact && compact.client === client && compact.task.id === sessionId && (
-          <ModelOptions
+        <ModelOptions
             accessScope={forkScope}
-            key={key + ':effort'}
-            client={client}
-            task={compact.task}
+            transcriptReady={!!data}
+            key={key + ':options'}
+            client={compact && compact.client === client && compact.task.id === sessionId ? client : null}
+            task={compact?.task.id === sessionId && compact.client === client ? compact.task : task as AgentSession}
             target={compact}
             disabled={!!(findOpen || input || permission || daemonRequest)}
             liveStatus={activeLive?.session.status}
             terminalFocused={() => !!terminal.terminalFocused.current}
-          />
-        )}
+        >
         <TaskComposer
           promptHandle={promptHandle}
           onSubmittedPrompt={onSubmittedPrompt}
@@ -819,6 +818,7 @@ export function RemoteTranscript({
           client={client}
           {...actions}
         />
+        </ModelOptions>
       </div>
     </>
   )

@@ -8063,9 +8063,10 @@ function DesktopWorkspace() {
             disabled={preparedDrafts.current.has(draftTask.id) || movingDraft.current === draftTask.id}
           />
         )}
-        {selectedTask && connectedClient && (
+        {selectedTask && (
           <ModelOptions
             accessScope={selectionScope}
+            transcriptReady={!!savedTranscript || !!activeLive}
             key={selectedTask.id}
             client={connectedClient}
             task={selectedTask}
@@ -8076,10 +8077,8 @@ function DesktopWorkspace() {
               draftTask?.id === selectedTask.id && (preparedDrafts.current.has(selectedTask.id) ||
                 movingDraft.current === selectedTask.id)
             }
-            onChange={(patch) => changeModelSettings(connectedClient, selectedTask, patch)}
-          />
-        )}
-        {selectedTask && (
+            onChange={connectedClient ? (patch) => changeModelSettings(connectedClient, selectedTask, patch) : undefined}
+          >
           <Composer
             promptHandle={localPrompt}
             onFirstPromptResolved={openStartedTask}
@@ -8340,6 +8339,7 @@ function DesktopWorkspace() {
               return receipt
             }}
           />
+          </ModelOptions>
         )}
         </div>
       </TaskOrCommit>

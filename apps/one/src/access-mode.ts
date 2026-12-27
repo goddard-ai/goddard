@@ -1,3 +1,4 @@
+import type { EnvironmentOption } from './execution-environment'
 import {
   browserComposerPreferenceStorage,
   sameSessionRuntimeOptions,
@@ -27,6 +28,24 @@ export function accessOptions(locale: DesktopLocale, current: AccessMode) {
   }))
 }
 export type AccessOption = ReturnType<typeof accessOptions>[number]
+
+export function accessMenu(
+  locale: DesktopLocale,
+  mode: AccessMode,
+  environments: EnvironmentOption[],
+  busy: boolean,
+) {
+  const modes = accessOptions(locale, mode)
+  const selected = modes.find((option) => option.selected)!
+  const environment = environments.find((option) => option.selected && option.value !== 'local')
+  return {
+    label: selected.label,
+    icon: environment?.icon ?? selected.icon,
+    environmentLabel: environment?.label,
+    modes: modes.map((row) => ({ ...row, disabled: busy })),
+    environments,
+  }
+}
 
 function parseMode(value: unknown) {
   if (value === 'plan') return 'ask'

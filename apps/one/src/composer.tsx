@@ -1,3 +1,4 @@
+import { ComposerAccess } from './access-picker'
 import { DesktopFavorites } from './model-favorites'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { firstPromptStarted } from './new-task'
@@ -197,6 +198,7 @@ function EditableComposer({
   } | null>(null)
   const locale = useContext(DesktopLanguage)
   const favorites = useContext(DesktopFavorites)
+  const accessControl = useContext(ComposerAccess)
   const [temporarySend, setTemporarySend] = useState<{
     taskId: string
     privateTask: boolean
@@ -1092,6 +1094,7 @@ function EditableComposer({
           </div>
         )}
         <div className={styles.actions}>
+          {accessControl}
           {task.incognito && (
             <IncognitoChip
               disabled={!editable || sending || sendBlocked}
@@ -1125,6 +1128,7 @@ function EditableComposer({
               }}
             />
           )}
+          <div className={footer.spacer} />
           <SendButton
             type="button"
             aria-label="Attach files"
