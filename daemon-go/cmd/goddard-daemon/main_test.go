@@ -41,6 +41,8 @@ func testCandidate(t *testing.T, host string) {
 	t.Setenv("GODDARD_DEV_DATA_DIR", root)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("SHELL", "/bin/sh")
 	if err := os.Mkdir(filepath.Join(home, ".goddard"), 0700); err != nil {
 		t.Fatal(err)
@@ -292,6 +294,14 @@ func testCandidate(t *testing.T, host string) {
 				}
 			}
 		}
+		skillDir := filepath.Join(home, ".agents", "skills", "fixture")
+		if err := os.MkdirAll(skillDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("Fixture instructions"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		send("20000000-0000-4000-8000-000000000814", map[string]any{"type": "setSkillsEnabled", "dirs": []string{skillDir}, "enabled": false})
 		send("20000000-0000-4000-8000-000000000810", map[string]any{
 			"type": "boss", "operation": map[string]any{"type": "setProjectSubmissions", "project": project, "enabled": true},
 		})
@@ -356,6 +366,18 @@ func testCandidate(t *testing.T, host string) {
 			t.Fatal("project submission settings did not survive restart")
 		}
 
+		skills := send("20000000-0000-4000-8000-000000000815", map[string]any{"type": "loadSkills", "projects": [][]string{{"Candidate", projectDir}}})
+		var loaded struct {
+			Catalog struct {
+				Skills []struct {
+					Name, Body string
+					Enabled    bool
+				}
+			}
+		}
+		if json.Unmarshal(skills, &loaded) != nil || len(loaded.Catalog.Skills) != 1 || loaded.Catalog.Skills[0].Name != "fixture" || loaded.Catalog.Skills[0].Enabled || loaded.Catalog.Skills[0].Body != "Fixture instructions" {
+			t.Fatal("disabled skill did not survive daemon restart")
+		}
 		checkStats(true)
 		runtime = "20000000-0000-4000-8000-000000000022"
 		send("20000000-0000-4000-8000-000000000023", startCommand)

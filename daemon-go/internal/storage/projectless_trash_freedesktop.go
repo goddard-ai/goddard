@@ -15,11 +15,12 @@ import (
 // freedesktopTrash moves a workspace to the trash belonging to its mount.
 // Mounts are supplied by the host so the format can be tested in isolation.
 func freedesktopTrash(path, homeTrash string, mounts []string, uid int, now time.Time) error {
-	source, err := filepath.EvalSymlinks(path)
+	// Resolve the parent only. A linked skill is itself the item to trash.
+	parent, err := filepath.EvalSymlinks(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
-	source, err = filepath.Abs(source)
+	source, err := filepath.Abs(filepath.Join(parent, filepath.Base(path)))
 	if err != nil {
 		return err
 	}
@@ -27,7 +28,7 @@ func freedesktopTrash(path, homeTrash string, mounts []string, uid int, now time
 	if err != nil {
 		return err
 	}
-	if !info.IsDir() {
+	if !info.IsDir() && info.Mode()&os.ModeSymlink == 0 {
 		return errors.New("workspace is not a directory")
 	}
 	trash, err := canonicalizeExistingParents(homeTrash)
@@ -104,6 +105,10 @@ func moveToFreedesktopTrash(source, trash string, now time.Time) error {
 	if err := os.MkdirAll(infoDir, 0700); err != nil {
 		return err
 	}
+	sourceInfo, err := os.Lstat(source)
+	if err != nil {
+		return err
+	}
 	name := filepath.Base(source)
 	for n := 1; ; n++ {
 		candidate := name
@@ -127,6 +132,25 @@ func moveToFreedesktopTrash(source, trash string, now time.Time) error {
 			return err
 		}
 		destination := filepath.Join(files, candidate)
+		if sourceInfo.Mode()&os.ModeSymlink != 0 {
+			// Recreate the link without touching its target, even across mounts.
+			target, readErr := os.Readlink(source)
+			if readErr != nil {
+				_ = os.Remove(infoPath)
+				return readErr
+			}
+			if err = os.Symlink(target, destination); err != nil {
+				_ = os.Remove(infoPath)
+				if errors.Is(err, fs.ErrExist) {
+					continue
+				}
+				return err
+			}
+			if current, e := os.Lstat(source); e != nil || !os.SameFile(sourceInfo, current) {
+				return errors.New("skill link changed while moving to Trash")
+			}
+			return os.Remove(source)
+		}
 		if err = os.Mkdir(destination, 0700); err != nil {
 			_ = os.Remove(infoPath)
 			if errors.Is(err, fs.ErrExist) {

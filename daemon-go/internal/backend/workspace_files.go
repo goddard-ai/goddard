@@ -45,6 +45,10 @@ func (b *WorkspaceFileBackend) Handle(ctx context.Context, request transport.Req
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
 	}
+	switch kind {
+	case "loadSkills", "trashSkills", "setSkillsEnabled":
+		return handleSkills(ctx, kind, request.Command, agent)
+	}
 	if kind == "agentMergeSubmit" && b.ReadSubmissionSettings != nil {
 		return b.agentMergeSubmit(ctx, request, agent)
 	}
