@@ -50,6 +50,7 @@ import { daemonSwitch } from '../src/daemon-settings'
 import { checkDisabledDraft, setFixtureDrafts } from './smoke-drafts'
 import { checkSshRemote } from './smoke-macos-ssh'
 import { TerminalBridge } from '../src/terminal-bridge'
+import { missingShellHandler } from '../src/terminal-relaunch'
 import { TerminalSession } from '../src/terminal-session'
 import { createTranscriptStore } from '../src/transcript-store'
 import { readCommitReview, readSelectedFileReview, readWorkspaceReview, reviewTarget } from '../src/workspace-review-data'
@@ -1388,6 +1389,25 @@ async function stageRemoteAttachments(
   }
 }
 
+async function checkClosedCommand(client: WakuClient, id: string, owner: string, cwd: string) {
+  let exits = 0
+  const unexpected = () => { throw new Error('Missing command attempted shell recovery.') }
+  const terminal = new TerminalSession(client, id, owner, cwd, {
+    output() {},
+    exit() { exits++ },
+    error: unexpected,
+    missingOnRestore: missingShellHandler(client, { commandTerminal: true }, join(cwd, 'gone'), cwd, {
+      current: () => true, restore: unexpected, error: unexpected,
+    }),
+  }, true)
+  try {
+    await terminal.open(80, 24)
+    if (exits !== 1) throw new Error('A closed command was not marked exited during restore.')
+  } finally {
+    terminal.detach()
+  }
+}
+
 async function checkRemoteCodeBlock(
   client: WakuClient,
   identity: object,
@@ -1439,6 +1459,9 @@ async function checkRemoteCodeBlock(
     await waitForFile(join(cwd, 'remote-code-block-resumed'))
     if (await readFile(marker, 'utf8') !== 'ran\n')
       throw new Error('Reattachment replayed the remote code block.')
+    await resumed.close()
+    active = undefined
+    await checkClosedCommand(replacement, retained.id, owner, retained.cwd)
   } finally {
     await active?.close()
   }
@@ -1749,6 +1772,7 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
     } finally {
       await resumed.close()
     }
+    await checkClosedCommand(client, id, owner, cwd)
   } finally {
     await terminal.close()
     await changeCustomCommand(client, null, savedCommand, current)

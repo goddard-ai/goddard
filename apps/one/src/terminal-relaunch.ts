@@ -74,3 +74,42 @@ export async function restoredDirectory(client: WakuClient, saved: string, root:
     throw error
   }
 }
+
+// Only plain shells can be recreated. Returning no handler lets TerminalSession
+// mark a missing command exited without probing a possibly inaccessible cwd.
+export function missingShellHandler(
+  client: WakuClient,
+  pane: Pick<DesktopTerminal, 'command' | 'commandTerminal'>,
+  saved: string,
+  root: string,
+  events: {
+    current: () => boolean
+    restore: (directory: string) => void
+    error: (message: string) => void
+  },
+) {
+  if (pane.command || pane.commandTerminal) return undefined
+  return async () => {
+    if (!events.current()) return
+    let interrupted = false
+    const stop = client.subscribeConnectionState((state) => {
+      if (state !== 'connected') interrupted = true
+    })
+    try {
+      const directory = await restoredDirectory(client, saved, root)
+      if (!events.current()) return
+      if (interrupted || !client.connected) {
+        events.error(
+          'Connection changed while restoring the terminal directory.',
+        )
+        return
+      }
+      events.restore(directory)
+    } catch {
+      if (events.current())
+        events.error('Could not restore the terminal directory.')
+    } finally {
+      stop()
+    }
+  }
+}

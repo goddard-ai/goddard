@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { WakuRpcError, type AgentSession, type WakuClient } from '@waku/client'
-import { restoredDirectory, relaunchTerminal, replacePaneId } from './terminal-relaunch'
+import { missingShellHandler, restoredDirectory, relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { TerminalSession } from './terminal-session'
 import type { DesktopTerminal } from './terminal-layout'
 const saved: DesktopTerminal = {
@@ -132,5 +132,85 @@ test('only missing path errors for the saved directory permit a change of launch
     missing.replace('/repo/sub', '/other'),
   ]) {
     await expect(restore(message)).rejects.toThrow(message)
+  }
+})
+
+test('a missing command exits without probing its saved directory or starting a shell', async () => {
+  for (const pane of [
+    { commandTerminal: true },
+    { command: { name: 'Build' } as NonNullable<DesktopTerminal['command']> },
+  ]) {
+    const calls: string[] = []
+    const client = {
+      subscribe: () => () => {},
+      request: async ({ type }: { type: string }) => {
+        calls.push(type)
+        throw new WakuRpcError('daemon terminal old is not running')
+      },
+    } as unknown as WakuClient
+    const session = new TerminalSession(
+      client,
+      'old',
+      'task',
+      '/repo',
+      {
+        output() {},
+        exit: () => calls.push('exit'),
+        error: () => calls.push('error'),
+        missingOnRestore: missingShellHandler(
+          client,
+          pane,
+          '/private/sub',
+          '/repo',
+          {
+            current: () => true,
+            restore: () => calls.push('restore'),
+            error: () => calls.push('error'),
+          },
+        ),
+      },
+      true,
+      pane.command,
+    )
+    await session.open(80, 24)
+    session.detach()
+    expect(calls).toEqual(['resizeTerminal', 'exit'])
+  }
+})
+
+test('only the original connection and pane can restore a missing shell', async () => {
+  for (const [mode, expected] of [
+    ['present', ['/repo/sub', 'stop']],
+    ['deleted', ['/repo', 'stop']],
+    ['reconnected', ['error', 'stop']],
+    ['closed', ['stop']],
+  ] as const) {
+    const calls: string[] = []
+    let current = true
+    let connection!: (state: 'connected' | 'disconnected') => void
+    const client = {
+      connected: true,
+      subscribeConnectionState(listener: typeof connection) {
+        connection = listener
+        listener('connected')
+        return () => calls.push('stop')
+      },
+      async request() {
+        if (mode === 'reconnected') {
+          connection('disconnected')
+          connection('connected')
+        }
+        if (mode === 'closed') current = false
+        if (mode === 'deleted') throw new WakuRpcError('Directory not found')
+        return { type: 'workspace', result: { type: 'directory' } }
+      },
+    } as unknown as WakuClient
+    const missing = missingShellHandler(client, {}, '/repo/sub', '/repo', {
+      current: () => current,
+      restore: (directory) => calls.push(directory),
+      error: () => calls.push('error'),
+    })
+    await missing!()
+    expect(calls).toEqual([...expected])
   }
 })

@@ -10,7 +10,7 @@ import { NSApplication, type NSResponder } from 'one/macos/AppKit'
 import { WKWebView, WKWebViewConfiguration } from 'one/macos/WebKit'
 import { useEffect, useRef, useState } from 'react'
 import type { TerminalActions } from './terminal-checkout'
-import { restoredDirectory } from './terminal-relaunch'
+import { missingShellHandler } from './terminal-relaunch'
 import { readMacLegacyScrollback } from './legacy-terminal-state.macos'
 import { terminalHistory } from './terminal-history.macos'
 import { createTerminalHistoryBinding } from './terminal-history-binding'
@@ -26,6 +26,7 @@ export function TerminalView({
   id,
   owner,
   command,
+  commandTerminal,
   cwd,
   active,
   focusPane,
@@ -59,6 +60,7 @@ export function TerminalView({
   id: string
   owner?: string
   command?: CustomCommand
+  commandTerminal?: boolean
   cwd: string
   active: boolean
   focusPane: boolean
@@ -258,17 +260,17 @@ export function TerminalView({
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
           missingOnRestore: firstRestore.current
-            ? () => {
-                void restoredDirectory(client, originalDirectory.current, restoreRoot)
-                  .then((directory) => {
-                    if (!disposed && latestClient.current === client && client.connected)
-                      callbacks.current.onMissing(directory)
-                  })
-                  .catch(() => {
-                    if (!disposed)
-                      callbacks.current.onError('Could not restore the terminal directory.')
-                  })
-              }
+            ? missingShellHandler(
+                client,
+                { command, commandTerminal },
+                originalDirectory.current,
+                restoreRoot,
+                {
+                  current: () => !disposed && latestClient.current === client,
+                  restore: directory => callbacks.current.onMissing(directory),
+                  error: message => callbacks.current.onError(message),
+                },
+              )
             : undefined,
           exit: () => callbacks.current.onExit(),
           error: (message) => callbacks.current.onError(message),
@@ -439,7 +441,7 @@ export function TerminalView({
         )
       else callbacks.current.onDisposed(!started.current)
     }
-  }, [client, id, owner, cwd, command])
+  }, [client, id, owner, cwd, command, commandTerminal])
 
   return view ? (
     <>

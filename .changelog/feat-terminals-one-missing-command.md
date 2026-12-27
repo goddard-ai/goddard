@@ -1,0 +1,1 @@
+- In the One desktop preview, a stopped command terminal shows as exited even when its last directory is inaccessible. An interrupted reconnect cannot launch a replacement shell from a stale directory check.

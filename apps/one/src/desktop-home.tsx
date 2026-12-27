@@ -6903,6 +6903,7 @@ function DesktopWorkspace() {
                   id={terminal.id}
                   owner={terminal.owner}
                   command={terminal.command}
+                  commandTerminal={terminal.commandTerminal}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
                   restoreRoot={terminal.remote ? terminal.cwd : undefined}
                   historyScope={terminal.remote ? standaloneScope(terminal.remote) : terminalCloseScope}
