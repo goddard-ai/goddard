@@ -2599,6 +2599,8 @@ pub(super) struct VoiceBriefingPlayback {
 }
 
 pub struct Waku {
+    #[cfg(target_os = "macos")]
+    navigation_monitor: Option<crate::platform::NavigationMonitor>,
     duo: duo::DuoUi,
     qa_setup: Option<qa::QaSetup>,
     qa_window: Option<qa::QaWindow>,
@@ -6340,10 +6342,6 @@ impl Waku {
         );
         #[cfg(not(test))]
         crate::platform::set_sidebar_material_width(window, sidebar_width);
-        crate::platform::set_trackpad_navigation_swipe_enabled(
-            window,
-            state.three_finger_swipe_navigation,
-        );
         let project_paths = state
             .projects
             .iter()
@@ -7638,6 +7636,12 @@ impl Waku {
             let initial_session = state.selected_session;
 
             Self {
+                #[cfg(target_os = "macos")]
+                navigation_monitor: Self::configure_navigation_swipes(
+                    state.three_finger_swipe_navigation,
+                    window,
+                    cx,
+                ),
                 qa_setup: None,
                 qa_window,
                 qa_windows: HashMap::new(),

@@ -214,6 +214,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = [
   "NSProcessInfo",
   "NSString",
   "NSURL",
+  "NSUserDefaults",
+  "NSValue",
   "block2",
 ] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = [

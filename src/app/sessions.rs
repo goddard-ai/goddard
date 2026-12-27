@@ -5498,22 +5498,57 @@ impl Waku {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn configure_navigation_swipes(
+        enabled: bool,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Option<crate::platform::NavigationMonitor> {
+        let executor = cx.foreground_executor().clone();
+        let app = cx.to_async();
+        let view = cx.weak_entity();
+        let handle = window.window_handle();
+        crate::platform::configure_navigation_swipes(window, enabled, move |direction| {
+            // Leave AppKit event dispatch before updating the GPUI window.
+            let mut app = app.clone();
+            let view = view.clone();
+            executor
+                .spawn(async move {
+                    let _ = handle.update(&mut app, |_, window, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            if this.navigation_monitor.is_some() {
+                                this.navigate_direction(direction, window, cx);
+                            }
+                        });
+                    });
+                })
+                .detach();
+        })
+    }
+
     pub(super) fn navigation_mouse_down(
         &mut self,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match event.button {
-            MouseButton::Navigate(NavigationDirection::Back) => {
-                cx.stop_propagation();
-                self.navigate_back_action(&NavigateBack, window, cx);
+        if let MouseButton::Navigate(direction) = event.button {
+            cx.stop_propagation();
+            self.navigate_direction(direction, window, cx);
+        }
+    }
+
+    fn navigate_direction(
+        &mut self,
+        direction: NavigationDirection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match direction {
+            NavigationDirection::Back => self.navigate_back_action(&NavigateBack, window, cx),
+            NavigationDirection::Forward => {
+                self.navigate_forward_action(&NavigateForward, window, cx)
             }
-            MouseButton::Navigate(NavigationDirection::Forward) => {
-                cx.stop_propagation();
-                self.navigate_forward_action(&NavigateForward, window, cx);
-            }
-            _ => {}
         }
     }
 

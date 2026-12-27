@@ -2323,15 +2323,102 @@ pub fn blurred_window_snapshot(_: u32) -> Option<std::sync::Arc<gpui::RenderImag
     None
 }
 
-/// Opt-in three-finger trackpad swipe for back/forward, recognized from the
-/// window's touch stream by the platform layer.
 #[cfg(target_os = "macos")]
-pub fn set_trackpad_navigation_swipe_enabled(window: &Window, enabled: bool) {
-    window.set_trackpad_navigation_swipe_enabled(enabled);
+pub struct NavigationMonitor(objc2::rc::Retained<objc2::runtime::AnyObject>);
+
+#[cfg(target_os = "macos")]
+impl Drop for NavigationMonitor {
+    fn drop(&mut self) {
+        // The owning workspace drops this token exactly once on the UI thread.
+        unsafe { objc2_app_kit::NSEvent::removeMonitor(&self.0) }
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
-pub fn set_trackpad_navigation_swipe_enabled(_: &Window, _: bool) {}
+#[cfg(target_os = "macos")]
+fn native_page_swipes_enabled() -> bool {
+    use objc2_foundation::{NSNumber, NSString, NSUserDefaults, ns_string};
+
+    // Built-in and external trackpads have separate preference domains.
+    // 1 is page navigation. Unknown settings keep GPUI's raw touch support.
+    let defaults = NSUserDefaults::standardUserDefaults();
+    [
+        "com.apple.AppleMultitouchTrackpad",
+        "com.apple.driver.AppleBluetoothMultitouch.trackpad",
+    ]
+    .iter()
+    .any(|domain| {
+        defaults
+            .persistentDomainForName(&NSString::from_str(domain))
+            .and_then(|prefs| {
+                prefs.objectForKey(ns_string!("TrackpadThreeFingerHorizSwipeGesture"))
+            })
+            .and_then(|value| value.downcast::<NSNumber>().ok())
+            .is_some_and(|value| value.integerValue() == 1)
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn configure_navigation_swipes(
+    window: &Window,
+    enabled: bool,
+    navigate: impl Fn(gpui::NavigationDirection) + 'static,
+) -> Option<NavigationMonitor> {
+    let monitor = (enabled && native_page_swipes_enabled())
+        .then(|| NavigationMonitor::install(window, navigate))
+        .flatten();
+    // Never recognize the same gesture through both touches and AppKit.
+    window.set_trackpad_navigation_swipe_enabled(enabled && monitor.is_none());
+    monitor
+}
+
+#[cfg(target_os = "macos")]
+fn swipe_direction(x: f64, y: f64) -> Option<gpui::NavigationDirection> {
+    if x.abs() <= y.abs() {
+        return None;
+    }
+    Some(if x > 0.0 {
+        gpui::NavigationDirection::Back
+    } else {
+        gpui::NavigationDirection::Forward
+    })
+}
+
+#[cfg(target_os = "macos")]
+impl NavigationMonitor {
+    fn install(
+        window: &Window,
+        navigate: impl Fn(gpui::NavigationDirection) + 'static,
+    ) -> Option<Self> {
+        use block2::RcBlock;
+        use objc2::MainThreadMarker;
+        use objc2_app_kit::{NSEvent, NSEventMask};
+        use std::ptr::{self, NonNull};
+
+        let id = window_capture_id(window)?;
+        let main = MainThreadMarker::new()?;
+        let handler = RcBlock::new(move |event: NonNull<NSEvent>| -> *mut NSEvent {
+            // AppKit lends the event to this main-thread callback.
+            let swipe = unsafe { event.as_ref() };
+            if u32::try_from(swipe.windowNumber()) != Ok(id)
+                || !swipe.window(main).is_some_and(|w| w.isKeyWindow())
+            {
+                return event.as_ptr();
+            }
+            // Discrete swipes need not carry an Ended phase. Consume them
+            // before GPUI can turn them into additional mouse navigation.
+            let Some(direction) = swipe_direction(swipe.deltaX(), swipe.deltaY()) else {
+                return event.as_ptr();
+            };
+            navigate(direction);
+            ptr::null_mut()
+        });
+        // AppKit copies the block and retains it until removeMonitor.
+        unsafe {
+            NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::Swipe, &*handler)
+        }
+        .map(Self)
+    }
+}
 
 /// Follow macOS when `dark` is `None`, otherwise force the native titlebar,
 /// traffic lights, menus, and vibrancy to the selected appearance.
@@ -2378,6 +2465,18 @@ mod logic_tests {
     use std::{borrow::Cow, path::Path};
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn discrete_swipes_follow_page_direction_without_a_travel_threshold() {
+        use gpui::NavigationDirection::{Back, Forward};
+
+        assert_eq!(swipe_direction(1.0, 0.0), Some(Back));
+        assert_eq!(swipe_direction(-1.0, 0.0), Some(Forward));
+        assert_eq!(swipe_direction(0.0, 1.0), None);
+        assert_eq!(swipe_direction(1.0, -1.0), None);
+        assert_eq!(swipe_direction(0.0, 0.0), None);
+    }
 
     #[test]
     fn boolean_desktop_settings_are_parsed_case_insensitively() {

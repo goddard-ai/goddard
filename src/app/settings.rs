@@ -2610,9 +2610,6 @@ impl Waku {
         .flatten()
         .collect();
         if cfg!(target_os = "macos") {
-            // The platform recognizer reads the trackpad's touch stream,
-            // which macOS only hands over when no system gesture claims
-            // three-finger horizontal swipes.
             let enabled = self.state.three_finger_swipe_navigation;
             session_cards.extend(setting_card(
                 "icons/hand.svg",
@@ -15962,7 +15959,12 @@ impl Waku {
             return;
         }
         self.state.three_finger_swipe_navigation = enabled;
-        crate::platform::set_trackpad_navigation_swipe_enabled(window, enabled);
+        #[cfg(target_os = "macos")]
+        {
+            self.navigation_monitor = Self::configure_navigation_swipes(enabled, window, cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
         self.save();
         cx.notify();
     }
