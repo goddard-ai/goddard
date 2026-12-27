@@ -3,7 +3,7 @@ import { proxy, readonly, subscribe } from 'onyxia/valtio'
 import type { TranscriptPosition } from './transcript-position'
 import type { InputDraft } from './attention-card'
 import type { RemoteTaskTarget } from './desktop-workspace-catalogs'
-import { createLiveRuntimeStore } from './live-runtime-store'
+import { bindAttention, createLiveRuntimeStore } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
 
 export type DraftWorktree = Extract<NonNullable<AgentSession['workspace']>, { kind: 'worktree' }>
@@ -144,28 +144,9 @@ export function createRemoteTaskSelection(
         drafts = new Map()
         inputDrafts.set(owner.identity, drafts)
       }
-      function guard() {
-        if (selected !== owner || client !== transport || live.runtimeId !== runtimeId)
-          throw new Error('This remote request is no longer active.')
-      }
       return {
         drafts,
-        async respondPermission(...args: Parameters<typeof live.respondPermission>) {
-          guard()
-          await live.respondPermission(...args)
-        },
-        async respondUserInput(...args: Parameters<typeof live.respondUserInput>) {
-          guard()
-          await live.respondUserInput(...args)
-        },
-        async clarifyUserInput(...args: Parameters<typeof live.clarifyUserInput>) {
-          guard()
-          await live.clarifyUserInput(...args)
-        },
-        async dismissUserInput(...args: Parameters<typeof live.dismissUserInput>) {
-          guard()
-          await live.dismissUserInput(...args)
-        },
+        ...bindAttention(live, () => selected === owner && client === transport && transport.connected),
       }
     },
     consumeLanding(visit: number) {

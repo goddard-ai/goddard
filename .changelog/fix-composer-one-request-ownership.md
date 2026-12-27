@@ -1,0 +1,1 @@
+- In the One desktop preview, switching tasks or reconnecting keeps approvals and answers tied to their original requests. A late reply no longer closes a newer question.

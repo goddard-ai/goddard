@@ -393,12 +393,6 @@ export function RemoteTranscript({
   const input = runtime.userInput as PendingUserInput | null
   const permission = runtime.permission as PendingPermission | null
   const daemonRequest = runtime.daemonRequest as PendingPermission | null
-  const requestKey = JSON.stringify([
-    hostId,
-    sessionId,
-    runtime.runtimeId,
-    input?.requestId ?? permission?.requestId,
-  ])
   const { landingActivityId, landingRowKey } = transcriptLanding(
     data,
     result.targetMessage ?? undefined,
@@ -455,7 +449,7 @@ export function RemoteTranscript({
         {attention && daemonRequest && (
           <PermissionCard
             pinned
-            key={JSON.stringify([hostId, sessionId, runtime.runtimeId, daemonRequest.requestId])}
+            key={runtime.daemonRequestRevision}
             permission={daemonRequest}
             onRespond={attention.respondPermission}
           />
@@ -668,9 +662,11 @@ export function RemoteTranscript({
         {attention &&
           (input ? (
             <UserInputCard
-              key={requestKey}
+              key={runtime.userInputRevision}
               input={input}
-              draftKey={requestKey}
+              draftKey={JSON.stringify([
+                hostId, sessionId, runtime.runtimeId, activeLive?.session.turns.at(-1)?.id, input,
+              ])}
               drafts={attention.drafts}
               onSubmit={attention.respondUserInput}
               supportsActions={
@@ -682,7 +678,7 @@ export function RemoteTranscript({
           ) : (
             permission && (
               <PermissionCard
-                key={requestKey}
+                key={runtime.permissionRevision}
                 permission={permission}
                 onRespond={attention.respondPermission}
               />

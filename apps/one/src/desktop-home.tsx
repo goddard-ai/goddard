@@ -150,6 +150,7 @@ import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './attention-card'
 import { useImageViewerOpen } from './image-viewer'
+import { bindAttention } from './live-runtime-store'
 import { createDaemonServiceRegistry } from './daemon-services'
 import { bindRemoteDrafts } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
@@ -2914,6 +2915,12 @@ function DesktopWorkspace() {
     !error
   )
     for (const preview of steerPreviews) transcriptMessageIds.add(preview.id)
+  const attentionVisit = navigationVersion.current
+  const localAttention = bindAttention(live$, () =>
+    !!connectedClient?.connected && connectedClientRef.current === connectedClient &&
+    navigationVersion.current === attentionVisit && selectedTaskRef.current?.id === selectedTaskId &&
+    live$.taskId === selectedTaskId && live$.runtimeId === live.runtimeId,
+  )
   const userInput =
     live.taskId === selectedTaskId ? (live.userInput as PendingUserInput | null) : null
   const permission =
@@ -7098,9 +7105,9 @@ function DesktopWorkspace() {
         {daemonRequest && (
           <PermissionCard
             pinned
-            key={JSON.stringify([daemonIdentity, selectedTaskId, live.runtimeId, daemonRequest.requestId])}
+            key={live.daemonRequestRevision}
             permission={daemonRequest}
-            onRespond={live$.respondPermission}
+            onRespond={localAttention.respondPermission}
           />
         )}
         {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
@@ -7458,33 +7465,29 @@ function DesktopWorkspace() {
         )}
         {userInput ? (
           <UserInputCard
-            key={JSON.stringify([
-              daemonIdentity,
-              selectedTaskId,
-              live.runtimeId,
-              userInput.requestId,
-            ])}
+            key={live.userInputRevision}
             input={userInput}
             draftKey={JSON.stringify([
               daemonIdentity,
               selectedTaskId,
               live.runtimeId,
-              userInput.requestId,
+              activeLive?.session.turns.at(-1)?.id,
+              userInput,
             ])}
             drafts={inputDrafts.current}
-            onSubmit={live$.respondUserInput}
+            onSubmit={localAttention.respondUserInput}
             supportsActions={
               live.supportsUserInputActions || userInput.requestId.startsWith('agent-ask-')
             }
-            onClarify={live$.clarifyUserInput}
-            onDismiss={live$.dismissUserInput}
+            onClarify={localAttention.clarifyUserInput}
+            onDismiss={localAttention.dismissUserInput}
           />
         ) : (
           permission && (
             <PermissionCard
-              key={permission.requestId}
+              key={live.permissionRevision}
               permission={permission}
-              onRespond={live$.respondPermission}
+              onRespond={localAttention.respondPermission}
             />
           )
         )}

@@ -76,6 +76,7 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
     ['a', 'b'].map((id) => [
       id,
       {
+        connected: true,
         request: async () => ({ type: 'session', session: { id: 'same' } }),
       } as unknown as WakuClient,
     ]),
@@ -92,10 +93,12 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
   }
   await selection.select(first)
   selection.live.runtimeId = 'runtime'
+  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
   const old = selection.attention('a', 'same', 'runtime')!
   old.drafts.set('question', { index: 0, custom: { text: 'first' }, selections: {} })
   await selection.select({ ...first, hostId: 'b', identity: {} })
   selection.live.runtimeId = 'runtime'
+  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
   const current = selection.attention('b', 'same', 'runtime')!
   expect(current.drafts.size).toBe(0)
   await expect(old.respondPermission('request', 'allow')).rejects.toThrow('no longer active')
@@ -103,6 +106,7 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
   expect(answers).toEqual(['deny'])
   await selection.select(first)
   selection.live.runtimeId = 'runtime'
+  selection.live.permission = { requestId: 'request', title: 'Permission', detail: '', options: [] }
   expect(selection.attention('a', 'same', 'runtime')!.drafts.get('question')?.custom.text).toBe(
     'first',
   )

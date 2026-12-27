@@ -40,6 +40,9 @@ type LiveState = {
   runtimeId: string | null
   live: LiveTranscript | null
   error: string | null
+  permissionRevision: number
+  daemonRequestRevision: number
+  userInputRevision: number
   permission: PendingPermission | null
   daemonRequest: PendingPermission | null
   userInput: PendingUserInput | null
@@ -60,6 +63,40 @@ type LiveState = {
   ): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
   clear(): void
+}
+
+// Provider IDs are scoped to a runtime and can be reused within it. Bind the
+// rendered controls to the actual request, including across a same-ID reconnect.
+export function bindAttention(live: ReturnType<typeof createLiveRuntimeStore>, current: () => boolean) {
+  const { taskId, runtimeId, permission, daemonRequest, userInput } = live
+  function guard(active: boolean) {
+    if (!active || !current() || live.taskId !== taskId || live.runtimeId !== runtimeId)
+      throw new Error('This request is no longer active.')
+  }
+  function checkInput(id: string) {
+    guard(userInput?.requestId === id && live.userInput === userInput)
+  }
+  return {
+    async respondPermission(id: string, option: string) {
+      guard(
+        (permission?.requestId === id && live.permission === permission) ||
+        (daemonRequest?.requestId === id && live.daemonRequest === daemonRequest),
+      )
+      await live.respondPermission(id, option)
+    },
+    async respondUserInput(id: string, answers: UserInputAnswer[]) {
+      checkInput(id)
+      await live.respondUserInput(id, answers)
+    },
+    async clarifyUserInput(id: string, content: string) {
+      checkInput(id)
+      await live.clarifyUserInput(id, content)
+    },
+    async dismissUserInput(id: string) {
+      checkInput(id)
+      await live.dismissUserInput(id)
+    },
+  }
 }
 
 /** Selected-task runtime state; snapshots and deltas are scoped to one visit. */
@@ -104,6 +141,9 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     runtimeId: null,
     live: null,
     error: null,
+    permissionRevision: 0,
+    daemonRequestRevision: 0,
+    userInputRevision: 0,
     permission: null,
     daemonRequest: null,
     userInput: null,
@@ -383,7 +423,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       (state$.permission?.requestId !== requestId && state$.daemonRequest?.requestId !== requestId)
     )
       throw new Error('This permission request is no longer active.')
-    const permission = state$.permission
+    const { permission, daemonRequest } = state$
     const grant =
       optionId === 'always' && permission?.requestId === requestId
         ? computerAppGrant(permission)
@@ -396,8 +436,10 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
     if (response.type !== 'ack')
       throw new Error('The daemon did not accept the permission response.')
     if (connection !== target) return
-    if (state$.permission?.requestId === requestId) state$.permission = null
-    if (state$.daemonRequest?.requestId === requestId) state$.daemonRequest = null
+    if (permission?.requestId === requestId && state$.permission === permission)
+      state$.permission = null
+    if (daemonRequest?.requestId === requestId && state$.daemonRequest === daemonRequest)
+      state$.daemonRequest = null
     if (grant) {
       try {
         await rememberComputerGrant(target.client, grant, () => connection === target)
@@ -410,7 +452,8 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
 
   async function respondUserInput(requestId: string, answers: UserInputAnswer[]) {
     const target = connection
-    if (!target || state$.userInput?.requestId !== requestId)
+    const input = state$.userInput
+    if (!target || input?.requestId !== requestId)
       throw new Error('This input request is no longer active.')
     const response = await target.client.request(
       { type: 'respondUserInput', requestId, answers },
@@ -418,12 +461,13 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
       target.runtimeId,
     )
     if (response.type !== 'ack') throw new Error('The daemon did not accept the input response.')
-    if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
+    if (connection === target && state$.userInput === input) state$.userInput = null
   }
 
   async function userInputAction(requestId: string, content?: string) {
     const target = connection
-    if (!target || state$.userInput?.requestId !== requestId)
+    const input = state$.userInput
+    if (!target || input?.requestId !== requestId)
       throw new Error('This input request is no longer active.')
     if (!state$.supportsUserInputActions && !requestId.startsWith('agent-ask-'))
       throw new Error('This provider does not support that action.')
@@ -433,7 +477,7 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
         : { type: 'clarifyUserInput' as const, requestId, content }
     const response = await target.client.request(command, target.taskId, target.runtimeId)
     if (response.type !== 'ack') throw new Error('The daemon did not accept the input action.')
-    if (connection === target && state$.userInput?.requestId === requestId) state$.userInput = null
+    if (connection === target && state$.userInput === input) state$.userInput = null
   }
 
   function clarifyUserInput(requestId: string, content: string) {
@@ -579,11 +623,20 @@ export function createLiveRuntimeStore(onSettled: () => void, presenceIntervalMs
           }
           const { transcript, result } = applyLiveTranscriptEvent(state$.live, next)
           state$.live = ref(transcript)
-          if (result.permission !== undefined) receivePermission(result.permission)
+          if (result.permission !== undefined) {
+            state$.permissionRevision++
+            receivePermission(result.permission)
+          }
           if (result.settledRequestId && result.settledRequestId === checking?.requestId)
             checking = null
-          if (result.daemonRequest !== undefined) state$.daemonRequest = result.daemonRequest
-          if (result.userInput !== undefined) state$.userInput = result.userInput
+          if (result.daemonRequest !== undefined) {
+            state$.daemonRequestRevision++
+            state$.daemonRequest = result.daemonRequest
+          }
+          if (result.userInput !== undefined) {
+            state$.userInputRevision++
+            state$.userInput = result.userInput
+          }
           if (result.settledRequestId === state$.permission?.requestId) state$.permission = null
           if (result.settledRequestId === state$.daemonRequest?.requestId)
             state$.daemonRequest = null
