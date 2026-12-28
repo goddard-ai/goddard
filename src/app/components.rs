@@ -1708,7 +1708,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                             }),
                     );
                 }
-                column = column.child(render_message_footer(
+                let footer = render_message_footer(
                     theme,
                     message,
                     message.created_at,
@@ -1723,7 +1723,17 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     None,
                     reply_button,
                     waku.clone(),
-                ));
+                );
+                column = if boss_chat {
+                    column.child(
+                        div()
+                            .w_full()
+                            .mt(px(3.0 - BOSS_CHAT_GROUP_GAP))
+                            .child(footer),
+                    )
+                } else {
+                    column.child(footer)
+                };
             }
             if !work_item_refs.is_empty() {
                 column = column.child(render_work_item_ref_chips(
