@@ -8,6 +8,28 @@ import {
 
 export type ReviewedPatch = { data: ReviewDiffData; file?: ReviewTarget }
 
+// Keep the newest review per range, most recent first. Switching tabs
+// does not supersede a review of a different set of changes.
+export function rememberCommitReview(history: readonly ReviewedPatch[], review: ReviewedPatch) {
+  const source = review.data.source
+  if (source !== 'staged' && source !== 'unstaged' && source !== 'uncommitted') return history
+  return [review, ...history.filter(item => item.data.source !== source)]
+}
+
+// The panel offers Commit All only when the index is empty. A combined
+// review covers a staged commit only when there are no other edits.
+export function latestCommitReview(
+  history: readonly ReviewedPatch[],
+  includeUnstaged: boolean,
+  hasUnstaged: boolean,
+) {
+  return history.find(({ data: { source } }) =>
+    source === 'uncommitted'
+      ? includeUnstaged || !hasUnstaged
+      : source === (includeUnstaged ? 'unstaged' : 'staged'),
+  )
+}
+
 // A file link can still open if the daemon cannot produce the entire diff.
 // Once the workspace review is visible it also guards the next commit.
 // A refresh failure must leave that review intact, including the other files.

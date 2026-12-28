@@ -20,7 +20,12 @@ import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
 import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
-import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
+import {
+  latestCommitReview,
+  rememberCommitReview,
+  verifyReviewedPatch,
+  type ReviewedPatch,
+} from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { AlertDialog, TextArea } from 'one/ui'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -397,11 +402,9 @@ function ReadyGitPanel({
     }
     setFileTarget(target)
   }
-  const lastReview = useRef<ReviewedPatch | null>(null)
+  const commitReviews = useRef<readonly ReviewedPatch[]>([])
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
-    const { source } = reviewed.data
-    if (source === 'uncommitted' || source === 'staged' || source === 'unstaged')
-      lastReview.current = reviewed
+    commitReviews.current = rememberCommitReview(commitReviews.current, reviewed)
   }, [])
   const requestedReview = reviewRequest && matchesTaskReview(reviewRequest, client, cwd, task.id)
     ? reviewRequest : null
@@ -648,7 +651,8 @@ function ReadyGitPanel({
     setPendingLabel(desktopText(locale, message.trim() ? 'commit.committing' : 'commit.generating_message'))
     setActionError(null)
     let receipt: string | undefined
-    const patch = lastReview.current
+    const reviews = commitReviews.current
+    const patch = latestCommitReview(reviews, includeUnstaged, reviewed.unstaged.length > 0)
     const visit = watchGitCheckout(client, mutationCurrent)
     const confirmCheckout = () => {
       if (visit.interrupted())
@@ -692,7 +696,7 @@ function ReadyGitPanel({
           'Could not confirm the same branch, commit, and changes. Review them before committing.',
         )
       }
-      if (lastReview.current !== patch)
+      if (commitReviews.current !== reviews)
         throw new Error('The review changed. Check the changes before committing.')
       confirmCheckout()
       if (incognito.current !== Boolean(task.incognito))
@@ -731,7 +735,7 @@ function ReadyGitPanel({
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
       recordOperation(client, task, 'commit')
-      if (lastReview.current === patch) lastReview.current = null
+      if (commitReviews.current === reviews) commitReviews.current = []
       setMessage('')
       if (!clearCommitIntent(localStorage, commitKey, receipt))
         throw new Error('Commit confirmed. Another pending commit needs review.')

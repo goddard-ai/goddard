@@ -1,0 +1,1 @@
+- In One, switching between staged and unstaged diffs keeps the relevant review so a commit warns you if those changes have since been edited.

@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { ReviewDiffData, WakuClient } from '@waku/client'
-import { loadReviewPatch, verifyReviewedPatch } from './git-reviewed-patch'
+import {
+  latestCommitReview,
+  loadReviewPatch,
+  rememberCommitReview,
+  verifyReviewedPatch,
+} from './git-reviewed-patch'
 
 const data: ReviewDiffData = {
   source: 'staged',
@@ -127,4 +132,39 @@ test('an abandoned review or a changed source never launches the file fallback',
     loadReviewPatch(client, '/repo', 'staged', target, undefined, () => true),
   ).rejects.toThrow('unavailable')
   expect(calls).toEqual(['collectReviewDiff', 'collectReviewDiff'])
+})
+
+test('switching to working and combined changes keeps a mixed checkout’s staged review', async () => {
+  const staged = { data }
+  const working = { data: { ...data, source: 'unstaged' as const } }
+  const combined = { data: { ...data, source: 'uncommitted' as const } }
+  let history = rememberCommitReview([], staged)
+  history = rememberCommitReview(history, working)
+  expect(latestCommitReview(history, false, true)).toBe(staged)
+  history = rememberCommitReview(history, combined)
+  const patch = latestCommitReview(history, false, true)
+  expect(patch).toBe(staged)
+  const changed = { ...data, patch: '-old\n+two\n' }
+  const { client, calls } = fixture(changed)
+  await expect(verifyReviewedPatch(client, '/repo', patch!, false, true)).rejects.toThrow(
+    'since review',
+  )
+  expect(calls).toEqual([{ type: 'collectReviewDiff', cwd: '/repo', source: 'staged' }])
+
+  expect(latestCommitReview(history, false, false)).toBe(combined)
+  const refreshed = rememberCommitReview(history, { data: changed })
+  expect(refreshed).toHaveLength(3)
+  await verifyReviewedPatch(client, '/repo', latestCommitReview(refreshed, false, true)!, false, true)
+  expect(latestCommitReview(history, false, true)).toBe(staged)
+})
+
+test('commit all retains the latest working review across staged and history tabs', () => {
+  const working = { data: { ...data, source: 'unstaged' as const } }
+  const combined = { data: { ...data, source: 'uncommitted' as const } }
+  const staged = rememberCommitReview([], { data })
+  expect(latestCommitReview(staged, true, true)).toBeUndefined()
+  const history = rememberCommitReview(rememberCommitReview([combined], working), { data })
+  expect(latestCommitReview(history, true, true)).toBe(working)
+  expect(rememberCommitReview(history, { data: { ...data, source: 'branch' } })).toBe(history)
+  expect(latestCommitReview(rememberCommitReview(history, combined), true, true)).toBe(combined)
 })
