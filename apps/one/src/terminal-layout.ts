@@ -1,3 +1,4 @@
+import type { proxy } from 'onyxia/valtio'
 import type { CustomCommand } from '@waku/client'
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
@@ -34,6 +35,7 @@ export type DesktopTerminal = {
   command?: CustomCommand
   commandTerminal?: boolean
   backgroundCommand?: boolean
+  commandPreview?: ReturnType<typeof proxy<{ text: string }>>
   syncCommand?: boolean
   detached?: DetachedTerminalReason
   resume?: boolean

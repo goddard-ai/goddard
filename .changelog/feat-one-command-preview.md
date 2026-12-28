@@ -1,0 +1,1 @@
+- In One, saved commands and Git syncs show the last three nonempty terminal lines while running and keep them on failure.

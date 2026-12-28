@@ -160,7 +160,7 @@ import { AppCloseDialog } from './app-close-dialog.macos'
 import { TerminalCloseDialog } from './terminal-close-dialog'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ComputerOverlay } from './computer-overlay'
-import { subscribe, useSnapshot } from 'onyxia/valtio'
+import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
 import { TerminalSidebarRow } from './terminal-sidebar-row'
 import { confirmedTerminalRow, moveTerminalGroupAfter, terminalRows, withoutTerminal } from './terminal-sidebar'
@@ -569,7 +569,7 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
-    message: string; version: number; archive: boolean; runId?: string; failed?: boolean; locate?: TaskState['projects'][number]
+    message: string; version: number; archive: boolean; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
   }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
@@ -4933,6 +4933,7 @@ function DesktopWorkspace() {
       customTitle: command?.name?.trim() || undefined,
       command,
       backgroundCommand: background,
+      commandPreview: background ? proxy({ text: '' }) : undefined,
       syncCommand: options?.syncCommand,
       openedAt: Date.now(),
       error: null,
@@ -4943,7 +4944,7 @@ function DesktopWorkspace() {
     if (background) {
       const name = command?.name?.trim() || 'Command'
       setTaskToast(({ version }) => ({
-        version: version + 1, runId: terminal.id, archive: false,
+        version: version + 1, runId: terminal.id, preview: terminal.commandPreview, archive: false,
         message: desktopText(desktopPreferences.locale, 'commands.running', { name }),
       }))
       return
@@ -5637,20 +5638,21 @@ function DesktopWorkspace() {
       return live.length === queue.length ? queue : live
     })
   }, [terminals])
-  const taskToastVisible = !!taskToast.message && (!taskToast.runId ||
+  const toastTerminal = taskToast.runId ?? taskToast.failedId
+  const taskToastVisible = !!taskToast.message && (!toastTerminal ||
     (!remoteSelected && !selectedTerminalId && terminals.some(item =>
-      item.id === taskToast.runId && item.owner === selectedTask?.id && !item.detached &&
-      item.backgroundCommand && !item.error,
+      item.id === toastTerminal && item.owner === selectedTask?.id && !item.detached &&
+      (!!taskToast.failedId || (item.backgroundCommand && !item.error)),
     )))
   useEffect(() => {
-    const runId = taskToast.runId
-    if (!runId) return
-    const dismiss = () => setTaskToast(current => current.runId === runId
+    if (!toastTerminal) return
+    const dismiss = () => setTaskToast(current => current.version === taskToast.version
       ? { version: current.version, message: '', archive: false } : current)
     if (!taskToastVisible) return dismiss()
+    if (!taskToast.runId) return
     const timer = setTimeout(dismiss, 2500)
     return () => clearTimeout(timer)
-  }, [taskToast.runId, taskToastVisible])
+  }, [toastTerminal, taskToast.runId, taskToast.version, taskToastVisible])
   const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToastVisible
   const server = serverVisible ? servers[0] : servers[servers.length - 1]
   function dismissServer() {
@@ -7890,6 +7892,9 @@ function DesktopWorkspace() {
                       ),
                     )
                   }
+                  commandPreview={terminal.commandPreview ??
+                    (taskToast.failedId === terminal.id ? taskToast.preview : undefined)}
+                  previewVisible={taskToastVisible && taskToast.runId === terminal.id}
                   onCommandFinished={terminal.backgroundCommand ? (code) => {
                     if (terminalCloseIntents.current.has(terminal.id)) return
                     const name = terminal.command?.name?.trim() || 'Command'
@@ -7901,7 +7906,9 @@ function DesktopWorkspace() {
                           ? desktopText(locale, 'commands.succeeded', { name })
                           : desktopText(locale, 'commands.failed', { name, code })
                       setTaskToast(({ version }) => ({
-                        version: version + 1, message, archive: false, failed: code !== 0,
+                        version: version + 1, message, archive: false,
+                        failedId: code !== 0 ? terminal.id : undefined,
+                        preview: code !== 0 ? terminal.commandPreview : undefined,
                       }))
                       if (code !== 0) selectTerminal(terminal)
                     }
@@ -7910,7 +7917,7 @@ function DesktopWorkspace() {
                       return
                     }
                     setTerminals(items => items.map(item => item.id !== terminal.id ? item : {
-                      ...item, backgroundCommand: false,
+                      ...item, backgroundCommand: false, commandPreview: undefined,
                       shell: code === null ? { ...item.shell, running: false, initial: undefined } : item.shell,
                     }))
                   } : undefined}
@@ -9464,7 +9471,8 @@ function DesktopWorkspace() {
           message={taskToast.message}
           onUndo={taskToast.archive ? archive.undo : undefined}
           pending={!!taskToast.runId}
-          error={!!taskToast.locate || taskToast.failed}
+          preview={taskToast.preview}
+          error={!!taskToast.locate || !!taskToast.failedId}
           action={taskToast.locate && {
             label: desktopText(desktopPreferences.locale, 'project.locate'),
             run: () => { if (taskToast.locate) void projectLocations.locate(taskToast.locate) },

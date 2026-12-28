@@ -689,6 +689,8 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
     let emit!: (event: unknown) => void
     let connection!: (state: 'connected' | 'disconnected') => void
     const results: Array<number | null> = []
+    const finalScreens: string[] = []
+    let screen = ''
     const client = {
       subscribe: (_id: string, _runtime: string, listener: typeof emit) => {
         emit = listener
@@ -715,7 +717,13 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
       'task',
       '/work',
       {
-        write: async () => {},
+        write: async data => {
+          await Promise.resolve()
+          screen += atob(data)
+        },
+        commandTail: final => {
+          if (final) finalScreens.push(screen)
+        },
         title() {},
         exit() {},
         error() {},
@@ -735,7 +743,7 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
     if (scenario !== 'rejected') {
       if (scenario !== 'no status') {
         const code = scenario === 'failure' ? 7 : 0
-        const data = btoa(`\x1b]2;goddard-command-exit:${code}\x07`)
+        const data = btoa(`output\x1b]2;goddard-command-exit:${code}\x07`)
         emit({ event: { kind: 'terminalOutput', payload: { data } } })
         emit({ event: { kind: 'terminalOutput', payload: { data } } })
       }
@@ -745,6 +753,8 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
     expect(results).toEqual([
       scenario === 'failure' ? 7 : scenario === 'no status' || scenario === 'rejected' ? null : 0,
     ])
+    if (scenario === 'failure') expect(finalScreens).toEqual(['output\x1b]2;goddard-command-exit:7\x07'])
+    else if (scenario === 'success' || scenario === 'disconnect') expect(finalScreens).toEqual([])
     await bridge.close()
   })
 }

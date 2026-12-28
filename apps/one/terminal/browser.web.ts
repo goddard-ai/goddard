@@ -10,7 +10,7 @@ import '@wterm/dom/css'
 import { shellControlKey, terminalWindowShortcut } from './control-keys'
 import { savedLines, boundedText } from '../src/terminal-scrollback-snapshot'
 import { commandContext } from './command-context'
-import { historyBytes, terminalScrollback } from './scrollback'
+import { commandTail, historyBytes, terminalScrollback } from './scrollback'
 import { scrollbackWindow } from './scrollback-window'
 import { clearScrollbackSequence } from './clear-scrollback'
 import { createTerminalEscape } from './escape'
@@ -32,6 +32,7 @@ declare global {
     terminalRestore?: (text: string) => void
     terminalSnapshot?: () => string | null
     terminalScrollback?: () => string
+    terminalCommandTail?: () => string
     terminalWrite?: (base64: string, local?: boolean) => void
     terminalFocus?: () => void
     terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean) => void
@@ -355,6 +356,7 @@ void (async () => {
         : boundedText(terminalScrollback(core, savedLines).replace(/^\n+|\n+$/g, ''))
     window.terminalCommandContext = () => commandContext(core)
     window.terminalScrollback = () => terminalScrollback(core)
+    window.terminalCommandTail = () => commandTail(core)
     clearScrollback = () => {
       const sequence = clearScrollbackSequence(core)
       if (sequence) {

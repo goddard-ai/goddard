@@ -36,6 +36,7 @@ export class TerminalBridge {
       shellEvent?: (event: TerminalShellEvent) => void
       commandRun?: (action: TerminalAction) => void
       commandFinished?: (code: number | null) => void
+      commandTail?: (final: boolean) => void
       exit: () => void
       error: (message: string) => void
       shortcut?: (shortcut: TerminalBridgeShortcut) => void
@@ -59,10 +60,13 @@ export class TerminalBridge {
     if (resume) this.events.shellEvent?.({ type: 'disconnected' })
     // A PTY can close after reporting status, or replay the marker on reconnect.
     let awaitingStatus = !!command
+    let failedChunk = false
     const finishCommand = (code: number | null) => {
       if (!awaitingStatus || this.disposed) return
       awaitingStatus = false
+      failedChunk = code !== null && code !== 0
       this.events.commandFinished?.(code)
+      if (code === null) this.events.commandTail?.(true)
     }
     let completed = false
     let replaying = false
@@ -103,8 +107,16 @@ export class TerminalBridge {
           for (let index = 0; index < bytes.length; index += 32768)
             binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
           const base64 = btoa(binary)
+          // Read the failure screen only after the renderer has consumed
+          // the bytes preceding the status marker, including this chunk.
+          const final = failedChunk
+          failedChunk = false
           this.output = this.output
-            .then(() => (this.disposed ? undefined : this.events.write(base64)))
+            .then(async () => {
+              if (this.disposed) return
+              await this.events.write(base64)
+              if (!this.disposed && (final || awaitingStatus)) this.events.commandTail?.(final)
+            })
             .catch((cause) => this.fail(cause))
         },
         exit: () => {

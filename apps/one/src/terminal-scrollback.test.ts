@@ -3,7 +3,7 @@ import { expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { GhosttyCore } from '@wterm/ghostty'
-import { historyBytes, terminalScrollback } from '../terminal/scrollback'
+import { commandTail, historyBytes, terminalScrollback } from '../terminal/scrollback'
 
 test('copies oldest history through the active screen without styles or wide-cell padding', async () => {
   const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
@@ -29,6 +29,9 @@ test('snapshot reading excludes concealed cells in scrollback and the visible sc
   core.writeString('old\r\na\x1b[8mhidden\x1b[0mb\r\nnext\r\nline\r\n\x1b[8minvisible\x1b[0mend')
   expect(terminalScrollback(core, 4)).toBe('a      b\nnext\nline\n         end')
   expect(terminalScrollback(core, 2)).toBe('line\n         end')
+  expect(commandTail(core)).toBe('next\nline\n         end')
+  core.writeString('\x1b[2J\x1b[H  new')
+  expect(commandTail(core)).toBe('  new')
 })
 
 test('command generation reads the last 60 grid rows and a valid 12 KiB UTF-8 tail', async () => {
@@ -83,4 +86,14 @@ test('OSC 8 destinations follow cells through history, overwrites and alternate 
   expect(core.getCell(2, 0).linkUri).toBeUndefined()
   core.writeString('\x1bc')
   expect(core.getScrollbackCount()).toBe(0)
+})
+
+test('command preview skips empty rows and keeps the last three visible lines in order', async () => {
+  const wasm = readFileSync(fileURLToPath(import.meta.resolve('@wterm/ghostty/ghostty-vt.wasm')))
+  const core = await GhosttyCore.load({
+    wasmPath: 'data:application/wasm;base64,' + wasm.toString('base64'),
+  })
+  core.init(30, 8)
+  core.writeString('first\r\n二 two\r\n\r\n  three   \r\n\x1b[8mhidden\x1b[0m\r\nfour')
+  expect(commandTail(core)).toBe('二 two\n  three\nfour')
 })

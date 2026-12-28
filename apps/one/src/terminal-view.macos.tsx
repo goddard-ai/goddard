@@ -1,3 +1,4 @@
+import type { DesktopTerminal } from './terminal-layout'
 import { recordOperation } from './action-journal'
 import { terminalLinkTarget } from '../terminal/links'
 import { terminalPreferences } from './terminal-settings'
@@ -62,6 +63,7 @@ export function TerminalView({
   onTitle,
   onShellEvent,
   onCommandFinished,
+  commandPreview, previewVisible,
   onMissing,
   onExit,
   onError,
@@ -101,6 +103,8 @@ export function TerminalView({
   onTitle: (title: string) => void
   onShellEvent: (event: TerminalShellEvent) => void
   onCommandFinished?: (code: number | null) => void
+  commandPreview?: DesktopTerminal['commandPreview']
+  previewVisible?: boolean
   onMissing: (directory: string) => void
   onExit: () => void
   onError: (message: string) => void
@@ -169,6 +173,7 @@ export function TerminalView({
     onTitle,
     onShellEvent,
     onCommandFinished,
+    commandPreview, previewVisible,
     onMissing,
     onExit,
     onError,
@@ -186,6 +191,7 @@ export function TerminalView({
     onTitle,
     onShellEvent,
     onCommandFinished,
+    commandPreview, previewVisible,
     onMissing,
     onExit,
     onError,
@@ -261,6 +267,9 @@ export function TerminalView({
     let bridge: TerminalBridge | undefined
     let history: ReturnType<typeof createTerminalHistoryBinding> | undefined
     let messages = Promise.resolve()
+    let tailTimer: ReturnType<typeof setTimeout> | undefined
+    let tailVersion = 0
+    let lastTailAt = 0
     void (async () => {
       const path =
         ProcessInfo.processInfo.environment.GODDARD_ONE_TERMINAL_ASSETS ||
@@ -290,6 +299,29 @@ export function TerminalView({
       })
       historyBinding.current = history
       history.bind(latestHistory.current.scope, latestHistory.current.id)
+      function refreshTail(final: boolean) {
+        const preview = callbacks.current.commandPreview
+        if (disposed || !preview || (!final && !callbacks.current.previewVisible)) return
+        if (tailTimer !== undefined) {
+          if (!final) return
+          clearTimeout(tailTimer)
+          tailTimer = undefined
+        }
+        const wait = lastTailAt + 125 - Date.now()
+        if (!final && wait > 0) {
+          tailTimer = setTimeout(() => {
+            tailTimer = undefined
+            refreshTail(false)
+          }, wait)
+          return
+        }
+        lastTailAt = Date.now()
+        const version = ++tailVersion
+        void webview.evaluateJavaScript('window.terminalCommandTail?.()').then(text => {
+          if (disposed || version !== tailVersion || typeof text !== 'string') return
+          if (!final || text) preview.text = text
+        }).catch(() => {}) // An older terminal renderer can still run the command.
+      }
       bridge = new TerminalBridge(
         client,
         id,
@@ -305,6 +337,7 @@ export function TerminalView({
           },
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
+          commandTail: refreshTail,
           commandFinished: (code) => callbacks.current.onCommandFinished?.(code),
           commandRun: (action) => {
             const task = commandOwner.current.commandTask()
@@ -539,6 +572,7 @@ export function TerminalView({
       currentBridge.current = null
       disposed = true
       if (historyBinding.current === history) historyBinding.current = null
+      clearTimeout(tailTimer)
       history?.dispose()
       if (controller) void controller.removeScriptMessageHandlerForName('terminal').catch(() => {})
       if (bridge && (latestClient.current !== client || retain())) {
