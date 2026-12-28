@@ -7,6 +7,8 @@ pub(super) struct BossChatRowPositions {
     pub(super) appearances: HashMap<Uuid, usize>,
     groups: HashMap<Uuid, usize>,
     divider: Option<usize>,
+    pub(super) hidden_request_cards: HashSet<Uuid>,
+    pub(super) outcome_sources: HashMap<Uuid, Uuid>,
 }
 
 // Boss Chat has one ordering authority, including partial pages and quotes.
@@ -82,7 +84,8 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     );
 }
 
-pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0 + 2.0 * BOSS_CHAT_GROUP_GAP;
+pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
+const BOSS_DIVIDER_GAP: f32 = (BOSS_CHAT_MESSAGE_GAP - BOSS_DIVIDER_HEIGHT) / 2.0;
 pub(super) const BOSS_EVENT_GROUP: &str = "boss-chat-event";
 pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
 const BOSS_CHAT_ITEM_GROUP_GAP: f32 = 24.0;
@@ -668,13 +671,13 @@ impl Waku {
     ) -> f32 {
         use TranscriptRowKind::*;
 
+        if matches!(row, BossUnreadDivider(_)) || matches!(previous, Some(BossUnreadDivider(_))) {
+            return BOSS_DIVIDER_GAP;
+        }
         let Some(previous) = previous else {
             return 22.0;
         };
-        if matches!(
-            previous,
-            BossUnreadDivider(_) | HistoryBoundary | FutureBoundary
-        ) {
+        if matches!(previous, HistoryBoundary | FutureBoundary) {
             // Boundary rows supply their own spacing.
             return BOSS_CHAT_GROUP_GAP;
         }
@@ -717,11 +720,14 @@ impl Waku {
                     || prompt.and_then(|id| state.chat_prompts.get(*reader.prompts.get(&id)?))
                         .is_some_and(|prompt| prompt.reply_appearance == Some(quote.id))
             });
-        let expanded_request = [prompt, previous_prompt].into_iter().flatten()
-            .any(|id| reader.expanded_cards.contains(&id));
-
-        let consecutive_prompts = !expanded_request && prompt.is_some() && previous_prompt.is_some();
-        if follows_quote || consecutive_prompts || matches!(row, ResponseFooter(..)) {
+        if let (Some(previous), Some(current)) = (previous_prompt, prompt) {
+            // A visible request card ends the group, even when both cards are collapsed.
+            return match reader.request_turns.get(&previous) {
+                Some(request) if reader.request_turns.get(&current) != Some(request) => BOSS_CHAT_MESSAGE_GAP,
+                _ => BOSS_CHAT_ITEM_GROUP_GAP,
+            };
+        }
+        if follows_quote || matches!(row, ResponseFooter(..)) {
             BOSS_CHAT_ITEM_GROUP_GAP
         } else if collapsed && previous_collapsed {
             BOSS_CHAT_COLLAPSED_GAP
@@ -793,12 +799,29 @@ impl Waku {
     ) -> BossChatRowPositions {
         let mut positions = BossChatRowPositions::default();
         let appearances = &self.boss_ui.chat_reading.appearances;
+        // Only adjacent admitted turns share a card. A divider or event ends the run.
+        let reader = &self.boss_ui.chat_reading;
+        let mut previous_turn = None;
         for (index, &row) in rows.iter().enumerate() {
+            let event_id = self.boss_transcript_event_id(session, row);
+            let turn = event_id
+                .and_then(|id| Some((id, *reader.request_turns.get(&id)?)));
+            if let (Some((previous, request)), Some((id, current))) = (previous_turn, turn)
+                && request == current
+            {
+                positions.hidden_request_cards.insert(previous);
+                // Starts are indexed by submission time, which can differ from display order.
+                if let Some(source) = positions.outcome_sources.remove(&previous)
+                    .or_else(|| reader.started_outcomes.contains_key(&previous).then_some(previous))
+                {
+                    positions.outcome_sources.insert(id, source);
+                }
+            }
+            previous_turn = turn;
             if matches!(row, TranscriptRowKind::BossUnreadDivider(_)) {
                 positions.divider = Some(index);
             }
-            if let Some(appearance) = self
-                .boss_transcript_event_id(session, row)
+            if let Some(appearance) = event_id
                 .and_then(|id| {
                     let &index = appearances.get(&id)?;
                     state.chat_appearances.get(index).filter(|row| row.id == id)

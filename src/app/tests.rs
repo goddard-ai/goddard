@@ -15779,6 +15779,9 @@ mod live_employee_approvals {
             let [update, blocker_row, next] = [update, blocker, next].map(TranscriptRowKind::BossChatContext);
             let first_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
             let second_prompt = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
+            let divider = TranscriptRowKind::BossUnreadDivider(blocker);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(update), divider), 12.);
+            assert_eq!(waku.boss_chat_top_padding(key, Some(divider), blocker_row), 12.);
             assert_eq!(waku.boss_chat_top_padding(key, None, update), 22.);
             assert_eq!(waku.boss_chat_top_padding(key, Some(TranscriptRowKind::HistoryBoundary), update), 8.);
             assert_eq!(waku.boss_chat_top_padding(key, Some(update), first_prompt), 48.);
@@ -16306,7 +16309,7 @@ mod live_employee_approvals {
         chat.detail_loaded = true;
         chat.push_message(MessageRole::User, "How did it go?");
         let question = chat.messages.last().unwrap().id;
-        *daemon.sessions.lock().iter_mut().find(|s| s.id == ids.boss).unwrap() = chat;
+
 
         let event = |content, parent_id| Event {
             id: Uuid::new_v4(),
@@ -16325,6 +16328,7 @@ mod live_employee_approvals {
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![answer, backlog, blocker]);
         {
             let mut state = daemon.boss.lock();
+            state.chat_timeline.messages.insert(question, chat.messages.pop().unwrap());
             state.chat_prompts.push(Prompt {
                 id: question,
                 text: "How did it go?".into(),
@@ -16353,9 +16357,10 @@ mod live_employee_approvals {
         }
         update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
         wait_for(vcx, &view, |waku| {
-            waku.selected_session().is_some_and(|s| s.messages.iter().any(|m| m.id == question))
-                && waku.boss_ui.states.values().any(|state| state.chat_appearances.first()
-                    .is_some_and(|row| row.id == blocker_id))
+            waku.boss_ui.states.values().any(|state| {
+                state.chat_timeline.messages.contains_key(&question)
+                    && state.chat_appearances.first().is_some_and(|row| row.id == blocker_id)
+            })
         });
         update_app(vcx, &view, |waku, _, _| {
             waku.index_boss_chat_rows();
@@ -16364,13 +16369,11 @@ mod live_employee_approvals {
             waku.refresh_transcript_row_kinds();
             let rows = waku.selected_transcript_row_kinds();
             let position = |row| rows.iter().position(|candidate| *candidate == row).unwrap();
-            let question_index = waku.selected_session().unwrap().messages.iter()
-                .position(|message| message.id == question).unwrap();
             assert!(position(TranscriptRowKind::BossChatContext(blocker_id))
                 < position(TranscriptRowKind::BossUnreadDivider(answer_id)));
             assert!(position(TranscriptRowKind::BossUnreadDivider(answer_id))
-                < position(TranscriptRowKind::Message(question_index)));
-            assert!(position(TranscriptRowKind::Message(question_index))
+                < position(TranscriptRowKind::BossChatContext(question)));
+            assert!(position(TranscriptRowKind::BossChatContext(question))
                 < position(TranscriptRowKind::BossChatContext(answer_id)));
             assert!(position(TranscriptRowKind::BossChatContext(answer_id))
                 < position(TranscriptRowKind::BossChatContext(backlog_id)));
@@ -17010,11 +17013,22 @@ mod live_employee_approvals {
         let (request, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
         let card = selector(format!("boss-request-{follow_up}"));
         vcx.run_until_parked();
+        assert!(vcx.debug_bounds(selector(format!("boss-request-{request}"))).is_none());
+        assert!(vcx.debug_bounds(selector(format!("boss-disclosure-{request}"))).is_none());
         assert!(vcx.debug_bounds(card).is_some());
         update_app(vcx, &view, |waku, _, cx| {
             let rows = waku.selected_transcript_row_kinds();
             assert!(rows.contains(&TranscriptRowKind::BossChatContext(request)));
             assert!(rows.contains(&TranscriptRowKind::BossChatContext(follow_up)));
+            let first = TranscriptRowKind::BossChatContext(request);
+            let last = TranscriptRowKind::BossChatContext(follow_up);
+            let pending = TranscriptRowKind::PendingPrompt(Uuid::new_v4());
+            assert_eq!(waku.boss_chat_top_padding(DaemonKey::Local, Some(first), last), 24.);
+            assert_eq!(waku.boss_chat_top_padding(DaemonKey::Local, Some(last), pending), 48.);
+            let positions = waku.boss_chat_row_positions.borrow();
+            assert!(positions.hidden_request_cards.contains(&request));
+            assert!(!positions.hidden_request_cards.contains(&follow_up));
+            drop(positions);
             waku.state.session_mut(ids.boss).unwrap().messages.clear();
             // A reset can restore storage order after the client sorted a
             // merged page by submission time, without changing the revision.

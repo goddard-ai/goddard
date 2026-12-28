@@ -2541,9 +2541,12 @@ impl Waku {
         let hide_event_details = collapsed && settled.is_some_and(|id| reader.events.contains_key(&id));
         let boss_header = self.boss_chat_header(kind, &theme, cx)
             .map(|header| div().when(!hide_event_details, |row| row.pb(px(BOSS_CHAT_GROUP_GAP))).child(header));
+        let card_id = boss_message_id.filter(|id| {
+            boss_chat_key.is_some() && !self.boss_chat_row_positions.borrow().hidden_request_cards.contains(id)
+        });
         let boss_routing_notice =
-            boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, kind, &theme, cx));
-        let started_boss_outcomes = boss_message_id.filter(|_| !collapsed)
+            card_id.and_then(|id| self.boss_chat_routing_notice(id, kind, &theme, cx));
+        let started_boss_outcomes = card_id.filter(|_| !collapsed)
             .map(|id| self.boss_chat_started_outcomes(id, &theme, cx))
             .unwrap_or_default();
         let inner = match kind {
@@ -3088,11 +3091,6 @@ impl Waku {
             })
             .when(follows_opening_trigger, |element| element.pt(px(0.0)))
             .when(index + 1 == row_count, |element| element.pb(px(22.0)))
-            // The divider's own height includes its vertical spacing. Keep
-            // this row's measured height equal to the proposed geometry.
-            .when(matches!(kind, TranscriptRowKind::BossUnreadDivider(_)), |element| {
-                element.py(px(0.0))
-            })
             .child(
                 div()
                     .w_full()
@@ -6483,7 +6481,9 @@ impl Waku {
             return Vec::new();
         };
         let reader = &self.boss_ui.chat_reading;
-        let Some(outcomes) = reader.started_outcomes.get(&message_id) else {
+        let source = self.boss_chat_row_positions.borrow().outcome_sources
+            .get(&message_id).copied().unwrap_or(message_id);
+        let Some(outcomes) = reader.started_outcomes.get(&source) else {
             return Vec::new();
         };
         let project = reader
