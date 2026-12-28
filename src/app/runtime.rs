@@ -2747,9 +2747,13 @@ impl Waku {
         .detach();
     }
 
-    /// Send one friends command off the UI thread; results arrive through
-    /// the `friendsChanged` broadcast, failures through a toast.
-    pub(super) fn friends_command(&self, command: waku_client::Command, cx: &mut Context<Self>) {
+    /// Send one friends command off the UI thread. State changes arrive through
+    /// `friendsChanged`; status requests also show their send outcome.
+    pub(super) fn friends_command(
+        &mut self,
+        command: waku_client::Command,
+        cx: &mut Context<Self>,
+    ) {
         let requested = matches!(
             &command,
             waku_client::Command::FriendStatus {
@@ -2757,6 +2761,10 @@ impl Waku {
                 ..
             }
         );
+        if requested {
+            self.show_progress_toast(tr!("friends.requesting_status"), PROGRESS_TOAST_DURATION);
+            cx.notify();
+        }
         let client = self.daemon.client();
         cx.spawn(async move |this, cx| {
             let error = cx
@@ -2766,12 +2774,14 @@ impl Waku {
                 .err()
                 .map(|error| error.to_string());
             if let Some(error) = error {
-                let _ = this.update(cx, |this, _cx| {
+                let _ = this.update(cx, |this, cx| {
                     this.show_toast(tr!("friends.command_failed", error = error));
+                    cx.notify();
                 });
             } else if requested {
-                let _ = this.update(cx, |this, _| {
-                    this.show_success_toast(tr!("friends.status_requested"))
+                let _ = this.update(cx, |this, cx| {
+                    this.show_success_toast(tr!("friends.status_requested"));
+                    cx.notify();
                 });
             }
         })

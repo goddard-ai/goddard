@@ -2387,6 +2387,7 @@ friends.send_dialog_send: 发送
 friends.send_dialog_title: 发送给 %{name}
 friends.send_dialog_title_field: 标题
 friends.request_status: 请求状态更新
+friends.requesting_status: 正在发送状态更新请求…
 friends.update_settings: 状态更新
 friends.update_detail: Codex 会汇总所选项目中过去八小时的任务标题和助手回复。更改会立即保存，并丢弃待处理的更新。
 friends.update_off: 关闭

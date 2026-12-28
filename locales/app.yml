@@ -8260,6 +8260,8 @@ friends.confirm_status:
   en: "Request a status update from %{name}?"
 friends.confirm_status_detail:
   en: Their agent will summarize the last eight hours in projects they choose. The update will arrive as a new task if they share it.
+friends.requesting_status:
+  en: Sending status request…
 friends.status_requested:
   en: Status requested. Your Friend may review it before sending.
 friends.update_settings:

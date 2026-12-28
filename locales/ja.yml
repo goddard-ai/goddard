@@ -2435,6 +2435,7 @@ friends.send_dialog_send: 送信
 friends.send_dialog_title: "%{name} に送信"
 friends.send_dialog_title_field: タイトル
 friends.request_status: ステータスをリクエスト
+friends.requesting_status: ステータスのリクエストを送信中…
 friends.update_settings: ステータス更新
 friends.update_detail: Codex は選択したプロジェクトの過去 8 時間のタスク名とアシスタントの返信を要約します。変更はすぐに保存され、保留中の更新は破棄されます。
 friends.update_off: オフ
