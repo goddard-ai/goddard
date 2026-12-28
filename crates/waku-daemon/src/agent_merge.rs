@@ -47,13 +47,25 @@ pub(crate) fn submit_for_owner(
         waku_protocol::git::PullStrategy::Rebase,
         move |permit| {
             permit.check_repository(&project)?;
+            let qa = waku_vcs::qa_checks::configured(&project)?;
+            if let Some(b) = &qa {
+                anyhow::ensure!(b.pending == target, "Pending branch changed");
+                b.fetch_notes(&project)?;
+            }
             let (sha, landed, cleanup_warning) = submit_inner(
                 &project,
                 &source_path,
                 base.as_deref(),
                 &target,
                 use_default,
+                qa.as_ref(),
             )?;
+            if let Some(b) = qa {
+                if landed {
+                    waku_vcs::qa_checks::clear(&source_path)?;
+                }
+                b.publish(&project)?;
+            }
             let backup = finish(&sha, landed)?;
             Ok(waku_protocol::landing::LandingResult::Submitted {
                 sha,
@@ -79,6 +91,7 @@ fn submit_inner(
     recorded_base: Option<&str>,
     branch: &str,
     use_default: bool,
+    batch: Option<&waku_vcs::qa_checks::Branches>,
 ) -> anyhow::Result<(String, bool, Option<String>)> {
     let root = git_text(project, &["rev-parse", "--show-toplevel"])?;
     let root = PathBuf::from(root.trim());
@@ -95,7 +108,7 @@ fn submit_inner(
     }
     let source_head = git_text(source, &["rev-parse", "--verify", "HEAD"])?;
     let source_head = source_head.trim().to_owned();
-    let (local_head, bootstrap) = submission_base(&root, branch, use_default)?;
+    let (local_head, bootstrap) = submission_base(&root, branch, use_default && batch.is_none())?;
     let local = local_head.trim();
     if is_ancestor(source, &source_head, local)? {
         bootstrap.create_if_needed(&root, local)?;
@@ -129,7 +142,9 @@ fn submit_inner(
         clean_status(worktree, "no", "QA landing checkout")?;
         no_operation(worktree)?;
     }
-    let (target, merge_checkout) = if matches!(bootstrap, DevBootstrap::Existing) {
+    let (target, merge_checkout) = if let Some(b) = batch {
+        (b.submission_base(source, local)?, None)
+    } else if matches!(bootstrap, DevBootstrap::Existing) {
         sync_target(source, branch, local)?
     } else {
         (local.to_owned(), None)
@@ -152,6 +167,11 @@ fn submit_inner(
     clean(source).context("the submitting worktree changed during verification")?;
     no_operation(source)?;
     bootstrap.create_if_needed(&root, local)?;
+    if let Some(b) = batch
+        && rebased_head != target
+    {
+        waku_vcs::qa_checks::attach(source, b, &target, &rebased_head)?;
+    }
     let cleanup_warning = if let Some(worktree) = existing {
         fast_forward_checkout(worktree, branch, local, &rebased_head)?;
         check_checkout_ref(worktree, branch, &rebased_head)?;
@@ -829,6 +849,42 @@ mod tests {
         (root, project, employee, base)
     }
 
+    #[test]
+    fn submission_publishes_staged_qa_checks_with_the_landed_commit() {
+        use waku_vcs::qa_checks::{Branches, cli, replay};
+        let (root, project, employee, base) = landing_fixture();
+        let remote = root.0.join("qa.git");
+        git(
+            &project,
+            &["clone", "--bare", ".", remote.to_str().unwrap()],
+        );
+        git(&remote, &["branch", "main", &base]);
+        git(&remote, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(
+            &project,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        let cfg = Branches {
+            ready: "next".into(),
+            pending: "dev".into(),
+            sync: true,
+        };
+        cfg.configure(&project).unwrap();
+        cli(
+            &employee,
+            &["add".into(), "--text".into(), "Verify upload".into()],
+        )
+        .unwrap();
+        assert!(cli(&project, &["list".into()]).unwrap() == "[]");
+        let sha = submit(&project, &employee, Some(&base), "dev").unwrap();
+        let checks = replay(&remote, "dev", &base, "refs/heads/dev").unwrap();
+        assert_eq!(checks[0].commits, [sha]);
+        assert_eq!(checks[0].text, "Verify upload");
+        assert_eq!(
+            cli(&project, &["list".into()]).unwrap(),
+            cli(&employee, &["list".into()]).unwrap()
+        );
+    }
     fn track_qa(project: &Path) -> PathBuf {
         let remote = project.parent().unwrap().join("upstream");
         git(

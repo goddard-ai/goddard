@@ -482,8 +482,11 @@ impl Waku {
             id,
             text: submission.prompt.clone(),
             submitted_at: 0,
-            project_id: None,
-            reply_to: submission.boss_reply.map(|target| target.event_id).or(panel_request),
+            project_id: self.qa_window.as_ref().map(|q| q.record.project_id),
+            reply_to: submission
+                .boss_reply
+                .map(|target| target.event_id)
+                .or(panel_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
             reply_excerpt: None,
             full_access_source: retry_payload.full_access_source,

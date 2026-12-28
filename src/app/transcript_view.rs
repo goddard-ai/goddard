@@ -5881,6 +5881,40 @@ impl Waku {
             theme,
             cx,
         );
+        if self.state.qa_sessions_enabled && key == waku_client::DaemonKey::Local
+            && let Some(event) = state.chat_events.get(*reader.events.get(&event_id)?)
+            && let Some(project) = event.project_id
+            && self.state.projects.iter().any(|p| p.id == project)
+            && (reader.deliverable_completions.contains(&event.id)
+                || matches!(event.content, waku_protocol::boss_chat::EventContent::Outcome { .. })
+                    && state.outcomes.iter().any(|o| Some(o.id) == event.outcome_id
+                        && o.state == waku_protocol::boss::OutcomeState::Completed))
+        {
+            let label = if let Some(record) = self.state.qa_sessions.values().find(|r| r.project_id == project) {
+                Some(match self.qa_progress.get(&record.session_id) {
+                    Some((passed, total)) if passed == total => "Review & promote".to_string(),
+                    Some((passed, total)) => format!("Resume QA ({passed}/{total})"),
+                    None => "Resume QA".to_string(),
+                })
+            } else if !self.state.qa_configs.contains_key(&project) {
+                Some("Set up QA".to_string())
+            } else {
+                match self.qa_counts.get(&project) {
+                    Some(Some(n)) => Some(format!("Start QA ({n})")),
+                    Some(None) => None,
+                    None => Some("Start QA".to_string()),
+                }
+            };
+            if let Some(label) = label {
+                let action = settings::settings_button(
+                    SharedString::from(format!("qa-{appearance_id}")), label, true,
+                    false, true, *theme, cx, move |this, window, cx| {
+                        this.begin_qa(project, false, window, cx);
+                    },
+                );
+                return Some(div().flex().items_center().gap(px(6.0)).child(reply).child(action).into_any_element());
+            }
+        }
         if reader.superseded_proposals.contains(&event_id) {
             return Some(reply);
         }

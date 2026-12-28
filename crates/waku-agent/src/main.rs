@@ -1395,6 +1395,17 @@ fn run() -> anyhow::Result<()> {
         explicit_output.as_deref() == Some("json"),
         Ordering::Relaxed,
     );
+    if raw_args.first().is_some_and(|s| s == "qa") {
+        let output = waku_vcs::qa_checks::cli(&std::env::current_dir()?, &raw_args[1..])?;
+        if JSON_OUTPUT.load(Ordering::Relaxed) && !output.starts_with('[') {
+            println!("{}", json!({"message": output}));
+        } else if output == "[]" && !JSON_OUTPUT.load(Ordering::Relaxed) {
+            println!("No pending checks.");
+        } else {
+            println!("{output}");
+        }
+        return Ok(());
+    }
     reject_retired_payloads(&raw_args)?;
     if raw_args.first().is_some_and(|arg| arg == "boss")
         && raw_args.get(1).is_some_and(|arg| arg == "summon")

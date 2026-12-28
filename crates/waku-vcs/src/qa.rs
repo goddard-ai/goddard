@@ -1,4 +1,4 @@
-//! Single-commit QA checkouts. All Git work runs on the daemon worker.
+//! Snapshot and legacy single-commit QA checkouts. All Git work runs on the daemon worker.
 use std::path::Path;
 
 use anyhow::{Context as _, ensure};
@@ -7,7 +7,7 @@ use waku_protocol::workspace::{QaCheckout, QaConfig};
 
 use crate::git_commit::{git_capture, git_optional_stdout, git_stdout, git_success};
 
-fn remote_default(cwd: &Path) -> anyhow::Result<String> {
+pub(crate) fn remote_default(cwd: &Path) -> anyhow::Result<String> {
     let refs = git_stdout(cwd, &["ls-remote", "--symref", "origin", "HEAD"])?;
     let branch = refs
         .lines()
@@ -60,7 +60,30 @@ pub fn defaults(cwd: &Path, preferred: &str) -> anyhow::Result<QaConfig> {
                 .into_iter()
                 .find(|key| scripts.get(key).is_some_and(|v| v.is_string()))
         });
+    let existing = crate::qa_checks::configured(cwd)?;
+    let user = crate::command_env::search_path_command("gh")
+        .args(["api", "user", "--jq", ".login"])
+        .current_dir(cwd)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty());
+    let branch = existing
+        .as_ref()
+        .map(|b| b.pending.clone())
+        .unwrap_or_else(|| {
+            if !local_branch(cwd, "dev") {
+                user.map(|u| format!("dev/{u}")).unwrap_or(branch)
+            } else {
+                branch
+            }
+        });
     Ok(QaConfig {
+        ready_branch: existing
+            .as_ref()
+            .map_or_else(|| "next".into(), |b| b.ready.clone()),
+        local_only: existing.is_some_and(|b| !b.sync),
         branch,
         dev_command: script
             .map(|script| format!("{manager} run {script}"))
@@ -135,7 +158,19 @@ pub fn start_in(cwd: &Path, branch: &str, primary: bool) -> anyhow::Result<QaChe
     };
     ensure!(!branch.trim().is_empty(), "choose a QA branch");
     let branch = crate::review::qa_branch_checked(branch)?;
-    let (base_branch, base_sha) = fetched_base(cwd)?;
+    let cfg = crate::qa_checks::configured(cwd)?;
+    let batch = cfg.is_some();
+    let (base_branch, base_sha) = if let Some(b) = cfg {
+        ensure!(
+            branch == b.pending && !primary,
+            "Batch QA requires the configured pending branch and a dedicated checkout"
+        );
+        b.sync_heads(cwd)?;
+        let sha = git_stdout(cwd, &["rev-parse", &format!("refs/heads/{}", b.ready)])?;
+        (b.ready, sha.trim().to_owned())
+    } else {
+        fetched_base(cwd)?
+    };
     ensure!(
         branch != base_branch,
         "the QA branch cannot be the default branch"
@@ -160,11 +195,17 @@ pub fn start_in(cwd: &Path, branch: &str, primary: bool) -> anyhow::Result<QaChe
             &format!("{base_sha}..{source}"),
         ],
     )?;
-    let sha = commits
-        .lines()
-        .next()
-        .context("there are no commits waiting for QA")?;
-    sole_parent(cwd, sha, &base_sha)?;
+    let sha = (if batch {
+        commits.lines().last()
+    } else {
+        commits.lines().next()
+    })
+    .context("there are no commits waiting for QA")?;
+    if batch {
+        crate::qa_checks::replay(cwd, &branch, &base_sha, sha)?;
+    } else {
+        sole_parent(cwd, sha, &base_sha)?;
+    }
     let commit = crate::git_panel::commit(cwd, sha)?;
     let session_id = Some(uuid::Uuid::new_v4());
     let mut original_head = None;
@@ -191,6 +232,7 @@ pub fn start_in(cwd: &Path, branch: &str, primary: bool) -> anyhow::Result<QaChe
             .map(|s| s.trim().to_owned());
         let path = std::fs::canonicalize(cwd)?;
         let checkout = QaCheckout {
+            batch,
             session_id,
             original_head: original_head.clone(),
             original_branch: original_branch.clone(),
@@ -223,6 +265,7 @@ pub fn start_in(cwd: &Path, branch: &str, primary: bool) -> anyhow::Result<QaChe
         waku_git::worktree::create(cwd, None, Some(sha), false, &[])?
     };
     Ok(QaCheckout {
+        batch,
         session_id,
         original_head,
         original_branch,
@@ -328,11 +371,32 @@ pub fn unchanged(cwd: &Path, checkout: &QaCheckout) -> anyhow::Result<()> {
             .is_empty(),
         "the QA checkout has changes; submit corrections through the QA branch and test them in a fresh session"
     );
+    if checkout.batch {
+        git_success(
+            cwd,
+            &[
+                "merge-base",
+                "--is-ancestor",
+                &checkout.base_sha,
+                &checkout.commit.sha,
+            ],
+        )?;
+        return Ok(());
+    }
     sole_parent(cwd, &checkout.commit.sha, &checkout.base_sha)
 }
 
 pub fn promote(cwd: &Path, checkout: &QaCheckout) -> anyhow::Result<()> {
     unchanged(cwd, checkout)?;
+    if checkout.batch {
+        let b = crate::qa_checks::configured(cwd)?.context("QA configuration missing")?;
+        ensure!(
+            b.ready == checkout.base_branch && b.pending == checkout.qa_branch,
+            "QA branches changed"
+        );
+        crate::qa_checks::replay(cwd, &b.pending, &checkout.base_sha, &checkout.commit.sha)?;
+        return b.advance(cwd, &checkout.base_sha, &checkout.commit.sha);
+    }
     let (branch, base) = fetched_base(cwd)?;
     ensure!(
         branch == checkout.base_branch,
@@ -415,6 +479,61 @@ mod tests {
         );
         git(&repo, &["checkout", "-b", "dev"]);
         Fixture { root, repo, remote }
+    }
+    #[test]
+    fn batch_notes_survive_partial_promotion_and_replay_in_a_clean_clone() {
+        use crate::qa_checks::*;
+        let f = fixture();
+        let repo = &f.repo;
+        let b = Branches {
+            pending: "dev".into(),
+            ready: "next".into(),
+            sync: true,
+        };
+        b.configure(repo).unwrap();
+        let initial = git(repo, &["rev-parse", "HEAD"]).trim().to_string();
+        cli(
+            repo,
+            &[
+                "add".into(),
+                "--text".into(),
+                "Retry".into(),
+                "--scenario".into(),
+                "failed-upload".into(),
+            ],
+        )
+        .unwrap();
+        let first = commit(repo, "uploads");
+        attach(repo, &b, &initial, &first).unwrap();
+        clear(repo).unwrap();
+        b.publish(repo).unwrap();
+        let checkout = start(repo, "dev").unwrap();
+        let checks = replay(repo, "dev", &initial, &first).unwrap();
+        cli(repo, &["retest".into(), checks[0].id.clone()]).unwrap();
+        let second = commit(repo, "fix");
+        assert!(replay(repo, "dev", &first, &second).is_err());
+        attach(repo, &b, &first, &second).unwrap();
+        clear(repo).unwrap();
+        b.publish(repo).unwrap();
+        let second_checkout = start(repo, "dev").unwrap();
+        let (refreshed, updated) = refresh(checkout.clone()).unwrap();
+        assert_eq!(updated[0].version, 2);
+        assert_eq!(refreshed.commit.sha, second);
+        assert!(promote(&checkout.worktree.path, &checkout).is_err());
+        finish(&refreshed.worktree.path, &refreshed).unwrap();
+        finish(&second_checkout.worktree.path, &second_checkout).unwrap();
+        b.advance(repo, &initial, &first).unwrap();
+        let clone = f.root.join("fresh");
+        git(
+            repo,
+            &["clone", f.remote.to_str().unwrap(), clone.to_str().unwrap()],
+        );
+        b.configure(&clone).unwrap();
+        let pending = replay(&clone, "dev", "next", "dev").unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].scenario.as_deref(), Some("failed-upload"));
+        assert_eq!(pending[0].commits, [second]);
+        assert_eq!(git(&clone, &["rev-parse", "main"]).trim(), initial);
     }
     #[test]
     fn borrowed_checkout_restores_and_preserves_local_work() {
@@ -571,4 +690,51 @@ mod tests {
                 .contains("exactly one parent")
         );
     }
+}
+
+pub fn pending_distance(checkout: &QaCheckout) -> anyhow::Result<usize> {
+    let cwd = &checkout.worktree.path;
+    let target = format!("refs/heads/{}", checkout.qa_branch);
+    git_success(
+        cwd,
+        &["merge-base", "--is-ancestor", &checkout.commit.sha, &target],
+    )
+    .context("Pending history diverged")?;
+    Ok(git_stdout(
+        cwd,
+        &[
+            "rev-list",
+            "--count",
+            &format!("{}..{target}", checkout.commit.sha),
+        ],
+    )?
+    .trim()
+    .parse()?)
+}
+pub fn refresh(
+    mut checkout: QaCheckout,
+) -> anyhow::Result<(QaCheckout, Vec<crate::qa_checks::Check>)> {
+    ensure!(
+        checkout.batch && checkout.original_head.is_none(),
+        "Refresh requires a dedicated QA checkout"
+    );
+    let cwd = &checkout.worktree.path;
+    unchanged(cwd, &checkout)?;
+    let target = git_stdout(
+        cwd,
+        &["rev-parse", &format!("refs/heads/{}", checkout.qa_branch)],
+    )?;
+    let target = target.trim();
+    git_success(
+        cwd,
+        &["merge-base", "--is-ancestor", &checkout.commit.sha, target],
+    )
+    .context("Pending history diverged")?;
+    let checks = crate::qa_checks::replay(cwd, &checkout.qa_branch, &checkout.base_sha, target)?;
+    checkout.commit = crate::git_panel::commit(cwd, target)?;
+    git_success(
+        cwd,
+        &["checkout", "--no-overwrite-ignore", "--detach", target],
+    )?;
+    Ok((checkout, checks))
 }

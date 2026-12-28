@@ -1,0 +1,1 @@
+- Review pending changes together in the QA Sessions experiment. Refresh to test new fixes, send feedback to Boss Chat from individual checks, and promote the reviewed snapshot to a ready branch.

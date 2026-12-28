@@ -7568,6 +7568,14 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
+        if !submission.hidden
+            && self
+                .qa_window
+                .as_ref()
+                .is_some_and(|q| q.record.checkout.batch)
+        {
+            return self.qa_boss_message(submission, cx);
+        }
         // Visible employee prompts use the employee control channel.
         // Hidden reminders stay on the selected session's normal path.
         if !submission.hidden

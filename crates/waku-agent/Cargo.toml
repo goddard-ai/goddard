@@ -17,6 +17,7 @@ serde_path_to_error = "0.1"
 uuid = { version = "1.18", features = ["v4", "serde"] }
 waku-client = { path = "../waku-client" }
 waku-protocol = { path = "../waku-protocol" }
+waku-vcs = { path = "../waku-vcs" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

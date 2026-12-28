@@ -108,6 +108,9 @@ impl Waku {
     /// the window while work runs gets the same confirmation quit does.
     pub(super) fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.qa_window.is_some() {
+            if !self.qa_window_can_close(cx) {
+                return;
+            }
             self.stop_qa_server(cx);
             self.capture_and_save_current_composer_draft(cx);
             self.save();

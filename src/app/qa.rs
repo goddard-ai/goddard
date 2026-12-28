@@ -1,4 +1,6 @@
 //! A QA session composes the normal chat, commit review, and terminal surfaces.
+mod batch;
+mod scenarios;
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
 use gpui::{TitlebarOptions, WindowOptions};
@@ -13,6 +15,9 @@ pub(super) struct QaSetup {
     dev: Entity<TextInput>,
     install: Entity<TextInput>,
     branch: Entity<TextInput>,
+    ready: Entity<TextInput>,
+    targets: Entity<TextInput>,
+    local_only: bool,
     primary_checkout: bool,
     dependencies_ready: bool,
     server_url: Entity<TextInput>,
@@ -22,6 +27,7 @@ pub(super) struct QaSetup {
 
 pub(super) struct QaWindow {
     pub record: QaSessionRecord,
+    batch: batch::State,
     parent: WeakEntity<Waku>,
     terminal: Option<Uuid>,
     finishing: bool,
@@ -77,7 +83,11 @@ impl Waku {
             .qa_branch
             .clone()
             .unwrap_or_else(|| self.state.qa_branch.clone());
-        let saved = self.state.qa_configs.get(&project_id).cloned();
+        let saved = self
+            .qa_window
+            .as_ref()
+            .map(|q| q.record.config.clone())
+            .or_else(|| self.state.qa_configs.get(&project_id).cloned());
         let field = |label: String, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 TextInput::new(window, cx)
@@ -98,6 +108,9 @@ impl Waku {
             dev,
             install,
             branch,
+            ready: field("Ready branch".into(), window, cx),
+            targets: field("Open targets".into(), window, cx),
+            local_only: false,
             primary_checkout: false,
             dependencies_ready: false,
             server_url,
@@ -135,6 +148,13 @@ impl Waku {
                 match result {
                     Ok(config) => {
                         setup.primary_checkout = config.primary_checkout;
+                        setup.local_only = config.local_only;
+                        setup
+                            .ready
+                            .update(cx, |i, cx| i.set_content(config.ready_branch, cx));
+                        setup
+                            .targets
+                            .update(cx, |i, cx| i.set_content(config.open_targets, cx));
                         setup.dependencies_ready = config.dependencies_ready;
                         setup
                             .server_url
@@ -169,7 +189,11 @@ impl Waku {
         let project = setup.project_id;
         let start = setup.start_after_save;
         let config = QaConfig {
-            primary_checkout: setup.primary_checkout,
+            ready_branch: setup.ready.read(cx).content().trim().to_owned(),
+            open_targets: setup.targets.read(cx).content().trim().to_owned(),
+            local_only: setup.local_only,
+            primary_checkout: setup.primary_checkout
+                && setup.ready.read(cx).content().trim().is_empty(),
             dependencies_ready: setup.dependencies_ready,
             server_url: setup.server_url.read(cx).content().trim().to_owned(),
             provider: Some(setup.provider),
@@ -178,7 +202,9 @@ impl Waku {
             install_command: setup.install.read(cx).content().trim().to_owned(),
             branch: setup.branch.read(cx).content().trim().to_owned(),
         };
-        if (config.dev_command.is_empty() && config.server_url.is_empty())
+        if (config.ready_branch.is_empty()
+            && config.dev_command.is_empty()
+            && config.server_url.is_empty())
             || config.branch.is_empty()
         {
             if let Some(setup) = &mut self.qa_setup {
@@ -194,6 +220,87 @@ impl Waku {
             if let Some(setup) = &mut self.qa_setup {
                 setup.error = Some("Use an http:// or https:// server URL.".into());
             }
+            cx.notify();
+            return;
+        }
+        if let Some(q) = &self.qa_window
+            && (q.record.config.ready_branch != config.ready_branch
+                || q.record.config.branch != config.branch
+                || q.record.config.local_only != config.local_only)
+        {
+            self.qa_setup.as_mut().unwrap().error =
+                Some("End this session before changing branches or synchronization.".into());
+            cx.notify();
+            return;
+        }
+        if self.qa_window.is_some() {
+            self.save_qa_config(project, config, start, cx);
+            return;
+        }
+        if !config.ready_branch.is_empty() {
+            let Some(path) = self
+                .state
+                .projects
+                .iter()
+                .find(|p| p.id == project)
+                .map(|p| p.path.clone())
+            else {
+                return;
+            };
+            let b = waku_vcs::qa_checks::Branches {
+                pending: config.branch.clone(),
+                ready: config.ready_branch.clone(),
+                sync: !config.local_only,
+            };
+            self.qa_setup.as_mut().unwrap().pending = true;
+            cx.spawn(async move |this, cx| {
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { b.configure(&path) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(setup) = this.qa_setup.as_mut().filter(|s| s.project_id == project)
+                    else {
+                        return;
+                    };
+                    setup.pending = false;
+                    if let Err(e) = result {
+                        setup.error = Some(format!("{e:#}"));
+                        cx.notify();
+                        return;
+                    }
+                    this.save_qa_config(project, config, start, cx);
+                });
+            })
+            .detach();
+            return;
+        }
+        self.save_qa_config(project, config, start, cx);
+    }
+    fn save_qa_config(
+        &mut self,
+        project: Uuid,
+        config: QaConfig,
+        start: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(q) = self
+            .qa_window
+            .as_mut()
+            .filter(|q| q.record.project_id == project)
+        {
+            q.record.config = config.clone();
+            let record = q.record.clone();
+            let _ = q.parent.update(cx, |parent, _| {
+                parent
+                    .state
+                    .qa_configs
+                    .insert(project, record.config.clone());
+                parent.state.qa_sessions.insert(record.session_id, record);
+                parent.save();
+            });
+            self.qa_setup = None;
+            self.initialize_batch(cx);
             cx.notify();
             return;
         }
@@ -226,12 +333,18 @@ impl Waku {
         let daemon = self.daemon.clone();
         let branch = config.branch.clone();
         let primary_checkout = config.primary_checkout;
+        let ready = config.ready_branch.clone();
         self.show_toast(tr!("qa.preparing"));
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move {
                     let connection = daemon.independent_connection()?;
+                    let actual = waku_vcs::qa_checks::configured(&cwd)?;
+                    anyhow::ensure!(
+                        actual.as_ref().map_or("", |b| b.ready.as_str()) == ready,
+                        "QA configuration changed. Reopen project QA settings before testing."
+                    );
                     let checkout = match waku_client::WorkspaceClient::new(daemon.client())
                         .request(WorkspaceOperation::QaStart {
                             cwd,
@@ -322,6 +435,7 @@ impl Waku {
         let project_id = record.project_id;
         self.qa_pending_projects.insert(project_id);
         let qa = QaWindow {
+            batch: Default::default(),
             record,
             parent: cx.entity().downgrade(),
             terminal: None,
@@ -332,7 +446,18 @@ impl Waku {
             check_error: None,
             status: None,
         };
-        let bounds = Bounds::centered(None, size(px(1200.0), px(800.0)), cx);
+        let bounds = Bounds::centered(
+            None,
+            size(
+                px(if qa.record.checkout.batch {
+                    630.0
+                } else {
+                    1200.0
+                }),
+                px(800.0),
+            ),
+            cx,
+        );
         let result = cx.open_window(
             WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -340,7 +465,7 @@ impl Waku {
                     ..Default::default()
                 }),
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.0), px(600.0))),
+                window_min_size: Some(size(px(480.0), px(560.0))),
                 ..Default::default()
             },
             move |window, cx| Waku::new_window(window, cx, daemon, Some(qa)),
@@ -397,6 +522,13 @@ impl Waku {
         self.selected_terminal = None;
         self.git_panel_visible = false;
         self.select_session(record.session_id, cx);
+        if record.checkout.batch {
+            self.right_panel_surfaces.clear();
+            self.right_panel_active_surface = None;
+            self.initialize_batch(cx);
+            self.poll_qa_checkout(cx);
+            return;
+        }
         self.right_panel_visible = true;
         self.right_panel_width = 660.0;
         self.right_panel_surfaces = vec![RightPanelSurface::Diff];
@@ -458,11 +590,27 @@ impl Waku {
         let Some(qa) = &self.qa_window else {
             return;
         };
-        if !qa.record.config.server_url.is_empty() {
+        if !qa.record.config.server_url.is_empty() || qa.record.config.dev_command.is_empty() {
             return;
         }
         let mut command =
             waku_client::qa::server_command_with_install(&qa.record.config, force_install);
+        if let Some(server) = &qa.batch.server {
+            #[cfg(unix)]
+            {
+                command.script = format!(
+                    "export GODDARD_QA_WS_URL='{}'\n{}",
+                    server.url, command.script
+                );
+            }
+            #[cfg(windows)]
+            {
+                command.script = format!(
+                    "$env:GODDARD_QA_WS_URL='{}'\n{}",
+                    server.url, command.script
+                );
+            }
+        }
         let surface = RightPanelSurface::new_terminal();
         let Some(id) = surface.terminal_id() else {
             return;
@@ -473,6 +621,23 @@ impl Waku {
             qa.terminal = Some(id);
         }
         self.open_right_panel_surface(surface, cx);
+    }
+
+    pub(super) fn qa_window_can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(q) = self.qa_window.as_ref().filter(|q| q.record.checkout.batch) else {
+            return true;
+        };
+        if q.finishing {
+            self.show_toast("Wait for QA to finish updating before closing.");
+            cx.notify();
+            return false;
+        }
+        let id = q.record.session_id;
+        let _ = q.parent.update(cx, |parent, cx| {
+            parent.qa_progress.remove(&id);
+            cx.notify();
+        });
+        true
     }
 
     pub(super) fn stop_qa_server(&mut self, cx: &mut Context<Self>) {
@@ -497,17 +662,28 @@ impl Waku {
                 let result = cx
                     .background_executor()
                     .spawn(async move {
-                        waku_client::WorkspaceClient::new(client).request(
-                            WorkspaceOperation::QaCheck {
+                        let distance = if checkout.batch {
+                            waku_vcs::qa::pending_distance(&checkout)?
+                        } else {
+                            0
+                        };
+                        waku_client::WorkspaceClient::new(client)
+                            .request(WorkspaceOperation::QaCheck {
                                 cwd: checkout.worktree.path.clone(),
                                 checkout,
-                            },
-                        )
+                            })
+                            .map(|_| distance)
                     })
                     .await;
                 if this
                     .update(cx, |this, cx| {
                         if let Some(qa) = &mut this.qa_window {
+                            if let Ok(n) = &result
+                                && qa.batch.distance != *n
+                            {
+                                qa.batch.distance = *n;
+                                cx.notify();
+                            }
                             let clean = result.is_ok();
                             let error = result.err().map(|e| format!("{e:#}"));
                             if !qa.finishing
@@ -531,6 +707,14 @@ impl Waku {
     }
 
     fn promote_qa(&mut self, cx: &mut Context<Self>) {
+        if self
+            .qa_window
+            .as_ref()
+            .is_some_and(|q| q.record.checkout.batch)
+            && self.batch_server_failed(cx)
+        {
+            return;
+        }
         if self.selected_session().is_some_and(|s| s.is_busy()) {
             return;
         }
@@ -541,6 +725,9 @@ impl Waku {
         else {
             return;
         };
+        if qa.record.checkout.batch && !qa.batch.passed() {
+            return;
+        }
         qa.finishing = true;
         qa.error = None;
         let record = qa.record.clone();
@@ -579,11 +766,13 @@ impl Waku {
                 if completed {
                     this.stop_qa_server(cx);
                 }
+                let restart = !completed && record.checkout.batch;
                 if let Some(qa) = &mut this.qa_window {
                     qa.finishing = false;
                     match result {
                         Ok(cleanup_error) => {
                             qa.completed = true;
+                            qa.batch.server = None;
                             qa.check_error = None;
                             qa.status =
                                 Some(tr!("qa.promoted", branch = qa.record.checkout.base_branch));
@@ -592,11 +781,15 @@ impl Waku {
                         Err(error) => qa.error = Some(format!("{error:#}")),
                     }
                 }
+                if restart {
+                    this.start_qa_server(cx);
+                }
                 cx.notify();
             });
             if completed {
                 let _ = parent.update(cx, |parent, _| {
                     parent.state.qa_sessions.remove(&record.session_id);
+                    parent.qa_progress.remove(&record.session_id);
                     parent.save();
                 });
             }
@@ -650,6 +843,7 @@ impl Waku {
             if completed {
                 let _ = parent.update(cx, |parent, _| {
                     parent.state.qa_sessions.remove(&record.session_id);
+                    parent.qa_progress.remove(&record.session_id);
                     parent.save();
                 });
             }
@@ -657,6 +851,9 @@ impl Waku {
                 if let Some(qa) = &mut this.qa_window {
                     qa.finishing = false;
                     qa.completed = completed;
+                    if completed {
+                        qa.batch.server = None;
+                    }
                     qa.check_error = None;
                     qa.error = retained;
                     qa.status = qa.completed.then(|| tr!("qa.discarded"));
@@ -844,7 +1041,11 @@ impl Waku {
                                     tr!("qa.install_optional"),
                                     setup.install.clone(),
                                 ))
-                                .child(field("qa-branch", tr!("qa.branch"), setup.branch.clone()))
+                                .child(field("qa-branch", "Pending branch".into(), setup.branch.clone()))
+                                .child(field("qa-ready", "Ready branch (next)".into(),setup.ready.clone()))
+                                .child(field("qa-targets","Open (label=URL or command, separated by |)".into(),setup.targets.clone()))
+                                .child(settings::settings_button("qa-sync",if setup.local_only{"Origin sync off"}else{"Origin sync on"}.into(),true,false,true,theme,cx,|this,_,cx|{if let Some(q)=&mut this.qa_setup{q.local_only=!q.local_only;cx.notify();}}))
+                                .when(setup.ready.read(cx).content().trim().is_empty(), |form| form
                                 .child(settings::settings_button(
                                     "qa-checkout",
                                     if setup.primary_checkout {
@@ -883,13 +1084,14 @@ impl Waku {
                                         cx.notify();
                                     },
                                 ))
+                                )
                                 .child(field(
                                     "qa-server-url",
                                     "Existing server URL (optional)".into(),
                                     setup.server_url.clone(),
                                 ))
-                                .child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child("Primary checkout requires a clean working tree and is reserved until QA ends. Restart any reused server after switching commits to ensure it serves the tested version."))
-                                .child(model_menu),
+                                .child(div().text_size(sp(12.0)).text_color(theme.text_secondary).child("Batch QA runs in an isolated checkout. If you reuse an external server, restart it on the tested revision after refreshing."))
+                                .when(setup.ready.read(cx).content().trim().is_empty(),|form|form.child(model_menu)),
                         )
                         .children(setup.error.as_ref().map(|error| {
                             div()
@@ -947,6 +1149,9 @@ impl Waku {
         self.schedule_time_label_wake(cx);
         let theme = Theme::current(cx);
         let qa = self.qa_window.as_ref().expect("QA window renderer");
+        if qa.record.checkout.batch {
+            return self.render_batch(window, cx);
+        }
         let title = qa.record.checkout.commit.subject.clone();
         let branch = qa.record.checkout.base_branch.clone();
         let id = qa.record.session_id;

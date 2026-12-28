@@ -28,6 +28,12 @@ pub enum CommitSearchScope {
 #[serde(rename_all = "camelCase")]
 pub struct QaConfig {
     #[serde(default)]
+    pub ready_branch: String,
+    #[serde(default)]
+    pub open_targets: String,
+    #[serde(default)]
+    pub local_only: bool,
+    #[serde(default)]
     pub primary_checkout: bool,
     #[serde(default)]
     pub dependencies_ready: bool,
@@ -47,6 +53,8 @@ pub struct QaConfig {
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct QaCheckout {
+    #[serde(default)]
+    pub batch: bool,
     #[serde(default)]
     pub session_id: Option<Uuid>,
     #[serde(default)]

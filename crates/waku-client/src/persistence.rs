@@ -6630,12 +6630,14 @@ mod tests {
             primary_checkout: true,
             dependencies_ready: true,
             server_url: "http://localhost:3000".into(),
+            ..Default::default()
         };
         let record = QaSessionRecord {
             project_id,
             session_id,
             config: config.clone(),
             checkout: QaCheckout {
+                batch: false,
                 session_id: Some(session_id),
                 original_head: Some("original".into()),
                 original_branch: Some("refs/heads/dev".into()),

@@ -81,6 +81,7 @@ waku-base = { path = "crates/waku-base" }
 waku-client = { path = "crates/waku-client" }
 waku-localization = { path = "crates/waku-localization" }
 waku-protocol = { path = "crates/waku-protocol" }
+waku-vcs = { path = "crates/waku-vcs" }
 waku-ui = { path = "crates/waku-ui" }
 # QR for the daemon connect link; default features pull renderers we paint
 # ourselves instead.

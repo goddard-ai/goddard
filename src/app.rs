@@ -2602,6 +2602,8 @@ pub struct Waku {
     #[cfg(target_os = "macos")]
     navigation_monitor: Option<crate::platform::NavigationMonitor>,
     duo: duo::DuoUi,
+    qa_counts: HashMap<Uuid, Option<usize>>,
+    qa_progress: HashMap<Uuid, (usize, usize)>,
     qa_setup: Option<qa::QaSetup>,
     qa_window: Option<qa::QaWindow>,
     qa_windows: HashMap<Uuid, gpui::WindowHandle<Waku>>,
@@ -7645,6 +7647,8 @@ impl Waku {
                     window,
                     cx,
                 ),
+                qa_counts: HashMap::new(),
+                qa_progress: HashMap::new(),
                 qa_setup: None,
                 qa_window,
                 qa_windows: HashMap::new(),
@@ -8559,6 +8563,7 @@ impl Waku {
             if this.qa_window.is_some() {
                 this.initialize_qa_window(window, cx);
             } else {
+                this.watch_qa_counts(cx);
                 this.init_duo(cx);
             }
             // A dormant task keeps its collapsed home on relaunch — the

@@ -11807,6 +11807,7 @@ dependencies = [
  "waku-localization",
  "waku-protocol",
  "waku-ui",
+ "waku-vcs",
  "webview2-com 0.39.1",
  "windows 0.62.2",
  "windows-core 0.62.2",
@@ -11829,6 +11830,7 @@ dependencies = [
  "waku-client",
  "waku-protocol",
  "waku-runtime",
+ "waku-vcs",
 ]
 
 [[package]]

@@ -243,7 +243,7 @@ fn purpose(path: &str) -> &str {
         "workspace diff" => "Show staged and unstaged patches in the assigned checkout.",
         "models" => "Discover supported provider/model combinations and efforts.",
         "land" => "Land this task’s worktree onto its base branch.",
-        "merge submit" => "Submit this employee's committed worktree to the project's QA branch.",
+        "merge submit" => "Submit committed work and staged checks to the project QA branch. For batch QA, run goddard-agent qa --help to manage checks before submission.",
         "steer-supervisor" => {
             "Unavailable: employees report actionable blockers or results at turn end."
         }

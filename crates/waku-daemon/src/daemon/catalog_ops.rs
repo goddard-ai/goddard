@@ -318,7 +318,9 @@ impl WakuBackend {
             bail!("employee worktree is no longer linked to its recorded project");
         }
 
-        let branch = submit_qa_branch(&project, &self.settings.get().qa_branch);
+        let branch = waku_vcs::qa_checks::configured(&project.path)?
+            .map(|b| b.pending)
+            .unwrap_or_else(|| submit_qa_branch(&project, &self.settings.get().qa_branch));
         let connection = employee_submission
             .then(|| submission_connection(self.task_store.path()))
             .transpose()?;
