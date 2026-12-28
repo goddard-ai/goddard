@@ -498,6 +498,7 @@ pub(super) struct MessageRender<'a> {
     pub(super) attachments_can_reveal: bool,
     /// The parsed human or assistant body. System messages remain verbatim.
     pub(super) markdown: Option<&'a MarkdownView>,
+    pub(super) assistant_body_override: Option<AnyElement>,
     /// The row's display-only body, with injected transcript context removed.
     pub(super) display_content: &'a str,
     /// `#N` mentions in a user message resolved against the workspace's
@@ -1293,6 +1294,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         pasted_text_attachments,
         attachments_can_reveal,
         markdown,
+        assistant_body_override,
         work_item_refs,
         ctx,
         menu,
@@ -1755,8 +1757,9 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                 transfer_notice_row(theme, message_id, notice, transfer_notice.as_ref(), &waku)
             } else {
                 let group_name = SharedString::from(format!("assistant-message-{message_id}"));
-                let body =
-                    render_markdown_message_body(&content, &message_id, markdown, theme, ctx);
+                let body = assistant_body_override.unwrap_or_else(|| {
+                    render_markdown_message_body(&content, &message_id, markdown, theme, ctx)
+                });
                 let mut column = div()
                     .w_full()
                     .min_w_0()

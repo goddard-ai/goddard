@@ -1,1 +1,1 @@
-- Click an outcome label in Boss Chat to jump to the request that started it.
+- Click an outcome title in Boss Chat to open its originating request in the right panel when available.

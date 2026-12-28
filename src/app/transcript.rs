@@ -889,6 +889,9 @@ impl Waku {
             .filter(|(_, request)| matches!(request.status, RequestStatus::Active | RequestStatus::Blocked))
             .filter_map(|(index, request)| Some((request.coordinator_session?, index)))
             .collect();
+        reader.request_sessions = state.chat_requests.iter()
+            .filter_map(|request| Some((request.id, request.coordinator_session?)))
+            .collect();
         reader.events = state.chat_events
             .iter().enumerate().map(|(index, event)| (event.id, index)).collect();
         let plans: HashMap<_, _> = state.deliverables.iter()

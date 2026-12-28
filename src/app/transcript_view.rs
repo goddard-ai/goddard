@@ -2841,6 +2841,13 @@ impl Waku {
                                 .map(|index| self.pasted_text_attachment_view(message.id, index))
                                 .collect(),
                             attachments_can_reveal,
+                            assistant_body_override: boss_chat_key.and_then(|_| {
+                                let request = self.boss_title_only_event_request(message.id, &display_content)?;
+                                Some(self.boss_outcome_label(
+                                    Some(request), format!("boss-outcome-body-{}", message.id),
+                                    display_content.to_string(), &theme, cx,
+                                ))
+                            }),
                             markdown: view,
                             display_content: &display_content,
                             work_item_refs,
@@ -6520,7 +6527,6 @@ impl Waku {
             .map(|outcome| EventContext {
                 project: project.clone(),
                 outcome: Some(self.boss_outcome_label(
-                    key,
                     reader.outcome_requests.get(&outcome.id).copied(),
                     format!("boss-started-outcome-{message_id}-{}", outcome.id),
                     outcome.outcome.clone(),
@@ -6732,20 +6738,17 @@ impl Waku {
         // Older completions and agents without a final message carry only the title.
         if let EventContent::Outcome { text } = &event.content
             && context.outcome.as_ref() == Some(text)
+            && (!reader.settled_cards.contains(&event.id) || reader.expanded_cards.contains(&event.id))
         {
             context.outcome = None;
         }
-        let request = event.outcome_id.and_then(|id| {
-            reader.outcome_requests.get(&id).copied().or_else(|| {
-                state.outcomes.iter().any(|outcome| outcome.id == id)
-                    .then_some(event.request_id)
-                    .filter(|id| !id.is_nil())
-            })
-        });
+        let request = event.outcome_id
+            .filter(|id| state.outcomes.iter().any(|outcome| outcome.id == *id))
+            .and_then(|_| self.boss_event_outcome_request(event));
         let context = EventContext {
             project: context.project,
             outcome: context.outcome.map(|title| self.boss_outcome_label(
-                key, request, format!("boss-event-outcome-{}", event.id), title, theme, cx,
+                request, format!("boss-event-outcome-{}", event.id), title, theme, cx,
             )),
         };
         Some(Self::boss_event_header(
@@ -6753,35 +6756,52 @@ impl Waku {
         ))
     }
 
+    fn boss_event_outcome_request(&self, event: &waku_protocol::boss_chat::Event) -> Option<Uuid> {
+        let outcome = event.outcome_id?;
+        self.boss_ui.chat_reading.outcome_requests.get(&outcome).copied()
+            .or_else(|| (!event.request_id.is_nil()).then_some(event.request_id))
+    }
+
+    fn boss_title_only_event_request(&self, id: Uuid, content: &str) -> Option<Uuid> {
+        let event = self.boss_context_event(id)?;
+        let waku_protocol::boss_chat::EventContent::Outcome { text } = &event.content else {
+            return None;
+        };
+        let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
+        let outcome = state.outcomes.iter().find(|outcome| Some(outcome.id) == event.outcome_id)?;
+        (text == &outcome.outcome && content == text)
+            .then(|| self.boss_event_outcome_request(event))
+            .flatten()
+            .filter(|id| self.boss_ui.chat_reading.request_sessions.contains_key(id))
+    }
+
     #[track_caller]
     fn boss_outcome_label(
         &self,
-        key: waku_client::DaemonKey,
         request: Option<Uuid>,
         id: String,
         title: String,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        use waku_protocol::boss_chat::ReplyTarget;
-        let label = div().min_w_0().truncate();
-        let Some(request) = request else {
+        let label = div().min_w_0();
+        let Some(session) = request.and_then(|id| self.boss_ui.chat_reading.request_sessions.get(&id).copied()) else {
             return label.child(title).into_any_element();
         };
         let focus = self.transcript_control_focus(id.clone(), cx);
         label
-            .id(SharedString::from(id))
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || id.clone())
             .track_focus(&focus)
             .tab_index(0)
             .cursor_pointer()
+            .underline()
+            .tooltip(Tooltip::text(tr!("boss.open_request")))
             .hover(|style| style.text_color(theme.text))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
-                this.jump_to_boss_reply_source(
-                    key,
-                    ReplyTarget { event_id: request, appearance_id: request },
-                    cx,
-                );
+                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
+                cx.notify();
             })
             .child(title)
             .into_any_element()
@@ -6933,6 +6953,15 @@ impl Waku {
         let Some(text) = content else {
             return div().into_any_element();
         };
+        if let Some(request) = self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.states.get(&key))
+            .and_then(|state| state.chat_appearances.get(*reader.appearances.get(&id)?))
+            .and_then(|row| self.boss_title_only_event_request(row.event_id, &text))
+        {
+            return self.boss_outcome_label(
+                Some(request), format!("boss-quoted-outcome-{id}"), text, theme, cx,
+            );
+        }
         let preview = SharedString::from(text.replace(['\r', '\n'], " "));
         let padding = px(8.0);
         let font_size = sp(13.0);
@@ -7152,6 +7181,24 @@ impl Waku {
             }
             _ => return None,
         };
+        let handoff_request = self.transcript_boss_chat_key()
+            .and_then(|key| self.boss_ui.states.get(&key))
+            .and_then(|state| {
+                let TranscriptNotice::BossNeedsHandoff { employee, outcome: Some(title), .. } =
+                    message.notice.as_ref()?
+                else {
+                    return None;
+                };
+                state.outcomes.iter()
+                    .find(|outcome| outcome.outcome == *title
+                        && outcome.assignments.iter().any(|attempt| attempt.session == *employee))
+                    .and_then(|outcome| self.boss_ui.chat_reading.outcome_requests.get(&outcome.id).copied())
+                    .or_else(|| state.chat_requests.iter()
+                        .find(|request| request.employees.contains(employee))
+                        .map(|request| request.id))
+            });
+        let handoff_title_in_detail = matches!(message.notice.as_ref(),
+            Some(TranscriptNotice::BossNeedsHandoff { outcome: Some(title), .. }) if title == &detail);
         let project_icon = if self.boss_chat_key().is_some_and(|key| key.is_remote()) {
             "icons/globe.svg"
         } else {
@@ -7239,7 +7286,10 @@ impl Waku {
                             .text_size(sp(12.0))
                             .text_color(theme.text_secondary)
                             .line_clamp(2)
-                            .child(metadata),
+                            .child(self.boss_outcome_label(
+                                handoff_request, format!("boss-handoff-outcome-{}", message.id),
+                                metadata, theme, cx,
+                            )),
                     )
                 })
                 .child(
@@ -7248,7 +7298,14 @@ impl Waku {
                         .text_size(sp(12.5))
                         .text_color(theme.text)
                         .line_clamp(2)
-                        .child(detail),
+                        .child(if handoff_title_in_detail {
+                        self.boss_outcome_label(
+                            handoff_request, format!("boss-handoff-outcome-{}", message.id),
+                            detail, theme, cx,
+                        )
+                    } else {
+                        detail.into_any_element()
+                    }),
                 )
                 .into_any_element(),
         )

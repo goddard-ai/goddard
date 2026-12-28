@@ -17310,6 +17310,59 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_outcome_title_opens_the_originating_request(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (request, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
+        let event_id = Uuid::new_v4();
+        let outcome = Uuid::new_v4();
+        let title = "Reduce setup to three steps";
+        update_app(vcx, &view, |waku, _, cx| {
+            let mut snapshot = daemon.boss.lock();
+            snapshot.outcomes.push(serde_json::from_value(serde_json::json!({
+                "id": outcome,
+                "outcome": title,
+                "createdAt": 0,
+                "lastActivityAt": 0
+            })).unwrap());
+            let created_at = snapshot.chat_prompts.last().unwrap().submitted_at + 1;
+            snapshot.chat_events.push(Event {
+                id: event_id,
+                created_at,
+                request_id: request,
+                parent_id: Some(follow_up),
+                project_id: None,
+                task_id: None,
+                outcome_id: Some(outcome),
+                content: EventContent::Outcome { text: title.into() },
+            });
+            snapshot.chat_timeline.events.insert(event_id);
+            snapshot.chat_appearances.push(Appearance {
+                id: event_id,
+                event_id,
+                group_id: follow_up,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            snapshot.revision += 1;
+            waku.boss_tx.send((DaemonKey::Local, snapshot.clone())).unwrap();
+            drop(snapshot);
+            waku.drain_boss_events(cx);
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        click(vcx, selector(format!("boss-outcome-body-{event_id}")));
+        wait_for(vcx, &view, |waku| {
+            waku.state.selected_session == Some(ids.boss)
+                && waku.active_right_panel_surface()
+                    == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_groups_started_outcomes_under_the_latest_request_event(
         cx: &mut gpui::TestAppContext,
     ) {
