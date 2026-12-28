@@ -287,6 +287,7 @@ fn boss_request_updates_collapse_earlier_started_and_updated_cards() {
 fn started_boss_chat_outcomes(
     state: &waku_protocol::boss::BossState,
     request_turns: &HashMap<Uuid, usize>,
+    outcome_requests: &mut HashMap<Uuid, Uuid>,
 ) -> HashMap<Uuid, Vec<usize>> {
     use waku_protocol::boss::EmployeeLifecycle;
 
@@ -315,10 +316,17 @@ fn started_boss_chat_outcomes(
         let latest = latest_prompts.entry(state.chat_requests[request].id).or_insert(candidate);
         *latest = candidate.max(*latest);
     }
+    outcome_requests.clear();
     let mut grouped = HashMap::<Uuid, Vec<usize>>::new();
     for (index, outcome) in state.outcomes.iter().enumerate() {
         if outcome.outcome.trim().is_empty() {
             continue;
+        }
+        if let Some(&request) = outcome.assignments.iter()
+            .find_map(|attempt| owners.get(&attempt.session))
+            .or_else(|| started.get(&outcome.id))
+        {
+            outcome_requests.insert(outcome.id, request);
         }
         // Settled assignments survive reassignment of the same employee.
         let owner = outcome.assignments.iter()
@@ -903,7 +911,9 @@ impl Waku {
                 .map(|plan| plan.id),
         );
         reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
-        reader.started_outcomes = started_boss_chat_outcomes(state, &reader.request_turns);
+        reader.started_outcomes = started_boss_chat_outcomes(
+            state, &reader.request_turns, &mut reader.outcome_requests,
+        );
         reader.incoming = Self::boss_incoming_events(state);
         // Keep unread originals in service order. Scrolling removes the
         // crossed events locally until the next state revision reindexes.

@@ -1,0 +1,1 @@
+- Click an outcome label in Boss Chat to jump to the request that started it.

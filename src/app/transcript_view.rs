@@ -116,9 +116,9 @@ impl gpui::Element for ToolLabelShimmer {
 }
 
 #[derive(Default)]
-struct EventContext {
+struct EventContext<T = String> {
     project: Option<String>,
-    outcome: Option<String>,
+    outcome: Option<T>,
 }
 
 #[track_caller]
@@ -2544,7 +2544,7 @@ impl Waku {
         let boss_routing_notice =
             boss_message_id.and_then(|id| self.boss_chat_routing_notice(id, kind, &theme, cx));
         let started_boss_outcomes = boss_message_id.filter(|_| !collapsed)
-            .map(|id| self.boss_chat_started_outcomes(id))
+            .map(|id| self.boss_chat_started_outcomes(id, &theme, cx))
             .unwrap_or_default();
         let inner = match kind {
             _ if hide_event_details => div().into_any_element(),
@@ -6467,11 +6467,16 @@ impl Waku {
         Some(notice.into_any_element())
     }
 
-    fn boss_chat_started_outcomes(&self, message_id: Uuid) -> Vec<EventContext> {
-        let Some(state) = self
-            .transcript_boss_chat_key()
-            .and_then(|key| self.boss_ui.states.get(&key))
-        else {
+    fn boss_chat_started_outcomes(
+        &self,
+        message_id: Uuid,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Vec<EventContext<AnyElement>> {
+        let Some(key) = self.transcript_boss_chat_key() else {
+            return Vec::new();
+        };
+        let Some(state) = self.boss_ui.states.get(&key) else {
             return Vec::new();
         };
         let reader = &self.boss_ui.chat_reading;
@@ -6488,7 +6493,14 @@ impl Waku {
             .filter_map(|&index| state.outcomes.get(index))
             .map(|outcome| EventContext {
                 project: project.clone(),
-                outcome: Some(outcome.outcome.clone()).filter(|title| !title.trim().is_empty()),
+                outcome: Some(self.boss_outcome_label(
+                    key,
+                    reader.outcome_requests.get(&outcome.id).copied(),
+                    format!("boss-started-outcome-{message_id}-{}", outcome.id),
+                    outcome.outcome.clone(),
+                    theme,
+                    cx,
+                )),
             })
             .collect()
     }
@@ -6532,7 +6544,8 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         use waku_protocol::boss_chat::EventContent;
-        let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
+        let key = self.transcript_boss_chat_key()?;
+        let state = self.boss_ui.states.get(&key)?;
         let reader = &self.boss_ui.chat_reading;
         let event = match kind {
             TranscriptRowKind::Message(index) => {
@@ -6682,16 +6695,63 @@ impl Waku {
         {
             context.outcome = None;
         }
+        let request = event.outcome_id.and_then(|id| {
+            reader.outcome_requests.get(&id).copied().or_else(|| {
+                state.outcomes.iter().any(|outcome| outcome.id == id)
+                    .then_some(event.request_id)
+                    .filter(|id| !id.is_nil())
+            })
+        });
+        let context = EventContext {
+            project: context.project,
+            outcome: context.outcome.map(|title| self.boss_outcome_label(
+                key, request, format!("boss-event-outcome-{}", event.id), title, theme, cx,
+            )),
+        };
         Some(Self::boss_event_header(
             symbol, label, context, color, background, theme,
         ))
     }
 
     #[track_caller]
+    fn boss_outcome_label(
+        &self,
+        key: waku_client::DaemonKey,
+        request: Option<Uuid>,
+        id: String,
+        title: String,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        use waku_protocol::boss_chat::ReplyTarget;
+        let label = div().min_w_0().truncate();
+        let Some(request) = request else {
+            return label.child(title).into_any_element();
+        };
+        let focus = self.transcript_control_focus(id.clone(), cx);
+        label
+            .id(SharedString::from(id))
+            .track_focus(&focus)
+            .tab_index(0)
+            .cursor_pointer()
+            .hover(|style| style.text_color(theme.text))
+            .focus_visible(|style| style.bg(theme.focus_highlight()))
+            .on_activation(cx, move |this, _, cx| {
+                this.jump_to_boss_reply_source(
+                    key,
+                    ReplyTarget { event_id: request, appearance_id: request },
+                    cx,
+                );
+            })
+            .child(title)
+            .into_any_element()
+    }
+
+    #[track_caller]
     fn boss_event_header(
         symbol: &'static str,
         label: impl IntoElement,
-        context: EventContext,
+        context: EventContext<AnyElement>,
         color: Hsla,
         background: Hsla,
         theme: &Theme,
@@ -6734,7 +6794,7 @@ impl Waku {
                                 )
                             })
                             .when_some(context.outcome, |line, outcome| {
-                                line.child(div().min_w_0().truncate().child(outcome))
+                                line.child(outcome)
                             }),
                     )
                 },

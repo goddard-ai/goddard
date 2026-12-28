@@ -17060,6 +17060,7 @@ mod live_employee_approvals {
             waku.index_boss_chat_rows();
             assert_eq!(waku.boss_ui.chat_reading.started_outcomes.len(), 1);
             assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&follow_up], [0]);
+            assert_eq!(waku.boss_ui.chat_reading.outcome_requests[&outcome], request);
         });
     }
 

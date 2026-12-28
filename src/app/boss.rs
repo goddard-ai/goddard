@@ -399,6 +399,7 @@ pub(super) struct BossChatReading {
     pub events: HashMap<Uuid, usize>,
     pub prompts: HashMap<Uuid, usize>,
     pub request_turns: HashMap<Uuid, usize>,
+    pub outcome_requests: HashMap<Uuid, Uuid>,
     pub started_outcomes: HashMap<Uuid, Vec<usize>>,
     pub arrivals: HashMap<Uuid, Instant>,
 }
