@@ -2126,18 +2126,6 @@ fn landed_archive_control(
     )
 }
 
-#[track_caller]
-pub(super) fn transcript_change_card(theme: &Theme) -> Div {
-    div()
-        .w_full()
-        .min_w_0()
-        .rounded(px(15.0))
-        .border(hairline())
-        .border_color(theme.border_subtle.opacity(0.93))
-        .bg(theme.overlay.alpha(0.04))
-        .overflow_hidden()
-}
-
 /// The "Landed on `base`" card a [`TranscriptNotice::Landed`] renders as: a
 /// collapsed disclosure header over the commit list, wearing the changed-files
 /// card's chrome. The SHAs ride the ctx's commit-ref detection — enabled for
@@ -2229,9 +2217,16 @@ fn landed_notice_row(
             });
     }
 
-    let mut card = transcript_change_card(theme)
+    let mut card = div()
+        .w_full()
+        .min_w_0()
+        .rounded(px(15.0))
+        .border(hairline())
+        .border_color(theme.border_subtle)
+        .bg(theme.overlay)
         .text_size(sp(12.5))
         .line_height(sp(16.0))
+        .overflow_hidden()
         .child(header);
 
     if expanded {

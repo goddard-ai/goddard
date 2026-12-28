@@ -3643,11 +3643,18 @@ impl Waku {
         } else {
             tr!("transcript.changed_files", count = files.len())
         };
-        let mut card = transcript_change_card(theme)
+        let mut card = div()
             .id(SharedString::from(format!("changed-files-card-{turn_id}")))
+            .w_full()
+            .min_w_0()
+            .rounded(px(15.0))
+            .border(hairline())
+            .border_color(theme.border_subtle)
+            .bg(theme.overlay)
             .tab_index(0)
             .tab_group()
             .tab_stop(false)
+            .overflow_hidden()
             .child(
                 div()
                     .min_h(px(58.0))
@@ -4644,8 +4651,15 @@ impl Waku {
     /// shell the landed card uses, so the snapshot reads as the card arriving
     /// rather than as separate background work.
     fn render_changed_files_pending_card(&self, turn_id: Uuid, theme: &Theme) -> AnyElement {
-        transcript_change_card(theme)
+        div()
             .id(SharedString::from(format!("changed-files-card-{turn_id}")))
+            .w_full()
+            .min_w_0()
+            .rounded(px(15.0))
+            .border(hairline())
+            .border_color(theme.border_subtle)
+            .bg(theme.overlay)
+            .overflow_hidden()
             .child(
                 div()
                     .min_h(px(58.0))

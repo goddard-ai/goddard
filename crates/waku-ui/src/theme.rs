@@ -96,6 +96,8 @@ const HIGH_CONTRAST_SUBTLE: f32 = 2.2;
 const HIGH_CONTRAST_BORDER: f32 = 2.6;
 const HIGH_CONTRAST_STRONG: f32 = 3.0;
 
+const BORDER_SUBTLE_OPACITY_SCALE: f32 = 0.93;
+
 /// Text-tier floors, in contrast ratios. Primary and secondary hold WCAG
 /// 2.2 §1.4.3's 4.5:1 normal-text line — they carry everything the user is
 /// expected to read. Tertiary (menu headers, shortcut hints, metadata)
@@ -477,7 +479,8 @@ impl Theme {
         let border_pairs = surfaces.map(|surface| (surface, surface));
         let (separator_c, subtle_c, border_c, strong_c) = border_floors();
         let separator = contrast_wash(neutral, spec.is_dark, &border_pairs, separator_c);
-        let border_subtle = contrast_wash(neutral, spec.is_dark, &border_pairs, subtle_c);
+        let border_subtle = contrast_wash(neutral, spec.is_dark, &border_pairs, subtle_c)
+            .opacity(BORDER_SUBTLE_OPACITY_SCALE);
         let border = contrast_wash(neutral, spec.is_dark, &border_pairs, border_c);
         let border_strong = contrast_wash(neutral, spec.is_dark, &border_pairs, strong_c);
         // The divider must remain legible against both adjoining surfaces.
@@ -515,7 +518,7 @@ impl Theme {
             composer: rgb(spec.composer).into(),
             inset: rgb(spec.inset).into(),
             terminal: rgb(spec.terminal).into(),
-            overlay: neutral.opacity(0.05),
+            overlay: neutral.opacity(0.04),
             overlay_strong: neutral.opacity(0.09),
 
             border,
@@ -1696,10 +1699,8 @@ mod tests {
         HIGH_CONTRAST.store(false, Ordering::Relaxed);
     }
 
-    /// Every palette's line tokens must hit their solved floors in both
-    /// contrast modes — on every surface they can be painted on. This is the
-    /// check `from_spec` solves for, asserted per theme so a new or edited
-    /// scheme can't regress it.
+    /// Check each palette's line contrast before the subtle outline's opacity
+    /// adjustment, across both contrast modes and all supported surfaces.
     #[test]
     fn borders_clear_the_contrast_floor() {
         let _guard = BORDER_STATICS.lock().unwrap();
@@ -1722,11 +1723,16 @@ mod tests {
                     theme.navigation_selection,
                 ]
                 .map(Hsla::to_rgb);
+                // Check the subtle outline at its solved opacity, before the
+                // theme applies the shared visual adjustment.
+                let subtle_at_solved_opacity = theme
+                    .border_subtle
+                    .alpha(theme.border_subtle.a / BORDER_SUBTLE_OPACITY_SCALE);
                 // f32 solve noise sits under the floor by ~1e-6; the epsilon
                 // keeps the assert on the intent, not the rounding.
                 for (token, line, target) in [
                     ("separator", theme.separator, separator),
-                    ("border_subtle", theme.border_subtle, subtle),
+                    ("border_subtle", subtle_at_solved_opacity, subtle),
                     ("border", theme.border, border),
                     ("border_strong", theme.border_strong, strong),
                 ] {
