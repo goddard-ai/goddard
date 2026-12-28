@@ -1,1 +1,1 @@
-- Boss Chat keeps the New divider where missed events began, even after you catch up. Reopening Boss Chat places it at the first event you still haven't read, if any.
+- Boss Chat keeps your reading position when the New divider appears. The divider stays at the original break until you reopen the chat, when it moves to the first unread event.

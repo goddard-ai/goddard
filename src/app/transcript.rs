@@ -1177,8 +1177,6 @@ impl Waku {
         // Catching up advances the saved read position. Keep the divider at
         // the original break until the conversation is reopened.
         let marker = old_marker.filter(|id| reader.appearances.contains_key(id)).or(desired);
-        let previous_rows = (old_marker != marker).then(|| rows.clone());
-        let anchor = rows.get(logical.item_ix).copied();
         drop(rows);
         let visible = visible.map(|mut viewport| {
             viewport.read_position = Some(waku_protocol::boss_chat::ChatReadPosition {
@@ -1204,18 +1202,11 @@ impl Waku {
         if changed {
             let _ = self.store.defer_app_state(&self.state);
         }
-        if let Some(previous_rows) = previous_rows {
+        if old_marker != marker {
             self.boss_ui.chat_reading.marker = marker;
-            self.splice_transcript_rows_after_visibility_change(&previous_rows);
+            self.sync_transcript_rows();
             if at_tail {
                 self.pin_transcript_to_tail();
-            } else if let Some(anchor) = anchor
-                && let Some(index) = self.transcript_row_kinds.borrow().iter().position(|row| *row == anchor)
-            {
-                self.active_transcript_rows().scroll_to(ListOffset {
-                    item_ix: index,
-                    offset_in_item: logical.offset_in_item,
-                });
             }
             cx.notify();
         }
@@ -2011,10 +2002,9 @@ impl Waku {
                             && let Some(anchor) = anchor
                             && let Some(index) = next.iter().position(|row| *row == anchor)
                         {
-                            // A page can change the gap above the anchor while
-                            // leaving the row itself intact. Preserve the position
-                            // of its content, including when the anchor temporarily
-                            // has no bounds because its measurement was invalidated.
+                            // A page or divider can change the gap above the
+                            // anchor. Keep its content in place even while
+                            // its previous measurement is invalidated.
                             let mut offset = old.offset_in_item;
                             let before = old.item_ix.checked_sub(1).map(|i| previous[i]);
                             let after = index.checked_sub(1).map(|i| next[i]);

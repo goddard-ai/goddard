@@ -16729,6 +16729,57 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_inserting_new_divider_keeps_the_visible_message_in_place(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events: Vec<_> = (0..50).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Outcome { text: format!("Result {index}") },
+        }).collect();
+        let unread = events[5].id;
+        let message = TranscriptRowKind::BossChatContext(unread);
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.pin_transcript_for_disclosure();
+            let item_ix = waku.transcript_row_kinds.borrow().iter()
+                .position(|row| *row == message).unwrap();
+            waku.active_transcript_rows().scroll_to(ListOffset { item_ix, offset_in_item: px(10.) });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+
+        let message_top = |waku: &Waku| {
+            let key = waku.transcript_boss_chat_key().unwrap();
+            let rows = waku.transcript_row_kinds.borrow();
+            let item_ix = rows.iter().position(|row| *row == message).unwrap();
+            let list = waku.active_transcript_rows();
+            assert_eq!(list.logical_scroll_top().item_ix, item_ix);
+            let top = list.bounds_for_item(item_ix).unwrap().top();
+            top + px(waku.boss_chat_top_padding(key, Some(rows[item_ix - 1]), message))
+        };
+        let before = read_app(vcx, &view, message_top);
+        update_app(vcx, &view, |waku, _, cx| {
+            let reader = &mut waku.boss_ui.chat_reading;
+            assert_eq!(reader.marker, None);
+            reader.unread.clear();
+            reader.unread.insert((reader.appearances[&unread], unread));
+            reader.revision = None;
+            waku.update_boss_chat_reading(cx);
+            assert_eq!(waku.boss_ui.chat_reading.marker, Some(unread));
+        });
+        vcx.run_until_parked();
+        assert_eq!(read_app(vcx, &view, message_top), before);
+    }
+
+    #[gpui::test]
     fn boss_chat_opens_unread_history_without_paging_the_coordinator_transcript(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
         use waku_protocol::transcript::{TranscriptWindow, TranscriptWindowTarget};
