@@ -4,16 +4,14 @@ import type { WorkspaceTreeState } from './workspace-tree-state'
 import { useWorkspaceTreePersistence } from './workspace-tree-persistence'
 import { ReviewToolbar } from './workspace-review-toolbar'
 import { ReviewLinks } from './git-review-links'
-import type { ReviewedPatch } from './git-reviewed-patch'
+import { loadReviewPatch, type ReviewedPatch } from './git-reviewed-patch'
 import type { WakuClient } from '@waku/client'
 import { useContext, useCallback, useEffect, useState } from 'react'
 import type { ReviewNavigation, ReviewSelection, ReviewTreeMemory } from './review-navigation'
 import type { ReviewScrollAnchor } from './review-scroll'
 import { ReviewFiles } from './review-files'
 import {
-  readWorkspaceReview,
   readLatestReviewTurn,
-  readSelectedFileReview,
   sameReviewSource,
   workspaceReviewFiles,
   type LastTurnReviewSource,
@@ -117,64 +115,57 @@ export function WorkspaceReview({
       active = false
     }
   }, [client, taskId, revision, refresh, turnRetry])
+  const current =
+    data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
+      ? data
+      : null
   useEffect(() => {
     let active = true
     setLoading(true)
     setError(null)
     void (async () => {
       try {
-        const response = await readWorkspaceReview(client, cwd, source)
-        const files = await workspaceReviewFiles(client, cwd, response.patch, () => active)
-        if (active && files) {
-          setData((previous) => ({
-            client,
-            cwd,
-            source,
-            files:
-              previous?.client === client &&
-              previous.cwd === cwd &&
-              sameReviewSource(previous.source, source) &&
-              !previous.reviewed.file &&
-              previous.reviewed.data.patch === response.patch &&
-              previous.files.every((file, index) => file.language === files[index]?.language)
-                ? previous.files
-                : files,
-            reviewed: { data: response },
-            completeContext: response.completeContext,
-          }))
-        }
-      } catch (cause) {
+        const { reviewed, notice } = await loadReviewPatch(
+          client,
+          cwd,
+          source,
+          routeTarget,
+          current?.reviewed,
+          () => active,
+        )
         if (!active) return
-        const reason = cause instanceof Error ? cause.message : 'Could not load review changes.'
-        if (routeTarget && source === routeTarget.source) {
-          try {
-            const data = await readSelectedFileReview(client, cwd, routeTarget)
-            const sections = await workspaceReviewFiles(
-              client,
-              cwd,
-              data.patch,
-              () => active,
-              routeTarget.path,
-            )
-            if (!active || !sections) return
-            if (active)
-              setData({
-                client,
-                cwd,
-                source,
-                reviewed: { data, file: routeTarget },
-                files:
-                  sections.length === 1 ? [{ ...sections[0]!, label: routeTarget.path }] : sections,
-                completeContext: data.completeContext,
-                notice: reason,
-              })
-          } catch (fallback) {
-            if (active)
-              setError(
-                `${reason} ${fallback instanceof Error ? fallback.message : 'Could not load the selected file diff.'}`,
-              )
-          }
-        } else setError(reason)
+        const { data: response, file } = reviewed
+        const sections = await workspaceReviewFiles(
+          client,
+          cwd,
+          response.patch,
+          () => active,
+          file?.path,
+        )
+        if (!active || !sections) return
+        const files =
+          file && sections.length === 1 ? [{ ...sections[0]!, label: file.path }] : sections
+        setData((previous) => ({
+          client,
+          cwd,
+          source,
+          files:
+            previous?.client === client &&
+            previous.cwd === cwd &&
+            sameReviewSource(previous.source, source) &&
+            previous.reviewed.file?.path === file?.path &&
+            previous.reviewed.data.patch === response.patch &&
+            previous.files.length === files.length &&
+            previous.files.every((item, index) => item.language === files[index]?.language)
+              ? previous.files
+              : files,
+          reviewed,
+          completeContext: response.completeContext,
+          notice,
+        }))
+      } catch (cause) {
+        if (active)
+          setError(cause instanceof Error ? cause.message : 'Could not load review changes.')
       } finally {
         if (active) setLoading(false)
       }
@@ -183,10 +174,6 @@ export function WorkspaceReview({
       active = false
     }
   }, [client, cwd, source, revision, refresh, routeTarget])
-  const current =
-    data && data.client === client && data.cwd === cwd && sameReviewSource(data.source, source)
-      ? data
-      : null
   useEffect(() => {
     if (current) onReviewed(current.reviewed)
   }, [current, onReviewed])

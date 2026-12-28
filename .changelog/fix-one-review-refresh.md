@@ -1,0 +1,1 @@
+- In One, a failed refresh keeps the full diff open and preserves the checks on all reviewed files before committing.

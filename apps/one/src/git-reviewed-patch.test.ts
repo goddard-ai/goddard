@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { ReviewDiffData, WakuClient } from '@waku/client'
-import { verifyReviewedPatch } from './git-reviewed-patch'
+import { loadReviewPatch, verifyReviewedPatch } from './git-reviewed-patch'
 
 const data: ReviewDiffData = {
   source: 'staged',
@@ -74,4 +74,57 @@ test('a mismatched daemon range cannot confirm reviewed changes', async () => {
   await expect(verifyReviewedPatch(client, '/repo', { data }, false, false)).rejects.toThrow(
     'review',
   )
+})
+
+test('a failed workspace refresh cannot narrow the commit check to the original file link', async () => {
+  const calls: string[] = []
+  const target = { source: 'staged', path: 'a.ts' } as const
+  const client = {
+    request: async ({ operation }: { operation: { type: string } }) => {
+      calls.push(operation.type)
+      if (operation.type === 'collectReviewDiff') throw new Error('workspace unavailable')
+      return { type: 'workspace', result: { type: 'reviewDiff', data } }
+    },
+  } as unknown as WakuClient
+  const load = (previous?: Awaited<ReturnType<typeof loadReviewPatch>>['reviewed']) =>
+    loadReviewPatch(client, '/repo', 'staged', target, previous, () => true)
+
+  const first = await load()
+  expect(first).toEqual({ reviewed: { data, file: target }, notice: 'workspace unavailable' })
+  expect(await load(first.reviewed)).toEqual(first)
+  const full = { ...data, patch: data.patch + 'diff --git a/b.ts b/b.ts\n-old\n+two\n' }
+  const { reviewed } = await loadReviewPatch(
+    fixture(full).client,
+    '/repo',
+    'staged',
+    target,
+    first.reviewed,
+    () => true,
+  )
+  expect(reviewed.file).toBeUndefined()
+  calls.length = 0
+  await expect(load(reviewed)).rejects.toThrow('workspace unavailable')
+  expect(calls).toEqual(['collectReviewDiff'])
+  const changed = fixture({ ...full, patch: full.patch.replace('+two', '+new') })
+  await expect(
+    verifyReviewedPatch(changed.client, '/repo', reviewed, false, false),
+  ).rejects.toThrow('since review')
+})
+
+test('an abandoned review or a changed source never launches the file fallback', async () => {
+  const calls: string[] = []
+  const client = {
+    request: async ({ operation }: { operation: { type: string } }) => {
+      calls.push(operation.type)
+      throw new Error('unavailable')
+    },
+  } as unknown as WakuClient
+  const target = { source: 'unstaged', path: 'file.ts' } as const
+  await expect(
+    loadReviewPatch(client, '/repo', 'unstaged', target, undefined, () => false),
+  ).rejects.toThrow('unavailable')
+  await expect(
+    loadReviewPatch(client, '/repo', 'staged', target, undefined, () => true),
+  ).rejects.toThrow('unavailable')
+  expect(calls).toEqual(['collectReviewDiff', 'collectReviewDiff'])
 })
