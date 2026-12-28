@@ -6651,6 +6651,22 @@ function DesktopWorkspace() {
           ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
         : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member.sessionId}
       refresh={selectedChatHost?.chats.refresh ?? chats.refresh}
+      notify={pushNotice}
+      openPlan={(taskId) => {
+        if (!remoteSelected) {
+          void openLocalTranscriptTaskLink({ taskId })
+          return
+        }
+        if (!selectedChatHost || !remoteWorkspace) return
+        const { hostId, identity } = selectedChatHost
+        const catalog = remoteWorkspace.remotes.state.hosts[hostId]?.catalog
+        const target = catalog?.sessions.find(session => session.id === taskId)
+        if (!target) {
+          setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+          return
+        }
+        void openRemoteTask(remoteTaskVisit(hostId, identity, target))
+      }}
       report={setWorkspaceError}
     />
   )

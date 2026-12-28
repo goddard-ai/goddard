@@ -1,0 +1,1 @@
+- In One, open an employee’s assignment from the chat header to see the linked plan, persona, and access grants. Retry blocked plan delivery from the same header.

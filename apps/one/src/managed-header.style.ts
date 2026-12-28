@@ -1,6 +1,18 @@
 import { css } from '../styled-system/css/index.mjs'
 export default {
   identity: css({ display: 'flex', alignItems: 'center', flex: 1, minWidth: 0, gap: '7px' }),
+  retry: css({
+    height: '22px',
+    flexShrink: 0,
+    padding: '0 7px',
+    border: 0,
+    borderRadius: '8px',
+    background: 'var(--overlay)',
+    fontSize: 'calc(12px * var(--ui-font-scale, 1))',
+    color: 'var(--text-secondary)',
+    cursor: 'pointer',
+    _focusVisible: { outline: '2px solid var(--accent)' },
+  }),
   face: css({
     display: 'flex',
     flexShrink: 0,

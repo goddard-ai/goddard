@@ -5,6 +5,7 @@ import {
   type BossState,
   type WakuClient,
 } from '@waku/client'
+import { assignmentLookup, type Assignment } from './employee-assignment'
 import type { ChatRole } from './managed-chats'
 
 export type ManagedMember = {
@@ -12,12 +13,33 @@ export type ManagedMember = {
   sessionId: string
   identity: BossIdentity
   jobTitle?: string
+  assignment?: Assignment
+  blockedAttempt?: string
 }
 
 export function managedMembers(state: BossState, counselEnabled: boolean) {
   const members: Record<string, ManagedMember> = {}
-  for (const { sessionId, identity, jobTitle } of state.employees ?? []) {
-    members[sessionId] = { role: 'employee', sessionId, identity, jobTitle }
+  const assignmentFor = assignmentLookup(state)
+  for (const employee of state.employees ?? []) {
+    const { sessionId, identity, jobTitle, planBinding, planReadiness } = employee
+    members[sessionId] = {
+      role: 'employee',
+      sessionId,
+      identity,
+      jobTitle,
+      assignment: assignmentFor(employee),
+      blockedAttempt:
+        planBinding && planReadiness?.phase === 'blocked'
+          ? JSON.stringify([
+              planBinding.ownerId,
+              planBinding.planId,
+              planBinding.revisionId,
+              planBinding.contentDigest,
+              planReadiness.attempt,
+              planReadiness.runtimeGeneration,
+            ])
+          : undefined,
+    }
   }
   const counsel = state.counsel
   if (counselEnabled && counsel?.sessionId && counsel.identity) {
@@ -53,16 +75,8 @@ function identityOperation(
   return { type: 'regenerateAvatar', sessionId: role === 'boss' ? null : sessionId }
 }
 
-// Leadership operations target the daemon's current identity implicitly.
-// Verify the displayed member before writing and never retry a face change.
-export async function changeManagedIdentity(
-  client: WakuClient,
-  member: ManagedMember,
-  change: IdentityChange,
-  current: () => boolean,
-) {
-  const operation = identityOperation(member, change)
-  if (!operation || !current() || !client.connected) return
+async function checkedMember(client: WakuClient, member: ManagedMember, current: () => boolean) {
+  if (!current() || !client.connected) return
   const settings = await client.request({ type: 'getSettings' })
   if (!current() || !client.connected) return
   if (
@@ -77,13 +91,43 @@ export async function changeManagedIdentity(
     view.type === 'state'
       ? managedMembers(view.state, settings.settings.counsel_experiment_enabled)[member.sessionId]
       : undefined
+  if (!latest || latest.role !== member.role || latest.identity.id !== member.identity.id)
+    throw new Error('The managed identity changed. Review it and try again.')
+  return latest
+}
+
+export async function retryPlanDelivery(
+  client: WakuClient,
+  member: ManagedMember,
+  current: () => boolean,
+) {
+  if (member.role !== 'employee' || !member.blockedAttempt) return
+  const latest = await checkedMember(client, member, current)
+  if (!latest || !current() || !client.connected) return
+  if (latest.blockedAttempt !== member.blockedAttempt)
+    throw new Error('The blocked plan delivery changed. Review the current assignment.')
+  const reply = await bossRequest(client, { type: 'retryPlanReview', sessionId: member.sessionId })
+  if (!current() || !client.connected) return
+  if (reply.type !== 'saved') throw new Error('Could not queue plan delivery.')
+  return true
+}
+
+// Leadership operations target the daemon's current identity implicitly.
+// Verify the displayed member before writing and never retry a face change.
+export async function changeManagedIdentity(
+  client: WakuClient,
+  member: ManagedMember,
+  change: IdentityChange,
+  current: () => boolean,
+) {
+  const operation = identityOperation(member, change)
+  if (!operation || !current() || !client.connected) return
+  const latest = await checkedMember(client, member, current)
+  if (!latest || !current() || !client.connected) return
   if (
-    !latest ||
-    latest.role !== member.role ||
-    latest.identity.id !== member.identity.id ||
-    (change.type === 'rename'
+    change.type === 'rename'
       ? latest.identity.name !== member.identity.name
-      : latest.identity.avatarSeed !== member.identity.avatarSeed)
+      : latest.identity.avatarSeed !== member.identity.avatarSeed
   )
     throw new Error('The managed identity changed. Review it and try again.')
   const reply = await bossRequest(client, operation)

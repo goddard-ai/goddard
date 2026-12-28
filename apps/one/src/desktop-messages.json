@@ -4579,6 +4579,21 @@
     "ja": "継続的なユーザーの要件を検出し、一時的な固定指示の候補にします。",
     "zh-CN": "检测持续有效的用户要求，供审核后作为临时置顶指令。"
   },
+  "boss.delegate": {
+    "en": "May summon employees",
+    "ja": "従業員の呼び出しを許可",
+    "zh-CN": "允许召唤员工"
+  },
+  "boss.computer": {
+    "en": "Computer use",
+    "ja": "コンピューター操作",
+    "zh-CN": "计算机操作"
+  },
+  "boss.authority": {
+    "en": "Boss authority",
+    "ja": "Boss 権限",
+    "zh-CN": "Boss 权限"
+  },
   "boss.trigger_employee": {
     "en": "Employee",
     "ja": "従業員",
@@ -4688,6 +4703,51 @@
     "en": "The design is approved — finalize it and hand implementation to the boss.",
     "ja": "設計は承認されました——確定して実装をボスに引き継ぎます。",
     "zh-CN": "设计已获批准——定稿并把实现交给老板。"
+  },
+  "boss.resume_queued": {
+    "en": "Resume queued — the employee picks up where it left off.",
+    "ja": "再開をキューに入れました — 従業員は中断したところから続きます。",
+    "zh-CN": "恢复已加入队列——员工将从中断处继续。"
+  },
+  "boss.assignment": {
+    "en": "Assignment",
+    "ja": "割り当て",
+    "zh-CN": "分配信息"
+  },
+  "boss.assignment_plan": {
+    "en": "Plan",
+    "ja": "計画",
+    "zh-CN": "计划"
+  },
+  "boss.assignment_persona": {
+    "en": "Persona",
+    "ja": "ペルソナ",
+    "zh-CN": "角色设定"
+  },
+  "boss.assignment_access": {
+    "en": "Access",
+    "ja": "アクセス",
+    "zh-CN": "访问权限"
+  },
+  "boss.detail_buckets": {
+    "en": "Memory buckets",
+    "ja": "メモリバケット",
+    "zh-CN": "记忆存储桶"
+  },
+  "boss.detail_integrations": {
+    "en": "Integrations",
+    "ja": "連携",
+    "zh-CN": "集成"
+  },
+  "boss.plan_retry": {
+    "en": "Retry plan delivery",
+    "ja": "Retry plan delivery",
+    "zh-CN": "Retry plan delivery"
+  },
+  "boss.plan_retry_hint": {
+    "en": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work.",
+    "ja": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work.",
+    "zh-CN": "Repair the cause first. The same approved revision redelivers on retry; preserve the brief and existing work."
   },
   "terminal.actions": {
     "en": "Terminal actions",

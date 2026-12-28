@@ -3,11 +3,18 @@ import { Input, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import type { WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { changeManagedIdentity, type ManagedMember, type IdentityChange } from './managed-identity'
+import {
+  retryPlanDelivery,
+  changeManagedIdentity,
+  type ManagedMember,
+  type IdentityChange,
+} from './managed-identity'
+import { EmployeeAssignmentMenu } from './employee-assignment-menu'
 import { SenderAvatar } from './message-source'
 import styles from './managed-header.style'
 import toolbar from './git-panel-toggle.style'
 
+const Retry = createButton(() => styles.retry)
 const Face = createButton(() => styles.face)
 const Name = createButton(() => styles.name)
 
@@ -16,12 +23,16 @@ export function ManagedHeader({
   client,
   current,
   refresh,
+  openPlan,
+  notify,
   report,
 }: {
   member: ManagedMember
   client: WakuClient
   current: () => boolean
   refresh: () => void
+  openPlan: (id: string) => void
+  notify: (message: string) => void
   report: (error: string) => void
 }) {
   const locale = useContext(DesktopLanguage)
@@ -33,6 +44,7 @@ export function ManagedHeader({
       ? member.jobTitle
       : desktopText(locale, role === 'boss' ? 'boss.group' : 'counsel.title')
   const [edit, setEdit] = useState<string | null>(null)
+  const [queued, setQueued] = useState<string>()
   const [pending, setPending] = useState(false)
   const submitting = useRef(false)
   const editing = useRef(false)
@@ -44,12 +56,17 @@ export function ManagedHeader({
     }
   }, [])
   const active = () => mounted.current && current()
-  async function apply(change: IdentityChange) {
+  async function apply(change: IdentityChange | { type: 'retry' }) {
     if (!active() || submitting.current) return
     submitting.current = true
     setPending(true)
     try {
-      await changeManagedIdentity(client, member, change, active)
+      if (change.type === 'retry') {
+        if (await retryPlanDelivery(client, member, active)) {
+          setQueued(member.blockedAttempt)
+          notify(desktopText(locale, 'boss.resume_queued'))
+        }
+      } else await changeManagedIdentity(client, member, change, active)
     } catch (error) {
       if (active()) report(error instanceof Error ? error.message : String(error))
     } finally {
@@ -146,6 +163,32 @@ export function ManagedHeader({
         </Tooltip.Root>
       )}
       <span className={styles.job}>{job}</span>
+      {member.assignment && (
+        <EmployeeAssignmentMenu
+          assignment={member.assignment}
+          openPlan={(id) => {
+            if (active()) openPlan(id)
+          }}
+        />
+      )}
+      {member.blockedAttempt && queued !== member.blockedAttempt && (
+        <Tooltip.Root>
+          <Tooltip.Trigger
+            render={
+              <Retry
+                type="button"
+                disabled={pending}
+                onClick={() => void apply({ type: 'retry' })}
+              />
+            }
+          >
+            {desktopText(locale, 'boss.plan_retry')}
+          </Tooltip.Trigger>
+          <Tooltip.Popup className={toolbar.tip} side="bottom">
+            {desktopText(locale, 'boss.plan_retry_hint')}
+          </Tooltip.Popup>
+        </Tooltip.Root>
+      )}
     </div>
   )
 }
