@@ -7,6 +7,7 @@ import { startTaskRuntime } from './start-task-runtime'
 import { withWorkspaceUse } from './workspace-use'
 import {
   promptConfigurationForSession,
+  queuedMessageIsManagedGoal,
   reconcileSavedSession,
   sameSessionRuntimeOptions,
   taskEnvironment,
@@ -213,6 +214,7 @@ async function submitPrompt(
   temporaryQueue = false,
   explicitCleanup = false,
   continuing: boolean | 'settled' = false,
+  rotatedBoss = false,
 ) {
   const review = continuing === true && text === counselReviewPrompt
   if (continuing && (followUp || prepared || rewindReplacement || attachments.length || annotations || (!review && text !== continuePrompt)))
@@ -241,7 +243,19 @@ async function submitPrompt(
   if (!prepared && needsFollowUpQueue(task))
     throw new Error('The task started running. Review the task before sending again.')
   if (prepared) assertUnsentFirstTurn(task, prepared, selected)
-  if (
+  function checkCarriedPrompt(latest: AgentSession) {
+    const turn = latest.turns.at(-1)
+    const first = latest.queued_messages?.find(item =>
+      (!item.source || item.source === 'user') && !queuedMessageIsManagedGoal(item))
+    if (!followUp || followUp.hidden || !latest.boss_managed || latest.planning ||
+      latest.incognito || latest.quarantined || latest.status !== 'idle' ||
+      (turn && turn.status !== 'completed') || turn?.id !== selected.turns.at(-1)?.id ||
+      latest.messages.some(message => message.id === followUp.id) ||
+      JSON.stringify(first) !== JSON.stringify(followUp))
+      throw new Error('The queued Boss follow-up changed. Check the conversation before retrying.')
+  }
+  if (rotatedBoss) checkCarriedPrompt(task)
+  else if (
     followUp &&
     ((temporaryQueue
       ? !task.incognito || followUp.durable
@@ -254,11 +268,11 @@ async function submitPrompt(
     throw new Error('This follow-up is no longer ready to send.')
   const catalog = await client.request({ type: 'loadTaskState' })
   if (catalog.type !== 'taskState') throw new Error('Could not load the task project.')
-  const project = catalog.projects.find((item) => item.id === task.project_id) ??
+  const project = (rotatedBoss ? undefined : catalog.projects.find((item) => item.id === task.project_id)) ??
     await managedProject(client, task, () => {
       assertConnection?.()
       return client.connected
-    })
+    }, rotatedBoss ? 'boss' : undefined)
   if (!project) throw new Error('The task project is unavailable.')
   if (prepared?.expectedProjectPath !== undefined &&
       (project.path !== prepared.expectedProjectPath || project.kind === 'friends'))
@@ -349,6 +363,7 @@ async function submitPrompt(
   // The daemon owns the durable prompt projection; the matching IDs let all
   // clients recognize the same message and turn when its event is delivered.
   await observe()
+  if (rotatedBoss) checkCarriedPrompt(await loadComposerTarget(client, task))
   await recheckRewindHistory(false)
   if (review) {
     assertConnection?.()

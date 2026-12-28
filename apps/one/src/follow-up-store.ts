@@ -48,6 +48,7 @@ type State = {
   errors: Record<string, string | undefined>
   steering: Record<string, boolean | undefined>
   setClient(client: WakuClient | null): void
+  rotateBoss(from: string, to: string, projectId: string, current: () => boolean): Promise<void> | undefined
   scan(tasks: readonly AgentSession[]): void
   observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
@@ -124,6 +125,11 @@ export function createFollowUpStore(
   const mutations = new Map<string, number>()
   const editing = new Set<string>()
   const signatures = new Map<string, string>()
+  const bossDrains = new Map<string, {
+    projectId: string
+    current: () => boolean
+    carried?: Map<string, string>
+  }>()
   const activeTurns = new Set<string>()
   const observedTurns = new Map<string, string>()
   const armedContinuations = new Map<string, string>()
@@ -147,6 +153,7 @@ export function createFollowUpStore(
     steering: {},
     setClient,
     scan,
+    rotateBoss,
     observeLive,
     refresh,
     annotationDraft(taskId, message) {
@@ -233,6 +240,7 @@ export function createFollowUpStore(
     }
     generation++
     signatures.clear()
+    bossDrains.clear()
     activeTurns.clear()
     observedTurns.clear()
     armedContinuations.clear()
@@ -250,9 +258,19 @@ export function createFollowUpStore(
     state$.steering = {}
   }
 
+  function rotateBoss(from: string, to: string, projectId: string, current: () => boolean) {
+    if (!client || from === to || !current()) return
+    bossDrains.delete(from)
+    pending.delete(from)
+    explicitCleanup.delete(from)
+    for (const [id, entry] of deferred) if (entry.taskId === from) deferred.delete(id)
+    bossDrains.set(to, { projectId, current })
+    return refresh(to)
+  }
+
   function scan(tasks: readonly AgentSession[]) {
     for (const task of tasks) {
-      if (task.archived_at || (task.incognito && !temporaryQueues.has(task.id)) || task.boss_managed) continue
+      if (task.archived_at || (task.incognito && !temporaryQueues.has(task.id)) || (task.boss_managed && !bossDrains.has(task.id))) continue
       if (['connecting', 'working', 'waiting', 'background'].includes(task.status))
         activeTurns.add(task.id)
       const signature = `${task.status}:${task.updated_at}`
@@ -445,6 +463,18 @@ export function createFollowUpStore(
         ? queue.find(message => message.id === requested.messageId) : undefined
       if (!cleanup) explicitCleanup.delete(taskId)
       const next = cleanup ?? queue[0]
+      // The daemon moves the queue but emits no turn settlement on a fresh
+      // successor. Arm only user messages seen in that first hydration.
+      const rotation = bossDrains.get(taskId)
+      if (rotation) {
+        if (!rotation.current() || !task.boss_managed || task.project_id !== rotation.projectId ||
+          task.incognito || task.planning || task.archived_at != null || !next) {
+          bossDrains.delete(taskId)
+          return
+        }
+        rotation.carried ??= new Map(queue.filter(item => !item.hidden).map(item => [item.id, JSON.stringify(item)]))
+        if (rotation.carried.get(next.id) !== JSON.stringify(next) || accepted.has(next.id) || task.quarantined) return
+      }
       // Never wake a parked hidden prompt just by opening task history.
       const history = turn && JSON.stringify([turn.id, task.history_generation ?? 0])
       const ticket = next && history && !busy && !task.quarantined && turn?.provider_turn_started &&
@@ -460,7 +490,7 @@ export function createFollowUpStore(
       if (
         !next ||
         exclusive.has(taskId) ||
-        (!resume && !next.durable && !(task.incognito && remaining.some((item) => item.id === next.id))) ||
+        (!rotation && !resume && !next.durable && !(task.incognito && remaining.some((item) => item.id === next.id))) ||
         (next.hidden && !resume) ||
         state$.steering[next.id] ||
         deliveryLedger.has(taskId, next.id) ||
@@ -469,8 +499,9 @@ export function createFollowUpStore(
         temporaryUncertain.has(next.id) ||
         temporarySteers.has(next.id) ||
         temporaryInFlight.has(next.id) ||
-        task.boss_managed ||
-        (cleanup || resume ? !['idle', 'failed'].includes(task.status) :
+        (task.boss_managed && !rotation) ||
+        (rotation ? task.status !== 'idle' || (!!turn && turn.status !== 'completed') :
+          cleanup || resume ? !['idle', 'failed'].includes(task.status) :
           task.status !== 'idle' || turn?.status !== 'completed')
       )
         return
@@ -490,6 +521,8 @@ export function createFollowUpStore(
       )
         return
       const assertConnection = () => {
+        if (rotation && (bossDrains.get(taskId) !== rotation || !rotation.current()))
+          throw new Error('The Boss conversation changed.')
         if (request !== generation || client !== current || !current.connected)
           throw new Error('The daemon connection changed.')
         checkMutation(taskId)
@@ -513,7 +546,12 @@ export function createFollowUpStore(
           !!task.incognito,
           !!cleanup,
           resume && 'settled',
+          !!rotation,
         )
+        if (rotation?.carried) {
+          rotation.carried.delete(next.id)
+          if (!rotation.carried.size && bossDrains.get(taskId) === rotation) bossDrains.delete(taskId)
+        }
         if (resume && request === generation) armedContinuations.delete(taskId)
       } catch (cause) {
         if (resume && request === generation && cause instanceof PromptDeliveryUncertainError)

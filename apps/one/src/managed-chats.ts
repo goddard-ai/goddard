@@ -84,13 +84,14 @@ export async function managedProject(
   client: WakuClient,
   task: AgentSession,
   current: () => boolean,
+  requiredRole?: ChatRole,
 ) {
   if (!task.boss_managed || task.planning || task.archived_at != null || !current()) return
   const flags = await settings(client)
   if (!client.connected || !current()) return
   const rows = chatRows(await readRoster(client, flags), flags)
   const chat = rows.find((row) => row.sessionId === task.id)
-  if (!chat || !current() || !client.connected) return
+  if (!chat || (requiredRole && chat.role !== requiredRole) || !current() || !client.connected) return
   const cached = workspaces.get(client)?.get(chat.role)
   if (cached?.sessionId === task.id && cached.project.id === task.project_id) return cached.project
   // A restored selection can predate this connection. Reattach only when

@@ -2091,6 +2091,16 @@ function DesktopWorkspace() {
   bossRotation.current = (client, from, to, host) => {
     if (host ? !remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)
       : connectedClientRef.current !== client) return
+    const roster = host?.chats ?? chats
+    const project = roster.state.members[to]?.identity.id
+    const current = () => roster.state.members[to]?.role === 'boss' && (host
+      ? !!remoteWorkspace && workspaceCatalogs.current === remoteWorkspace.catalogs &&
+        ownsChatHost(remoteWorkspace.remotes, host)
+      : connectedClientRef.current === client)
+    if (project && host) {
+      void remoteWorkspace?.catalogs.followUps.watchReady(host.hostId, host.identity, to)
+        .then(queue => queue?.rotateBoss(from, to, project, current))
+    } else if (project) followUps$.rotateBoss(from, to, project, current)
     const store = host ? remoteDraftStore(host.identity) : drafts$
     taskHistory.rotateBoss(host
       ? { kind: 'remote', id: from, hostId: host.hostId, identity: host.identity }

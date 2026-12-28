@@ -1,0 +1,1 @@
+- In One, an idle replacement Boss chat resumes user follow-ups carried over during rotation.
