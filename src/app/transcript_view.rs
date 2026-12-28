@@ -5976,11 +5976,17 @@ impl Waku {
         let key = self.transcript_boss_chat_key()?;
         let state = self.boss_ui.states.get(&key)?;
         let reader = &self.boss_ui.chat_reading;
-        let prompt = state.chat_prompts.get(*reader.prompts.get(&message_id)?)?;
-        if prompt.id != message_id {
-            return None;
-        }
-        let target = prompt.reply_target()?;
+        let prompt = reader.prompts.get(&message_id)
+            .and_then(|index| state.chat_prompts.get(*index))
+            .filter(|prompt| prompt.id == message_id);
+        let (target, excerpt) = if let Some(prompt) = prompt {
+            (prompt.reply_target()?, prompt.reply_excerpt.as_deref())
+        } else {
+            let (target, excerpt) = self.boss_ui.chat_previews.get(&key)?
+                .iter().find(|preview| preview.message.id == message_id)?
+                .reply.as_ref()?;
+            (*target, excerpt.as_deref())
+        };
         let reference = div()
             .min_w_0()
             .flex_none()
@@ -5994,8 +6000,7 @@ impl Waku {
             .appearances.contains_key(&target.appearance_id);
         let source_in_older_page = state.chat_timeline.has_older
             && !reader.appearances.contains_key(&target.appearance_id);
-        let excerpt = prompt.reply_excerpt.as_ref()
-            .filter(|_| source_visible || source_in_older_page);
+        let excerpt = excerpt.filter(|_| source_visible || source_in_older_page);
         let Some(excerpt) = excerpt else {
             return Some(reference.child(tr!("boss.reply_original_unavailable")).into_any_element());
         };

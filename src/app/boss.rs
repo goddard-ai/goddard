@@ -43,6 +43,11 @@ use sidebar_rows::{boss_employee_plan_chips, boss_queue_detail};
 use submission::ChatRetryPayload;
 pub(super) use submission::{BossCommand, BossCommandContext, ComposerTarget};
 
+pub(super) struct BossChatPreview {
+    pub(super) message: Message,
+    pub(super) reply: Option<(waku_protocol::boss_chat::ReplyTarget, Option<String>)>,
+}
+
 fn employee_attention_is_unread(employee: &BossEmployee) -> bool {
     employee.needs_attention
         && employee.expired()
@@ -467,7 +472,7 @@ pub(super) struct BossUi {
     pub(super) chat_viewport: BossChatViewportDelivery,
     pub(super) chat_retries_in_flight: HashSet<Uuid>,
     pub(super) proposal_approvals_in_flight: HashSet<(DaemonKey, Uuid)>,
-    pub(super) chat_previews: HashMap<DaemonKey, Vec<Message>>,
+    pub(super) chat_previews: HashMap<DaemonKey, Vec<BossChatPreview>>,
     chat_retry: HashMap<DaemonKey, Vec<(Uuid, ChatRetryPayload)>>,
     pub(super) reply_drafts: HashMap<DaemonKey, (waku_protocol::boss_chat::ReplyTarget, String)>,
     /// Recommendation ids whose "Message to Boss" disclosure is expanded —
@@ -1445,7 +1450,7 @@ impl Waku {
                         || old.chat_timeline.generation != state.chat_timeline.generation
                 });
                 previews.retain(|preview| {
-                    !reset && !state.chat_timeline.messages.contains_key(&preview.id)
+                    !reset && !state.chat_timeline.messages.contains_key(&preview.message.id)
                 });
                 if previews.is_empty() {
                     self.boss_ui.chat_previews.remove(&key);

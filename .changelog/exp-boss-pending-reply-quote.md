@@ -1,0 +1,1 @@
+- Boss Chat replies show the quoted message as soon as you send them.

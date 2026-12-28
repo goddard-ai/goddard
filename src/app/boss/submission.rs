@@ -465,9 +465,15 @@ impl Waku {
                     self.scroll_transcript_to_bottom(cx);
                 }
             } else {
+                let reply = submission.boss_reply.map(|target| {
+                    let excerpt = self.boss_ui.states.get(&key)
+                        .and_then(|state| super::super::composer::boss_reply_source_text(state, target))
+                        .map(waku_protocol::boss_chat::reply_preview);
+                    (target, excerpt)
+                });
                 let previews = self.boss_ui.chat_previews.entry(key).or_default();
-                if !previews.iter().any(|message| message.id == id) {
-                    previews.push(preview);
+                if !previews.iter().any(|message| message.message.id == id) {
+                    previews.push(BossChatPreview { message: preview, reply });
                     self.refresh_runtime_submission_indicator(session, cx);
                 }
             }
@@ -556,15 +562,15 @@ impl Waku {
                     this.take_employee_prompt_preview(session, id);
                 } else if let Some(previews) = this.boss_ui.chat_previews.get_mut(&key) {
                     if !recorded {
-                        previews.retain(|message| message.id != id);
+                        previews.retain(|preview| preview.message.id != id);
                         if previews.is_empty() {
                             this.boss_ui.chat_previews.remove(&key);
                         }
-                    } else if let Some(preview) = previews.iter().find(|message| message.id == id)
+                    } else if let Some(preview) = previews.iter().find(|preview| preview.message.id == id)
                         && let Some(chat) = this.state.session_mut(session)
                         && !chat.messages.iter().any(|message| message.id == id)
                     {
-                        chat.messages.push(preview.clone());
+                        chat.messages.push(preview.message.clone());
                     }
                 }
                 this.refresh_runtime_submission_indicator(session, cx);

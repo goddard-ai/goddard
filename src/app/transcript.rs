@@ -1303,7 +1303,7 @@ impl Waku {
         );
     }
 
-    fn boss_prompt_previews(&self, session_id: Uuid) -> &[Message] {
+    fn boss_prompt_previews(&self, session_id: Uuid) -> &[super::boss::BossChatPreview] {
         if self.boss_ui.chat_previews.is_empty() || self.transcript_session_id() != Some(session_id) {
             return &[];
         }
@@ -1332,7 +1332,7 @@ impl Waku {
                     .into_iter()
                     .flatten(),
             )
-            .chain(self.boss_prompt_previews(session_id))
+            .chain(self.boss_prompt_previews(session_id).iter().map(|preview| &preview.message))
     }
 
     pub(super) fn transcript_landing_id(&self, session_id: Uuid) -> Option<Uuid> {

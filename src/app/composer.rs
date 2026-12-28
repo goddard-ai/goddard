@@ -5283,22 +5283,7 @@ impl Waku {
             && !self.boss_ui.reply_drafts.contains_key(&key)
             && let Some(state) = self.boss_ui.states.get(&key)
         {
-            use waku_protocol::boss_chat::EventContent;
-            let text = state.chat_prompts.iter()
-                .find(|prompt| prompt.id == target.event_id).map(|prompt| prompt.text.as_str())
-                .or_else(|| {
-                    let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
-                    match &event.content {
-                        EventContent::Answer { text, .. }
-                        | EventContent::Blocker { text, .. }
-                        | EventContent::Decision { text }
-                        | EventContent::Outcome { text }
-                        | EventContent::Planning { text, .. } => Some(text.as_str()),
-                        EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
-                            .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
-                    }
-                });
-            if let Some(text) = text {
+            if let Some(text) = boss_reply_source_text(state, target) {
                 let excerpt = boss_composer_reply_excerpt(text);
                 self.boss_ui.reply_drafts.insert(key, (target, excerpt));
             }
@@ -10680,6 +10665,30 @@ fn composer_content_is_empty(
     annotations_empty: bool,
 ) -> bool {
     text.trim().is_empty() && attachments_empty && inline_atoms_empty && annotations_empty
+}
+
+pub(super) fn boss_reply_source_text(
+    state: &waku_protocol::boss::BossState,
+    target: waku_protocol::boss_chat::ReplyTarget,
+) -> Option<&str> {
+    use waku_protocol::boss_chat::EventContent;
+    if let Some(message) = state.chat_timeline.messages.get(&target.event_id) {
+        return (!message.hidden).then(|| message.visible_content());
+    }
+    state.chat_prompts.iter()
+        .find(|prompt| prompt.id == target.event_id).map(|prompt| prompt.text.as_str())
+        .or_else(|| {
+            let event = state.chat_events.iter().find(|event| event.id == target.event_id)?;
+            match &event.content {
+                EventContent::Answer { text, .. }
+                | EventContent::Blocker { text, .. }
+                | EventContent::Decision { text }
+                | EventContent::Outcome { text }
+                | EventContent::Planning { text, .. } => Some(text.as_str()),
+                EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
+                    .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),
+            }
+        })
 }
 
 pub(super) fn boss_composer_reply_excerpt(markdown: &str) -> String {
