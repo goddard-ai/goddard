@@ -20,6 +20,8 @@ function fixture() {
   } as DaemonSettings
   let settings = (_: DaemonSettings) => {}
   let connection = (_: string) => {}
+  const boss = { identity: { id: 'host', name: 'Boss' }, sessionId: 'boss', revision: 1 }
+  const advisor = { revision: 1, identity: null, recommendations: [] }
   let current = task.id
   let onView = async () => {}
   const client = {
@@ -52,14 +54,14 @@ function fixture() {
           return { type: 'ack' }
         case 'boss': {
           const op = command.operation
-          const counsel = { sessionId: current, identity: null }
+          const counsel = { ...advisor, sessionId: current }
           if (op.type === 'view') {
             await onView()
             return {
               type: 'boss',
               result: {
                 type: 'state',
-                state: { identity: { name: 'Boss' }, sessionId: 'boss', counsel },
+                state: { ...boss, counsel },
               },
             }
           }
@@ -83,6 +85,9 @@ function fixture() {
     task,
     calls,
     flags,
+    boss,
+    advisor,
+    reconnect: () => connection('connected'),
     changed: () => settings({ ...flags }),
     disconnect: () => connection('disconnected'),
     onView(fn: () => Promise<void>) {
@@ -127,6 +132,65 @@ test('managed rows follow both experiment flags without opening chats', async ()
   expect(f.calls.filter((c) => c.type === 'boss').every((c) => c.operation.type === 'view')).toBe(
     true,
   )
+  stop?.()
+})
+
+test('a stale Boss document cannot reverse a rotation, but a new identity or connection can restart revisions', async () => {
+  const f = fixture()
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  async function refresh(id: string, revision: number) {
+    f.boss.sessionId = id
+    f.boss.revision = revision
+    chats.refresh()
+    await Bun.sleep(0)
+    return chats.state.rows[0]?.sessionId
+  }
+  expect(await refresh('successor', 3)).toBe('successor')
+  expect(await refresh('retired', 2)).toBe('successor')
+  expect(Object.keys(chats.state.members)).toEqual(['successor'])
+  f.boss.identity = { id: 'other', name: 'Other' }
+  expect(await refresh('other', 2)).toBe('other')
+  f.disconnect()
+  f.boss.sessionId = 'restored'
+  f.boss.revision = 1
+  f.reconnect()
+  await Bun.sleep(0)
+  expect(chats.state.rows[0]?.sessionId).toBe('restored')
+  stop?.()
+})
+
+test('new Boss snapshots preserve newer Counsel decisions across session changes until the roster catches up', async () => {
+  const f = fixture()
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  const current = chats.advice.state.current!
+  chats.advice.apply({
+    ...current,
+    revision: 4,
+    identity: {
+      id: 'advisor',
+      name: 'Advisor',
+      avatarSeed: 'seed',
+      avatarStyle: 'gaze',
+    },
+  })
+  f.rotate()
+  f.boss.sessionId = 'next'
+  f.boss.revision++
+  chats.refresh()
+  await Bun.sleep(0)
+  expect(chats.state.rows.map((row) => row.sessionId)).toEqual(['next', f.task.id])
+  expect(chats.state.members[f.task.id]?.identity.name).toBe('Advisor')
+  expect(chats.advice.state.current?.revision).toBe(4)
+  f.advisor.revision = 5
+  chats.refresh()
+  await Bun.sleep(0)
+  expect(chats.state.rows[1]?.sessionId).toBe('replacement')
+  expect(chats.state.members[f.task.id]).toBeUndefined()
+  expect(chats.advice.state.current?.sessionId).toBe('replacement')
   stop?.()
 })
 

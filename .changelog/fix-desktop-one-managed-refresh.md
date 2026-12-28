@@ -1,0 +1,1 @@
+- In One, delayed chat updates no longer bring back retired Boss sessions or replace newer Counsel decisions.
