@@ -1,1 +1,1 @@
-- Fixed a jump in Boss Chat when scrolling back as older messages load.
+- Boss Chat keeps your place when older messages change the spacing around what you’re reading, and waits until you release the scrollbar before requesting older messages.

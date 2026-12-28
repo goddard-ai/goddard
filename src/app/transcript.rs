@@ -1857,7 +1857,8 @@ impl Waku {
                 let list = self.active_transcript_rows();
                 let old = list.logical_scroll_top();
                 let anchor = previous.get(old.item_ix).copied();
-                let at_page_edge = old.item_ix == 0 && list.bounds_for_item(0).is_some();
+                let measured = list.bounds_for_item(old.item_ix).is_some()
+                    || list.max_offset_for_scrollbar().y > Pixels::ZERO;
                 let count = self.refresh_transcript_row_kinds();
                 if list.item_count() == previous.len() {
                     let next = self.transcript_row_kinds.borrow();
@@ -1867,19 +1868,22 @@ impl Waku {
                             && let Some(anchor) = anchor
                             && let Some(index) = next.iter().position(|row| *row == anchor)
                         {
-                            // A prepend replaces the first row's outer inset with
-                            // the gap to its new predecessor. Keep the content at
-                            // the same screen position as that gap changes.
+                            // A page can change the gap above the anchor while
+                            // leaving the row itself intact. Preserve the position
+                            // of its content, including when the anchor temporarily
+                            // has no bounds because its measurement was invalidated.
                             let mut offset = old.offset_in_item;
-                            if at_page_edge && index > 0
+                            let before = old.item_ix.checked_sub(1).map(|i| previous[i]);
+                            let after = index.checked_sub(1).map(|i| next[i]);
+                            if measured && before != after
                                 && matches!(
                                     anchor,
                                     TranscriptRowKind::BossChatContext(_)
                                         | TranscriptRowKind::BossChatDeliverable(_)
                                 )
                             {
-                                let before = self.boss_chat_top_padding(key, None, anchor);
-                                let after = self.boss_chat_top_padding(key, Some(next[index - 1]), anchor);
+                                let before = self.boss_chat_top_padding(key, before, anchor);
+                                let after = self.boss_chat_top_padding(key, after, anchor);
                                 offset += px(after - before);
                             }
                             list.scroll_to(ListOffset {

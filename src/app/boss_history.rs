@@ -15,7 +15,11 @@ impl Waku {
             || self.active_transcript_rows().logical_scroll_top().item_ix >= 10
         {
             self.boss_ui.chat_page_failed.remove(&key);
-        } else if !self.boss_ui.chat_page_failed.contains(&key) {
+        } else if !self.transcript_scrollbar.is_grabbed()
+            && !self.boss_ui.chat_page_failed.contains(&key)
+        {
+            // Prepending changes the pixel offsets used by the scrollbar.
+            // Let the active drag finish before requesting more history.
             self.load_older_boss_page(key, cx);
         }
     }
