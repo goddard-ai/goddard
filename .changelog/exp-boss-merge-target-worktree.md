@@ -1,0 +1,1 @@
+- Employee merge submissions can now land on a QA branch without an existing checkout by creating a temporary worktree.

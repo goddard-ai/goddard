@@ -1497,10 +1497,17 @@ fn run() -> anyhow::Result<()> {
                 Command::AgentMergeSubmit,
                 None,
             )? {
-                ResponsePayload::AgentMergeSubmitted { sha, backup } => {
+                ResponsePayload::AgentMergeSubmitted {
+                    sha,
+                    backup,
+                    cleanup_warning,
+                } => {
                     let mut result = json!({ "landed": true, "sha": sha });
                     if let Some(backup) = backup {
                         result["backup"] = serde_json::to_value(backup)?;
+                    }
+                    if let Some(warning) = cleanup_warning {
+                        result["cleanupWarning"] = json!(warning);
                     }
                     println!("{result}");
                     Ok(())

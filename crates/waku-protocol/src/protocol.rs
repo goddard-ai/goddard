@@ -1821,6 +1821,8 @@ pub enum ResponsePayload {
         sha: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backup: Option<crate::landing::MergeSubmitBackupOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup_warning: Option<String>,
     },
     MergeSubmitBackupProject {
         project: crate::landing::MergeSubmitBackupProject,
@@ -2528,6 +2530,7 @@ mod tests {
         let response = ResponsePayload::AgentMergeSubmitted {
             sha: "0123456789abcdef".into(),
             backup: None,
+            cleanup_warning: None,
         };
         let value = serde_json::to_value(response).unwrap();
         assert_eq!(value["type"], "agentMergeSubmitted");

@@ -49,6 +49,8 @@ pub enum LandingResult {
         sha: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         backup: Option<MergeSubmitBackupOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cleanup_warning: Option<String>,
     },
     Failed {
         message: String,

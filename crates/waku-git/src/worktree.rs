@@ -202,6 +202,22 @@ pub fn employee_head_advanced(cwd: &Path, from: &str, head: &str) -> bool {
     from != head && git_stdout(cwd, &["merge-base", "--is-ancestor", from, head]).is_ok()
 }
 
+/// Create a managed checkout attached to an existing local branch.
+pub fn create_on_branch(project_path: &Path, branch: &str) -> anyhow::Result<CreatedWorktree> {
+    let (_, repository, project_relative) = resolve_repository(project_path)?;
+    anyhow::ensure!(
+        local_branch_exists(&repository, branch)?,
+        "local branch {branch:?} does not exist"
+    );
+    add_named(
+        &repository,
+        &project_relative,
+        None,
+        CheckoutRef::Branch(branch),
+        None,
+    )
+}
+
 /// Create a detached linked worktree named `name` — or given a generated
 /// name when `name` is `None` — based on `base_ref` or the repository's
 /// default branch. When `sync_default_branch` is set and the base resolves
@@ -232,7 +248,13 @@ pub fn create(
         &["rev-parse", "--verify", &format!("{base_ref}^{{commit}}")],
     )
     .with_context(|| format!("base ref `{base_ref}` is unavailable"))?;
-    add_named(&repository, &project_relative, name, &base_ref, None)
+    add_named(
+        &repository,
+        &project_relative,
+        name,
+        CheckoutRef::Detached(&base_ref),
+        None,
+    )
 }
 
 /// Create a detached linked worktree that adopts the checkout's current
@@ -267,7 +289,7 @@ pub fn create_from_checkout(
         &repository,
         &project_relative,
         name,
-        &base,
+        CheckoutRef::Detached(&base),
         carried.as_deref(),
     )
 }
@@ -322,19 +344,24 @@ pub fn create_from_snapshot(
         &repository,
         &project_relative,
         None,
-        base.trim(),
+        CheckoutRef::Detached(base.trim()),
         Some(commit.trim()),
     )
 }
 
+enum CheckoutRef<'a> {
+    Detached(&'a str),
+    Branch(&'a str),
+}
+
 /// The name-allocation and checkout loop shared by creation entry points.
-/// `carried_state`, when set, is a commit whose difference from `base_ref` is
+/// `carried_state`, when set, is a commit whose difference from the checkout ref is
 /// replayed into the new checkout as unstaged work.
 fn add_named(
     repository: &Path,
     project_relative: &Path,
     name: Option<&str>,
-    base_ref: &str,
+    checkout_ref: CheckoutRef<'_>,
     carried_state: Option<&str>,
 ) -> anyhow::Result<CreatedWorktree> {
     let (worktree_root, repository_name) = worktree_root(repository)?;
@@ -359,7 +386,10 @@ fn add_named(
     let add = |name: &str| -> anyhow::Result<(PathBuf, bool)> {
         let path = checkout(name);
         let result = (|| -> anyhow::Result<bool> {
-            let mut lfs_skipped = add_detached(repository, &path, base_ref)?;
+            let mut lfs_skipped = match checkout_ref {
+                CheckoutRef::Detached(base_ref) => add_detached(repository, &path, base_ref)?,
+                CheckoutRef::Branch(branch) => add_branch(repository, &path, branch)?,
+            };
             if let Some(state) = carried_state {
                 lfs_skipped |= carry_state(&path, state)?;
             }
@@ -1158,7 +1188,7 @@ mod host_tests {
             &repository,
             project_relative,
             Some("retryable"),
-            "feature",
+            CheckoutRef::Detached("feature"),
             Some("not-a-commit"),
         );
         assert!(failed.is_err());
@@ -1167,7 +1197,7 @@ mod host_tests {
             &repository,
             project_relative,
             Some("retryable"),
-            "feature",
+            CheckoutRef::Detached("feature"),
             None,
         )
         .unwrap();

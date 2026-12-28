@@ -22,8 +22,12 @@ The QA branch defaults to the daemon-global setting (normally `dev`), and the
 boss can retarget a single project with
 `goddard-agent boss script --text 'op(#{type: "setProjectQaBranch", project: "<name>", branch: "<branch>"})'`
 — the override covers both `merge submit` landings and the review train; omit
-`branch` or set it to `()` to clear it. The named branch must be checked out
-somewhere in the project's repository for submissions to land on it.
+`branch` or set it to `()` to clear it. The named local branch must exist. If it
+has no checkout, Goddard creates a temporary managed worktree after source
+verification passes. Goddard removes it when safe. If the landing succeeds
+but cleanup cannot finish, the CLI returns the landed SHA and a
+`cleanupWarning` with the checkout path and reason. A checkout left after a
+daemon crash remains available for inspection.
 
 The daemon queues submissions in arrival order per repository, sharing the
 queue with `/land` from every client and worktree. Separate repositories can

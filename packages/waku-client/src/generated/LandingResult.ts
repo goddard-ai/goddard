@@ -2,4 +2,4 @@
 import type { LandOutcome } from "./LandOutcome";
 import type { MergeSubmitBackupOutcome } from "./MergeSubmitBackupOutcome";
 
-export type LandingResult = { "type": "land", outcome: LandOutcome, } | { "type": "submitted", sha: string, backup?: MergeSubmitBackupOutcome | null, } | { "type": "failed", message: string, };
+export type LandingResult = { "type": "land", outcome: LandOutcome, } | { "type": "submitted", sha: string, backup?: MergeSubmitBackupOutcome | null, cleanup_warning?: string | null, } | { "type": "failed", message: string, };

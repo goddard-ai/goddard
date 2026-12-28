@@ -349,7 +349,7 @@ impl WakuBackend {
             }
             self.record_employee_commit(&employee);
         }
-        let (sha, backup) = crate::agent_merge::submit_for_owner(
+        let (sha, backup, cleanup_warning) = crate::agent_merge::submit_for_owner(
             &project.path,
             &worktree,
             base_branch.as_deref(),
@@ -417,7 +417,11 @@ impl WakuBackend {
                 ))
             },
         )?;
-        Ok(ResponsePayload::AgentMergeSubmitted { sha, backup })
+        Ok(ResponsePayload::AgentMergeSubmitted {
+            sha,
+            backup,
+            cleanup_warning,
+        })
     }
 
     pub(super) fn list_submitted_commits(&self) -> anyhow::Result<ResponsePayload> {
