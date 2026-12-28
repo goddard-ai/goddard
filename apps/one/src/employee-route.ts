@@ -4,6 +4,7 @@ import {
   type AgentSession,
   type BossIdentity,
   type MessageAttachment,
+  type QueuedMessage,
   type WakuClient,
 } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
@@ -14,7 +15,7 @@ import { loadComposerTarget, needsFollowUpQueue, sendLocalComposerPrompt } from 
 
 type Queue = Pick<
   ReturnType<typeof createFollowUpStore>,
-  'enqueue' | 'enqueueSteer' | 'allowsComposerSend'
+  'enqueue' | 'enqueueSteer' | 'allowsComposerSend' | 'parkEmployee'
 >
 
 export type EmployeeRoute = {
@@ -78,10 +79,11 @@ async function parkRejectedSteer(
   route: EmployeeRoute,
   task: AgentSession,
   turnId: string,
-  id: string,
-  prompt: string,
+  message: QueuedMessage,
+  annotations: AnnotationSubmission | undefined,
   recover: (id: string) => void,
 ) {
+  const { id, content: prompt } = message
   let attempted: string | undefined
   try {
     const roster = await employeeRoster(client)
@@ -104,12 +106,26 @@ async function parkRejectedSteer(
       !latest.boss_managed ||
       latest.quarantined ||
       latest.planning ||
-      turn?.id !== turnId ||
-      !(
-        turn &&
-        ((turn.status === 'running' && needsFollowUpQueue(latest)) ||
-          (turn.status === 'completed' && latest.status === 'idle'))
-      )
+      !turn ||
+      turn.id !== turnId
+    ) {
+      recover(id)
+      return
+    }
+    if (
+      (turn.status === 'interrupted' || turn.status === 'failed') &&
+      (latest.status === 'idle' || latest.status === 'failed')
+    ) {
+      // Queue admission would restart the stopped employee. A client-owned
+      // follow-up stays parked until the user resumes, edits or removes it.
+      const queue = await route.queue(task.id)
+      if (!queue) throw new Error('The employee queue is unavailable.')
+      await queue.parkEmployee(client, latest, message, annotations)
+      return
+    }
+    if (
+      !(turn.status === 'running' && needsFollowUpQueue(latest)) &&
+      !(turn.status === 'completed' && latest.status === 'idle')
     ) {
       recover(id)
       return
@@ -176,25 +192,26 @@ export async function sendEmployeePrompt(
     const immediate =
       !needsFollowUpQueue(task) ||
       ((steer || task.status === 'background') && route.supportsSteer && turnId)
+    const message: QueuedMessage = {
+      id,
+      content: prompt,
+      display_content: annotations?.bubble ?? text.trim(),
+      attachments,
+      created_at: Math.floor(Date.now() / 1000),
+    }
     const preview =
       recover && immediate && !control?.resumes && !task.incognito
         ? employeePreviews(client).start(
             client,
             task.id,
-            {
-              id,
-              content: prompt,
-              display_content: annotations?.bubble ?? text.trim(),
-              attachments,
-              created_at: Math.floor(Date.now() / 1000),
-            },
+            message,
             () => {
               if (!pending.has(task.id)) pending.set(task.id, { id, prompt, delivery })
               recover(id)
             },
             steer && turnId
               ? () => {
-                  void parkRejectedSteer(client, route, task, turnId, id, prompt, recover)
+                  void parkRejectedSteer(client, route, task, turnId, message, annotations, recover)
                 }
               : undefined,
           )

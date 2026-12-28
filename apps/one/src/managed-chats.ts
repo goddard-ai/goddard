@@ -78,7 +78,11 @@ export async function employeeRoster(client: WakuClient) {
   return state
 }
 
-export async function checkBossQueue(client: WakuClient, task: AgentSession) {
+export async function checkManagedQueue(
+  client: WakuClient,
+  task: AgentSession,
+  action: 'boss' | 'remove' | 'steer' | 'employee' = 'boss',
+) {
   if (
     !task.boss_managed ||
     task.planning ||
@@ -88,6 +92,18 @@ export async function checkBossQueue(client: WakuClient, task: AgentSession) {
   )
     throw new Error('This task cannot accept Boss follow-ups.')
   const roster = await readRoster(client, await settings(client))
+  if (action !== 'boss' && client.connected && roster) {
+    const active = roster.employees?.some((row) => row.sessionId === task.id)
+    const control = roster.employeePromptControls?.[task.id]
+    if (
+      action === 'remove' &&
+      (active || roster.retiredEmployees?.some((row) => row.sessionId === task.id))
+    )
+      return
+    if (active && control?.reason == null && !control?.resumes) return
+    if (action === 'employee' || active)
+      throw new Error(control?.reason ?? 'The employee is unavailable.')
+  }
   if (
     !client.connected ||
     !roster ||

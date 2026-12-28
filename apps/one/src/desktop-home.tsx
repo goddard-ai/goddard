@@ -8389,6 +8389,7 @@ function DesktopWorkspace() {
             live={activeLive?.session}
             saved={savedTranscript}
             boss={member?.role === 'boss'}
+            employee={!!employeeRoute}
             busy={needsFollowUpQueue(selectedTask)}
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
             transcriptMessageIds={transcriptMessageIds}

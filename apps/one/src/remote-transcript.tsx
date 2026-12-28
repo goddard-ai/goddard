@@ -418,7 +418,6 @@ export function RemoteTranscript({
         ) ?? []),
   )
   if (data) for (const preview of previews) visibleIds.add(preview.id)
-  const editOptions = { canEditAnnotations: () => false }
   const key = JSON.stringify([hostId, sessionId])
   const forkKey = forks.key(identity, sessionId)
   const attention =
@@ -770,14 +769,15 @@ export function RemoteTranscript({
             saved={data}
             boss={!!clearChat && !counsel}
             busy={['connecting', 'working', 'waiting', 'background'].includes(task.status)}
-            {...editOptions}
+            employee={!!employeeRoute}
+            canEditAnnotations={message => queue.annotationDraft(sessionId, message) !== null}
             messages={messages}
             transcriptMessageIds={visibleIds}
             error={queue.errors[sessionId]}
             remove={(id) => queue.remove(sessionId, id)}
             edit={async (message) => {
               const restore = (remove: () => Promise<void>) =>
-                restoreQueuedFollowUp(drafts, task as AgentSession, message, remove)
+                restoreQueuedFollowUp(drafts, task as AgentSession, message, remove, queue.annotationDraft(sessionId, message))
               if ('edit' in queue && typeof queue.edit === 'function')
                 await queue.edit(sessionId, message.id, restore)
               else await restore(() => queue.remove(sessionId, message.id))

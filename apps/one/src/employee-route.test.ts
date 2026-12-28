@@ -19,6 +19,7 @@ function fixture() {
     employees: [{ sessionId: employee.id, identity }],
     employeePromptControls: { worker: { reason: null as string | null } },
   }
+  let losePark = false
   let lost = false
   let opened = 0
   let active = true
@@ -49,16 +50,32 @@ function fixture() {
             session: structuredClone(command.sessionId === employee.id ? employee : boss),
           }
         case 'loadTaskState':
-          return { type: 'taskState', projects: [] }
+          return { type: 'taskState', projects: [{ id: 'repo', path: '/repo' }] }
         case 'attachSession':
           return { type: 'sessionRuntime', runtimeId: 'runtime' }
         case 'workspace':
           return { type: 'ack' }
         case 'promptWithConfiguration':
-          expect(sessionId).toBe(boss.id)
+          if (sessionId === employee.id) {
+            employee.queued_messages = employee.queued_messages?.filter(
+              (item) => item.id !== command.messageId,
+            )
+          } else expect(sessionId).toBe(boss.id)
           sends.push(command)
           return { type: 'ack' }
         case 'saveTaskState':
+          if (command.sessions[0]?.id === employee.id) {
+            const patch = command.sessions[0]
+            employee.queued_messages = [
+              ...(patch.detail_loaded === false ? (employee.queued_messages ?? []) : []),
+              ...JSON.parse(JSON.stringify(patch.queued_messages ?? [])),
+            ]
+            if (losePark) {
+              losePark = false
+              throw new Error('lost park reply')
+            }
+            return { type: 'taskStateSaved', sessions: [structuredClone(employee)] }
+          }
           boss.queued_messages = command.sessions[0]!.queued_messages
           return { type: 'taskStateSaved', sessions: [boss] }
         case 'employeeComposerPrompt':
@@ -100,6 +117,7 @@ function fixture() {
   }
   return {
     state,
+    queue,
     client,
     boss,
     employee,
@@ -112,6 +130,9 @@ function fixture() {
     storage,
     leave() {
       active = false
+    },
+    losePark() {
+      losePark = true
     },
     lose() {
       lost = true
@@ -346,7 +367,78 @@ test('explicit employee rejection parks only the original running or cleanly com
       } else expect(recovered).toEqual([])
     } else {
       expect(f.sends).toHaveLength(1)
-      expect(recovered).toEqual(mode === 'queued' ? [] : [id])
+      expect(recovered).toEqual(mode === 'queued' || mode === 'stopped' ? [] : [id])
+      if (mode === 'stopped') {
+        expect(JSON.parse(JSON.stringify(f.queue.queues.worker))).toMatchObject([
+          { id, content: 'steer me', display_content: 'steer me', source: 'user', durable: false },
+        ])
+      }
     }
+  }
+})
+
+test('a stopped employee follow-up survives hydration until explicit send, edit or removal', async () => {
+  for (const action of ['send', 'edit', 'remove', 'blocked', 'failed', 'lostPark']) {
+    const f = fixture()
+    f.route.choose(true)
+    f.route.supportsSteer = true
+    Object.assign(f.employee, prepareNewTask(f.employee, 'Go').task, { status: 'working' })
+    const recovered: string[] = []
+    const attachment = {
+      path: '/repo/file',
+      name: 'file',
+      mention: 'file',
+      is_dir: false,
+      is_image: false,
+    }
+    await sendEmployeePrompt(
+      f.client,
+      f.route,
+      f.employee,
+      'review',
+      [attachment],
+      true,
+      undefined,
+      f.drafts.recordDirectPrompt,
+      (id) => recovered.push(id),
+    )
+    const first = f.sends[0]!
+    if (first.type !== 'employeeComposerPrompt') throw new Error('expected direct send')
+    const id = first.submissionId
+    f.employee.status = action === 'failed' ? 'failed' : 'idle'
+    const turn = f.employee.turns.at(-1)!
+    turn.status = action === 'failed' ? 'failed' : 'interrupted'
+    turn.interruption = 'you'
+    if (action === 'lostPark') f.losePark()
+    employeePreviews(f.client).reject(f.employee.id, { submissionId: id })
+    await Bun.sleep(0)
+    await f.queue.refresh(f.employee.id)
+    expect(recovered).toEqual([])
+    expect(f.sends).toHaveLength(1)
+    const parked = JSON.parse(JSON.stringify(f.queue.queues.worker![0]!))
+    expect(parked).toMatchObject({
+      id,
+      display_content: 'review',
+      attachments: [attachment],
+      durable: false,
+    })
+    if (action === 'send') {
+      await f.queue.steer(f.employee.id, id, parked)
+      expect(f.sends[1]).toMatchObject({
+        type: 'promptWithConfiguration',
+        messageId: id,
+        attachments: [attachment],
+        presentation: { fromDurableQueue: false, displayContent: 'review' },
+      })
+    } else if (action === 'blocked') {
+      f.state.employeePromptControls.worker.reason = 'Reassigned'
+      await expect(f.queue.steer(f.employee.id, id, parked)).rejects.toThrow('Reassigned')
+      expect(f.employee.queued_messages).toHaveLength(1)
+      await f.queue.remove(f.employee.id, id)
+    } else if (action === 'edit') {
+      await f.queue.edit(f.employee.id, id, (remove) => remove())
+    } else await f.queue.remove(f.employee.id, id)
+    expect(f.employee.queued_messages).toEqual([])
+    expect(f.sends).toHaveLength(action === 'send' ? 2 : 1)
   }
 })

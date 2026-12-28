@@ -1,4 +1,4 @@
-import { checkReview, counselReviewPrompt, managedProject } from './managed-chats'
+import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt } from './continue-turn'
 import { moveNotice } from './project-switch'
@@ -212,7 +212,7 @@ async function submitPrompt(
   assertConnection?: () => void,
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
-  explicitDispatch: boolean | 'manual' = false,
+  explicitDispatch: boolean | 'manual' | 'employee' = false,
   continuing: boolean | 'settled' = false,
   rotatedBoss = false,
 ) {
@@ -257,15 +257,16 @@ async function submitPrompt(
   function checkManualSend(latest: AgentSession) {
     const turn = latest.turns.at(-1)
     const saved = latest.queued_messages?.find(item => item.id === followUp?.id)
-    if (!followUp?.durable || followUp.hidden || (followUp.source && followUp.source !== 'user') ||
-      latest.boss_managed || latest.incognito || latest.quarantined || latest.planning ||
+    const employee = explicitDispatch === 'employee'
+    if (!followUp || !!followUp.durable === employee || followUp.hidden || (followUp.source && followUp.source !== 'user') ||
+      !!latest.boss_managed !== employee || latest.incognito || latest.quarantined || latest.planning ||
       !['idle', 'failed'].includes(latest.status) || turn?.id !== selected.turns.at(-1)?.id ||
       (turn?.status !== 'completed' && !canResumeCleanup(latest)) ||
       latest.messages.some(item => item.id === followUp.id) ||
       JSON.stringify(saved) !== JSON.stringify(followUp))
       throw new Error('The queued prompt or task changed. Check the queue before sending.')
   }
-  if (explicitDispatch === 'manual') checkManualSend(task)
+  if (explicitDispatch === 'manual' || explicitDispatch === 'employee') checkManualSend(task)
   else if (rotatedBoss) checkCarriedPrompt(task)
   else if (
     followUp &&
@@ -375,7 +376,9 @@ async function submitPrompt(
   // The daemon owns the durable prompt projection; the matching IDs let all
   // clients recognize the same message and turn when its event is delivered.
   await observe()
-  if (explicitDispatch === 'manual') checkManualSend(await loadComposerTarget(client, selected))
+  if (explicitDispatch === 'employee') await checkManagedQueue(client, selected, 'employee')
+  if (explicitDispatch === 'manual' || explicitDispatch === 'employee')
+    checkManualSend(await loadComposerTarget(client, selected))
   if (rotatedBoss) checkCarriedPrompt(await loadComposerTarget(client, task))
   await recheckRewindHistory(false)
   if (review) {

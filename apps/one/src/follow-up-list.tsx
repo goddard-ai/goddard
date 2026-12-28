@@ -20,6 +20,7 @@ export function FollowUpList({
   live,
   saved,
   boss,
+  employee,
   busy,
   messages,
   error,
@@ -38,6 +39,7 @@ export function FollowUpList({
   saved: SavedTranscript | null
   busy: boolean
   boss: boolean
+  employee: boolean
   messages: readonly QueuedMessage[]
   error?: string
   remove: (id: string) => Promise<void>
@@ -66,7 +68,8 @@ export function FollowUpList({
               !daemon &&
               !continuation &&
               (canEditQueuedFollowUp(message) || canEditAnnotations(message))
-            const steerable = !daemon && !continuation && (busy ? canSteer : message.durable)
+            const steerable =
+              !daemon && !continuation && (busy ? canSteer : message.durable || employee)
             const run = (action: () => Promise<void>, removing = false) => {
               if (disabled) return
               setPending(message.id)

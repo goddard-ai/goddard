@@ -1,1 +1,1 @@
-- In One, a direct employee message rejected during a running turn goes into the follow-up queue. If the turn was stopped, the message returns to drafts.
+- In One, rejected employee steers stay in the follow-up queue. After Stop, you can edit, send or remove the message without restarting the task automatically.

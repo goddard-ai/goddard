@@ -1,5 +1,5 @@
 import { isQueueContinuation } from './follow-up-card'
-import { checkBossQueue } from './managed-chats'
+import { checkManagedQueue } from './managed-chats'
 import { nextContinuation } from './continue-turn'
 import { pauseNativeGoalForDecision } from './goal-command'
 import { forgetStatus, witnessStatus } from './status-store'
@@ -55,6 +55,7 @@ type State = {
   observeLive(task: AgentSession): void
   refresh(taskId: string): Promise<void>
   annotationDraft(taskId: string, message: QueuedMessage): AnnotationSubmission['draft'] | null
+  parkEmployee(owner: WakuClient, task: AgentSession, message: QueuedMessage, annotations?: AnnotationSubmission): Promise<void>
   enqueueArchiveCleanup(task: AgentSession): Promise<string>
   enqueue(
     task: AgentSession,
@@ -169,6 +170,42 @@ export function createFollowUpStore(
         ? JSON.parse(JSON.stringify(saved.draft))
         : null
     },
+    parkEmployee: (owner, task, message, annotations) => mutate(task.id, async () => {
+      const binding = generation
+      if (owner !== client || !owner.connected || !task.boss_managed || task.incognito ||
+          message.hidden || message.durable || (message.source && message.source !== 'user'))
+        throw new Error('The employee queue changed.')
+      const latest = await loadComposerTarget(owner, task)
+      const turn = latest.turns.at(-1)
+      if (binding !== generation || !owner.connected || !latest.boss_managed || latest.planning ||
+          latest.quarantined || !turn || turn.id !== task.turns.at(-1)?.id ||
+          !['interrupted', 'failed'].includes(turn.status) || !['idle', 'failed'].includes(latest.status))
+        throw new Error('The employee turn changed.')
+      if (latest.messages.some(row => row.id === message.id)) return
+      checkMutation(task.id)
+      const queued: QueuedMessage = { ...message, source: 'user', durable: false,
+        configuration: promptConfigurationForSession(task) }
+      let saved: AgentSession
+      try {
+        saved = await saveClientQueue(owner, latest, queued)
+      } catch (cause) {
+        // The queue write may have landed before its reply was lost.
+        // Read the same task once without repeating the mutation.
+        if (binding !== generation || !owner.connected) throw cause
+        saved = await loadComposerTarget(owner, latest)
+        const row = saved.queued_messages?.find(item => item.id === message.id)
+        if (!saved.messages.some(item => item.id === message.id) &&
+            (!row || row.hidden || row.durable || (row.source && row.source !== 'user') ||
+              fingerprint(row) !== fingerprint(queued))) throw cause
+      }
+      if (binding !== generation) return
+      if (saved.queued_messages?.some(row => row.id === message.id)) {
+        rememberAnnotations(task.id, queued, annotations)
+        paused.add(message.id)
+      }
+      pending.add(task.id)
+      onChange()
+    }),
     enqueueArchiveCleanup: (task) => mutate(task.id, async () => {
       const prompt = "Prepare this task's worktree for archiving. Inspect uncommitted changes and unpushed commits, finish any necessary cleanup and verification, and commit useful work. Preserve unrelated work; do not discard changes or push without authorization. If cleanup is blocked, report the blocker and leave the task open. Once the worktree is ready, request archiving with `goddard-agent archive " +
         task.id + " --reason 'Worktree cleanup complete'`."
@@ -669,9 +706,21 @@ export function createFollowUpStore(
       const queued = saved.queued_messages?.find(item => item.id === edit.id)
       if (!saved.messages.some(item => item.id === edit.id) &&
         (!queued || queued.hidden || (queued.source && queued.source !== 'user') || fingerprint(queued) !== fingerprint(edit)))
-        throw new Error('Could not confirm the saved Boss follow-up.')
+        throw new Error('Could not confirm the saved follow-up.')
     }
     return saved
+  }
+
+  function rememberAnnotations(taskId: string, message: QueuedMessage, annotations?: AnnotationSubmission) {
+    if (annotations?.draft.annotations.length) {
+      if (annotationDrafts.size >= 1000)
+        annotationDrafts.delete(annotationDrafts.keys().next().value!)
+      annotationDrafts.set(message.id, {
+        taskId,
+        fingerprint: fingerprint(message),
+        draft: JSON.parse(JSON.stringify(annotations.draft)),
+      })
+    }
   }
 
   async function enqueue(
@@ -687,7 +736,7 @@ export function createFollowUpStore(
     const requestGeneration = generation
     if (task.boss_managed) {
       if ((mutations.get(task.id) ?? 0) > 1) throw new Error('Wait for the Boss queue to finish updating.')
-      await checkBossQueue(current, task)
+      await checkManagedQueue(current, task)
       task = await loadComposerTarget(current, task, asSteer)
       if (requestGeneration !== generation || !current.connected || !task.boss_managed ||
         task.planning || task.quarantined || task.incognito)
@@ -706,15 +755,7 @@ export function createFollowUpStore(
       created_at: Math.floor(Date.now() / 1000),
     }
     if (!message.content) throw new Error('Enter a message first.')
-    if (annotations?.draft.annotations.length) {
-      if (annotationDrafts.size >= 1000)
-        annotationDrafts.delete(annotationDrafts.keys().next().value!)
-      annotationDrafts.set(message.id, {
-        taskId: task.id,
-        fingerprint: fingerprint(message),
-        draft: JSON.parse(JSON.stringify(annotations.draft)),
-      })
-    }
+    rememberAnnotations(task.id, message, annotations)
     if (task.incognito) {
       const messages = [...(temporaryQueues.get(task.id) ?? []), message]
       temporaryQueues.set(task.id, messages)
@@ -870,7 +911,7 @@ export function createFollowUpStore(
     const saved = task.queued_messages?.find((item) => item.id === message.id)
     if (!saved) return false
     if (task.boss_managed) {
-      await checkBossQueue(current, task)
+      await checkManagedQueue(current, task)
       if (requestGeneration !== generation) throw new Error('The daemon connection changed.')
     }
     if (
@@ -920,7 +961,7 @@ export function createFollowUpStore(
       // Parked Continue and Counsel requests predate durable desktop queue
       // writes. A full session save is how the Rust client cancels them.
       const continuation = isQueueContinuation(listed)
-      if (!continuation) await checkBossQueue(current, selected)
+      if (!continuation) await checkManagedQueue(current, selected, 'remove')
       // Removal replaces the client-owned queue. Read it after the roster
       // check, immediately before saving, to retain intervening edits.
       const task = await loadComposerTarget(current, selected)
@@ -958,7 +999,7 @@ export function createFollowUpStore(
   async function sendQueuedNow(taskId: string, id: string, message: QueuedMessage) {
     const owner = client
     const binding = generation
-    if (!owner?.connected || message.id !== id || !message.durable || message.hidden ||
+    if (!owner?.connected || message.id !== id || message.hidden ||
       (message.source && message.source !== 'user') || state$.steering[id] ||
       deliveryLedger.has(taskId, id) || running.has(taskId))
       throw new Error('The follow-up is unavailable. Check the queue before sending.')
@@ -976,10 +1017,12 @@ export function createFollowUpStore(
       if (result.type !== 'session' || result.session?.id !== taskId)
         throw new Error('The queued task is unavailable.')
       const task = result.session
+      if (!message.durable) await checkManagedQueue(owner, task, 'employee')
+      check()
       await beforeDispatch(taskId)
       check()
       await sendPrompt(owner, task, message.content, () => observe(task, owner), message,
-        undefined, [], false, undefined, undefined, check, undefined, false, 'manual')
+        undefined, [], false, undefined, undefined, check, undefined, false, message.durable ? 'manual' : 'employee')
       if (binding !== generation) return
       paused.delete(id)
       state$.errors[taskId] = undefined
@@ -1021,7 +1064,7 @@ export function createFollowUpStore(
       const temporary = temporaryQueues.get(taskId)?.find((item) => item.id === id)
       if (temporary && !task.incognito) throw new Error('The task is no longer temporary.')
       if (task.boss_managed) {
-        await checkBossQueue(current, task)
+        await checkManagedQueue(current, task, 'steer')
         if (request !== generation) throw new Error('The daemon connection changed.')
       }
       const isSavedSteer = (item: QueuedMessage) =>
