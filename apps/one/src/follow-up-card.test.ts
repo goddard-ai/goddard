@@ -172,3 +172,63 @@ test('removing a legacy Continue keeps other prompts and refuses a changed entry
     store.setClient(null)
   }
 })
+
+test('empty-field steering skips hidden, daemon and transcript rows and stays on its original turn', async () => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map<string, string>()
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => data.set(key, value),
+    },
+  })
+  try {
+    const session = {
+      ...newTask('project'),
+      status: 'working',
+      turns: [{ id: 'turn', status: 'running', provider_turn_started: true }],
+      queued_messages: [
+        { ...user, id: 'hidden', hidden: true },
+        agent,
+        { ...user, id: 'preview' },
+        user,
+        { ...user, id: 'last' },
+      ],
+    } as AgentSession
+    const requests: Command[] = []
+    const store = createFollowUpStore(
+      () => {},
+      async () => {},
+      async () => {},
+      'remote',
+    )
+    store.setClient({
+      connected: true,
+      async request(command: Command) {
+        if (command.type === 'hydrateSession')
+          return { type: 'session', session: structuredClone(session) }
+        if (command.type === 'attachSession')
+          return { type: 'sessionRuntime', supportsSteer: true, runtimeId: 'runtime' }
+        if (command.type === 'steer') {
+          requests.push(command)
+          return { type: 'ack' }
+        }
+        throw new Error(command.type)
+      },
+    } as unknown as WakuClient)
+    await store.refresh(session.id)
+    const transcript = new Set(['preview'])
+    await store.steerOldest(session.id, transcript, 'previous')
+    expect(requests).toHaveLength(0)
+    await Promise.all([
+      store.steerOldest(session.id, transcript, 'turn'),
+      store.steerOldest(session.id, transcript, 'turn'),
+    ])
+    expect(requests).toMatchObject([{ type: 'steer', queuedMessage: { id: 'user' } }])
+    store.setClient(null)
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else Reflect.deleteProperty(globalThis, 'localStorage')
+  }
+})

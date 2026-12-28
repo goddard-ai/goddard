@@ -1,0 +1,1 @@
+- In One, use the Steer shortcut with an empty composer to steer the oldest queued follow-up. Remote tasks also respect the Enter key preference.

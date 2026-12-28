@@ -81,6 +81,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 }
 
 export function RemoteTranscript({
+  enterSteers,
   counsel,
   counselCards,
   openCounsel,
@@ -119,6 +120,7 @@ export function RemoteTranscript({
   openPastedTextPanel,
   ...terminal
 }: RemoteTerminalProps & {
+  enterSteers: boolean
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   managedHeader?: React.ReactNode
@@ -815,6 +817,10 @@ export function RemoteTranscript({
             terminalFocused={() => !!terminal.terminalFocused.current}
         >
         <TaskComposer
+          enterSteers={enterSteers}
+          steerOldest={queue && !(runtime.taskId === sessionId && runtime.runtimeId && !runtime.supportsSteer)
+            ? turnId => queue.steerOldest(sessionId, visibleIds, turnId)
+            : undefined}
           promptHandle={promptHandle}
           onSubmittedPrompt={onSubmittedPrompt}
           capturePasteAdvance={capturePasteAdvance}

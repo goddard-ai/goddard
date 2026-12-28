@@ -82,6 +82,7 @@ type State = {
     id: string,
     restore: (remove: () => Promise<void>) => Promise<void>,
   ): Promise<void>
+  steerOldest(taskId: string, transcript: ReadonlySet<string>, turnId: string | null): Promise<void>
   steer(taskId: string, id: string, sendNow?: QueuedMessage): Promise<void>
   retry(taskId: string): void
   allowsComposerSend(taskId: string, owner: WakuClient): boolean
@@ -251,6 +252,15 @@ export function createFollowUpStore(
         editing.delete(taskId)
         if (pending.delete(taskId)) void refresh(taskId)
       }
+    },
+    async steerOldest(taskId, transcript, turnId) {
+      const owner = client
+      const row = state$.queues[taskId]?.find(message =>
+        !message.hidden && (!message.source || message.source === 'user') &&
+        !transcript.has(message.id) && !state$.previews[taskId]?.some(item => item.id === message.id))
+      if (!owner?.connected || !row || state$.steering[row.id] || deferred.has(row.id) ||
+          mutations.has(taskId) || deliveryLedger.has(taskId, row.id)) return
+      await mutate(taskId, () => steerSaved(owner, taskId, row.id, turnId))
     },
     steer: (taskId, id, sendNow) => mutate(taskId, () =>
       sendNow ? sendQueuedNow(taskId, id, sendNow) : steer(taskId, id)),

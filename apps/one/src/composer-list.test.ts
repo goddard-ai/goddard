@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { composerListEdit, composerListKey } from './composer-list'
+import { composerListEdit, composerListKey, composerSubmitAction } from './composer-list'
 
 function edit(text: string, action: Parameters<typeof composerListEdit>[2] = 'newline') {
   const cursor = text.indexOf('|')
@@ -57,4 +57,18 @@ test('Tab nests later bullets across continuation text and consumes the first bu
   for (const first of ['- fi|rst', '- parent\n\n* fi|rst', '1. ordered\n+ fi|rst'])
     expect(edit(first, 'indent')).toBe(first)
   expect(edit('1. one|', 'indent')).toBeNull()
+})
+
+test('the swapped Enter shortcut steers the oldest follow-up only for a truly empty draft', () => {
+  const enter = { metaKey: false, ctrlKey: false }
+  const command = { ...enter, metaKey: true }
+  expect(composerSubmitAction(enter, false)).toBe('send')
+  expect(composerSubmitAction(command, false, { text: '  ' })).toBe('oldest')
+  expect(composerSubmitAction({ ...enter, ctrlKey: true }, false)).toBe('oldest')
+  expect(composerSubmitAction(enter, true)).toBe('oldest')
+  expect(composerSubmitAction(command, true)).toBe('send')
+  for (const draft of [{ text: 'message' }, { attachments: [{}] }, { annotations: [{}] }]) {
+    expect(composerSubmitAction(enter, true, draft)).toBe('steer')
+    expect(composerSubmitAction(command, false, draft)).toBe('steer')
+  }
 })

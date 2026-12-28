@@ -61,7 +61,7 @@ import {
   wrapComposerSelection,
   type ComposerSelection,
 } from './composer-edit-history'
-import { composerListEdit, composerListKey } from './composer-list'
+import { composerListEdit, composerListKey, composerSubmitAction } from './composer-list'
 import { composerPasteEdit } from './composer-paste'
 import { AttachmentContextMenu } from './attachment-context-menu.macos'
 import { clipboardFilePaths, importClipboardFiles } from './clipboard.macos'
@@ -143,6 +143,7 @@ function EditableComposer({
   onSubmittedPrompt,
   onFocusHandled,
   enterSteers = false,
+  steerOldest,
   escapeBlocked = false,
   onSetIncognito,
   capturePasteAdvance,
@@ -194,6 +195,7 @@ function EditableComposer({
   onSubmittedPrompt?: (draft: ComposerDraft) => void
   onFocusHandled?: (sequence: number) => void
   enterSteers?: boolean
+  steerOldest?: (turnId: string | null) => Promise<void>
   escapeBlocked?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
@@ -1234,7 +1236,20 @@ function EditableComposer({
               if (!event.repeat) void resumeTurn()
               return
             }
-            void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
+            const submission = composerSubmitAction(event, enterSteers, store.drafts[draftTarget.id]?.draft)
+            if (submission === 'oldest') {
+              if (event.repeat || approvalBlocked || approval || !busy || !steerOldest ||
+                draftProjectId || task.archived_at != null || (input.current as HTMLTextAreaElement | null)?.value.trim()) return
+              const turn = (usageLive?.session ?? task).turns.at(-1)
+              const visiting = attachmentVisit.capture()
+              setSendError(null)
+              void steerOldest(turn?.status === 'running' ? turn.id : null).catch(cause => {
+                if (mounted.current && visiting())
+                  setSendError(cause instanceof Error ? cause.message : 'Could not steer.')
+              })
+              return
+            }
+            void submit(submission === 'steer')
           }}
           onValueChange={(text) => {
             if (promptBlocked) return

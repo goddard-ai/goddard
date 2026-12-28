@@ -7449,6 +7449,7 @@ function DesktopWorkspace() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            enterSteers={desktopPreferences.enterSteers}
             counselCards={selectedChatHost && remoteCounsel?.sessionId === remoteRow?.task.id
               ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
@@ -8490,6 +8491,9 @@ function DesktopWorkspace() {
             }}
             workspaceTarget={composerWorkspace(selectedTask, draftTask?.id === selectedTask.id)}
             allowAccountReset
+            steerOldest={live.taskId === selectedTask.id && live.runtimeId && !live.supportsSteer
+              ? undefined
+              : turnId => followUps$.steerOldest(selectedTask.id, transcriptMessageIds, turnId)}
             usageLive={activeLive}
             savedTranscript={savedTranscript}
             counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)}

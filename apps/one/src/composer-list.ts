@@ -1,6 +1,18 @@
 type ListAction = 'newline' | 'indent' | 'outdent' | 'backspace'
 type Key = Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>
 
+// Called after IME, picker completion, newline, suggestion and Continue handling.
+export function composerSubmitAction(
+  key: Pick<Key, 'metaKey' | 'ctrlKey'>,
+  enterSteers: boolean,
+  draft?: { text?: string; attachments?: readonly unknown[]; annotations?: readonly unknown[] },
+) {
+  if (Boolean(key.metaKey || key.ctrlKey) === enterSteers) return 'send'
+  return draft?.text?.trim() || draft?.attachments?.length || draft?.annotations?.length
+    ? 'steer'
+    : 'oldest'
+}
+
 export function composerListKey(event: Key, mac: boolean): ListAction | null {
   if (event.metaKey) return null
   if (event.key === 'Enter' && (event.shiftKey || event.altKey || (mac && event.ctrlKey)))
