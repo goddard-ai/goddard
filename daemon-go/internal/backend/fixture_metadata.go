@@ -35,6 +35,15 @@ type FixtureMetadataBackend struct {
 	mu                 sync.Mutex
 }
 
+// BindRuntime connects metadata mutations and approval requests to the same
+// runtime owner before either backend starts serving requests.
+func (b *FixtureMetadataBackend) BindRuntime(runtime *StableRuntimeBackend) {
+	b.Retire = runtime.RetireRuntimeSet
+	b.SaveGate = runtime.WithTaskStateSave
+	b.SwitchGate = runtime.WithProviderSwitch
+	b.RenameApproval = runtime.RequestAgentRenameApproval
+}
+
 func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.Request, agent string) (json.RawMessage, error) {
 	fields, err := commandFields(request.Command, false)
 	if err != nil {

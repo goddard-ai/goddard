@@ -105,7 +105,7 @@ func TestAgentRenameInteractiveApproval(t *testing.T) {
 			}
 			metadata := &FixtureMetadataBackend{Sessions: live, Hub: hub}
 			backend := &StableRuntimeBackend{Hub: hub, Sessions: live, Fallback: metadata, NewID: func() (string, error) { return id, nil }}
-			metadata.RenameApproval = backend.RequestAgentRenameApproval
+			metadata.BindRuntime(backend)
 			if err := backend.Bind(fixtureID, runtime, &stopFixture{task: fixtureID}); err != nil {
 				t.Fatal(err)
 			}

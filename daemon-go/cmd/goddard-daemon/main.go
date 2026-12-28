@@ -279,7 +279,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	defer stopRuntime()
 	runtime := &backend.StableRuntimeBackend{
 		Hub: hub, Sessions: state.Live, Projectless: projectless, RecoveryWindow: windows.ReadWindow, Fallback: probe,
-		Scratch: scratch, Plans: plans,
+		Scratch: scratch, Plans: plans, AgentAskEnabled: toolsEnabled,
 	}
 	resolveAutomationProvider := configuredProviderResolver(probe, readSettings)
 	runtime.ResolveForkBinary = resolveAutomationProvider
@@ -292,9 +292,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	automations.Dispatch = func(ctx context.Context, run storage.ExistingAutomationRun) error {
 		return runtime.DispatchExistingAutomation(ctx, run, resolveAutomationProvider)
 	}
-	metadata.Retire = runtime.RetireRuntimeSet
-	metadata.SaveGate = runtime.WithTaskStateSave
-	metadata.SwitchGate = runtime.WithProviderSwitch
+	metadata.BindRuntime(runtime)
 	runtimeRoot, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN")
 	if binary == "" {
 		sibling := filepath.Join(filepath.Dir(executable), "waku-runtime-host")

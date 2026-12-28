@@ -272,10 +272,7 @@ func runWithDependencies(ctx context.Context, args []string, stdout, stderr io.W
 	fallback = &backend.AgentSearchBackend{DB: db, Sessions: live, ToolsEnabled: agentToolsEnabled, Fallback: fallback}
 	fallback = &backend.AgentReadBackend{Sessions: live, ToolsEnabled: agentToolsEnabled, Fallback: fallback}
 	stableBackend := &backend.StableRuntimeBackend{Hub: hub, Sessions: live, Scratch: scratchStore, Plans: planStore, Projectless: projectlessStore, RecoveryWindow: windows.ReadWindow, Fallback: fallback, AgentAskEnabled: func() bool { return *agentAsk }}
-	metadata.Retire = stableBackend.RetireRuntimeSet
-	metadata.SaveGate = stableBackend.WithTaskStateSave
-	metadata.SwitchGate = stableBackend.WithProviderSwitch
-	metadata.RenameApproval = stableBackend.RequestAgentRenameApproval
+	metadata.BindRuntime(stableBackend)
 	runtimeCtx, cancelRuntime := context.WithCancel(ctx)
 	defer cancelRuntime()
 	if hasParent {
