@@ -6300,13 +6300,6 @@ impl Waku {
         };
         let header = if settled {
             let expanded = reader.expanded_cards.contains(&prompt.id);
-            let completion = (expanded && request.status == RequestStatus::Completed).then(|| {
-                match request.employees.len() {
-                    0 => tr!("boss.chat_completed"),
-                    1 => tr!("boss.completed_one_employee"),
-                    count => tr!("boss.completed_employees", count = count),
-                }
-            });
             let summary = match &project {
                 Some(project) => format!("{title} · {project}"),
                 None => title.clone(),
@@ -6315,7 +6308,7 @@ impl Waku {
                 prompt.id,
                 kind,
                 ("icons/message-square.svg", label),
-                completion,
+                None,
                 &summary,
                 None,
                 request.status == RequestStatus::Completed,
