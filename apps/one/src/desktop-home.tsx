@@ -132,7 +132,7 @@ import { readMacDesktopState, readMacLegacyTerminals } from './legacy-terminal-s
 import { relaunchTerminal, replacePaneId } from './terminal-relaunch'
 import { cleanupDraftCheckout } from './draft-worktree-cleanup'
 import { insideWorkspace } from './archive-cleanup'
-import { readTerminalLayout, savedTerminalLayoutUses, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
+import { forgetClosedLayoutPanes, readTerminalLayout, savedTerminalLayoutUses, writeTerminalLayout, type DesktopTerminal } from './terminal-layout'
 import { TerminalPaneMenu } from './terminal-pane-menu'
 import { joinPaneGroups, paneFrames, paneGroup, paneIds, paneLimit, removePane, splitDirectory, splitPane, taskPaneLimit, type PaneTree } from './terminal-panes'
 import { TerminalCardHeader } from './terminal-card-header'
@@ -690,6 +690,7 @@ function DesktopWorkspace() {
   }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
+  const terminalLayoutReadOnly = useRef(false)
   const promptPreferences = useSnapshot(suggestedPrompts.state)
   const planPrompt = promptText(desktopPreferences.locale, 'approve-plan', promptPreferences.overrides)
   const importedWorkspaceModes = useRef<ReturnType<typeof legacyWorkspaceModes> | undefined>(undefined)
@@ -1747,6 +1748,9 @@ function DesktopWorkspace() {
         },
         (host, id) => terminalHosts.queue(host).isPending(id),
       )
+      terminalLayoutReadOnly.current = !!saved.readOnly
+      if (saved.readOnly)
+        setWorkspaceError('Some saved terminals could not be restored. Terminal layout changes will not be saved.')
       if (saved.terminals.length) {
         retainedTerminals.current = new Set(saved.terminals.map((item) => item.id))
         setTerminals((current) => [...saved.terminals, ...current])
@@ -1764,7 +1768,7 @@ function DesktopWorkspace() {
   }, [terminalStorage, taskState, connectedClient, terminalCloseQueue, terminals.length])
 
   useEffect(() => {
-    if (!terminalStorage || !taskState || !connectedClient || terminalDrag.current) return
+    if (!terminalStorage || !taskState || !connectedClient || terminalDrag.current || terminalLayoutReadOnly.current) return
     try {
       retainedTerminals.current = writeTerminalLayout(terminalStorage, terminalCloseScope, {
         terminals, groups: paneGroups, selected: selectedTerminalId, expanded: terminalsExpanded,
@@ -5751,6 +5755,14 @@ function DesktopWorkspace() {
       if (item?.remote && !paneClient(item)) {
         terminalCloseIntents.current.delete(target)
         queue.release(target)
+      }
+    }
+    if (terminalStorage && terminalLayoutReadOnly.current) {
+      try {
+        forgetClosedLayoutPanes(terminalStorage, terminalCloseScope,
+          row.members.filter(item => ids.includes(item.id)))
+      } catch {
+        setWorkspaceError('The closed terminal could reappear because its saved tab could not be removed.')
       }
     }
     const terminal = terminals.find((item) => item.id === id)

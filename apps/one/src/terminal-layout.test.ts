@@ -2,10 +2,12 @@ import { standaloneTerminalHosts, standaloneScope } from './standalone-terminal-
 import { remoteSavedTerminalUses, trackStandaloneTerminals } from './remote-terminals'
 import { expect, test } from 'bun:test'
 import {
+  forgetClosedLayoutPanes,
   readTerminalLayout,
   savedTerminalLayoutUses,
   writeTerminalLayout,
   type DesktopTerminal,
+  type Layout,
 } from './terminal-layout'
 import { createTerminalCloseQueue } from './terminal-close-queue'
 import type { WakuClient } from '@waku/client'
@@ -55,7 +57,7 @@ function fixture() {
     c = terminal('task')
   const pair = { first: b.id, second: c.id, down: true }
   const group = { first: a.id, second: pair, down: false }
-  const layout = { terminals: [a, b, c], groups: [group], selected: a.id, expanded: true }
+  const layout: Layout = { terminals: [a, b, c], groups: [group], selected: a.id, expanded: true }
   const save = () => writeTerminalLayout(storage, 'local', layout, owners)
   const read = (closing = (id: string) => false) =>
     readTerminalLayout(storage, 'local', owners, closing)
@@ -159,6 +161,45 @@ test('malformed and overlapping groups cannot claim a pane twice', () => {
   expect(read().terminals).toHaveLength(3)
   expect(read().groups).toEqual([value.groups[1]])
 })
+test('partial desktop restore cannot erase a skipped terminal holding a checkout', () => {
+  const { storage, a, save, read } = fixture()
+  save()
+  const key = storage.key(0)!
+  const original = JSON.parse(storage.getItem(key)!)
+  for (const damaged of [
+    { id: 'invalid', cwd: '/branch' },
+    { id: a.id, cwd: '/repo', directory: '/branch/sub' },
+    { id: crypto.randomUUID(), cwd: '/repo', directory: '../branch' },
+    { id: crypto.randomUUID(), cwd: '/branch', owner: 42 },
+  ]) {
+    const raw = JSON.stringify({ ...original, terminals: [...original.terminals, damaged] })
+    storage.setItem(key, raw)
+    const restored = read()
+    expect(restored.terminals.map((item) => item.id)).toEqual(
+      original.terminals.map((item: DesktopTerminal) => item.id),
+    )
+    expect(() => writeTerminalLayout(storage, 'local', restored, owners)).toThrow()
+    expect(storage.getItem(key)).toBe(raw)
+    if (damaged.directory !== '../branch' && !('owner' in damaged))
+      expect(savedTerminalLayoutUses(storage, 'local', [], '/branch')).toBe(true)
+  }
+})
+
+test('intentional exclusions and repaired groups still permit desktop layout saves', () => {
+  const { storage, a, b, c, save, read } = fixture()
+  save()
+  const key = storage.key(0)!
+  const raw = JSON.parse(storage.getItem(key)!)
+  raw.terminals[0].owner = 'private'
+  raw.groups = [{ first: c.id, second: c.id, down: false }]
+  storage.setItem(key, JSON.stringify(raw))
+  const restored = read((id) => id === b.id)
+  expect([...writeTerminalLayout(storage, 'local', restored, owners)]).toEqual([c.id])
+  expect(storage.getItem(key)).not.toContain(a.id)
+  expect(storage.getItem(key)).not.toContain(b.id)
+  expect(read().groups).toEqual([])
+})
+
 test('restored PTYs reattach only, detach on shutdown and close even before rendering', async () => {
   const calls: string[] = []
   const client = {
@@ -228,6 +269,28 @@ test('a deferred legacy pane retains its sidecar reference until the new shell t
 
 const host = { hostId: 'dev', transport: 'remote-terminal-v1:' + 'a'.repeat(64) }
 const otherHost = { hostId: 'dev', transport: 'remote-terminal-v1:' + 'b'.repeat(64) }
+
+test('closing a tab in a partial layout preserves damaged records and other transports', () => {
+  const { storage, a, b, c, pair, save, read } = fixture()
+  save()
+  const key = storage.key(0)!
+  const raw = JSON.parse(storage.getItem(key)!)
+  const damaged = { id: 'invalid', cwd: '/branch' }
+  const remote = { id: a.id, remote: host, remoteCwd: '/remote' }
+  raw.terminals.push(damaged, remote)
+  storage.setItem(key, JSON.stringify(raw))
+  const partial = read()
+  expect(partial.readOnly).toBe(true)
+  forgetClosedLayoutPanes(storage, 'local', [a])
+  expect(JSON.parse(storage.getItem(key)!).terminals.slice(-2)).toEqual([damaged, remote])
+  expect(read().terminals.map((item) => item.id)).toEqual([b.id, c.id])
+  expect(read().groups).toEqual([pair])
+  expect(savedTerminalLayoutUses(storage, 'local', [], '/branch')).toBe(true)
+  forgetClosedLayoutPanes(storage, 'local', [{ id: a.id, remote: otherHost }])
+  expect(JSON.parse(storage.getItem(key)!).terminals.at(-1)).toEqual(remote)
+  forgetClosedLayoutPanes(storage, 'local', [{ id: a.id, remote: host }])
+  expect(JSON.parse(storage.getItem(key)!).terminals.at(-1)).toEqual(damaged)
+})
 
 test('standalone remote layouts round trip without exposing remote roots to local launchers', () => {
   const storage = memoryStorage()

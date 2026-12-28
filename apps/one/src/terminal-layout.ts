@@ -44,6 +44,8 @@ export type DesktopTerminal = {
   scrollbackId?: string
 }
 export type Layout = {
+  /** A partial read may display healthy tabs but must not replace the saved records. */
+  readOnly?: boolean
   terminals: DesktopTerminal[]
   groups: PaneTree[]
   selected: string | null
@@ -168,6 +170,7 @@ function repair(groups: unknown, items: DesktopTerminal[]) {
 }
 
 export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[]) {
+  if (layout.readOnly) throw new Error('Cannot overwrite a partially restored terminal layout')
   const owners = new Set(sessions.filter((item) => !item.incognito).map((item) => item.id))
   const live = layout.terminals.filter(
     (item) => !item.exited && (!item.owner || owners.has(item.owner)),
@@ -233,25 +236,41 @@ export function readTerminalLayout(
   const data = raw === null ? { terminals: [] } : JSON.parse(raw)
   if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
   const dock = 'owner' in source ? source : undefined
-  const owners = new Set('owner' in source
-    ? [source.owner]
-    : source.filter((item) => !item.incognito).map((item) => item.id))
+  const owners = new Set(
+    'owner' in source
+      ? [source.owner]
+      : source.filter((item) => !item.incognito).map((item) => item.id),
+  )
   const terminals: DesktopTerminal[] = []
+  let readOnly = false
   const seen = new Set<string>()
+  const ids = new Set<string>()
   for (const item of data.terminals) {
-    if (!validId(item?.id) || seen.has(item.id)) {
+    if (!validId(item?.id) || ids.has(item.id)) {
       if (dock) throw new Error('Invalid remote terminal ID')
+      readOnly = true
       continue
     }
+    ids.add(item.id)
     // The dock writes back immediately on activation. Reject a partial
     // restore before it can erase a saved worktree reference.
     if (dock) verifyTaskPane(item, dock)
     const remote = 'remote' in item ? item.remote : undefined
-    if (remote !== undefined && (!validHost(remote) || item.owner !== undefined || !remoteClosing))
+    if ('remote' in item && (!validHost(remote) || item.owner !== undefined || !remoteClosing)) {
+      readOnly = true
       continue
+    }
+    if (remote ? remoteClosing!(remote, item.id) : closing(item.id)) continue
     const cwd = remote ? item.remoteCwd : item.cwd
-    if (!directory(cwd) || (remote ? remoteClosing!(remote, item.id) : closing(item.id))) continue
-    if (item.owner !== undefined && (!item.owner || !owners.has(item.owner))) continue
+    if (
+      !checkPath(cwd) ||
+      (item.directory != null && !checkPath(item.directory)) ||
+      (item.owner !== undefined && (typeof item.owner !== 'string' || !item.owner))
+    ) {
+      readOnly = true
+      continue
+    }
+    if (item.owner !== undefined && !owners.has(item.owner)) continue
     seen.add(item.id)
     terminals.push({
       id: item.id,
@@ -287,10 +306,38 @@ export function readTerminalLayout(
   }
   return {
     terminals,
+    ...(readOnly ? { readOnly } : {}),
     groups: repair(data.groups, terminals),
     selected: seen.has(data.selected) ? data.selected : null,
     expanded: data.expanded === true,
   }
+}
+
+// A partial layout cannot be regenerated from the visible tabs. An
+// explicit close can still retire that PTY on its original transport.
+export function forgetClosedLayoutPanes(
+  storage: Storage,
+  scope: string,
+  closed: readonly Pick<DesktopTerminal, 'id' | 'remote'>[],
+) {
+  const raw = storage.getItem(key(scope))
+  if (raw === null) return
+  const data = JSON.parse(raw)
+  if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
+  const remaining = data.terminals.filter((item: { id?: unknown; remote?: unknown } | null) => {
+    if (!item || !validId(item.id)) return true
+    const pane = closed.find((candidate) => candidate.id === item.id)
+    if (!pane) return true
+    if (!pane.remote) return 'remote' in item
+    return (
+      !validHost(item.remote) ||
+      item.remote.transport !== pane.remote.transport ||
+      item.remote.hostId !== pane.remote.hostId
+    )
+  })
+  if (remaining.length === data.terminals.length) return
+  // Selection and split geometry are repaired against surviving IDs on read.
+  storage.setItem(key(scope), JSON.stringify({ ...data, terminals: remaining }))
 }
 
 export function writeTerminalLayout(

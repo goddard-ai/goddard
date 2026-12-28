@@ -1,0 +1,1 @@
+- In One, valid terminal tabs still reopen when a saved pane is damaged. A warning explains why layout changes cannot be saved during that session.
