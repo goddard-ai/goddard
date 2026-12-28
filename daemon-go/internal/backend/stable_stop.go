@@ -301,7 +301,12 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		}
 		return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
 	}
-	if kind != "applyOptions" && kind != "cancel" && kind != "prompt" && kind != "promptWithConfiguration" && kind != "steer" && kind != "respond" && kind != "respondUserInput" && kind != "cancelUserInput" {
+	control := false
+	switch kind {
+	case "applyOptions", "cancel", "prompt", "promptWithConfiguration", "steer", "respond", "respondUserInput", "cancelUserInput":
+	case "cancelComputerUse", "refreshBackgroundWork", "stopBackgroundWork", "runComputerTool", "rejectComputerTool", "rollback", "fork":
+		control = true
+	default:
 		if b.Fallback == nil {
 			return nil, errors.New("command is not implemented")
 		}
@@ -332,6 +337,11 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 			return configurationRejected("daemon session is not running"), nil
 		}
 		return nil, errors.New("daemon session is not running")
+	}
+	if kind == "runComputerTool" && b.Sessions != nil {
+		if err := b.Sessions.CheckComputerControl(ctx, task); err != nil {
+			return nil, err
+		}
 	}
 	if kind == "applyOptions" || kind == "promptWithConfiguration" {
 		var stopped <-chan struct{}
@@ -373,6 +383,9 @@ func (b *StableRuntimeBackend) Handle(ctx context.Context, request transport.Req
 		return b.handleConfiguredPrompt(ctx, task, runtime, route, request)
 	}
 	defer route.mu.Unlock()
+	if control {
+		return stableDriverControl(kind, request.Command)
+	}
 	if kind == "steer" {
 		result, err := b.rejectUnsupportedSteer(ctx, task, runtime, request.Command)
 		if err == nil {
