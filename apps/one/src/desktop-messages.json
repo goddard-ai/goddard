@@ -4958,5 +4958,45 @@
     "en": "Open Boss",
     "ja": "Boss を開く",
     "zh-CN": "打开 Boss"
+  },
+  "boss.intro_title": {
+    "en": "Meet Boss",
+    "ja": "Meet Boss",
+    "zh-CN": "Meet Boss"
+  },
+  "boss.intro_description": {
+    "en": "Give Boss a goal and say how you’ll know it’s done. Boss assigns work to AI employees and reports back.",
+    "ja": "Give Boss a goal and say how you’ll know it’s done. Boss assigns work to AI employees and reports back.",
+    "zh-CN": "Give Boss a goal and say how you’ll know it’s done. Boss assigns work to AI employees and reports back."
+  },
+  "boss.intro_example": {
+    "en": "“Fix the crash when opening Settings in the mobile app and show me how you verified the fix.”",
+    "ja": "“Fix the crash when opening Settings in the mobile app and show me how you verified the fix.”",
+    "zh-CN": "“Fix the crash when opening Settings in the mobile app and show me how you verified the fix.”"
+  },
+  "boss.intro_try": {
+    "en": "Try asking",
+    "ja": "Try asking",
+    "zh-CN": "Try asking"
+  },
+  "boss.intro_start": {
+    "en": "Start chatting",
+    "ja": "Start chatting",
+    "zh-CN": "Start chatting"
+  },
+  "counsel.intro_title": {
+    "en": "Meet Counsel",
+    "ja": "Meet Counsel",
+    "zh-CN": "Meet Counsel"
+  },
+  "counsel.intro_description": {
+    "en": "Counsel reviews your recent work and suggests what to do next. Approve a recommendation to send it to Boss.",
+    "ja": "Counsel reviews your recent work and suggests what to do next. Approve a recommendation to send it to Boss.",
+    "zh-CN": "Counsel reviews your recent work and suggests what to do next. Approve a recommendation to send it to Boss."
+  },
+  "counsel.intro_example": {
+    "en": "“Based on my recent work, what should I tackle next?”",
+    "ja": "“Based on my recent work, what should I tackle next?”",
+    "zh-CN": "“Based on my recent work, what should I tackle next?”"
   }
 }

@@ -121,6 +121,7 @@ function EditableComposer({
   counsel = false,
   openCounsel,
   clearChat,
+  chatIntro,
   landTurn,
   landCheckout,
   goalState,
@@ -157,6 +158,7 @@ function EditableComposer({
   usageLive?: LiveTranscript | null
   savedTranscript?: SavedTranscript | null
   counsel?: boolean
+  chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
   landTurn?: LandCandidate | null
@@ -931,6 +933,7 @@ function EditableComposer({
   }
   return (
     <div className={styles.root}>
+      {chatIntro}
       {disclosure && (
         <IncognitoDisclosure
           cancel={() => setDisclosure(null)}

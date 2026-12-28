@@ -93,7 +93,15 @@ export function MessageSource({
   )
 }
 
-export function SenderAvatar({ identity, sidebar }: { identity: BossIdentity; sidebar?: boolean }) {
+export function SenderAvatar({
+  identity,
+  sidebar,
+  intro,
+}: {
+  identity: BossIdentity
+  sidebar?: boolean
+  intro?: boolean
+}) {
   const { avatarSeed, avatarStyle } = identity
   const [source, setSource] = useState<string | null>(null)
   useEffect(() => {
@@ -119,13 +127,20 @@ export function SenderAvatar({ identity, sidebar }: { identity: BossIdentity; si
     <img
       className={styles.avatar}
       data-sidebar={sidebar}
+      data-intro={intro}
       data-circle={circle}
       src={source}
       alt=""
       onError={() => setSource(null)}
     />
   ) : (
-    <span className={styles.initial} data-sidebar={sidebar} data-circle={circle} aria-hidden="true">
+    <span
+      className={styles.initial}
+      data-sidebar={sidebar}
+      data-intro={intro}
+      data-circle={circle}
+      aria-hidden="true"
+    >
       {Array.from(identity.name)[0] ?? 'B'}
     </span>
   )

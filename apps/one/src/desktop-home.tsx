@@ -1,5 +1,7 @@
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
 import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
+import { ChatIntro } from './chat-intro'
+import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -1766,6 +1768,7 @@ function DesktopWorkspace() {
   const workspaceElement = useRef<HTMLElement | null>(null)
   const [workspaceWidth, setWorkspaceWidth] = useState(0)
   const [desktopFilesWidth, setDesktopFilesWidth] = useState<number | null>(null)
+  const [chatIntros, setChatIntros] = useState<ChatIntros | null>(null)
   const [loadedPanelScope, setLoadedPanelScope] = useState<string | null>(null)
   const editorLayout = useMemo(() => fileEditorLayout(setDesktopFilesWidth), [selectionScope])
   const [gitTopHeight, setGitTopHeight] = useState(280)
@@ -1796,6 +1799,7 @@ function DesktopWorkspace() {
     } catch {
       scriptHistory.current = []
     }
+    setChatIntros(readChatIntros(desktopPreferencesOwner, legacyState, localStorage))
     const legacy = () => legacyState
     setSidebarLayout(readDesktopSidebarLayout(localStorage, selectionScope, legacy))
     setDesktopFilesWidth(readDesktopPanelWidth(localStorage, selectionScope, 'files', legacy))
@@ -6628,6 +6632,25 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
+  const overlayPanelWidth = browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
+    pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
+    ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
+  const introduction = !selectedTerminalId && !inboxOpen && !projectFile && !showWatch &&
+    chatRows.some(row => row.role === 'boss') && panelTask?.boss_managed &&
+    chatIntroFor(remoteSelected ? selectedChatHost?.rows ?? [] : chatRows, panelTask.id, chatIntros)
+  const chatIntro = introduction && (
+    <ChatIntro
+      key={pageScope}
+      row={introduction}
+      sidebar={sidebarVisible ? sidebarWidth : 0}
+      panel={overlayPanelWidth}
+      dismiss={() => {
+        setChatIntros(previous => previous && { ...previous, [introduction.role]: true })
+        saveChatIntro(desktopPreferencesOwner, introduction.role, localStorage)
+        focusPanelTask()
+      }}
+    />
+  )
   const showTranscript =
     selectedTask &&
     transcript.taskId === selectedTaskId &&
@@ -7255,6 +7278,7 @@ function DesktopWorkspace() {
               ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
+            chatIntro={chatIntro}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
             openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
@@ -8280,6 +8304,7 @@ function DesktopWorkspace() {
             usageLive={activeLive}
             savedTranscript={savedTranscript}
             counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)}
+            chatIntro={!remoteSelected && chatIntro}
             clearChat={managedIds.has(selectedTask.id)
               ? (role, reset) => visitManagedChat(role, undefined, reset) : undefined}
             openCounsel={managedIds.has(selectedTask.id) && chatRows.some(row => row.role === 'counsel')
@@ -9476,9 +9501,7 @@ function DesktopWorkspace() {
       <ComputerOverlay
         runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
         taskId={selectedTerminalId || inboxOpen || projectFile ? null : panelTask?.id}
-        panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
-          ? terminalWidth
-          : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0}
+        panel={overlayPanelWidth}
         focusComposer={focusPanelTask}
       />
       </DesktopSidePanelLayout.Provider>

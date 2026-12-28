@@ -2,6 +2,14 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'boss.group',
+  'boss.intro_title',
+  'boss.intro_description',
+  'boss.intro_example',
+  'boss.intro_try',
+  'boss.intro_start',
+  'counsel.intro_title',
+  'counsel.intro_description',
+  'counsel.intro_example',
   'counsel.title',
   'counsel.subtitle',
   'counsel.command_description',
@@ -791,8 +799,10 @@ export async function desktopMessages() {
     )
       continue
     const en = (app[key] as { en: string }).en
-    const japanese = ja[key]
-    const chinese = zh[key]
+    // The Rust catalogs currently ship the chat introductions in English only.
+    const fallback = /^(boss|counsel)\.intro_/.test(key) ? en : undefined
+    const japanese = ja[key] ?? fallback
+    const chinese = zh[key] ?? fallback
     if (typeof en !== 'string' || typeof japanese !== 'string' || typeof chinese !== 'string')
       throw new Error('Incomplete desktop translation for ' + key)
     catalog[key] = { en, ja: japanese, 'zh-CN': chinese }

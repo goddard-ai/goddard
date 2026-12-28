@@ -1,0 +1,1 @@
+- One introduces Boss and Counsel on first visit and remembers which introductions you dismissed in the desktop app.

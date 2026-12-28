@@ -84,6 +84,7 @@ export function RemoteTranscript({
   counselCards,
   openCounsel,
   clearChat,
+  chatIntro,
   projectName,
   turnNavigation,
   workspaceTarget,
@@ -115,6 +116,7 @@ export function RemoteTranscript({
 }: RemoteTerminalProps & {
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
+  chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
   projectName: (projectId: string, hostId?: string) => string | undefined
@@ -806,6 +808,7 @@ export function RemoteTranscript({
           savedTranscript={data}
           counsel={counsel}
           openCounsel={openCounsel}
+          chatIntro={chatIntro}
           clearChat={clearChat}
           landCheckout={landingCheckout ?? undefined}
           landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}

@@ -114,27 +114,7 @@ function Chat({
       aria-current={selected ? 'true' : undefined}
       onClick={open}
     >
-      {identity ? (
-        <SenderAvatar
-          key={identity.avatarSeed + ':' + identity.avatarStyle}
-          identity={identity}
-          sidebar
-        />
-      ) : (
-        <svg
-          width="24"
-          height="24"
-          viewBox="0 0 24 24"
-          stroke="currentColor"
-          fill="none"
-          strokeWidth="2"
-          strokeLinejoin="round"
-          aria-hidden="true"
-        >
-          <circle cx="12" cy="12" r="10" />
-          <path d="m16 8-2.5 5.5L8 16l2.5-5.5Z" />
-        </svg>
-      )}
+      <ManagedChatAvatar identity={identity} />
       <span className={styles.label}>
         <span>{name}</span>
         <span className={styles.subtitle}>
@@ -144,5 +124,36 @@ function Chat({
       </span>
       {task && <TaskStatus status={task.status} unread={unread ?? remoteUnread} />}
     </ChatButton>
+  )
+}
+
+export function ManagedChatAvatar({
+  identity,
+  intro = false,
+}: {
+  identity: ChatRow['identity']
+  intro?: boolean
+}) {
+  return identity ? (
+    <SenderAvatar
+      key={identity.avatarSeed + ':' + identity.avatarStyle}
+      identity={identity}
+      sidebar={!intro}
+      intro={intro}
+    />
+  ) : (
+    <svg
+      width={intro ? 28 : 24}
+      height={intro ? 28 : 24}
+      viewBox="0 0 24 24"
+      stroke="currentColor"
+      fill="none"
+      strokeWidth="2"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <circle cx="12" cy="12" r="10" />
+      <path d="m16 8-2.5 5.5L8 16l2.5-5.5Z" />
+    </svg>
   )
 }
