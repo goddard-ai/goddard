@@ -16497,6 +16497,59 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_fast_scroll_crosses_unmeasured_messages_without_skipping_history(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events = (0..220).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            parent_id: None,
+            content: if index % 5 == 0 {
+                EventContent::Answer { intent: None, text: "A longer reply.\n\n".repeat(8) }
+            } else {
+                EventContent::Outcome { text: format!("Result {index}") }
+            },
+        }).collect();
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        // Visiting two distant messages leaves a stretch of loaded history
+        // between them that the virtual list has never laid out.
+        for item_ix in [20, 180] {
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.pin_transcript_for_disclosure();
+                waku.active_transcript_rows().scroll_to(ListOffset {
+                    item_ix,
+                    offset_in_item: Pixels::ZERO,
+                });
+                cx.notify();
+            });
+            vcx.run_until_parked();
+        }
+        let center = read_app(vcx, &view, |waku| {
+            let list = waku.active_transcript_rows();
+            assert_eq!(waku.boss_ui.chat_reading.marker, None);
+            assert_eq!(list.measured_heights(100..101), [None]);
+            list.viewport_bounds().center()
+        });
+        vcx.simulate_event(ScrollEvent {
+            position: center,
+            delta: ScrollDelta::Pixels(point(Pixels::ZERO, px(2800.))),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let top = read_app(vcx, &view, |waku| waku.active_transcript_rows().logical_scroll_top());
+        assert!((100..180).contains(&top.item_ix), "jumped from row 180 to {top:?}");
+    }
+
+    #[gpui::test]
     fn boss_chat_backward_scroll_keeps_moving_through_an_older_page(cx: &mut gpui::TestAppContext) {
         use gpui::{ScrollDelta, ScrollEvent};
         use waku_protocol::boss_chat::{Event, EventContent};

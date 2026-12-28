@@ -1,1 +1,1 @@
-- Boss Chat keeps your place when older messages change the spacing around what you’re reading, and waits until you release the scrollbar before requesting older messages.
+- Fixed a jump that could skip large sections of Boss Chat when scrolling quickly through a long conversation. Older messages load after you release the scrollbar.

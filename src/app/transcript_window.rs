@@ -775,7 +775,7 @@ fn splice_history_page_rows(
         let start = range.start;
         rows.splice(range, count);
         if boss_chat {
-            super::transcript::remeasure_chat_splice_neighbors(rows, start, count);
+            super::transcript::update_chat_splice_measurements(rows, start, count);
         }
     }
     if fill_from_tail {

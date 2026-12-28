@@ -91,6 +91,9 @@ pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
 const BOSS_CHAT_ITEM_GROUP_GAP: f32 = 24.0;
 const BOSS_CHAT_MESSAGE_GAP: f32 = 48.0;
 const BOSS_CHAT_COLLAPSED_GAP: f32 = 12.0;
+// GPUI otherwise treats unseen messages as zero-height during pixel seeks.
+// Use the transcript history estimate until layout supplies the real height.
+const BOSS_CHAT_ESTIMATED_HEIGHT: Pixels = px(96.0);
 
 pub(super) fn display_message_content(message: &Message) -> String {
     message.visible_content().to_owned()
@@ -1520,8 +1523,14 @@ impl Waku {
     /// Bulk-reset the transcript. Used for session/document replacement.
     pub(super) fn reset_transcript_rows(&self, count: usize) {
         self.transcript_is_scrolled.set(false);
-        self.transcript_rows.reset(count);
-        self.anchored_transcript_rows.reset(count);
+        let boss_chat = self.transcript_boss_chat_key().is_some();
+        for rows in [&self.transcript_rows, &self.anchored_transcript_rows] {
+            if boss_chat {
+                rows.reset_with_uniform_height(count, BOSS_CHAT_ESTIMATED_HEIGHT);
+            } else {
+                rows.reset(count);
+            }
+        }
     }
 
     /// Apply a local disclosure change without replacing unchanged transcript
@@ -1575,7 +1584,7 @@ impl Waku {
             let start = range.start;
             rows.splice(range, new_count);
             if self.transcript_boss_chat_key().is_some() {
-                remeasure_chat_splice_neighbors(rows, start, new_count);
+                update_chat_splice_measurements(rows, start, new_count);
             }
         }
     }
@@ -1946,12 +1955,12 @@ impl Waku {
         let start = range.start;
         self.transcript_rows.splice(range.clone(), new_count);
         if boss_chat {
-            remeasure_chat_splice_neighbors(&self.transcript_rows, start, new_count);
+            update_chat_splice_measurements(&self.transcript_rows, start, new_count);
         }
         if self.transcript_anchor.get().is_some() {
             self.anchored_transcript_rows.splice(range, new_count);
             if boss_chat {
-                remeasure_chat_splice_neighbors(&self.anchored_transcript_rows, start, new_count);
+                update_chat_splice_measurements(&self.anchored_transcript_rows, start, new_count);
             }
         }
     }
@@ -2037,6 +2046,9 @@ impl Waku {
         let current = transcript_rows.item_count();
         if count > current {
             transcript_rows.splice(current..current, count - current);
+            if self.transcript_boss_chat_key().is_some() {
+                update_chat_splice_measurements(transcript_rows, current, count - current);
+            }
         } else if count < current {
             self.reset_transcript_rows(count);
         }
@@ -2748,8 +2760,9 @@ pub(super) fn transcript_row_splice<T: PartialEq>(
     (prefix != old_end || new_count != 0).then_some((prefix..old_end, new_count))
 }
 
-pub(super) fn remeasure_chat_splice_neighbors(rows: &ListState, start: usize, inserted: usize) {
+pub(super) fn update_chat_splice_measurements(rows: &ListState, start: usize, inserted: usize) {
     let next = start + inserted;
+    rows.set_size_hints(start..next, std::iter::repeat(Some(BOSS_CHAT_ESTIMATED_HEIGHT)));
     let count = rows.item_count();
     if next < count {
         // The first retained row now gets its gap from a different predecessor.
