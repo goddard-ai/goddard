@@ -636,7 +636,7 @@ impl WakuBackend {
                 .to_path_buf();
             (project_path, old_path)
         };
-        if matches!(workspace, AgentWorkspace::Adopt) {
+        if matches!(workspace, AgentWorkspace::Adopt | AgentWorkspace::Existing) {
             bail!(
                 "adopting a worktree is summon-only — setWorkspace accepts \"local\" or \"worktree\""
             );
@@ -658,7 +658,9 @@ impl WakuBackend {
                 false,
                 &[],
             )?),
-            AgentWorkspace::Adopt => unreachable!("adopt is rejected above"),
+            AgentWorkspace::Adopt | AgentWorkspace::Existing => {
+                unreachable!("existing checkout selection is rejected above")
+            }
         };
         // Persist the settle guard before cancellation can emit its close
         // event. The employee keeps its admission and live sidebar row;

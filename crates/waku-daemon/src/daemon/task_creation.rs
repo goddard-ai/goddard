@@ -117,8 +117,8 @@ impl WakuBackend {
         if !project.is_absolute() {
             bail!("the project path must be absolute");
         }
-        if matches!(workspace, AgentWorkspace::Adopt) {
-            bail!("adopt workspaces are summon-only — an agent-created task always starts fresh");
+        if matches!(workspace, AgentWorkspace::Adopt | AgentWorkspace::Existing) {
+            bail!("Existing checkout selection is available only when summoning an employee");
         }
         if matches!(workspace, AgentWorkspace::Worktree)
             && base_branch
@@ -175,7 +175,9 @@ impl WakuBackend {
                     borrowed: false,
                 }
             }
-            AgentWorkspace::Adopt => unreachable!("adopt is rejected above"),
+            AgentWorkspace::Adopt | AgentWorkspace::Existing => {
+                unreachable!("existing checkout selection is rejected above")
+            }
         };
         if let Some(employee) = &employee {
             session.id = employee.session_id;

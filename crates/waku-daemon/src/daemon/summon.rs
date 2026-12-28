@@ -948,7 +948,9 @@ impl WakuBackend {
             anyhow::ensure!(
                 matches!(
                     ticket.workspace,
-                    Some(AgentWorkspace::Worktree | AgentWorkspace::Adopt)
+                    Some(
+                        AgentWorkspace::Worktree | AgentWorkspace::Adopt | AgentWorkspace::Existing
+                    )
                 ) || employee_admission::local_access_allowed(employee.work_goal, ticket),
                 "Blocked before execution. Allocate a daemon-managed Git worktree"
             );
@@ -1193,6 +1195,24 @@ impl WakuBackend {
                     None,
                 )
             }
+            AgentWorkspace::Existing => {
+                let target = ticket
+                    .adopt_worktree
+                    .as_deref()
+                    .context("Existing workspaces require an existing worktree path")?;
+                let (path, name) = crate::worktree::borrowed_checkout(&project_path, target)?;
+                (
+                    SessionWorkspace::Worktree {
+                        path,
+                        name,
+                        branch: None,
+                        base_branch: None,
+                        adopted_by: None,
+                        borrowed: true,
+                    },
+                    None,
+                )
+            }
             AgentWorkspace::Adopt => {
                 let adopt = ticket
                     .adopt_worktree
@@ -1285,7 +1305,7 @@ impl WakuBackend {
         let claims = |session: &AgentSession| {
             matches!(
                 &session.workspace,
-                SessionWorkspace::Worktree { path, adopted_by, .. }
+                SessionWorkspace::Worktree { path, adopted_by, borrowed: false, .. }
                     if adopted_by.is_none()
                         && dunce::canonicalize(path).is_ok_and(|path| path == adopt)
             )
@@ -1299,7 +1319,7 @@ impl WakuBackend {
                 state.sessions.iter().position(|session| {
                     matches!(
                         &session.workspace,
-                        SessionWorkspace::Worktree { path, adopted_by, .. }
+                        SessionWorkspace::Worktree { path, adopted_by, borrowed: false, .. }
                             if *adopted_by == Some(adopter)
                                 && dunce::canonicalize(path).is_ok_and(|path| path == adopt)
                     )
@@ -1651,15 +1671,27 @@ impl WakuBackend {
             );
             anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
         }
+        let existing = workspace == Some(AgentWorkspace::Existing);
+        anyhow::ensure!(
+            !existing || assistant,
+            "Only an Assistant may borrow an existing worktree"
+        );
+        anyhow::ensure!(
+            !existing || base_branch.is_none(),
+            "An existing worktree does not take a base branch"
+        );
         // Adoption validates at admission — the summoner hears a bad path
         // or a live owner immediately — and again at dispatch, since a
         // queued ticket's target can be claimed or revived meanwhile.
-        let adopt_worktree = match (workspace, adopt_worktree) {
-            (Some(AgentWorkspace::Adopt), Some(path)) => Some(path),
+        let mut adopt_worktree = match (workspace, adopt_worktree) {
+            (Some(AgentWorkspace::Existing | AgentWorkspace::Adopt), Some(path)) => Some(path),
+            (Some(AgentWorkspace::Existing), None) => {
+                bail!("Existing workspaces require an existing worktree path")
+            }
             (Some(AgentWorkspace::Adopt), None) => {
                 bail!("adopt workspaces require an adoptWorktree path")
             }
-            (_, Some(_)) => bail!("adoptWorktree only applies to workspace \"adopt\""),
+            (_, Some(_)) => bail!("adoptWorktree requires workspace \"adopt\" or \"existing\""),
             _ => None,
         };
         let purpose = if assistant {
@@ -1729,7 +1761,9 @@ impl WakuBackend {
             .into_string()
             .map_err(|_| anyhow!("Invalid project path"))?;
         let mut local_write_approved = None;
-        let workspace = if assistant {
+        let workspace = if existing {
+            workspace
+        } else if assistant {
             Some(AgentWorkspace::Local)
         } else if !self.verify_employee_launches() {
             workspace
@@ -1755,7 +1789,14 @@ impl WakuBackend {
             self.boss
                 .effective_plan_binding(plan.as_deref(), outcome_id, item, assignment_kind)?;
         if let Some(adopt) = &adopt_worktree {
-            self.resolve_worktree_adoption(Path::new(&project), adopt, None)?;
+            if existing {
+                crate::worktree::borrowed_checkout(Path::new(&project), adopt)?;
+                adopt_worktree = Some(
+                    dunce::canonicalize(adopt).context("Existing worktree path is unavailable")?,
+                );
+            } else {
+                self.resolve_worktree_adoption(Path::new(&project), adopt, None)?;
+            }
         }
         let permissions = if assistant {
             Some(waku_protocol::boss::PermissionOverrides {
@@ -1839,14 +1880,19 @@ impl WakuBackend {
         } else {
             None
         };
-        let assistant_full_access = assistant_prompt.is_some_and(|id| {
-            self.boss.document().chat_prompts.iter().any(|prompt| {
-                prompt.id == id && prompt.full_access_source.is_some()
-            })
-        });
+        let assistant_full_access = !existing
+            && assistant_prompt.is_some_and(|id| {
+                self.boss
+                    .document()
+                    .chat_prompts
+                    .iter()
+                    .any(|prompt| prompt.id == id && prompt.full_access_source.is_some())
+            });
         let mut workspace = workspace;
         let mut base_branch = if assistant { None } else { base_branch };
-        if assistant && base_branch.is_none()
+        if assistant
+            && !existing
+            && base_branch.is_none()
             && self.boss.document().chat_requests.iter().any(|request| {
                 request.coordinator_session == Some(supervisor) && request.project_id.is_none()
             })
@@ -2520,7 +2566,7 @@ impl WakuBackend {
                     workspace != AgentWorkspace::Local || !self.verify_employee_launches(),
                     "Employees require a managed Git worktree"
                 );
-                if matches!(workspace, AgentWorkspace::Adopt) {
+                if matches!(workspace, AgentWorkspace::Adopt | AgentWorkspace::Existing) {
                     bail!(
                         "adopting a worktree is summon-only — setWorkspace accepts \"local\" or \"worktree\""
                     );

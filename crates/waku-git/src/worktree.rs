@@ -162,6 +162,33 @@ pub fn is_worktree_of(project: &Path, path: &Path) -> bool {
     )
 }
 
+/// Validate a borrowed checkout and retain the selected project's relative directory.
+pub fn borrowed_checkout(project: &Path, target: &Path) -> anyhow::Result<(PathBuf, String)> {
+    anyhow::ensure!(
+        target.is_absolute(),
+        "Existing worktree path must be absolute"
+    );
+    let (_, repository, relative) = resolve_repository(project)?;
+    let target = dunce::canonicalize(target).context("Existing worktree path is unavailable")?;
+    anyhow::ensure!(
+        is_worktree_of(&repository, &target)
+            && registered_worktree_paths(&repository)?.contains(&target),
+        "Existing worktree must be a registered linked checkout of the selected repository"
+    );
+    let cwd = dunce::canonicalize(target.join(relative))
+        .context("Existing worktree does not contain the selected project directory")?;
+    anyhow::ensure!(
+        cwd.is_dir() && cwd.starts_with(&target) && is_worktree_of(&repository, &cwd),
+        "Existing worktree project directory must stay inside the selected checkout"
+    );
+    let name = target
+        .file_name()
+        .context("Existing worktree has no name")?
+        .to_string_lossy()
+        .into_owned();
+    Ok((cwd, name))
+}
+
 /// Check the daemon allocation, including the registered checkout root and
 /// the project-relative subdirectory. A linked checkout alone is insufficient.
 pub fn verify_employee_checkout(project: &Path, cwd: &Path, name: &str) -> anyhow::Result<String> {
@@ -1051,6 +1078,31 @@ mod host_tests {
         // `create` reports canonicalized paths; match them on macOS, where
         // the temporary directory lives behind `/var` -> `/private/var`.
         dunce::canonicalize(&repository).unwrap()
+    }
+
+    #[test]
+    fn borrowed_checkout_requires_a_registered_worktree_of_the_selected_repository() {
+        let repo = repository();
+        let foreign = repository();
+        let checkout = repo.parent().unwrap().join("existing checkout");
+        let checkout_arg = checkout.to_str().unwrap();
+        run_git(
+            &repo,
+            &["worktree", "add", "--detach", checkout_arg, "HEAD"],
+        );
+
+        let project = repo.join("packages/app");
+        assert_eq!(
+            borrowed_checkout(&project, &checkout).unwrap(),
+            (checkout.join("packages/app"), "existing checkout".into())
+        );
+        assert!(borrowed_checkout(&foreign, &checkout).is_err());
+        assert!(borrowed_checkout(&project, &repo).is_err());
+        assert!(borrowed_checkout(&project, &checkout.join("packages")).is_err());
+        run_git(&repo, &["worktree", "remove", checkout_arg]);
+        assert!(borrowed_checkout(&project, &checkout).is_err());
+        fs::remove_dir_all(repo.parent().unwrap()).unwrap();
+        fs::remove_dir_all(foreign.parent().unwrap()).unwrap();
     }
 
     #[test]

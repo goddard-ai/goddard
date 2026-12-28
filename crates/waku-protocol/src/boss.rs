@@ -3640,8 +3640,8 @@ pub enum BossOperation {
         service_tier: Option<String>,
         /// Where the employee's checkout runs; `None` uses the project
         /// itself, `worktree` forks a daemon-managed Git worktree, and
-        /// `adopt` hands it a finished employee's worktree (see
-        /// `adopt_worktree`).
+        /// `adopt` hands it a finished employee's worktree. `existing`
+        /// borrows a linked checkout for a read-only Assistant.
         #[serde(default)]
         workspace: Option<AgentWorkspace>,
         /// The ref a worktree summon starts from; required when
@@ -3651,9 +3651,13 @@ pub enum BossOperation {
         base_branch: Option<String>,
         /// The daemon-managed worktree a `workspace: "adopt"` summon
         /// takes over: a registered worktree of the project repo whose
-        /// owning ticket is finished. Required for `adopt`, ignored
-        /// otherwise.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// owning ticket is finished. With `existing`, an absolute path
+        /// to a linked checkout of the selected repository.
+        #[serde(
+            default,
+            alias = "existingWorktree",
+            skip_serializing_if = "Option::is_none"
+        )]
         #[ts(optional)]
         #[ts(type = "string")]
         adopt_worktree: Option<PathBuf>,

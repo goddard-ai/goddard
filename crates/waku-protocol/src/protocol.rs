@@ -1236,8 +1236,8 @@ pub enum Command {
 }
 
 /// Where an agent-created task runs. Mirrors the New Task flow's workspace
-/// choices; `Adopt` is summon-only — a task created by an agent always
-/// starts fresh, so only a Boss summon may attach an existing worktree.
+/// choices. Only a Boss summon can attach an existing checkout using
+/// `Adopt` or `Existing`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AgentWorkspace {
@@ -1250,6 +1250,8 @@ pub enum AgentWorkspace {
     /// `adopt_worktree`. The new employee lands in the checkout as the
     /// previous owner left it — uncommitted state included.
     Adopt,
+    /// An existing linked worktree borrowed by a read-only Assistant.
+    Existing,
 }
 
 /// How an agent prompt reaches the target session.

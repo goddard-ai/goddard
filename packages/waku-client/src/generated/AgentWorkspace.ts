@@ -2,7 +2,7 @@
 
 /**
  * Where an agent-created task runs. Mirrors the New Task flow's workspace
- * choices; `Adopt` is summon-only — a task created by an agent always
- * starts fresh, so only a Boss summon may attach an existing worktree.
+ * choices. Only a Boss summon can attach an existing checkout using
+ * `Adopt` or `Existing`.
  */
-export type AgentWorkspace = "local" | "worktree" | "adopt";
+export type AgentWorkspace = "local" | "worktree" | "adopt" | "existing";

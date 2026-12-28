@@ -17,7 +17,7 @@ pub(super) fn failure_reason(error: &anyhow::Error) -> String {
             AUTO, ISOLATION, "Cannot verify Auto.", "Cannot verify employee Auto",
             "Base revision unavailable.", "Cannot allocate a managed worktree.",
             "Managed worktree does not match", "Blocked before execution.",
-            "Assistant grants exceed", "Runtime differs from",
+            "Existing worktree", "Assistant grants exceed", "Runtime differs from",
             "Codex opened a different directory.", "Codex did not confirm",
             "Employee settings or workspace changed", "Employee access differs from", "Cannot verify Full access.",
         ];
@@ -151,7 +151,7 @@ impl WakuBackend {
                 .find(|p| p.id == session.project_id)
                 .context(ISOLATION)?;
             let claimed = state.sessions.iter().any(|other| other.id != id &&
-                matches!(&other.workspace,SessionWorkspace::Worktree {path,adopted_by:None,..} if Some(path.as_path()) == session.workspace.path()));
+                matches!(&other.workspace,SessionWorkspace::Worktree {path,adopted_by:None,borrowed:false,..} if Some(path.as_path()) == session.workspace.path()));
             (project.path.clone(), session.workspace.clone(), claimed)
         };
         if matches!(workspace, SessionWorkspace::Local)
@@ -168,6 +168,28 @@ impl WakuBackend {
                 ISOLATION
             );
             return Ok((project, String::new(), String::new()));
+        }
+        if ticket.workspace == Some(AgentWorkspace::Existing) {
+            let employee = self
+                .boss
+                .employee_including_retired(id)
+                .context(ISOLATION)?;
+            anyhow::ensure!(
+                employee.work_goal == EmployeeGoal::Assistant
+                    && read_only(&employee)
+                    && dunce::canonicalize(&project)? == Path::new(&ticket.project),
+                ISOLATION
+            );
+            let target = ticket
+                .adopt_worktree
+                .as_deref()
+                .context("Existing workspaces require an existing worktree path")?;
+            let (path, _) = crate::worktree::borrowed_checkout(&project, target)?;
+            anyhow::ensure!(
+                workspace.is_borrowed() && workspace.path() == Some(&path),
+                ISOLATION
+            );
+            return Ok((path, String::new(), String::new()));
         }
         let SessionWorkspace::Worktree {
             path,
@@ -261,6 +283,10 @@ impl WakuBackend {
         let checkout = path.clone();
         let name = managed_id.clone();
         let local = ticket.workspace == Some(AgentWorkspace::Local);
+        let borrowed_target = ticket
+            .adopt_worktree
+            .clone()
+            .filter(|_| ticket.workspace == Some(AgentWorkspace::Existing));
         let goal = employee.work_goal;
         let generation = ticket.generation;
         let permissions = grants.clone();
@@ -291,6 +317,11 @@ impl WakuBackend {
                         current.lifecycle(),
                         EmployeeLifecycle::Working | EmployeeLifecycle::Dispatching
                     )
+                    && borrowed_target.as_ref().is_none_or(|target| {
+                        ticket.workspace == Some(AgentWorkspace::Existing)
+                            && ticket.adopt_worktree.as_ref() == Some(target)
+                            && read_only(&current)
+                    })
                     && ticket.generation == generation
                     && ticket.provider == ProviderKind::Codex
                     && ticket.model == expected_model
@@ -315,9 +346,9 @@ impl WakuBackend {
                         SessionWorkspace::Worktree {
                             path,
                             adopted_by: None,
-                            borrowed: false,
+                            borrowed,
                             ..
-                        } => !local && path == &checkout,
+                        } => !local && *borrowed == borrowed_target.is_some() && path == &checkout,
                         _ => false,
                     }
             });
@@ -330,6 +361,9 @@ impl WakuBackend {
                     .contains(&ProviderKind::Codex)
                 && if let Some(root) = local_project {
                     dunce::canonicalize(root).is_ok_and(|path| path == checkout)
+                } else if let Some(target) = &borrowed_target {
+                    crate::worktree::borrowed_checkout(&project, target)
+                        .is_ok_and(|(path, _)| path == checkout)
                 } else {
                     crate::worktree::verify_employee_checkout(&project, &checkout, &name).is_ok()
                 };

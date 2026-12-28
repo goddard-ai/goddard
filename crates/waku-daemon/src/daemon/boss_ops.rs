@@ -742,10 +742,8 @@ impl WakuBackend {
                 if caller.is_some_and(|id| !self.boss.is_counsel(id) && !self.boss.has_boss_authority(id)) {
                     bail!("only the boss or a human can search history");
                 }
-                // `None` scopes to the boss's reach — every retained record,
-                // archives included — for the human and the boss alike.
                 let result = self.history_search_scoped(
-                    None,
+                    caller,
                     &query,
                     project.as_deref(),
                     person.as_deref(),

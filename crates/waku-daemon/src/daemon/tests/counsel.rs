@@ -128,6 +128,11 @@ fn counsel_owns_history_and_approved_instruction_reaches_boss_once() {
         );
         session.finish_active_turn(crate::model::TurnStatus::Completed);
         session.archived_at = Some(1);
+        let boss_session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(boss_session).unwrap();
+        boss_session.begin_turn("Private unverified conversation");
+        boss_session.finish_active_turn(crate::model::TurnStatus::Completed);
+        state.mark_session_dirty(boss);
         backend.task_store.save(&mut state).unwrap();
     }
     let counsel = open(&backend);
@@ -149,9 +154,32 @@ fn counsel_owns_history_and_approved_instruction_reaches_boss_once() {
             0,
         )
         .unwrap();
-    assert!(
-        matches!(history, ResponsePayload::AgentHistorySearch { result } if result.hits.iter().any(|hit| hit.task_id == task))
-    );
+    let ResponsePayload::AgentHistorySearch { result } = history else {
+        panic!("expected history search result");
+    };
+    assert!(result.hits.iter().any(|hit| hit.task_id == task));
+    assert!(result.hits.iter().all(|hit| hit.task_id != boss));
+    let BossResult::HistorySearch { result } = backend
+        .handle_boss_operation(
+            Some(counsel),
+            waku_protocol::boss::BossOperation::HistorySearch {
+                query: "unverified".into(),
+                project: None,
+                person: None,
+                after: None,
+                before: None,
+                kind: None,
+                limit: None,
+                offset: 0,
+            },
+            &EventSink::detached(),
+        )
+        .unwrap()
+    else {
+        panic!("expected Boss history search result");
+    };
+    assert!(result.hits.iter().any(|hit| hit.task_id == task));
+    assert!(result.hits.iter().all(|hit| hit.task_id != boss));
     assert_eq!(backend.boss.document().session_id, Some(boss));
     assert_eq!(open(&backend), counsel);
     submit_review(&backend, counsel);

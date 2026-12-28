@@ -1,7 +1,49 @@
 use super::*;
 use waku_base::request_timing::phase;
 
+struct BossConversationScope {
+    boss_id: Option<Uuid>,
+    project_id: Uuid,
+    coordinators: HashSet<Uuid>,
+    other_roles: HashSet<Uuid>,
+}
+
+impl BossConversationScope {
+    fn new(document: &waku_protocol::boss::BossState) -> Self {
+        Self {
+            boss_id: document.session_id,
+            project_id: document.identity.id,
+            coordinators: document
+                .chat_requests
+                .iter()
+                .filter_map(|request| request.coordinator_session)
+                .collect(),
+            other_roles: document
+                .employees
+                .iter()
+                .chain(document.retired_employees.iter())
+                .map(|employee| employee.session_id)
+                .chain(document.planning.iter().map(|plan| plan.session_id))
+                .chain(document.counsel.session_id)
+                .collect(),
+        }
+    }
+
+    fn contains(&self, session: &AgentSession) -> bool {
+        self.boss_id == Some(session.id)
+            || self.coordinators.contains(&session.id)
+            || (session.boss_managed
+                && session.project_id == self.project_id
+                && session.planning.is_none()
+                && !self.other_roles.contains(&session.id))
+    }
+}
+
 impl WakuBackend {
+    fn can_read_boss_conversation(&self, caller: Option<Uuid>) -> bool {
+        caller.is_none_or(|id| self.boss.is_boss(id) || self.boss.is_chat_coordinator(id))
+    }
+
     /// Resolve an agent read's target and return its transcript — the
     /// compact item view a scoped caller pulls a task's context from.
     /// Addressed like [`Self::agent_prompt`], except a scoped caller that
@@ -26,6 +68,18 @@ impl WakuBackend {
             }
             _ => self.resolve_agent_target(task_id, thread_id, provider)?,
         };
+        if !self.can_read_boss_conversation(agent) {
+            let scope = BossConversationScope::new(&self.boss.document());
+            anyhow::ensure!(
+                !self
+                    .task_state
+                    .lock()
+                    .sessions
+                    .iter()
+                    .any(|session| session.id == target && scope.contains(session)),
+                "this credential cannot read Boss conversation content"
+            );
+        }
         if self.boss.is_managed(target) || agent.is_some_and(|id| self.boss.is_managed(id)) {
             self.boss.authorize_transcript(agent, target)?;
         }
@@ -136,13 +190,23 @@ impl WakuBackend {
         } else {
             Some(project_id)
         };
+        let allowed = (!self.can_read_boss_conversation(agent)).then(|| {
+            let scope = BossConversationScope::new(&self.boss.document());
+            self.task_state
+                .lock()
+                .sessions
+                .iter()
+                .filter(|session| !scope.contains(session))
+                .map(|session| session.id)
+                .collect::<Vec<_>>()
+        });
         let matches = self.search_session_messages(
             query,
             AGENT_SEARCH_DEFAULT_LIMIT,
             SessionMessageSearchScope::Active,
             project_scope,
             last_turns,
-            None,
+            allowed.as_deref(),
         )?;
         let state = self.task_state.lock();
         let hits = matches
@@ -185,7 +249,7 @@ impl WakuBackend {
     pub(super) fn agent_history_search(
         &self,
         agent: Option<Uuid>,
-        session_id: Uuid,
+        _session_id: Uuid,
         query: &str,
         project: Option<&str>,
         person: Option<&str>,
@@ -195,26 +259,15 @@ impl WakuBackend {
         limit: Option<usize>,
         offset: usize,
     ) -> anyhow::Result<ResponsePayload> {
-        if !agent.is_some_and(|id| self.boss.is_counsel(id)) {
+        if agent.is_some_and(|id| {
+            !self.can_read_boss_conversation(Some(id)) && !self.boss.is_counsel(id)
+        }) {
             self.require_agent_tools()?;
         }
-        let caller = agent.or_else(|| {
-            (!session_id.is_nil() && self.known_session(session_id)).then_some(session_id)
-        });
-        let Some(caller) = caller else {
-            bail!("history search needs a calling task to scope to");
-        };
+        // The request's session ID is routing metadata, not an identity.
         Ok(ResponsePayload::AgentHistorySearch {
             result: self.history_search_scoped(
-                Some(caller),
-                query,
-                project,
-                person,
-                after,
-                before,
-                kind,
-                limit,
-                offset,
+                agent, query, project, person, after, before, kind, limit, offset,
             )?,
         })
     }
@@ -262,7 +315,7 @@ impl WakuBackend {
         }
 
         let document = self.boss.document();
-        let boss_project = document.identity.id;
+        let boss_conversation = BossConversationScope::new(&document);
         let employees: HashMap<Uuid, waku_protocol::boss::BossEmployee> = document
             .employees
             .iter()
@@ -274,7 +327,7 @@ impl WakuBackend {
             .iter()
             .map(|plan| plan.session_id)
             .collect();
-        let boss_session_id = document.session_id;
+        let can_read_boss = self.can_read_boss_conversation(caller);
         // `None` — the human's own client — searches with the boss's reach.
         let is_boss = caller.is_none_or(|caller| {
             self.boss.is_counsel(caller) || self.boss.has_boss_authority(caller)
@@ -282,18 +335,15 @@ impl WakuBackend {
         let is_employee = !is_boss && caller.is_some_and(|caller| self.boss.is_employee(caller));
 
         // One classifier for the corpus scan and the result projection:
-        // planning metadata first, then the employee roster (active and
-        // retired), then the live or rotated Boss chat, then managed
-        // records that were employee tasks, and plain tasks last.
+        // retained Boss conversation sources, planning and employee records,
+        // other managed records, and ordinary tasks.
         let classify = |session: &AgentSession| -> HistorySourceKind {
-            if session.planning.is_some() || planning_sessions.contains(&session.id) {
+            if boss_conversation.contains(session) {
+                HistorySourceKind::Boss
+            } else if session.planning.is_some() || planning_sessions.contains(&session.id) {
                 HistorySourceKind::Plan
             } else if employees.contains_key(&session.id) {
                 HistorySourceKind::Employee
-            } else if Some(session.id) == boss_session_id
-                || (session.boss_managed && session.project_id == boss_project)
-            {
-                HistorySourceKind::Boss
             } else if session.boss_managed {
                 HistorySourceKind::Employee
             } else {
@@ -447,6 +497,10 @@ impl WakuBackend {
                 {
                     continue;
                 }
+                if session_kind == HistorySourceKind::Boss && !can_read_boss {
+                    excluded += 1;
+                    continue;
+                }
                 match &accessible {
                     None => {}
                     Some(set) if set.contains(&session.id) => {}
@@ -512,7 +566,13 @@ impl WakuBackend {
                                 .sessions
                                 .iter()
                                 .find(|session| session.id == sender)
-                                .map(|session| session.display_title().to_owned())
+                                .map(|session| {
+                                    if classify(session) == HistorySourceKind::Boss {
+                                        document.identity.name.clone()
+                                    } else {
+                                        session.display_title().to_owned()
+                                    }
+                                })
                         })
                 });
                 hits.push(waku_protocol::model::AgentHistorySearchHit {
@@ -585,9 +645,11 @@ impl WakuBackend {
                 "{dropped} matched records left the live list while the search ran"
             ));
         }
-        let scope = if is_boss {
+        let scope = if is_boss && can_read_boss {
             "every project on this daemon — task, employee, Boss-chat and planning records, including archived records"
                 .to_owned()
+        } else if is_boss {
+            "every project on this daemon — task, employee and planning records, including archived records".to_owned()
         } else if is_employee {
             "your own record plus the employees you supervise, including archived records"
                 .to_owned()

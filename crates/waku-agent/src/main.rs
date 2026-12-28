@@ -90,6 +90,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "--workspace",
     "--base-branch",
     "--adopt-worktree",
+    "--existing-worktree",
     "--request-id",
     "--delivery",
     "--turn",
@@ -451,7 +452,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent read TASK_ID --turn 3".to_owned(),
         ),
         "boss assist" => (
-            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local"],"default":"local"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
+            json!({"--workspace":{"enum":["local","existing"],"optional":true},"--existing-worktree":{"requiredWhen":"workspace=existing; absolute linked checkout path"},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local"],"default":"local"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
             employee_launch_output(),
             "goddard-agent boss assist --title 'Explain the task filter' --file question.md".to_owned(),
         ),
@@ -2788,6 +2789,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "plan",
         "item",
         "adopt-worktree",
+        "existing-worktree",
         "permissions-json",
         "permissions-json-file",
         "resources-json",
@@ -2855,7 +2857,18 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         None => None,
     };
     let workspace = opts.get("workspace").map(String::as_str);
+    anyhow::ensure!(
+        !opts.contains_key("existing-worktree")
+            || (assist && workspace == Some("existing") && !opts.contains_key("adopt-worktree")),
+        "--existing-worktree requires Assistant workspace existing"
+    );
     match workspace {
+        Some("existing") if assist => {
+            anyhow::ensure!(
+                opts.contains_key("existing-worktree"),
+                "--existing-worktree is required with --workspace existing"
+            );
+        }
         None | Some("local") => {}
         Some("worktree") if !assist => {}
         Some("adopt") if !assist => {
@@ -2921,7 +2934,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "project":project, "provider":if assist { Some("codex") } else { opts.get("provider").map(String::as_str) }, "model":opts.get("model"),
         "reasoningEffort":opts.get("effort"), "serviceTier":opts.get("service-tier"),
         "workspace":workspace, "baseBranch":opts.get("base-branch"),
-        "adoptWorktree":opts.get("adopt-worktree"), "workGoal":work_goal,
+        "adoptWorktree":opts.get("existing-worktree").or_else(|| opts.get("adopt-worktree")), "workGoal":work_goal,
         "icon":icon, "plan":opts.get("plan"), "item":opts.get("item"), "requestId":opts.get("request-id"),
         "assignmentKind":opts.get("assignment-kind"), "purpose":opts.get("purpose"),
         "permissions":structured("permissions")?, "resources":structured("resources")?,

@@ -19993,11 +19993,14 @@ fn boss_resource_management_requires_boss_principal_or_human() {
 /// included — and a scoped agent cannot ride the operation at all, so
 /// nothing widens past what `agentHistorySearch` already grants it.
 #[test]
-fn boss_operation_history_search_uses_boss_reach_for_the_human_only() {
+fn boss_operation_history_search_protects_conversation_content() {
     use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal};
     use waku_protocol::model::HistorySourceKind;
     let root = std::env::temp_dir().join(format!("waku-hist-op-{}", Uuid::new_v4()));
     let (backend, boss_id) = surface_test_backend(&root);
+    let mut settings = backend.settings.get();
+    settings.agent_tools_enabled = true;
+    backend.settings.replace(settings).unwrap();
     backend.boss.set_session_id(boss_id).unwrap();
     let document = backend.boss.document();
     let boss_project = document.identity.id;
@@ -20012,13 +20015,17 @@ fn boss_operation_history_search_uses_boss_reach_for_the_human_only() {
             Some(persona),
             "Sync notes".into(),
             None,
-            false,
+            true,
             EmployeeGoal::Errand,
             None,
         )
         .unwrap();
     let employee_id = employee.session_id;
     backend.boss.add_employee(employee).unwrap();
+
+    let plan = boss_plan("plans/history-access.md", &[]);
+    let plan_id = plan.session_id;
+    backend.boss.add_plan(plan).unwrap();
 
     let task_id = {
         let mut state = backend.task_state.lock();
@@ -20043,6 +20050,19 @@ fn boss_operation_history_search_uses_boss_reach_for_the_human_only() {
         );
         child.finish_active_turn(crate::model::TurnStatus::Completed);
         state.push_session(child);
+        let mut planning = AgentSession::new(boss_project, ProviderKind::Codex);
+        planning.id = plan_id;
+        planning.boss_managed = true;
+        state.push_session(planning);
+        let boss = state
+            .sessions
+            .iter_mut()
+            .find(|session| session.id == boss_id)
+            .unwrap();
+        backend.task_store.hydrate(boss).unwrap();
+        boss.begin_turn("private upstream highlights");
+        boss.finish_active_turn(crate::model::TurnStatus::Completed);
+        state.mark_session_dirty(boss_id);
         backend.task_store.save(&mut state).unwrap();
         task_id
     };
@@ -20092,6 +20112,8 @@ fn boss_operation_history_search_uses_boss_reach_for_the_human_only() {
     };
     assert_eq!(for_boss.coverage.excluded_by_access, 0);
     assert!(for_boss.hits.iter().any(|hit| hit.task_id == task_id));
+    assert!(for_boss.hits.iter().any(|hit| hit.task_id == boss_id));
+    assert!(result.hits.iter().any(|hit| hit.task_id == boss_id));
 
     // A kind filter narrows the corpus, not the scope statement.
     let BossResult::HistorySearch { result: employees } = backend
@@ -20103,20 +20125,66 @@ fn boss_operation_history_search_uses_boss_reach_for_the_human_only() {
     assert_eq!(employees.hits.len(), 1);
     assert_eq!(employees.hits[0].task_id, employee_id);
 
-    // A scoped agent cannot ride the operation — its search surface is
-    // `agentHistorySearch`; neither request revives or unarchives.
-    assert!(
-        backend
-            .handle_boss_operation(Some(employee_id), operation(None), &events)
-            .is_err(),
-        "an employee cannot broaden its reach through the boss operation"
-    );
     assert!(
         backend
             .handle_boss_operation(Some(task_id), operation(None), &events)
             .is_err(),
         "a plain task cannot ride the boss operation"
     );
+    assert!(backend.boss.has_boss_authority(employee_id));
+    for (caller, kind) in [employee_id, plan_id]
+        .into_iter()
+        .flat_map(|caller| [None, Some(HistorySourceKind::Boss)].map(|kind| (caller, kind)))
+    {
+        let BossResult::HistorySearch { result } = backend
+            .handle_boss_operation(Some(caller), operation(kind), &events)
+            .unwrap()
+        else {
+            panic!("expected scoped search result")
+        };
+        let ResponsePayload::AgentHistorySearch { result: direct } = backend
+            .agent_history_search(
+                Some(caller),
+                boss_id,
+                "highlights",
+                None,
+                None,
+                None,
+                None,
+                kind,
+                None,
+                0,
+            )
+            .unwrap()
+        else {
+            panic!("expected agent search result")
+        };
+        assert!(
+            backend
+                .agent_read_session(Some(caller), Some(boss_id), None, None, None)
+                .is_err()
+        );
+        let ResponsePayload::AgentSessionSearch { hits } = backend
+            .agent_search_sessions(Some(caller), boss_id, "highlights", None)
+            .unwrap()
+        else {
+            panic!("expected task search result");
+        };
+        assert!(hits.iter().all(|hit| hit.task_id != boss_id));
+        for result in [result, direct] {
+            assert!(
+                result
+                    .hits
+                    .iter()
+                    .all(|hit| hit.kind != HistorySourceKind::Boss)
+            );
+            if kind.is_some() {
+                assert_eq!(result.coverage.sources_scanned, 0);
+            } else {
+                assert!(result.hits.iter().any(|hit| hit.task_id == task_id));
+            }
+        }
+    }
     {
         let state = backend.task_state.lock();
         assert!(
@@ -20578,6 +20646,88 @@ fn chain_backend(root: &Path) -> (WakuBackend, Uuid, String) {
     git(&["commit", "--quiet", "-m", "initial"]);
     let head = git(&["rev-parse", "HEAD"]);
     (backend, boss, head)
+}
+
+#[test]
+fn assistant_admission_borrows_existing_worktree_without_managed_identity() {
+    use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal};
+
+    let root = std::env::temp_dir().join(format!("assistant-borrow-{}", Uuid::new_v4()));
+    let (backend, boss, head) = chain_backend(&root);
+    let project = backend.task_state.lock().projects[0].path.clone();
+    let checkout = crate::worktree::create(&project, None, Some(&head), false, &[]).unwrap();
+    {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(boss).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        session.begin_turn("Read the selected worktree");
+        state.mark_session_dirty(boss);
+        backend.task_store.save(&mut state).unwrap();
+    }
+    let mut operation = summon_op(
+        &backend,
+        &root,
+        "Read the README",
+        ProviderKind::Codex,
+        Some("gpt-5.5"),
+    );
+    let BossOperation::Summon {
+        project: selected,
+        work_goal,
+        workspace,
+        base_branch,
+        adopt_worktree,
+        ..
+    } = &mut operation
+    else {
+        unreachable!()
+    };
+    *selected = project.display().to_string();
+    *work_goal = EmployeeGoal::Assistant;
+    *workspace = Some(AgentWorkspace::Existing);
+    *base_branch = None;
+    *adopt_worktree = Some(checkout.path.clone());
+
+    backend.summon_scheduler_started.store(false, std::sync::atomic::Ordering::SeqCst);
+    let BossResult::Summoned { session_id, .. } = backend
+        .handle_boss_operation(Some(boss), operation, &EventSink::detached())
+        .unwrap()
+    else {
+        panic!("expected an admitted Assistant")
+    };
+    let employee = backend.boss.employee(session_id).unwrap();
+    let ticket = employee.ticket.as_ref().unwrap();
+    assert!(!employee.assistant_full_access());
+    assert_eq!(employee.lifecycle(), waku_protocol::boss::EmployeeLifecycle::Working);
+    {
+        let state = backend.task_state.lock();
+        let session = state
+            .sessions
+            .iter()
+            .find(|session| session.id == session_id)
+            .unwrap();
+        assert!(session.workspace.is_borrowed());
+        assert_eq!(session.workspace.path(), Some(checkout.path.as_path()));
+    }
+    assert_eq!(
+        backend
+            .check_employee_workspace(session_id, ticket)
+            .unwrap(),
+        (checkout.path.clone(), String::new(), String::new())
+    );
+    assert!(
+        backend
+            .resolve_worktree_adoption(&project, &checkout.path, None)
+            .is_err()
+    );
+    assert!(checkout.path.join("README.md").is_file());
+    crate::worktree::remove(&checkout.path, false).unwrap();
+    assert!(
+        backend
+            .check_employee_workspace(session_id, ticket)
+            .is_err()
+    );
+    remove_tree(root);
 }
 
 fn chain_test_definition(

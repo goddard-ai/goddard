@@ -1,0 +1,1 @@
+- Boss history search keeps conversation content available to the human and Boss while respecting other callers’ history access.
