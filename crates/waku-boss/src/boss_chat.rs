@@ -137,16 +137,24 @@ impl BossService {
                     "The originating Boss Chat is unavailable. Open it and send a new request"
                 );
                 if prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL {
+                    let original = state.chat_events.iter().find(|event| {
+                        Some(event.id) == prompt.reply_to
+                            && event.content.is_proposal()
+                            && state.chat_requests.iter().any(|request| {
+                                request.id == event.request_id
+                                    && request.status != RequestStatus::Cancelled
+                            })
+                    }).context("The quoted proposal is unavailable or its request was cancelled")?;
                     ensure!(
-                        state.chat_events.iter().any(|event| {
-                            Some(event.id) == prompt.reply_to
-                                && event.content.is_proposal()
-                                && state.chat_requests.iter().any(|request| {
-                                    request.id == event.request_id
-                                        && request.status != RequestStatus::Cancelled
-                                })
+                        !state.chat_events.iter().filter(|event| {
+                            event.request_id == original.request_id && event.content.is_proposal()
+                        }).any(|event| {
+                            event.parent_id.and_then(|parent| {
+                                state.chat_prompts.iter().find(|reply| reply.id == parent)
+                            }).and_then(|reply| event.revised_proposal_target(reply))
+                                == Some(original.id)
                         }),
-                        "The quoted proposal is unavailable or its request was cancelled"
+                        "This proposal has been superseded"
                     );
                     ensure!(
                         !state.chat_prompts.iter().any(|other| {
@@ -2022,6 +2030,33 @@ mod tests {
         submit(report, id).unwrap();
         assert_eq!(service.accepted_chat_submission(id).unwrap().quote, Some(proposal));
         assert!(submit(report, Uuid::new_v4()).is_err());
+        let original = Uuid::new_v4();
+        let independent = Uuid::new_v4();
+        let author = Uuid::new_v4();
+        for proposal_id in [original, independent] {
+            service.record_chat_answer(
+                proposal_id, origin.id, author, Some(3), "## Proposal\nAdd a guard.".into(),
+            ).unwrap();
+        }
+        let reply = Prompt {
+            id: Uuid::new_v4(),
+            text: "Revise the guard.".into(),
+            reply_to: Some(original),
+            reply_appearance: Some(original),
+            ..origin.clone()
+        };
+        service.seed_chat_request(reply.clone(), session).unwrap();
+        let revision = Uuid::new_v4();
+        service.record_chat_answer(
+            revision, reply.id, author, Some(4), "## Proposal\nValidate the input.".into(),
+        ).unwrap();
+        let state = service.document();
+        let event = state.chat_events.iter().find(|event| event.id == revision).unwrap();
+        assert_eq!(event.revised_proposal_target(&reply), Some(original));
+        let error = submit(original, Uuid::new_v4()).unwrap_err();
+        assert!(error.to_string().contains("superseded"));
+        submit(independent, Uuid::new_v4()).unwrap();
+        submit(revision, Uuid::new_v4()).unwrap();
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

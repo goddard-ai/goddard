@@ -8309,6 +8309,8 @@ boss.approve_proposal:
   en: Approve proposal
 boss.proposal_approving:
   en: Approving…
+boss.proposal_superseded:
+  en: Superseded
 boss.proposal_approved:
   en: Approved
 boss.proposal_approval_failed:

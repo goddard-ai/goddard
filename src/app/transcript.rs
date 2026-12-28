@@ -896,6 +896,21 @@ impl Waku {
             .collect();
         reader.prompts = state.chat_prompts
             .iter().enumerate().map(|(index, prompt)| (prompt.id, index)).collect();
+        let proposal_ids: HashSet<_> = state.chat_events.iter()
+            .filter(|event| event.content.is_proposal())
+            .map(|event| event.id)
+            .collect();
+        let replied_proposals: HashSet<_> = state.chat_prompts.iter()
+            .filter(|prompt| prompt.text != waku_protocol::boss_chat::APPROVE_PROPOSAL)
+            .filter_map(|prompt| prompt.reply_to.filter(|id| proposal_ids.contains(id)))
+            .collect();
+        let superseded_proposals: HashSet<_> = state.chat_events.iter().filter_map(|event| {
+            let prompt = state.chat_prompts.get(*reader.prompts.get(&event.parent_id?)?)?;
+            let target = event.revised_proposal_target(prompt)?;
+            let original = state.chat_events.get(*reader.events.get(&target)?)?;
+            (original.content.is_proposal() && original.request_id == event.request_id)
+                .then_some(target)
+        }).collect();
         // Only admitted coordinator turns get a request link. Status checks,
         // cancellations and replies delivered directly to an employee do not.
         reader.request_turns = state.chat_requests.iter().enumerate()
@@ -906,12 +921,22 @@ impl Waku {
         let employees: HashMap<_, _> = state.retired_employees.iter().chain(state.employees.iter())
             .map(|employee| (employee.session_id, employee)).collect();
         let previous = std::mem::take(&mut reader.settled_cards);
-        reader.settled_cards.extend(reader.proposal_approval_prompts.values().filter_map(|&index| {
+        let approved_proposals: HashSet<_> = reader.proposal_approval_prompts.values().filter_map(|&index| {
             let prompt = &state.chat_prompts[index];
             let request = reader.request_turns.get(&prompt.id)
                 .and_then(|&index| state.chat_requests.get(index));
             approved_proposal(prompt, request)
-        }));
+        }).collect();
+        for id in approved_proposals.difference(&reader.approved_proposals)
+            .chain(superseded_proposals.difference(&reader.superseded_proposals))
+        {
+            reader.expanded_cards.remove(id);
+        }
+        reader.settled_cards.extend(&approved_proposals);
+        reader.settled_cards.extend(replied_proposals);
+        reader.settled_cards.extend(&superseded_proposals);
+        reader.approved_proposals = approved_proposals;
+        reader.superseded_proposals = superseded_proposals;
         for event in &state.chat_events {
             if let waku_protocol::boss_chat::EventContent::Blocker { text, .. } = &event.content
                 && let Some(employee) = event.task_id.and_then(|id| employees.get(&id))

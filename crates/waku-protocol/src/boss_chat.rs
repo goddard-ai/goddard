@@ -234,6 +234,20 @@ pub struct Event {
     pub content: EventContent,
 }
 
+impl Event {
+    /// A proposal produced in response to an explicit, non-approval reply.
+    pub fn revised_proposal_target(&self, prompt: &Prompt) -> Option<Uuid> {
+        if self.parent_id == Some(prompt.id)
+            && prompt.text != APPROVE_PROPOSAL
+            && self.content.is_proposal()
+        {
+            prompt.reply_to
+        } else {
+            None
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 #[ts(rename = "BossChatAnswerIntent")]

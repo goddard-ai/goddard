@@ -123,12 +123,34 @@ impl Changes {
         // Select before cloning. An unchanged chat should copy no transcript
         // text, attachment references, or private intake receipts.
         let timeline = &state.chat_timeline;
+        let proposals: HashMap<_, _> = state.chat_events.iter()
+            .filter(|event| event.content.is_proposal())
+            .map(|event| (event.id, event.request_id))
+            .collect();
+        let reply_prompts: HashMap<_, _> = state.chat_prompts.iter()
+            .filter(|prompt| prompt.reply_to.is_some_and(|id| proposals.contains_key(&id)))
+            .map(|prompt| (prompt.id, prompt))
+            .collect();
+        let mut revision_events = HashSet::new();
+        let mut revision_prompts = HashSet::new();
+        for event in &state.chat_events {
+            if let Some(prompt) = event.parent_id.and_then(|id| reply_prompts.get(&id))
+                && let Some(target) = event.revised_proposal_target(prompt)
+                && proposals.get(&target) == Some(&event.request_id)
+                && (ids.contains(&target) || (visible_events.contains(&target)
+                    && self.updated.get(&event.id).is_some_and(|v| *v > revision)))
+            {
+                revision_events.insert(event.id);
+                revision_prompts.insert(prompt.id);
+            }
+        }
         let mut prompts: Vec<_> = state
             .chat_prompts
             .iter()
             .filter(|prompt| {
                 ids.contains(&prompt.id)
-                    || (prompt.text == APPROVE_PROPOSAL
+                    || revision_prompts.contains(&prompt.id)
+                    || ((reply_prompts.contains_key(&prompt.id) || prompt.text == APPROVE_PROPOSAL)
                         && prompt.reply_to.is_some_and(|event| {
                             ids.contains(&event)
                                 || (visible_events.contains(&event)
@@ -137,8 +159,8 @@ impl Changes {
             })
             .cloned()
             .collect();
-        // A repeated proposal can be visible before the approval input
-        // is loaded. The extra prompt only carries decision metadata.
+        // A repeated proposal can be visible before its reply or revision.
+        // Include their metadata without adding transcript appearances.
         if prompts.iter().any(|prompt| ids.contains(&prompt.id) && prompt.reply_target().is_some()) {
             let sources: HashMap<_, _> = rows.iter().map(|row| (row.id, row.event_id)).collect();
             let deliverables: HashSet<_> = state.deliverables.iter().map(|item| item.id).collect();
@@ -169,7 +191,7 @@ impl Changes {
             chat_events: state
                 .chat_events
                 .iter()
-                .filter(|e| ids.contains(&e.id))
+                .filter(|e| ids.contains(&e.id) || revision_events.contains(&e.id))
                 .cloned()
                 .collect(),
             // Coordinator identity is needed even outside the visible window.

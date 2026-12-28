@@ -525,6 +525,16 @@ impl WakuBackend {
             String::new()
         };
         if coordinator
+            && matches!(prompt.routing, Routing::Classified { intent: Intent::FollowUp, .. })
+            && self.boss.document().chat_events.iter().any(|event| {
+                Some(event.id) == prompt.reply_to
+                    && event.request_id == request_id
+                    && event.content.is_proposal()
+            })
+        {
+            briefing.push_str("If you offer a revised proposal, introduce it with a Markdown heading named Proposal. Use that heading only for a proposal the user can approve.\n\n");
+        }
+        if coordinator
             && request_id == prompt.id
             && matches!(
                 prompt.routing,
@@ -1221,11 +1231,14 @@ fn chat_reply_employee(
         return None;
     }
     let parent = prompt.reply_to?;
-    let employee = state
-        .chat_events
-        .iter()
-        .find(|event| event.id == parent && event.request_id == request)?
-        .task_id?;
+    let event = state.chat_events.iter()
+        .find(|event| event.id == parent && event.request_id == request)?;
+    // Keep proposal replies on the coordinator path so the answer is
+    // published as a new event linked to the reply prompt.
+    if event.content.is_proposal() {
+        return None;
+    }
+    let employee = event.task_id?;
     state
         .employees
         .iter()

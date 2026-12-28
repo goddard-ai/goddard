@@ -385,6 +385,8 @@ pub(super) struct BossChatReading {
     pub indexed_state: Option<(DaemonKey, u64, usize)>,
     pub appearances: HashMap<Uuid, usize>,
     pub replies: HashMap<Uuid, usize>,
+    pub approved_proposals: HashSet<Uuid>,
+    pub superseded_proposals: HashSet<Uuid>,
     pub approvable_proposals: HashSet<Uuid>,
     pub proposal_approval_prompts: HashMap<Uuid, usize>,
     pub settled_cards: HashSet<Uuid>,
