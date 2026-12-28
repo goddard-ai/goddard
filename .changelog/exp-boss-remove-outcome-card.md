@@ -1,0 +1,1 @@
+- Boss Chat shows the existing Completed event without the large outcome card. Standalone chain reports are no longer shown in chat.

@@ -6514,7 +6514,9 @@ impl Waku {
     }
 
     pub(super) fn boss_context_message(&self, id: Uuid) -> Option<Message> {
-        if let Some(message) = self.boss_timeline_message(id) {
+        if let Some(message) = self.boss_timeline_message(id)
+            && !matches!(message.notice, Some(TranscriptNotice::BossOutcomeCompleted { .. }))
+        {
             return Some(message.clone());
         }
         let event = self.boss_context_event(id)?;
@@ -7080,23 +7082,6 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let (status_icon, title, detail, metadata, project) = match message.notice.as_ref()? {
-            TranscriptNotice::BossOutcomeCompleted { outcome } => {
-                // Standalone chain cards have no event header to show the outcome.
-                let metadata = self.transcript_boss_chat_key()
-                    .filter(|_| self.boss_context_event(message.id).is_none())
-                    .and_then(|key| self.boss_ui.states.get(&key))
-                    .and_then(|state| state.outcomes.iter().find(|entry| entry.id == *outcome))
-                    .map(|entry| &entry.outcome)
-                    .filter(|title| *title != &message.content)
-                    .cloned();
-                (
-                    icon("icons/check.svg", 16.0, theme.success),
-                    tr!("boss.outcome_completed_card"),
-                    message.content.clone(),
-                    metadata,
-                    None,
-                )
-            }
             TranscriptNotice::BossNeedsHandoff {
                 project, outcome, ..
             } => (
@@ -7156,21 +7141,6 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
                 .on_activation(cx, move |this, _, cx| match &notice {
-                    TranscriptNotice::BossOutcomeCompleted { outcome } => {
-                        if let Some(key) = this.boss_chat_key() {
-                            this.clear_boss_event_task_filters(key, cx);
-                            this.boss_ui.goals_reveal = Some((key, *outcome));
-                            this.boss_ui.task_handoffs.entry(key).or_default().selected = false;
-                            this.boss_ui.goals_row_expanded.insert((key, *outcome));
-                            this.boss_ui
-                                .goals_history_expanded
-                                .insert((key, boss::BossGoalSection::Finished));
-                            this.boss_ui
-                                .goals_collapsed
-                                .remove(&(key, boss::BossGoalSection::Finished));
-                            this.open_right_panel_surface(RightPanelSurface::Goals, cx);
-                        }
-                    }
                     TranscriptNotice::BossNeedsHandoff { employee, .. } => {
                         if let Some(key) = this.boss_chat_key() {
                             this.clear_boss_event_task_filters(key, cx);
@@ -7239,10 +7209,7 @@ impl Waku {
                         .pl(px(24.0))
                         .text_size(sp(12.5))
                         .text_color(theme.text)
-                        .when(
-                            !matches!(message.notice, Some(TranscriptNotice::BossOutcomeCompleted { .. })),
-                            |body| body.line_clamp(2),
-                        )
+                        .line_clamp(2)
                         .child(detail),
                 )
                 .into_any_element(),

@@ -21185,42 +21185,23 @@ fn chains_execute_in_order_sealing_handoffs_quietly() {
         outcome.map(|outcome| outcome.state),
         Some(waku_protocol::boss::OutcomeState::Completed)
     );
-    let completion_count = |backend: &WakuBackend, session_id| {
+    assert_eq!(
+        chain.steps.last().unwrap().attempts.last().unwrap().terminal.as_ref().unwrap().message,
+        "all verified"
+    );
+    let assert_no_completion_card = |backend: &WakuBackend| {
         let mut state = backend.task_state.lock();
-        let session = state.session_mut(session_id).unwrap();
+        let session = state.session_mut(boss).unwrap();
         backend.task_store.hydrate(session).unwrap();
         assert!(session.messages.iter().all(|message| message.id != chain_id));
-        backend.boss.document().chat_timeline.messages.values()
-            .filter(|message| {
-                message.id == chain_id
-                    && matches!(
-                        message.notice,
-                        Some(crate::model::TranscriptNotice::BossOutcomeCompleted { .. })
-                    )
-            })
-            .count()
+        assert!(!backend.boss.document().chat_timeline.messages.contains_key(&chain_id));
     };
-    assert_eq!(completion_count(&backend, boss), 1);
-    assert_eq!(document.chat_timeline.messages[&chain_id].content, "all verified");
+    assert_no_completion_card(&backend);
     assert!(chain_reports(&backend, boss).is_empty());
-    backend.drive_chains();
-    assert_eq!(completion_count(&backend, boss), 1, "redelivery dedupes");
-    backend.handle_boss_operation(None, BossOperation::Clear, &EventSink::detached()).unwrap();
-    assert_eq!(backend.boss.document().session_id, Some(boss));
-    backend.drive_chains();
-    assert_eq!(
-        completion_count(&backend, boss),
-        0,
-        "clear consumes old events"
-    );
     drop(backend);
     let backend = reopen_backend(&root);
     backend.drive_chains();
-    assert_eq!(
-        completion_count(&backend, boss),
-        0,
-        "receipts survive restart"
-    );
+    assert_no_completion_card(&backend);
     remove_tree(root);
 }
 

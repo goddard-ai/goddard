@@ -295,7 +295,6 @@ impl WakuBackend {
                     {
                         eprintln!("could not settle chain finisher {}: {error:#}", chain.id);
                     }
-                    self.deliver_chain_final(&chain);
                 }
                 _ => {}
             }
@@ -976,37 +975,6 @@ impl WakuBackend {
                 "could not deliver chain exception {}: {error:#}",
                 attention.id
             );
-        }
-    }
-
-    /// A completed chain advances its outcome record. Publish the outcome
-    /// itself only when it closed, without enqueueing a supervisor prompt.
-    fn deliver_chain_final(&self, chain: &EmployeeChain) {
-        let Some(target) = self.boss.identity_and_session().1 else {
-            return;
-        };
-        let outcome = self.boss.document().outcomes.into_iter().find(|outcome| {
-            outcome.id == chain.request.outcome_id
-                && outcome.state == waku_protocol::boss::OutcomeState::Completed
-        });
-        if let Some(outcome) = outcome
-            && let Err(error) = self.post_boss_transcript_message(
-                target,
-                chain.id,
-                crate::model::MessageRole::System,
-                chain.steps.last()
-                    .and_then(|step| step.attempts.last())
-                    .and_then(|attempt| attempt.terminal.as_ref())
-                    .map(|terminal| &terminal.message)
-                    .filter(|message| !message.trim().is_empty())
-                    .cloned()
-                    .unwrap_or(outcome.outcome),
-                crate::model::TranscriptNotice::BossOutcomeCompleted {
-                    outcome: outcome.id,
-                },
-            )
-        {
-            eprintln!("could not post chain completion {}: {error:#}", chain.id);
         }
     }
 

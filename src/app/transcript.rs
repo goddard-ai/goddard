@@ -703,7 +703,8 @@ impl Waku {
                         || matches!(&event.content, EventContent::Outcome { text }
                             if event.task_id.is_some() && !text.contains(['\r', '\n'])
                                 && self.boss_timeline_message(event.id)
-                                    .is_none_or(|message| message.notice.is_none()))
+                                    .is_none_or(|message| matches!(message.notice,
+                                        None | Some(TranscriptNotice::BossOutcomeCompleted { .. }))))
                 })
             };
             (prompt, appearance, collapsed)
@@ -1193,8 +1194,10 @@ impl Waku {
                 Some((event.id, row))
             })
             .collect();
-        represented.extend(state.chat_timeline.messages.keys()
-            .map(|&id| (id, TranscriptRowKind::BossChatContext(id))));
+        represented.extend(state.chat_timeline.messages.iter().filter_map(|(&id, message)| {
+            (!matches!(message.notice, Some(TranscriptNotice::BossOutcomeCompleted { .. })))
+                .then_some((id, TranscriptRowKind::BossChatContext(id)))
+        }));
         let mut projected = project_boss_chat_rows(&state.chat_appearances, &represented);
         if let Some(clear) = &state.chat_timeline.cleared
             && !represented.contains_key(&clear.id)

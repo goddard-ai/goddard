@@ -513,23 +513,13 @@ impl WakuBackend {
                 } else {
                     final_message
                 };
-                if self.boss.record_chat_outcome(
+                self.boss.record_chat_outcome(
                     session_id,
                     id,
                     employee.expired_at,
                     outcome.id,
-                    detail.clone(),
-                )? {
-                    self.post_boss_transcript_message(
-                        actor_events_target,
-                        id,
-                        MessageRole::System,
-                        detail,
-                        TranscriptNotice::BossOutcomeCompleted {
-                            outcome: outcome.id,
-                        },
-                    )?;
-                }
+                    detail,
+                )?;
             }
             if !blocked
                 && !matches!(
