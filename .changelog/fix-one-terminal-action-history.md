@@ -1,0 +1,1 @@
+- In One, task suggestions now count a draft Git sync as a sync and ignore repeated command events from restored terminals.

@@ -7,6 +7,8 @@ import { TerminalSession } from './terminal-session'
 import { TerminalTitleParser } from './terminal-title'
 import { initialTerminalShell, type TerminalShellEvent } from './terminal-shell-state'
 
+type TerminalAction = 'sync-base' | 'terminal-command'
+
 export type TerminalBridgeShortcut = TerminalShortcut | 'close' | 'stop-task'
 
 /** Owns message ordering and the lifetime of one renderer and daemon PTY. */
@@ -32,7 +34,7 @@ export class TerminalBridge {
       pendingMessages?: () => Promise<void>
       title: (title: string) => void
       shellEvent?: (event: TerminalShellEvent) => void
-      commandRun?: () => void
+      commandRun?: (action: TerminalAction) => void
       exit: () => void
       error: (message: string) => void
       shortcut?: (shortcut: TerminalBridgeShortcut) => void
@@ -47,6 +49,8 @@ export class TerminalBridge {
     resume = false,
     command?: CustomCommand,
     shell = initialTerminalShell(cwd, !!command),
+    // Restored command tabs retain their kind but never persist the script.
+    launchAction: TerminalAction | undefined = command ? 'terminal-command' : undefined,
   ) {
     // SSH can replace the entire renderer after the daemon drained the
     // original begin and cwd markers. Keep the pane's last known state.
@@ -63,7 +67,8 @@ export class TerminalBridge {
           completed = true
           // Custom commands are counted once on launch. A restored PTY can
           // replay many old prompt markers before live output resumes.
-          if (!command && !replaying && event.type === 'end') this.events.commandRun?.()
+          if (!launchAction && !replaying && event.type === 'end')
+            this.events.commandRun?.('terminal-command')
         }
         this.events.shellEvent?.(observed.event)
       }
@@ -74,7 +79,7 @@ export class TerminalBridge {
       owner,
       cwd,
       {
-        commandStarted: events.commandRun,
+        commandStarted: () => events.commandRun?.(launchAction ?? 'terminal-command'),
         output: (bytes, replay) => {
           replaying = replay
           titles.write(bytes)

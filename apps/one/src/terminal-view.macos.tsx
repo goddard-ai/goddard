@@ -40,6 +40,7 @@ export function TerminalView({
   localFiles = false,
   command,
   commandTerminal,
+  syncCommand,
   cwd,
   active,
   focusPane,
@@ -77,6 +78,7 @@ export function TerminalView({
   localFiles?: boolean
   command?: CustomCommand
   commandTerminal?: boolean
+  syncCommand?: boolean
   cwd: string
   active: boolean
   focusPane: boolean
@@ -299,10 +301,10 @@ export function TerminalView({
           },
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
-          commandRun: () => {
+          commandRun: (action) => {
             const task = commandOwner.current.commandTask()
             if (owner && task?.id !== owner) return
-            recordOperation(client, task, 'terminal-command')
+            recordOperation(client, task, action)
           },
           missingOnRestore: firstRestore.current
             ? missingShellHandler(
@@ -343,6 +345,7 @@ export function TerminalView({
         started.current || attemptedCommand.current,
         command,
         commandOwner.current.shell,
+        syncCommand ? 'sync-base' : commandTerminal ? 'terminal-command' : undefined,
       )
       currentBridge.current = bridge
       const preferences = readMacDesktopPreferences()
@@ -544,7 +547,7 @@ export function TerminalView({
         )
       else callbacks.current.onDisposed(!started.current)
     }
-  }, [client, id, owner, cwd, command, commandTerminal])
+  }, [client, id, owner, cwd, command, commandTerminal, syncCommand])
 
   return view ? (
     <>

@@ -7795,10 +7795,13 @@ function DesktopWorkspace() {
                       const session = host.catalog.sessions.find(row => row.id === terminal.owner)
                       return session ? (session as AgentSession) : null
                     }
-                    return taskState?.sessions.find(row => row.id === terminal.owner) ?? selectedTask ?? null
+                    if (!terminal.owner) return selectedTask ?? null
+                    return draftTasks[terminal.owner] ??
+                      taskState?.sessions.find(row => row.id === terminal.owner) ?? null
                   }}
                   command={terminal.command}
                   commandTerminal={terminal.commandTerminal}
+                  syncCommand={terminal.syncCommand}
                   cwd={terminal.launchDirectory ?? terminal.cwd}
                   restoreRoot={terminal.remote ? terminal.cwd : undefined}
                   historyScope={terminal.remote ? standaloneScope(terminal.remote) : terminalCloseScope}

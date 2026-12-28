@@ -635,9 +635,9 @@ test('replacement checkout honors the last busy shell and directory until fresh 
 })
 
 test('terminal action history ignores restored prompts and counts custom commands only on launch', async () => {
-  for (const mode of ['fresh', 'restored', 'custom', 'restored-custom']) {
+  for (const mode of ['fresh', 'restored', 'custom', 'sync', 'restored-custom']) {
     let output!: (event: unknown) => void
-    let runs = 0
+    const runs: string[] = []
     const emit = (markers: string[]) => {
       const data = btoa(markers.map((marker) => '\x1b]2;goddard-' + marker + '\x07').join(''))
       output({ event: { kind: 'terminalOutput', payload: { data } } })
@@ -652,7 +652,7 @@ test('terminal action history ignores restored prompts and counts custom command
         return { type: 'ack' }
       },
     } as unknown as WakuClient
-    const custom = mode.endsWith('custom')
+    const custom = mode === 'custom' || mode === 'sync'
     const bridge = new TerminalBridge(
       client,
       'terminal',
@@ -661,9 +661,7 @@ test('terminal action history ignores restored prompts and counts custom command
       {
         write: async () => {},
         title() {},
-        commandRun: () => {
-          runs++
-        },
+        commandRun: (action) => runs.push(action),
         exit() {},
         error() {},
       },
@@ -671,14 +669,17 @@ test('terminal action history ignores restored prompts and counts custom command
       custom
         ? { id: 'custom', script: 'true', icon: 'terminal', close_on_success: false }
         : undefined,
+      undefined,
+      mode === 'sync' ? 'sync-base' : mode === 'restored-custom' ? 'terminal-command' : undefined,
     )
     bridge.receive({ type: 'ready', cols: 80, rows: 24 })
     await new Promise((resolve) => setTimeout(resolve, 0))
     emit(['shell:end:0'])
-    expect(runs).toBe(mode === 'custom' ? 1 : 0)
+    const action = mode === 'sync' ? 'sync-base' : 'terminal-command'
+    expect(runs).toEqual(custom ? [action] : [])
     emit(['shell:begin', 'shell:end:1'])
     if (custom) emit(['command-exit:1'])
-    expect(runs).toBe(mode === 'restored-custom' ? 0 : 1)
+    expect(runs).toEqual(mode === 'restored-custom' ? [] : [action])
     await bridge.close()
   }
 })
