@@ -41,9 +41,7 @@ pub(super) use sidebar_rows::{
 };
 use sidebar_rows::{boss_employee_plan_chips, boss_queue_detail};
 use submission::ChatRetryPayload;
-pub(super) use submission::{
-    BossCommand, BossCommandContext, ComposerTarget, employee_composer_interaction,
-};
+pub(super) use submission::{BossCommand, BossCommandContext, ComposerTarget};
 
 fn employee_attention_is_unread(employee: &BossEmployee) -> bool {
     employee.needs_attention
@@ -584,8 +582,6 @@ pub(super) struct BossUi {
     /// another's. Absent means the armed command's default — the boss
     /// chat. Session ids keep a pick stable across roster reorders.
     pub(super) composer_targets: HashMap<DaemonKey, Uuid>,
-    /// Explicit Boss -> Employee switches made inside that employee's chat.
-    pub(super) employee_composer_interactions: HashMap<DaemonKey, Uuid>,
     /// Keep the submission identity through a lost reply and restored draft.
     pub(super) employee_composer_submissions:
         HashMap<Uuid, (Uuid, String, waku_client::AgentPromptDelivery)>,
@@ -782,7 +778,6 @@ impl Default for BossUi {
             sidebar_employee_idle_visible: HashMap::new(),
             command_deliverable: None,
             composer_targets: HashMap::new(),
-            employee_composer_interactions: HashMap::new(),
             employee_composer_submissions: HashMap::new(),
             pending_deliverable: None,
             deliverable_page: None,

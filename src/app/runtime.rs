@@ -7562,12 +7562,8 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        // An armed boss command answers to the boss chat, not the
-        // selected task — the employee on screen or a clicked deliverable
-        // rides along as the submission's context attachment. Hidden
-        // nudges (continue, goal reminders) stay on their own session,
-        // and a chip-picked employee takes its draft over the roster's
-        // control channel instead.
+        // Visible employee prompts use the employee control channel.
+        // Hidden reminders stay on the selected session's normal path.
         if !submission.hidden
             && let Some(command) = self.composer_boss_command()
         {
@@ -8028,14 +8024,7 @@ impl Waku {
             cx.notify();
             return;
         }
-        let interaction = boss::employee_composer_interaction(
-            &command.context,
-            Some(restore_session),
-            Some(session_id),
-            self.composer_command_daemon(&command).is_some_and(|key| {
-                self.boss_ui.employee_composer_interactions.get(&key) == Some(&session_id)
-            }),
-        );
+        let interaction = matches!(command.context, boss::BossCommandContext::Employee(_));
         let prompt = if interaction {
             submission.prompt.clone()
         } else {

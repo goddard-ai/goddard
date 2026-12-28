@@ -1,0 +1,1 @@
+- The employee chat composer sends prompts directly to the employee.

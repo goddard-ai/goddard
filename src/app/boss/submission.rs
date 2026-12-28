@@ -96,19 +96,6 @@ pub(super) enum ComposerTargetPick {
     Stale(Uuid),
 }
 
-/// Admission intent requires both the explicit switch and the current viewed
-/// employee. A pick from the Boss page or another chat cannot inherit it.
-pub(in crate::app) fn employee_composer_interaction(
-    context: &BossCommandContext,
-    selected: Option<Uuid>,
-    target: Option<Uuid>,
-    switched: bool,
-) -> bool {
-    switched
-        && matches!(context, BossCommandContext::Employee(viewed)
-        if selected == Some(*viewed) && target == Some(*viewed))
-}
-
 impl BossUi {
     /// Only a restored failed draft reuses its receipt. Two fresh sends of
     /// identical text are distinct user requests, even while one is in flight.
@@ -161,22 +148,13 @@ impl BossUi {
     }
 }
 
-/// The roster pick an armed command honors. An employee chat's composer
-/// names only two destinations — the boss and the employee the chat
-/// belongs to — so a pick made for a colleague elsewhere resolves
-/// unpicked here rather than retargeting the draft onto them. The chat's
-/// own employee keeps its pick, live or stale; every other armed context
-/// keeps the whole roster's.
+/// Employee chats target their own employee independently of the roster menu.
 pub(super) fn composer_target_pick_for_context(
     context: &BossCommandContext,
     pick: ComposerTargetPick,
 ) -> ComposerTargetPick {
-    let picked = match pick {
-        ComposerTargetPick::Live(employee) | ComposerTargetPick::Stale(employee) => employee,
-        ComposerTargetPick::Unpicked => return pick,
-    };
     match context {
-        BossCommandContext::Employee(chat) if picked != *chat => ComposerTargetPick::Unpicked,
+        BossCommandContext::Employee(employee) => ComposerTargetPick::Live(*employee),
         _ => pick,
     }
 }
@@ -282,7 +260,7 @@ impl Waku {
         let key = self.daemons.session_owner(employee_id);
         let state = self.boss_ui.states.get(&key)?;
         Some(BossCommand {
-            session_id: state.session_id?,
+            session_id: state.session_id.unwrap_or(employee_id),
             identity: state.identity.clone(),
             context: BossCommandContext::Employee(employee_id),
         })
@@ -294,17 +272,17 @@ impl Waku {
         &self,
         command: &BossCommand,
     ) -> Option<DaemonKey> {
+        if let BossCommandContext::Employee(employee) = command.context {
+            return Some(self.daemons.session_owner(employee));
+        }
         self.boss_ui
             .states
             .iter()
             .find_map(|(key, state)| (state.identity.id == command.identity.id).then_some(*key))
     }
 
-    /// The chip pick for an armed command's daemon: `Boss` until the user
-    /// picks an employee off the menu. A pick names a session id, not a
-    /// row, so roster reorders cannot retarget it; one whose employee
-    /// left the roster comes back `Stale` so sends refuse closed instead
-    /// of landing on the boss chat.
+    /// Employee chats target the viewed employee. Other armed contexts
+    /// default to Boss and honor the daemon's roster pick, including stale picks.
     pub(in crate::app) fn composer_target(&self, command: &BossCommand) -> ComposerTarget {
         let Some(key) = self.composer_command_daemon(command) else {
             return ComposerTarget::Boss;
@@ -379,23 +357,6 @@ impl Waku {
         if self.boss_ui.composer_targets.get(&key).copied() == target {
             return;
         }
-        let interaction = self.composer_boss_command().and_then(|command| {
-            let was_boss = matches!(self.composer_target(&command), ComposerTarget::Boss);
-            employee_composer_interaction(
-                &command.context,
-                self.state.selected_session,
-                target,
-                was_boss,
-            )
-            .then_some(target)
-            .flatten()
-        });
-        self.boss_ui.employee_composer_interactions.remove(&key);
-        if let Some(employee) = interaction {
-            self.boss_ui
-                .employee_composer_interactions
-                .insert(key, employee);
-        }
         match target {
             Some(employee) => {
                 self.boss_ui.composer_targets.insert(key, employee);
@@ -408,32 +369,10 @@ impl Waku {
         cx.notify();
     }
 
-    /// The attachment a boss-command submission carries: a session
-    /// reference for the viewed employee, the published file itself for
-    /// an armed deliverable. Its mention token splices into the provider-
-    /// facing prompt while the chip lands in the boss transcript's bubble.
-    /// Memory feedback carries none — its notes ride the submission's
-    /// annotations instead.
+    /// An armed deliverable carries its published file as context.
     fn boss_command_attachment(&self, context: &BossCommandContext) -> Option<MessageAttachment> {
         Some(match context {
-            BossCommandContext::Employee(session_id) => {
-                let name = self
-                    .boss_ui
-                    .identities
-                    .get(session_id)
-                    .map(|identity| identity.name.clone())
-                    .unwrap_or_default();
-                MessageAttachment {
-                    path: PathBuf::new(),
-                    mention: composer::session_token(*session_id, &name),
-                    name,
-                    is_dir: false,
-                    is_image: false,
-                    blob_reference: None,
-                    pasted_text_preview: None,
-                    session_id: Some(*session_id),
-                }
-            }
+            BossCommandContext::Employee(_) => return None,
             BossCommandContext::Deliverable {
                 path,
                 name,
@@ -906,10 +845,6 @@ impl Waku {
         (command.session_id, submission)
     }
 
-    /// Keep the composer hint honest about where Enter sends: an armed
-    /// boss command goes to the boss chat — the employee on screen or the
-    /// armed deliverable riding along as its attachment — everything else to
-    /// the selected task.
     pub(in crate::app) fn direct_employee_prompt_control(
         &self,
     ) -> Option<waku_client::boss::EmployeePromptControl> {
@@ -980,9 +915,10 @@ impl Waku {
                 tr!("boss.command_placeholder_direct", name = name)
             }
             ComposerTarget::Boss => match command.context {
-                BossCommandContext::Employee(..) => {
-                    tr!("boss.command_placeholder_employee")
-                }
+                BossCommandContext::Employee(employee) => tr!(
+                    "boss.command_placeholder_direct",
+                    name = self.employee_target_name(employee)
+                ),
                 BossCommandContext::Deliverable { .. } => {
                     tr!("boss.command_placeholder_deliverable")
                 }
@@ -1006,7 +942,9 @@ impl Waku {
     ) -> Option<AnyElement> {
         // The workspace footer already names the boss when the command's
         // own chat is the viewed session — one avatar and name, not two.
-        if self.workspace_subject().0 == Some(command.session_id) {
+        if matches!(command.context, BossCommandContext::Employee(_))
+            || self.workspace_subject().0 == Some(command.session_id)
+        {
             return None;
         }
         let theme = Theme::current(cx);
@@ -1026,59 +964,36 @@ impl Waku {
         // renders run inside the card's own paint, where the entity is
         // already borrowed, so faces come from the avatar cache only.
         let picked = self.boss_ui.composer_targets.get(&key).copied();
-        // An employee chat's send-to menu holds only its own employee
-        // beside the boss — colleagues stay off the chat's composer
-        // entirely. The row does not need roster membership: a retired
-        // employee's page still offers it, and the pick reads stale on
-        // send. Other armed contexts keep the whole roster.
-        let chat_employee = match &command.context {
-            BossCommandContext::Employee(employee) => Some(*employee),
-            _ => None,
-        };
-        // The check lands on the destination a send would take: the
-        // chat's own employee when picked, the boss for anything else an
-        // employee page cannot honor.
-        let boss_selected = match chat_employee {
-            Some(employee) => picked != Some(employee),
-            None => picked.is_none(),
-        };
+        let boss_selected = picked.is_none();
         let boss_face = self.boss_avatar_cached(&command.identity, 18.0);
         let boss_identity = command.identity.clone();
-        let boss_detail = chat_employee.map(|_| tr!("boss.command_target_boss"));
-        let employees: Vec<(Uuid, BossIdentity, Option<String>)> = match chat_employee {
-            Some(employee) => vec![(
-                employee,
-                self.employee_target_identity(employee),
-                Some(tr!("boss.command_target_employee")),
-            )],
-            None => self
-                .boss_ui
-                .recent
-                .get(&key)
-                .into_iter()
-                .flatten()
-                .filter_map(|employee| {
-                    let identity = self.boss_ui.identities.get(employee)?.clone();
-                    let job_title = self
-                        .boss_ui
-                        .job_titles
-                        .get(employee)
-                        .cloned()
-                        .unwrap_or_default();
-                    let detail = match (
-                        job_title.is_empty(),
-                        self.boss_ui.expired.contains(employee),
-                    ) {
-                        (false, true) => {
-                            format!("{} · {}", job_title, tr!("boss.employee_finished"))
-                        }
-                        (true, true) => tr!("boss.employee_finished"),
-                        _ => job_title,
-                    };
-                    Some((*employee, identity, (!detail.is_empty()).then_some(detail)))
-                })
-                .collect(),
-        };
+        let employees: Vec<(Uuid, BossIdentity, Option<String>)> = self
+            .boss_ui
+            .recent
+            .get(&key)
+            .into_iter()
+            .flatten()
+            .filter_map(|employee| {
+                let identity = self.boss_ui.identities.get(employee)?.clone();
+                let job_title = self
+                    .boss_ui
+                    .job_titles
+                    .get(employee)
+                    .cloned()
+                    .unwrap_or_default();
+                let detail = match (
+                    job_title.is_empty(),
+                    self.boss_ui.expired.contains(employee),
+                ) {
+                    (false, true) => {
+                        format!("{} · {}", job_title, tr!("boss.employee_finished"))
+                    }
+                    (true, true) => tr!("boss.employee_finished"),
+                    _ => job_title,
+                };
+                Some((*employee, identity, (!detail.is_empty()).then_some(detail)))
+            })
+            .collect();
         let employee_faces: Vec<Option<Arc<gpui::RenderImage>>> = employees
             .iter()
             .map(|(_, identity, _)| self.boss_avatar_cached(identity, 18.0))
@@ -1135,13 +1050,12 @@ impl Waku {
                             let boss_face = boss_face.clone();
                             let identity = boss_identity.clone();
                             let name = boss_identity.name.clone();
-                            let detail = boss_detail.clone();
                             move |_, _| {
                                 target_row(
                                     boss_face.clone(),
                                     &identity,
                                     &name,
-                                    detail.clone(),
+                                    None,
                                     boss_selected,
                                     &theme,
                                 )

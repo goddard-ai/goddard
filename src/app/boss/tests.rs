@@ -2015,48 +2015,7 @@ fn employee_composer_retry_keeps_identity_and_stale_replies_keep_newer_submissio
 }
 
 #[test]
-fn employee_composer_interaction_requires_the_current_chats_explicit_switch() {
-    let viewed = Uuid::new_v4();
-    let other = Uuid::new_v4();
-    let context = BossCommandContext::Employee(viewed);
-    assert!(employee_composer_interaction(
-        &context,
-        Some(viewed),
-        Some(viewed),
-        true
-    ));
-    for (selected, target, switched) in [
-        (Some(viewed), Some(viewed), false), // ordinary/global pick
-        (Some(other), Some(viewed), true),   // another chat
-        (Some(viewed), Some(other), true),   // another employee
-        (Some(viewed), None, true),          // switched back to Boss
-        (None, Some(viewed), true),
-    ] {
-        assert!(!employee_composer_interaction(
-            &context, selected, target, switched
-        ));
-    }
-    let deliverable = BossCommandContext::Deliverable {
-        path: PathBuf::from("report.md"),
-        name: "Report".into(),
-        directory: false,
-    };
-    assert!(!employee_composer_interaction(
-        &deliverable,
-        Some(viewed),
-        Some(viewed),
-        true
-    ));
-}
-
-/// An employee chat's composer names only the boss and its own
-/// employee: a pick made for a colleague elsewhere resolves unpicked
-/// while the command answers to this page — the send commands the
-/// boss rather than landing on a recipient the menu cannot offer.
-/// The chat's own employee keeps its pick, live or stale, and other
-/// armed contexts keep the whole roster's picks.
-#[test]
-fn employee_chat_composer_target_scopes_the_pick_to_its_employee() {
+fn employee_composer_always_targets_its_chat_employee() {
     let chat = Uuid::new_v4();
     let coworker = Uuid::new_v4();
     let employee_context = BossCommandContext::Employee(chat);
@@ -2065,29 +2024,18 @@ fn employee_chat_composer_target_scopes_the_pick_to_its_employee() {
         name: "Summary".into(),
         directory: false,
     };
-    // The chat's own employee keeps its pick — live or stale.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Live(chat)),
-        ComposerTargetPick::Live(id) if id == chat
-    ));
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Stale(chat)),
-        ComposerTargetPick::Stale(id) if id == chat
-    ));
-    // A colleague's pick — live or stale — reads unpicked on this page.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Live(coworker)),
-        ComposerTargetPick::Unpicked
-    ));
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Stale(coworker)),
-        ComposerTargetPick::Unpicked
-    ));
-    // Nothing picked stays unpicked.
-    assert!(matches!(
-        composer_target_pick_for_context(&employee_context, ComposerTargetPick::Unpicked),
-        ComposerTargetPick::Unpicked
-    ));
+    for pick in [
+        ComposerTargetPick::Unpicked,
+        ComposerTargetPick::Live(chat),
+        ComposerTargetPick::Stale(chat),
+        ComposerTargetPick::Live(coworker),
+        ComposerTargetPick::Stale(coworker),
+    ] {
+        assert!(matches!(
+            composer_target_pick_for_context(&employee_context, pick),
+            ComposerTargetPick::Live(id) if id == chat
+        ));
+    }
     // Other armed contexts keep the whole roster's picks.
     assert!(matches!(
         composer_target_pick_for_context(
