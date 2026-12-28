@@ -1538,6 +1538,18 @@ fn place_event(
         None
     };
     let question_row = question.and_then(|prompt| rows.iter().position(|row| row.id == prompt.id));
+    let proposal_anchor = event.content.is_proposal().then(|| {
+        let request_rows: std::collections::HashSet<_> = state.chat_events.iter()
+            .filter(|update| update.request_id == event.request_id)
+            .map(|update| update.id)
+            .chain(state.chat_prompts.iter()
+                .filter(|prompt| prompt.routing.request_id() == Some(event.request_id))
+                .map(|prompt| prompt.id))
+            .chain([event.request_id])
+            .chain(event.parent_id)
+            .collect();
+        rows.iter().rposition(|row| !row.repeated_context && request_rows.contains(&row.event_id))
+    }).flatten();
     let unread_boundary = saved.and_then(|position| {
         let unread = position.first_unread?;
         // The read position names an event, even when its original appearance
@@ -1572,7 +1584,13 @@ fn place_event(
     } else {
         None
     };
-    if let Some(position) = priority {
+    if let Some(boundary) = priority {
+        let position = proposal_anchor.map_or(boundary, |anchor| boundary.max(group_end(rows, anchor)));
+        // The request can extend beyond the usual priority insertion point.
+        if position > boundary {
+            appearance.priority_before = None;
+            appearance.priority_after = Some(rows[position - 1].id);
+        }
         let mut group = Vec::new();
         if let Some(question) = question {
             for event_id in question.reply_to.into_iter().chain([question.id]) {
@@ -1588,6 +1606,8 @@ fn place_event(
         }
         group.push(appearance);
         rows.splice(position..position, group);
+    } else if let Some(anchor) = proposal_anchor {
+        rows.insert(group_end(rows, anchor), appearance);
     } else if let Some(question) = question_row {
         // Keep earlier answers to this question together.
         let position = group_end(rows, question);
@@ -1605,6 +1625,48 @@ fn place_event(
 mod tests {
     use super::*;
     use waku_protocol::boss_chat::EventContent;
+
+    #[test]
+    fn boss_chat_places_proposals_after_request_updates() {
+        let request = Uuid::new_v4();
+        let event = |request_id, content| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            parent_id: Some(request_id),
+            created_at: 1,
+            project_id: None,
+            task_id: None,
+            outcome_id: None,
+            content,
+        };
+        let update = event(request, EventContent::Outcome { text: "Investigation complete".into() });
+        let other = Uuid::new_v4();
+        let proposal = event(request, EventContent::Answer {
+            text: "## Proposal\nApply the fix.".into(),
+            intent: None,
+        });
+        let mut state = BossService::disabled(Default::default()).document();
+        state.chat_prompts.push(Prompt {
+            id: request,
+            text: "Investigate".into(),
+            submitted_at: 1,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            reply_excerpt: None,
+            full_access_source: None,
+            routing: Routing::Pending,
+        });
+        state.chat_events.push(update.clone());
+        state.chat_appearances = [request, update.id, other].map(original_appearance).to_vec();
+
+        place_event(&mut state, &proposal, None);
+
+        assert_eq!(
+            state.chat_appearances.iter().map(|row| row.event_id).collect::<Vec<_>>(),
+            [request, update.id, proposal.id, other],
+        );
+    }
 
     #[test]
     fn planning_work_replaces_only_its_launch_turn_answer() {

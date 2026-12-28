@@ -1,0 +1,1 @@
+- Boss Chat places proposals after the latest update for their request.
