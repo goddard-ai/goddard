@@ -1,0 +1,1 @@
+- In One, archiving a remote task now protects worktrees still used by saved terminals, even when a damaged tab cannot be restored.

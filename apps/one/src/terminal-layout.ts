@@ -63,7 +63,7 @@ export function savedTerminalLayoutUses(
   scope: string,
   owners: readonly string[],
   workspace: string,
-  transport?: string,
+  target?: { transport: string } | { owner: string; cwd: string },
 ) {
   const raw = storage.getItem(key(scope))
   if (raw === null) return false
@@ -80,12 +80,17 @@ export function savedTerminalLayoutUses(
       remote?: unknown
       remoteCwd?: unknown
     }
-    if ('remote' in terminal) {
+    // Task docks encode their host in the storage scope. Standalone
+    // remote panes share a desktop layout and carry their own transport.
+    if (target && 'owner' in target) {
+      if ('remote' in terminal || terminal.owner !== target.owner || terminal.cwd !== target.cwd)
+        throw new Error('Saved terminal does not match its remote task')
+    } else if ('remote' in terminal) {
       if (!validHost(terminal.remote) || !checkPath(terminal.remoteCwd))
         throw new Error('Invalid remote terminal')
-      if (terminal.remote.transport !== transport) return false
+      if (terminal.remote.transport !== target?.transport) return false
       terminal.cwd = terminal.remoteCwd
-    } else if (transport) return false
+    } else if (target) return false
     if (
       !checkPath(terminal.cwd) ||
       (terminal.directory != null && !checkPath(terminal.directory)) ||

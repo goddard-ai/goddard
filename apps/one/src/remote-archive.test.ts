@@ -440,6 +440,34 @@ test('a saved remote terminal holds its worktree after an app restart', async ()
   }
 })
 
+test('remote cleanup checks saved pane ownership even when restoration would skip the pane', async () => {
+  const f = await fixture()
+  try {
+    const transport = await f.remotes.terminalScopeFor('host', f.target.identity)
+    const scope = JSON.stringify([transport, 'other', '/repo'])
+    const key = 'goddard.one.terminal-layout.v1:' + encodeURIComponent(scope)
+    const pane = { id: crypto.randomUUID(), owner: 'other', cwd: '/repo', directory: '/repo' }
+    const save = (terminals: object[]) => localStorage.setItem(key, JSON.stringify({ terminals }))
+    await f.archive()
+    for (const damaged of [
+      { ...pane, id: '', directory: '/branch/sub' },
+      { ...pane, directory: '/branch/sub' }, // Duplicate ID after a different first record.
+      { ...pane, id: crypto.randomUUID(), directory: '/repo/../branch' },
+      { ...pane, id: crypto.randomUUID(), owner: 'task' },
+      { ...pane, id: crypto.randomUUID(), cwd: '/wrong-root' },
+    ]) {
+      save([pane, damaged])
+      await f.catalogs.archives.drain()
+      expect(f.calls).not.toContain('removeWorktree')
+    }
+    save([pane])
+    await f.catalogs.archives.drain()
+    expect(f.calls.filter((op) => op === 'removeWorktree')).toHaveLength(1)
+  } finally {
+    await f.stop()
+  }
+})
+
 test('saved terminals on another remote host do not hold this host worktree', async () => {
   const f = await fixture()
   try {

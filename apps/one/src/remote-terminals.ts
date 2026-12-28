@@ -292,28 +292,16 @@ export function remoteSavedTerminalUses(
       continue
     }
     if (Array.isArray(parts) && (parts[0] === 'local' || parts[0] === 'external')) {
-      if (savedTerminalLayoutUses(storage, scope, ids, path, transport)) return true
+      if (savedTerminalLayoutUses(storage, scope, ids, path, { transport })) return true
       continue
     }
-    if (
-      !Array.isArray(parts) ||
-      parts.length !== 3 ||
-      parts[0] !== transport ||
-      typeof parts[1] !== 'string' ||
-      typeof parts[2] !== 'string'
-    )
-      continue
-    const owner = parts[1]
-    const layout = readTerminalLayout(storage, scope, [{ id: owner }], () => false)
-    if (
-      layout.terminals.some(
-        (pane) =>
-          ids.includes(owner) ||
-          insideWorkspace(pane.cwd, path) ||
-          insideWorkspace(pane.shell.workingDirectory, path),
-      )
-    )
-      return true
+    if (!Array.isArray(parts) || parts[0] !== transport) continue
+    const [, owner, cwd] = parts
+    if (parts.length !== 3 || typeof owner !== 'string' || !owner || typeof cwd !== 'string')
+      throw new Error('Invalid remote terminal scope')
+    // Restoration skips invalid and duplicate pane IDs. Cleanup must still
+    // honor the owner and working directory of every saved pane.
+    if (savedTerminalLayoutUses(storage, scope, ids, path, { owner, cwd })) return true
   }
   return false
 }
