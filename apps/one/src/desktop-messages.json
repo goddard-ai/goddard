@@ -1744,6 +1744,11 @@
     "ja": "音声",
     "zh-CN": "语音"
   },
+  "common.rename": {
+    "en": "Rename",
+    "ja": "名前を変更",
+    "zh-CN": "重命名"
+  },
   "session.incognito": {
     "en": "Temporary",
     "ja": "一時",
@@ -4668,6 +4673,11 @@
     "en": "Boss chat cleared",
     "ja": "Boss チャットをクリアしました",
     "zh-CN": "Boss 聊天已清空"
+  },
+  "boss.new_face": {
+    "en": "New face",
+    "ja": "新しい顔",
+    "zh-CN": "新面孔"
   },
   "boss.plan_finalize": {
     "en": "Finalize plan",

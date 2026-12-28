@@ -1,0 +1,1 @@
+- Double-click the name or avatar in a managed chat header in One to rename Boss, Counsel, or an employee or give them a new face.

@@ -2,6 +2,7 @@ import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type R
 import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
+import { ManagedHeader } from './managed-header'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -2069,7 +2070,8 @@ function DesktopWorkspace() {
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
   const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
   useEffect(() => chats.observe(), [chats])
-  const chatRows = useSnapshot(chats.state).rows
+  const localRoster = useSnapshot(chats.state)
+  const chatRows = localRoster.rows
   const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
   const [chatHosts, setChatHosts] = useState<RemoteChatHost[]>([])
   useEffect(() => {
@@ -6635,6 +6637,23 @@ function DesktopWorkspace() {
   const overlayPanelWidth = browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
     ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
+  const member = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
+    ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
+    : undefined
+  const managedHeader = member && panelClient && (
+    <ManagedHeader
+      key={JSON.stringify([pageScope, member.identity.id, member.identity.name])}
+      client={panelClient}
+      member={member}
+      current={() => remoteSelected
+        ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
+          workspaceCatalogs.current === remoteWorkspace.catalogs &&
+          ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
+        : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member.sessionId}
+      refresh={selectedChatHost?.chats.refresh ?? chats.refresh}
+      report={setWorkspaceError}
+    />
+  )
   const introduction = !selectedTerminalId && !inboxOpen && !projectFile && !showWatch &&
     chatRows.some(row => row.role === 'boss') && panelTask?.boss_managed &&
     chatIntroFor(remoteSelected ? selectedChatHost?.rows ?? [] : chatRows, panelTask.id, chatIntros)
@@ -7278,6 +7297,7 @@ function DesktopWorkspace() {
               ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
+            managedHeader={managedHeader}
             chatIntro={chatIntro}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
@@ -7337,11 +7357,11 @@ function DesktopWorkspace() {
           />
         )}
         <header className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : 'task-header'}>
-          {selectedTask && (
+          {selectedTask && ((!remoteSelected && managedHeader) || (
             <span className={styles.taskTitle}>
               {taskTitle(selectedTask.title, selectedTask.auto_title)}
             </span>
-          )}
+          ))}
           {gitCwd && connectedClient && selectedTask && !selectedTask.boss_managed &&
             !selectedTerminalId && !remoteSelected && !inboxOpen && !projectFile && (
               <TaskChangeButton client={connectedClient} task={selectedTask} cwd={gitCwd} onReview={openTaskReview} />

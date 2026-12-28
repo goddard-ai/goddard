@@ -2,6 +2,8 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'boss.group',
+  'boss.new_face',
+  'common.rename',
   'boss.intro_title',
   'boss.intro_description',
   'boss.intro_example',

@@ -84,6 +84,7 @@ export function RemoteTranscript({
   counselCards,
   openCounsel,
   clearChat,
+  managedHeader,
   chatIntro,
   projectName,
   turnNavigation,
@@ -116,6 +117,7 @@ export function RemoteTranscript({
 }: RemoteTerminalProps & {
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
+  managedHeader?: React.ReactNode
   chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
@@ -441,9 +443,11 @@ export function RemoteTranscript({
   return (
     <>
       <header className="task-header">
-        <span className={home.taskTitle}>
-          {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
-        </span>
+        {managedHeader || (
+          <span className={home.taskTitle}>
+            {title && title !== 'New task' ? title : task.auto_title?.trim() || 'New Task'}
+          </span>
+        )}
         {git && !task.boss_managed && (
           <TaskChangeButton client={git.client} task={git.task} cwd={git.target.cwd}
             onReview={request => { if (git.current()) onReview(request) }} />

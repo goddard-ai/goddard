@@ -1,3 +1,4 @@
+import { managedMembers, type ManagedMember } from './managed-identity'
 import { createAdvice } from './counsel'
 import {
   bossRequest,
@@ -59,14 +60,18 @@ function enabled(flags: DaemonSettings, role: ChatRole) {
 }
 
 async function chatRows(client: WakuClient, flags: DaemonSettings) {
-  if (!enabled(flags, 'boss')) return { rows: [], counsel: null }
+  if (!enabled(flags, 'boss')) return { rows: [], counsel: null, members: {} }
   const result = await bossRequest(client, { type: 'view' })
   if (result.type !== 'state') throw new Error('Could not load managed chats.')
   const { identity, sessionId, counsel } = result.state
   const rows: ChatRow[] = [{ role: 'boss', identity, sessionId }]
   if (enabled(flags, 'counsel') && counsel)
     rows.push({ role: 'counsel', identity: counsel.identity, sessionId: counsel.sessionId })
-  return { rows, counsel: enabled(flags, 'counsel') ? counsel : null }
+  return {
+    rows,
+    counsel: enabled(flags, 'counsel') ? counsel : null,
+    members: managedMembers(result.state, enabled(flags, 'counsel')),
+  }
 }
 
 // LoadTaskState deliberately omits the daemon's private Boss project.
@@ -163,7 +168,10 @@ export function mergeChat(sessions: AgentSession[], chat: AgentSession) {
 }
 
 export function managedChats(client: WakuClient | null) {
-  const state = proxy<{ rows: ChatRow[] }>({ rows: [] })
+  const state = proxy<{ rows: ChatRow[]; members: Record<string, ManagedMember> }>({
+    rows: [],
+    members: {},
+  })
   let refresh = () => {}
   const advice = createAdvice(client, () => refresh())
   function observe() {
@@ -187,10 +195,11 @@ export function managedChats(client: WakuClient | null) {
         const latest = flags ?? (await settings(owner))
         if (stopped || visit !== version) return
         flags = latest
-        const { rows, counsel } = await chatRows(owner, latest)
-        if (!stopped && visit === version) advice.apply(counsel)
-        if (!stopped && visit === version && JSON.stringify(state.rows) !== JSON.stringify(rows))
-          state.rows = rows
+        const { rows, counsel, members } = await chatRows(owner, latest)
+        if (stopped || visit !== version) return
+        advice.apply(counsel)
+        if (JSON.stringify(state.rows) !== JSON.stringify(rows)) state.rows = rows
+        if (JSON.stringify(state.members) !== JSON.stringify(members)) state.members = members
       } catch {
         // A transient roster failure should not remove an open chat.
       } finally {
@@ -215,6 +224,11 @@ export function managedChats(client: WakuClient | null) {
       version++
       flags = next
       if (!enabled(next, 'counsel')) advice.apply(null)
+      if (!enabled(next, 'boss')) state.members = {}
+      else if (!enabled(next, 'counsel')) {
+        for (const member of Object.values(state.members))
+          if (member.role === 'counsel') delete state.members[member.sessionId]
+      }
       state.rows = state.rows.filter((row) => enabled(next, row.role))
       void load()
     })
@@ -222,6 +236,7 @@ export function managedChats(client: WakuClient | null) {
     const connection = owner.subscribeConnectionState((status) => {
       version++
       advice.apply(null)
+      state.members = {}
       state.rows = []
       flags = undefined
       if (status === 'connected') void load()
