@@ -6322,6 +6322,20 @@ impl Waku {
         };
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
+        let aria_label = format!("{} · {title} · {status}", tr!("boss.open_request"));
+        let status_indicator = if request.status == RequestStatus::Completed {
+            icon("icons/check.svg", 14.0, theme.text_secondary)
+                .flex_none()
+                .into_any_element()
+        } else {
+            div()
+                .flex_none()
+                .text_size(sp(12.0))
+                .line_height(sp(16.0))
+                .text_color(theme.text_secondary)
+                .child(status)
+                .into_any_element()
+        };
         let link = transcript_employee_card(theme)
             .id(SharedString::from(id.clone()))
             .debug_selector(move || id.clone())
@@ -6332,7 +6346,7 @@ impl Waku {
                     .bg(theme.focus_highlight())
                     .border_color(theme.text_secondary)
             })
-            .aria_label(format!("{} · {title} · {status}", tr!("boss.open_request")))
+            .aria_label(aria_label)
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .on_activation(cx, move |this, _, cx| {
                 this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
@@ -6350,35 +6364,40 @@ impl Waku {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_size(sp(13.0))
-                            .line_height(sp(16.0))
-                            .child(state.identity.name.clone()),
-                    )
-                    .when(request.status == RequestStatus::Active, |row| {
-                        row.child(motion::spin_slow(icon(
-                            "icons/loader-circle.svg",
-                            12.0,
-                            theme.text_secondary,
-                        )))
-                    })
-                    .child(
-                        div()
-                            .flex_none()
-                            .text_size(sp(12.0))
-                            .line_height(sp(16.0))
-                            .text_color(theme.text_secondary)
-                            .child(status),
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(sp(13.0))
+                                            .line_height(sp(16.0))
+                                            .child(state.identity.name.clone()),
+                                    )
+                                    .when(request.status == RequestStatus::Active, |row| {
+                                        row.child(motion::spin_slow(icon(
+                                            "icons/loader-circle.svg",
+                                            12.0,
+                                            theme.text_secondary,
+                                        )))
+                                    })
+                                    .child(status_indicator),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(sp(12.0))
+                                    .line_height(sp(16.0))
+                                    .child(title),
+                            ),
                     ),
-            )
-            .child(
-                div()
-                    .pl(px(36.0))
-                    .truncate()
-                    .text_size(sp(12.0))
-                    .line_height(sp(16.0))
-                    .child(title),
             );
         let target = ReplyTarget { event_id: prompt.id, appearance_id: prompt.id };
         let mut actions = div().flex().items_center().gap(px(4.0)).child(self.chat_reply_control(
