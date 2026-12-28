@@ -462,7 +462,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(if boss_chat { 9. } else { 7. }))
-            .when(boss_chat, |row| row.relative().top(px(-2.)).ml(px(4.)))
+            .when(boss_chat, |row| row.ml(px(4.)))
             .min_w_0()
             .child(avatar)
             .child(name)

@@ -1,0 +1,1 @@
+- Vertically centered the Boss Chat avatar and name alongside the title-bar controls.
