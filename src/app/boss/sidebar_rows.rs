@@ -125,7 +125,6 @@ impl Waku {
                         .cursor_pointer()
                         .focus_visible(|style| style.bg(theme.focus_highlight()))
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .aria_label(label.clone())
                         .tooltip(Tooltip::text(label))
                         .on_activation(cx, move |this, _, cx| {
@@ -162,7 +161,6 @@ impl Waku {
                     .group_hover(row_group, |style| style.opacity(1.0))
                     .focus_visible(|style| style.opacity(1.0).bg(theme.focus_highlight()))
                     .hover(|style| style.bg(theme.overlay))
-                    .active(|style| style.bg(theme.overlay_strong))
                     .aria_label(tr!("boss.brain_label"))
                     .tooltip(Tooltip::text(tr!("boss.brain_label")))
                     .on_activation(cx, move |this, window, cx| {
@@ -700,7 +698,6 @@ impl Waku {
                 .group_hover(group_name.clone(), |style| style.w(px(20.0)).opacity(1.0))
                 .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
                 .hover(|style| style.bg(theme.overlay))
-                .active(|style| style.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text_with_action(
                     tr!("session.archive"),
                     &ArchiveSession,

@@ -2234,7 +2234,6 @@ impl Waku {
             .justify_center()
             .cursor_default()
             .hover(|element| element.bg(theme.overlay))
-            .active(|element| element.bg(theme.overlay_strong))
             .tooltip(Tooltip::text_with_action(
                 tr!("menu.toggle_sidebar"),
                 &ToggleSidebar,
@@ -2355,7 +2354,6 @@ impl Waku {
             .when(enabled, |element| {
                 element
                     .hover(|element| element.bg(theme.overlay))
-                    .active(|element| element.bg(theme.overlay_strong))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -2430,7 +2428,6 @@ impl Waku {
             .when(enabled, |element| {
                 element
                     .hover(|element| element.bg(theme.overlay))
-                    .active(|element| element.bg(theme.overlay_strong))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                         cx.stop_propagation();
                     })
@@ -2518,7 +2515,6 @@ impl Waku {
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .when(menu_open, |element| element.bg(theme.overlay_strong))
                 .hover(|element| element.bg(theme.overlay))
-                .active(|element| element.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text(tr!("sidebar.options")))
                 .child(icon("icons/ellipsis.svg", 14.0, theme.text_secondary)),
             "sidebar-options-menu",
@@ -2707,7 +2703,6 @@ impl Waku {
             .cursor_default()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .hover(|element| element.bg(theme.accent.opacity(0.85)))
-            .active(|element| element.bg(theme.accent.opacity(0.7)))
             .child(
                 div()
                     .size(px(20.0))
@@ -2856,7 +2851,6 @@ impl Waku {
                 element.bg(theme.sidebar_item_background)
             })
             .hover(|element| element.bg(theme.overlay))
-            .active(|element| element.bg(theme.overlay_strong))
             .tooltip(Tooltip::text_with_action(
                 tr!("sidebar.automations"),
                 &ToggleAutomationsPage,
@@ -3190,7 +3184,6 @@ impl Waku {
                             .justify_center()
                             .cursor_default()
                             .hover(|element| element.bg(theme.overlay))
-                            .active(|element| element.bg(theme.overlay_strong))
                             .tooltip(Tooltip::text_with_action(
                                 tr_cow!("common.settings"),
                                 &OpenSettings,
@@ -3214,7 +3207,6 @@ impl Waku {
                             .justify_center()
                             .cursor_default()
                             .hover(|element| element.bg(theme.overlay))
-                            .active(|element| element.bg(theme.overlay_strong))
                             .tooltip(Tooltip::text(tr!("shortcuts.title")))
                             .child(icon("icons/keyboard.svg", 14.0, theme.text_tertiary))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -3619,7 +3611,6 @@ impl Waku {
                 .justify_center()
                 .cursor_default()
                 .hover(|element| element.bg(theme.overlay))
-                .active(|element| element.bg(theme.overlay_strong))
                 .tooltip(Tooltip::text(tr!(
                     "friends.transfers_active",
                     count = count
@@ -6383,7 +6374,6 @@ impl Waku {
                             style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                         })
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .tooltip(if group == SidebarGroup::Terminals {
                             Tooltip::text_with_hint(
                                 tr!("right_panel.new_terminal"),
@@ -6468,7 +6458,6 @@ impl Waku {
                                 style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                             })
                             .hover(|style| style.bg(theme.overlay))
-                            .active(|style| style.bg(theme.overlay_strong))
                             .aria_label(tr!("sidebar.deliverables_view_all"))
                             .tooltip(Tooltip::text(tr!("sidebar.deliverables_view_all")))
                             .child(icon("icons/brain.svg", 14.0, theme.text_secondary))
@@ -6552,7 +6541,6 @@ impl Waku {
                             style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight())
                         })
                         .hover(|style| style.bg(theme.overlay))
-                        .active(|style| style.bg(theme.overlay_strong))
                         .aria_label(tr!("sidebar.group_option_peek"))
                         .tooltip(Tooltip::text(tr!("sidebar.group_option_peek")))
                         .child(icon(
@@ -6649,7 +6637,6 @@ impl Waku {
         )
         .focus_visible(|style| style.bg(theme.focus_highlight()))
         .hover(|style| style.bg(theme.sidebar_item_background))
-        .active(|style| style.bg(theme.overlay_strong))
         .child(
             div()
                 .flex_1()
@@ -8428,7 +8415,6 @@ impl Waku {
             })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
             .tooltip(Tooltip::text_with_action(
                 tr!("session.archive"),
                 &ArchiveSession,
@@ -8480,7 +8466,6 @@ impl Waku {
             })
             .focus_visible(|style| style.w(px(20.0)).opacity(1.0).bg(theme.focus_highlight()))
             .hover(|style| style.bg(theme.overlay))
-            .active(|style| style.bg(theme.overlay_strong))
             .when(!alt_effective, |element| {
                 element.tooltip(Tooltip::text_with_action(
                     if pinned {
@@ -9465,7 +9450,6 @@ impl Waku {
                                 .text_color(theme.text_secondary)
                                 .text_size(sp(12.5))
                                 .hover(|element| element.bg(theme.overlay))
-                                .active(|element| element.bg(theme.overlay_strong))
                                 .child(icon("icons/x.svg", 11.0, theme.text_tertiary))
                                 .child(tr_cow!("project.no_project"))
                                 .on_click(cx.listener(|this, _, _, cx| {

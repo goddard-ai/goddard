@@ -1,9 +1,10 @@
 //! Shared desktop roles. Geometry is authored at the default UI font size.
 use crate::theme::{Theme, hairline, sp};
 use gpui::{
-    Bounds, BoxShadow, Div, FontWeight, Hsla, PathBuilder, Pixels, Stateful, black, canvas, div,
-    point, prelude::*, px, transparent_black,
+    Animation, AnimationExt, Bounds, BoxShadow, Div, FontWeight, Hsla, PathBuilder, Pixels,
+    Stateful, black, canvas, div, point, prelude::*, px, transparent_black,
 };
+use std::time::Duration;
 use waku_client::persistence::{DEFAULT_UI_FONT_SIZE, sanitized_ui_font_size};
 
 #[derive(Clone, Copy)]
@@ -147,7 +148,18 @@ impl SidebarRowStyle for Stateful<Div> {
         if selected && !multi_selected {
             // Keep the selected fill on hover. A focus ring outside the fill
             // preserves both the selection and the row's layout.
-            self.raised_card(theme, Card::Selected)
+            let card = div()
+                .raised_card(theme, Card::Selected)
+                .absolute()
+                .inset_0()
+                .with_animation(
+                    "sidebar-selection",
+                    Animation::new(Duration::from_millis(100)),
+                    |card, progress| card.opacity(progress),
+                );
+            self.relative()
+                .rounded(px(12.))
+                .child(card)
                 .focus_visible(|style| {
                     style.shadow(vec![BoxShadow {
                         color: theme.accent_text.into(),
@@ -158,25 +170,22 @@ impl SidebarRowStyle for Stateful<Div> {
                     }])
                 })
         } else {
-            let (hover, active) = if multi_selected {
-                (theme.accent.opacity(0.2), theme.accent.opacity(0.26))
+            let hover = if multi_selected {
+                theme.accent.opacity(0.2)
             } else {
-                (
-                    theme.sidebar_item_background.opacity(0.6),
-                    theme.overlay_strong,
-                )
+                theme.sidebar_item_background.opacity(0.6)
             };
             self.relative()
                 .when(multi_selected, |row| row.bg(theme.accent.opacity(0.14)))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
                 .hover(|style| style.bg(transparent_black()))
                 .active(|style| style.bg(transparent_black()))
-                .child(sidebar_pointer_highlight(hover, active))
+                .child(sidebar_pointer_highlight(hover))
         }
     }
 }
 
-fn sidebar_pointer_highlight(hover: Hsla, active: Hsla) -> Stateful<Div> {
+fn sidebar_pointer_highlight(hover: Hsla) -> Stateful<Div> {
     div()
         .id("sidebar-pointer-highlight")
         .absolute()
@@ -185,7 +194,7 @@ fn sidebar_pointer_highlight(hover: Hsla, active: Hsla) -> Stateful<Div> {
         // inherits the color, so the row's labels keep their own text styles.
         .text_color(transparent_black())
         .hover(|style| style.text_color(hover))
-        .active(|style| style.text_color(active))
+        .active(|style| style.text_color(hover))
         .child(
             canvas(
                 |_, _, _| (),
