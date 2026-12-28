@@ -232,3 +232,93 @@ test('empty-field steering skips hidden, daemon and transcript rows and stays on
     else Reflect.deleteProperty(globalThis, 'localStorage')
   }
 })
+
+test('pending writes display once and stay noninteractive until a matching acknowledgement', async () => {
+  const session = { ...newTask('p'), status: 'working' as const }
+  const store = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+  )
+  const writes: QueuedMessage[] = []
+  const saved: QueuedMessage[] = []
+  const replies: ((ok: boolean) => void)[] = []
+  store.setClient({
+    connected: true,
+    async request(command: Command) {
+      if (command.type === 'hydrateSession')
+        return { type: 'session', session: { ...session, queued_messages: saved.slice() } }
+      if (command.type !== 'setDesktopQueuedPrompt' || !command.message)
+        throw new Error(command.type)
+      const message = command.message
+      writes.push(message)
+      return new Promise((resolve) =>
+        replies.push((ok) => {
+          if (ok) saved.push(message)
+          resolve({ type: ok ? 'ack' : 'error' })
+        }),
+      )
+    },
+  } as unknown as WakuClient)
+  const first = store.enqueue(session, 'one')
+  const second = store.enqueue(session, 'two')
+  const pending = () => store.pendingWrites[session.id]?.map((row) => row.content) ?? []
+  expect(writes.map((row) => row.content)).toEqual(['one'])
+  expect(pending()).toEqual(['one', 'two'])
+  expect(store.queues[session.id]).toBeUndefined()
+  const row = writes[0]!
+  const render = (queue: QueuedMessage[], hidden = new Set<string>()) =>
+    queueCardRows(session.id, queue, null, null, false, hidden, [row])
+  expect(render([])[0]?.saving).toBe(true)
+  expect(render([row])).toHaveLength(1)
+  expect(render([row])[0]?.saving).toBe(true)
+  expect(render([row], new Set([row.id]))).toEqual([])
+  await expect(store.remove(session.id, row.id)).rejects.toThrow('finish saving')
+  await expect(store.steer(session.id, row.id)).rejects.toThrow('finish saving')
+  await expect(store.edit(session.id, row.id, async () => {})).rejects.toThrow('finish updating')
+  replies[0]!(true)
+  await first
+  expect(writes.map((row) => row.content)).toEqual(['one', 'two'])
+  expect(pending()).toEqual(['two'])
+  expect(store.queues[session.id]?.map((row) => row.content)).toEqual(['one'])
+  replies[1]!(false)
+  await expect(second).rejects.toThrow('may have completed')
+  expect(pending()).toEqual([])
+  expect(store.queues[session.id]?.map((row) => row.content)).toEqual(['one'])
+  store.setClient(null)
+})
+
+test('a stale save cannot publish or remove pending rows on a replacement connection', async () => {
+  const session = newTask('project')
+  const store = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+  )
+  function connect() {
+    let finish!: () => void
+    store.setClient({
+      connected: true,
+      async request(command: Command) {
+        if (command.type === 'hydrateSession') return { type: 'session', session }
+        return new Promise((resolve) => {
+          finish = () => resolve({ type: 'ack' })
+        })
+      },
+    } as unknown as WakuClient)
+    return () => finish()
+  }
+  const finishOld = connect()
+  const old = store.enqueue(session, 'old')
+  const finishNext = connect()
+  expect(store.pendingWrites[session.id]).toBeUndefined()
+  const next = store.enqueue(session, 'next')
+  finishOld()
+  await expect(old).rejects.toThrow('connection changed')
+  expect(store.pendingWrites[session.id]?.map((row) => row.content)).toEqual(['next'])
+  expect(store.queues[session.id]).toBeUndefined()
+  finishNext()
+  await next
+  expect(store.pendingWrites[session.id]).toBeUndefined()
+  store.setClient(null)
+})

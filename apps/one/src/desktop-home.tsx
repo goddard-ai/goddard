@@ -8392,6 +8392,7 @@ function DesktopWorkspace() {
             boss={member?.role === 'boss'}
             employee={!!employeeRoute}
             busy={needsFollowUpQueue(selectedTask)}
+            pendingWrites={followUps.pendingWrites[selectedTask.id] as readonly QueuedMessage[] | undefined}
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
             transcriptMessageIds={transcriptMessageIds}
             error={followUps.errors[selectedTask.id]}

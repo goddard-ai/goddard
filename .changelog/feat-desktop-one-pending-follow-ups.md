@@ -1,0 +1,1 @@
+- In One, queued follow-ups appear while saving and their controls become available once the daemon confirms the save.

@@ -25,6 +25,7 @@ export function queueCardRows(
   saved: SavedTranscript | null,
   boss: boolean,
   transcript: ReadonlySet<string>,
+  pending: readonly QueuedMessage[] = [],
 ) {
   const source =
     live?.id === taskId
@@ -44,11 +45,18 @@ export function queueCardRows(
         agent,
       )
     : user.filter((row) => !isAgentQueuedMessage(row))
+  const saving = new Set(pending.map((row) => row.id))
+  if (pending.length) {
+    const known = new Set(merged.map((row) => row.id))
+    for (const row of pending) if (!known.has(row.id)) merged.push(row)
+  }
   return merged.flatMap((message) => {
     const daemon = isAgentQueuedMessage(message)
     if (transcript.has(message.id)) return []
     const continuation = isQueueContinuation(message)
-    return message.hidden && !continuation ? [] : [{ message, daemon, continuation }]
+    return message.hidden && !continuation
+      ? []
+      : [{ message, daemon, continuation, saving: saving.has(message.id) }]
   })
 }
 

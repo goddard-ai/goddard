@@ -23,6 +23,7 @@ export function FollowUpList({
   employee,
   busy,
   messages,
+  pendingWrites,
   error,
   remove,
   edit,
@@ -41,6 +42,7 @@ export function FollowUpList({
   boss: boolean
   employee: boolean
   messages: readonly QueuedMessage[]
+  pendingWrites?: readonly QueuedMessage[]
   error?: string
   remove: (id: string) => Promise<void>
   edit: (message: QueuedMessage) => Promise<void>
@@ -54,7 +56,15 @@ export function FollowUpList({
   const [pending, setPending] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
   const locale = useContext(DesktopLanguage)
-  const visible = queueCardRows(taskId, messages, live, saved, boss, transcriptMessageIds)
+  const visible = queueCardRows(
+    taskId,
+    messages,
+    live,
+    saved,
+    boss,
+    transcriptMessageIds,
+    pendingWrites,
+  )
   if (!visible.length && !error && !localError) return null
   const removeLabel = desktopText(locale, 'composer.remove_followup')
   const editLabel = desktopText(locale, 'composer.edit_in_composer')
@@ -62,9 +72,10 @@ export function FollowUpList({
     <section aria-label="Queued messages" className={styles.root}>
       {visible.length > 0 && (
         <div className={styles.card}>
-          {visible.map(({ message, daemon, continuation }, index) => {
+          {visible.map(({ message, daemon, continuation, saving }, index) => {
             const disabled = pending !== null || !!steering[message.id]
             const editable =
+              !saving &&
               !daemon &&
               !continuation &&
               (canEditQueuedFollowUp(message) || canEditAnnotations(message))
@@ -115,7 +126,12 @@ export function FollowUpList({
               </>
             )
             return (
-              <div key={message.id} className={styles.item} data-first={index === 0}>
+              <div
+                key={message.id}
+                className={styles.item}
+                data-first={index === 0}
+                aria-busy={saving}
+              >
                 {editable ? (
                   <Edit type="button" disabled={disabled} aria-label={editLabel} onClick={restore}>
                     {body}
@@ -123,68 +139,76 @@ export function FollowUpList({
                 ) : (
                   <div className={styles.readOnly}>{body}</div>
                 )}
-                <div className={styles.controls}>
-                  {steerable && (
+                {!saving && (
+                  <div className={styles.controls}>
+                    {steerable && (
+                      <Tooltip.Root>
+                        <Tooltip.Trigger
+                          render={
+                            <Action
+                              type="button"
+                              disabled={disabled}
+                              onClick={() =>
+                                run(() => steer(message.id, busy ? undefined : message))
+                              }
+                            />
+                          }
+                        >
+                          <FollowUpIcon name="corner-down-right" size={11} />
+                          {desktopText(locale, 'composer.steer')}
+                        </Tooltip.Trigger>
+                        <Tooltip.Popup className={hint.tooltip}>
+                          {desktopText(
+                            locale,
+                            busy ? 'composer.steer_current' : 'composer.send_queued',
+                          )}
+                        </Tooltip.Popup>
+                      </Tooltip.Root>
+                    )}
                     <Tooltip.Root>
                       <Tooltip.Trigger
                         render={
                           <Action
                             type="button"
+                            aria-label={removeLabel}
                             disabled={disabled}
-                            onClick={() => run(() => steer(message.id, busy ? undefined : message))}
+                            onClick={cancel}
                           />
                         }
                       >
-                        <FollowUpIcon name="corner-down-right" size={11} />
-                        {desktopText(locale, 'composer.steer')}
+                        <FollowUpIcon name="trash" />
                       </Tooltip.Trigger>
-                      <Tooltip.Popup className={hint.tooltip}>
-                        {desktopText(
-                          locale,
-                          busy ? 'composer.steer_current' : 'composer.send_queued',
-                        )}
-                      </Tooltip.Popup>
+                      <Tooltip.Popup className={hint.tooltip}>{removeLabel}</Tooltip.Popup>
                     </Tooltip.Root>
-                  )}
-                  <Tooltip.Root>
-                    <Tooltip.Trigger
-                      render={
-                        <Action
-                          type="button"
-                          aria-label={removeLabel}
+                    {!continuation && (
+                      <Menu.Root>
+                        <Menu.Trigger
+                          className={styles.action}
                           disabled={disabled}
-                          onClick={cancel}
-                        />
-                      }
-                    >
-                      <FollowUpIcon name="trash" />
-                    </Tooltip.Trigger>
-                    <Tooltip.Popup className={hint.tooltip}>{removeLabel}</Tooltip.Popup>
-                  </Tooltip.Root>
-                  {!continuation && (
-                    <Menu.Root>
-                      <Menu.Trigger
-                        className={styles.action}
-                        disabled={disabled}
-                        aria-label={desktopText(locale, 'composer.queued_message_actions')}
-                      >
-                        <FollowUpIcon name="ellipsis" size={12.5} />
-                      </Menu.Trigger>
-                      <Menu.Popup side="bottom" align="end" className={styles.menu}>
-                        {editable && (
-                          <Menu.Item className={styles.option} label={editLabel} onClick={restore}>
-                            <FollowUpIcon name="pencil" />
-                            {editLabel}
+                          aria-label={desktopText(locale, 'composer.queued_message_actions')}
+                        >
+                          <FollowUpIcon name="ellipsis" size={12.5} />
+                        </Menu.Trigger>
+                        <Menu.Popup side="bottom" align="end" className={styles.menu}>
+                          {editable && (
+                            <Menu.Item
+                              className={styles.option}
+                              label={editLabel}
+                              onClick={restore}
+                            >
+                              <FollowUpIcon name="pencil" />
+                              {editLabel}
+                            </Menu.Item>
+                          )}
+                          <Menu.Item className={styles.option} label={removeLabel} onClick={cancel}>
+                            <FollowUpIcon name="trash" />
+                            {removeLabel}
                           </Menu.Item>
-                        )}
-                        <Menu.Item className={styles.option} label={removeLabel} onClick={cancel}>
-                          <FollowUpIcon name="trash" />
-                          {removeLabel}
-                        </Menu.Item>
-                      </Menu.Popup>
-                    </Menu.Root>
-                  )}
-                </div>
+                        </Menu.Popup>
+                      </Menu.Root>
+                    )}
+                  </div>
+                )}
               </div>
             )
           })}

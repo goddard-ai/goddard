@@ -46,6 +46,7 @@ type State = {
   goals: Record<string, AgentSession['thread_goal']>
   observeGoal(task: AgentSession): void
   queues: Record<string, QueuedMessage[]>
+  pendingWrites: Record<string, QueuedMessage[]>
   previews: Record<string, QueuedMessage[]>
   errors: Record<string, string | undefined>
   steering: Record<string, boolean | undefined>
@@ -127,6 +128,7 @@ export function createFollowUpStore(
   let generation = 0
   const running = new Map<string, number>()
   const pending = new Set<string>()
+  const writes = new Map<string, Promise<void>>()
   const exclusive = new Map<string, 'rewind' | 'fork'>()
   const mutations = new Map<string, number>()
   const editing = new Set<string>()
@@ -154,6 +156,7 @@ export function createFollowUpStore(
     goals: {},
     observeGoal,
     queues: {},
+    pendingWrites: {},
     previews: {},
     errors: {},
     steering: {},
@@ -262,8 +265,10 @@ export function createFollowUpStore(
           mutations.has(taskId) || deliveryLedger.has(taskId, row.id)) return
       await mutate(taskId, () => steerSaved(owner, taskId, row.id, turnId))
     },
-    steer: (taskId, id, sendNow) => mutate(taskId, () =>
-      sendNow ? sendQueuedNow(taskId, id, sendNow) : steer(taskId, id)),
+    steer: (taskId, id, sendNow) => mutate(taskId, () => {
+      checkWrite(taskId, id)
+      return sendNow ? sendQueuedNow(taskId, id, sendNow) : steer(taskId, id)
+    }),
     retry,
     allowsComposerSend: (taskId: string, owner: WakuClient) => client === owner && !exclusive.has(taskId),
     beginExclusive,
@@ -306,6 +311,8 @@ export function createFollowUpStore(
     liveReadiness.clear()
     state$.goals = {}
     state$.queues = {}
+    state$.pendingWrites = {}
+    writes.clear()
     state$.errors = {}
     state$.steering = {}
   }
@@ -733,6 +740,44 @@ export function createFollowUpStore(
     }
   }
 
+  function checkWrite(taskId: string, id: string) {
+    if (state$.pendingWrites[taskId]?.some(row => row.id === id))
+      throw new Error('Wait for the follow-up to finish saving.')
+  }
+
+  // Only the queue card can see these rows until the daemon accepts them.
+  // Serialize per task so overlapping writes cannot reorder two submissions.
+  async function persistFollowUp(owner: WakuClient, taskId: string, message: QueuedMessage) {
+    const binding = generation
+    const previous = writes.get(taskId)
+    let release!: () => void
+    const done = new Promise<void>(resolve => { release = resolve })
+    writes.set(taskId, done)
+    state$.pendingWrites[taskId] = [...(state$.pendingWrites[taskId] ?? []), message]
+    try {
+      if (previous) await previous
+      if (binding !== generation || client !== owner)
+        throw new Error('The daemon connection changed.')
+      const reply = await owner.request(
+        { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
+        taskId,
+      )
+      if (binding === generation && reply.type === 'ack') {
+        const rows = state$.queues[taskId] ?? []
+        if (!rows.some(row => row.id === message.id)) state$.queues[taskId] = [...rows, message]
+      }
+      return reply
+    } finally {
+      if (binding === generation) {
+        const rest = state$.pendingWrites[taskId]?.filter(row => row.id !== message.id)
+        if (rest?.length) state$.pendingWrites[taskId] = rest
+        else delete state$.pendingWrites[taskId]
+      }
+      if (writes.get(taskId) === done) writes.delete(taskId)
+      release()
+    }
+  }
+
   async function enqueue(
     task: AgentSession,
     text: string,
@@ -793,6 +838,8 @@ export function createFollowUpStore(
         const saved = await saveClientQueue(current, task, message)
         if (generation === requestGeneration) armBossQueue(saved, current)
         response = { type: 'ack' }
+      } else if (!asSteer) {
+        response = await persistFollowUp(current, task.id, message)
       } else {
         response = await current.request(
           { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
@@ -941,6 +988,7 @@ export function createFollowUpStore(
   }
 
   async function remove(taskId: string, id: string) {
+    checkWrite(taskId, id)
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     const temporary = temporaryQueues.get(taskId)

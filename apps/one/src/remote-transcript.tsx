@@ -773,6 +773,7 @@ export function RemoteTranscript({
             busy={['connecting', 'working', 'waiting', 'background'].includes(task.status)}
             employee={!!employeeRoute}
             canEditAnnotations={message => queue.annotationDraft(sessionId, message) !== null}
+            pendingWrites={queue.pendingWrites[sessionId] as readonly QueuedMessage[] | undefined}
             messages={messages}
             transcriptMessageIds={visibleIds}
             error={queue.errors[sessionId]}
