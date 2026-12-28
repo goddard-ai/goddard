@@ -2,6 +2,7 @@ import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type R
 import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
+import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
 import { ManagedChatRows } from './managed-chat-rows'
@@ -6641,19 +6642,34 @@ function DesktopWorkspace() {
   const member = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
     ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
     : undefined
+  const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
+  const noticeGeneration = panelTask?.history_generation ?? 0
+  const rotationLog = useMemo(
+    () => noticeSession ? bossNotices(noticeSession, noticeGeneration) : undefined,
+    [noticeSession, noticeGeneration, panelClient, panelIdentity, selectionScope, panelTask?.incognito],
+  )
+  useEffect(() => {
+    if (!rotationLog || panelTask?.incognito || !selectionScope || !panelStorageScope) return
+    try {
+      rotationLog.attach(JSON.stringify([selectionScope, panelStorageScope]), localStorage)
+    } catch {
+      // Some hosts deny access to localStorage itself. Keep notices in memory.
+    }
+  }, [rotationLog, selectionScope, panelStorageScope, panelTask?.incognito])
   const managedVisit = () => remoteSelected
     ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
       workspaceCatalogs.current === remoteWorkspace.catalogs &&
       ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
     : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member?.sessionId
   const refreshManaged = selectedChatHost?.chats.refresh ?? chats.refresh
-  const bossLifecycle = member?.rotation && panelClient && (
+  const bossLifecycle = member?.rotation && panelClient && rotationLog && (
     <BossLifecycle
       key={JSON.stringify([pageScope, member.rotation.generation, member.rotation.rotationId, member.rotation.phase, member.rotation.since])}
       member={member}
       client={panelClient}
       current={managedVisit}
       refresh={refreshManaged}
+      onFailure={rotationLog.append}
     />
   )
   const managedHeader = member && panelClient && (
@@ -7327,6 +7343,7 @@ function DesktopWorkspace() {
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
             managedHeader={managedHeader}
             bossLifecycle={bossLifecycle}
+            bossNotices={rotationLog}
             chatIntro={chatIntro}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
@@ -7860,6 +7877,7 @@ function DesktopWorkspace() {
                   },
                 }
               : undefined}
+            bossNotices={remoteSelected ? undefined : rotationLog}
             reportTasks={taskState?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (connectedClientRef.current !== connectedClient ||

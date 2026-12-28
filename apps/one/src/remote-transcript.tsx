@@ -86,6 +86,7 @@ export function RemoteTranscript({
   clearChat,
   managedHeader,
   bossLifecycle,
+  bossNotices,
   chatIntro,
   projectName,
   turnNavigation,
@@ -120,6 +121,7 @@ export function RemoteTranscript({
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   managedHeader?: React.ReactNode
   bossLifecycle?: React.ReactNode
+  bossNotices?: React.ComponentProps<typeof TranscriptView>['bossNotices']
   chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
@@ -617,6 +619,7 @@ export function RemoteTranscript({
               if (current() && git.current() && git.client.connected) dock.runCommand(command)
             } : undefined}
             counsel={counselCards}
+            bossNotices={bossNotices}
             reportTasks={catalog?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (!current()) return

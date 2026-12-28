@@ -13,6 +13,7 @@ import railStyles from './transcript-rail.style'
 import { firstTranscriptMatch, turnDestination, type TurnNavigation } from './transcript-turn-navigation'
 import { waitDeadline } from './compaction-wait'
 import { CounselCard, type CounselCards } from './counsel-card'
+import { emptyBossNotices, withBossNotices, type BossNotices } from './boss-notices'
 import { emptyAdvice, spliceAdvice } from './counsel'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
@@ -167,6 +168,7 @@ export function TranscriptView({
   capturedCheckpoint,
   onLinkPress,
   reportTasks,
+  bossNotices,
   counsel,
   data,
   live,
@@ -223,6 +225,7 @@ export function TranscriptView({
   onTurnTail?: () => void
   revealLocalAttachments?: boolean
   counsel?: CounselCards
+  bossNotices?: BossNotices
   reportTasks?: readonly { id: string; title?: string; auto_title?: string | null; archived_at?: number | null }[]
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
@@ -326,6 +329,13 @@ export function TranscriptView({
     })
     return () => { unsubscribe(); stop?.() }
   }, [client, task.id, task.incognito, task.history_generation, worktreePath, landingDaemon, existingId])
+  const tailWindow = live?.window ?? (data.kind === 'window' ? data.window : undefined)
+  const tailSession = live?.session ?? (data.kind === 'legacy' ? data.session : null)
+  const notices = bossNotices?.sessionId === task.id ? bossNotices : undefined
+  const failures = useSnapshot(notices?.state ?? emptyBossNotices).items
+  useEffect(() => {
+    notices?.observe(tailSession, tailWindow)
+  }, [notices, tailSession, tailWindow, failures.length])
   const rows = useMemo(() => {
     const result = sourceRows.slice()
     const ids = new Set(result.map((row) => row.key))
@@ -341,8 +351,8 @@ export function TranscriptView({
         message: landingMessage as import('@waku/client').Message,
         partial: false,
       })
-    return result
-  }, [sourceRows, landingMessage])
+    return withBossNotices(result, failures, tailSession, tailWindow)
+  }, [sourceRows, landingMessage, failures, tailSession, tailWindow])
   const folds = useMemo(() => {
     const turns = live?.session.turns ?? (data.kind === 'window' ? data.window.turns : data.session.turns)
     const window = live?.window ?? (data.kind === 'window' ? data.window : undefined)
@@ -354,8 +364,6 @@ export function TranscriptView({
     const owner = key && folds.owners.get(key)
     return new Set(owner ? [owner] : [])
   })
-  const tailWindow = live?.window ?? (data.kind === 'window' ? data.window : undefined)
-  const tailSession = live?.session ?? (data.kind === 'legacy' ? data.session : null)
   const tailTurn = (tailSession?.turns ?? tailWindow?.turns)?.at(-1)
   const tailStatus = tailSession?.status ?? task.status
   const hasMoreAfter = !!tailWindow?.hasMoreAfter
@@ -472,7 +480,8 @@ export function TranscriptView({
     )
     if (!next) return
     const row = visibleRows[first]
-    const entryId = row?.kind === 'message' ? row.message.id
+    const entryId = row?.kind === 'message'
+      ? (row.localAnchor === undefined ? row.message.id : row.localAnchor ?? undefined)
       : row?.kind === 'activity-group' ? row.items[0]?.activity.id
       : row?.kind === 'turn-fold' || row?.kind === 'report' || row?.kind === 'counsel' ? row.entryId : undefined
     position.current = next.kind === 'row' ? { ...next, entryId } : next

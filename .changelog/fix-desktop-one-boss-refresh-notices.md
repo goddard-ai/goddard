@@ -1,0 +1,1 @@
+- In One, failed Boss refresh retries now appear as system messages saved on this desktop, so you can still read them after coordination resumes.

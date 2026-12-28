@@ -18,6 +18,7 @@ export type TranscriptRow =
       key: string
       message: Message
       partial: boolean
+      localAnchor?: string | null
       payload?: PayloadDescriptor
     }
   | {

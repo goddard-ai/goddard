@@ -13,17 +13,18 @@ export function BossLifecycle({
   client,
   current,
   refresh,
+  onFailure,
 }: {
   member: ManagedMember
   client: WakuClient
   current: () => boolean
   refresh: () => void
+  onFailure: (content: string) => void
 }) {
   const locale = useContext(DesktopLanguage)
   const mounted = useRef(false)
   const sending = useRef(false)
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState<string>()
   useLayoutEffect(() => {
     mounted.current = true
     return () => {
@@ -38,14 +39,13 @@ export function BossLifecycle({
     if (!active() || sending.current) return
     sending.current = true
     setPending(true)
-    setError(undefined)
     try {
       const result = await retryBossRotation(client, member, active)
       if (active() && result === 'unexpected')
-        setError(desktopText(locale, 'boss.unexpected_response'))
+        onFailure(desktopText(locale, 'boss.unexpected_response'))
     } catch (cause) {
       if (active())
-        setError(
+        onFailure(
           desktopText(locale, 'boss.failed', {
             error: cause instanceof Error ? cause.message : String(cause),
           }),
@@ -78,11 +78,6 @@ export function BossLifecycle({
         <Retry type="button" disabled={pending} onClick={() => void retry()}>
           {desktopText(locale, 'boss.rotation_retry')}
         </Retry>
-      )}
-      {error && (
-        <span role="alert" className={styles.cause}>
-          {error}
-        </span>
       )}
     </section>
   )
