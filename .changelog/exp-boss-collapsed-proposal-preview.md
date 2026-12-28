@@ -1,0 +1,1 @@
+- Collapsed proposals in Boss Chat show plain-text previews in the same color as completed request summaries.

@@ -6073,6 +6073,7 @@ impl Waku {
         tag: (&'static str, String),
         label: Option<String>,
         summary: &str,
+        summary_color: Option<Hsla>,
         faded: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -6117,7 +6118,14 @@ impl Waku {
                 symbol, tag_label, theme.text_secondary, theme.event_background,
             ))
             .when_some(label, |row, label| row.child(div().flex_none().child(label)))
-            .child(div().flex_1().min_w_0().truncate().child(summary))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(summary_color.unwrap_or(detail_color))
+                    .child(summary),
+            )
             .child(icon(arrow, 14.0, detail_color).flex_none())
             .into_any_element()
     }
@@ -6309,6 +6317,7 @@ impl Waku {
                 ("icons/message-square.svg", label),
                 completion,
                 &summary,
+                None,
                 request.status == RequestStatus::Completed,
                 theme,
                 cx,
@@ -6594,7 +6603,8 @@ impl Waku {
                 kind,
                 tag,
                 None,
-                text,
+                &md::parser::reply_quote_text(text),
+                Some(theme.text_tertiary),
                 false,
                 theme,
                 cx,
@@ -6613,6 +6623,7 @@ impl Waku {
                         ("icons/circle-check.svg", tr!("boss.plan_approved")),
                         None,
                         text,
+                        None,
                         false,
                         theme,
                         cx,
@@ -6647,6 +6658,7 @@ impl Waku {
                     ("icons/circle-check.svg", tr!("boss.chat_unblocked")),
                     None,
                     summary,
+                    None,
                     true,
                     theme,
                     cx,
