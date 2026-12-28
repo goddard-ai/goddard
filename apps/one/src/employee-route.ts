@@ -10,7 +10,7 @@ import type { AnnotationSubmission } from './annotation-submission'
 import type { createFollowUpStore } from './follow-up-store'
 import type { EmployeeRecipient } from './managed-identity'
 import { employeeRoster, openManagedChat } from './managed-chats'
-import { needsFollowUpQueue, sendLocalComposerPrompt } from './send-prompt'
+import { loadComposerTarget, needsFollowUpQueue, sendLocalComposerPrompt } from './send-prompt'
 
 type Queue = Pick<
   ReturnType<typeof createFollowUpStore>,
@@ -48,6 +48,85 @@ const receipts = new WeakMap<
   WakuClient,
   Map<string, { prompt: string; delivery: string; id: string }>
 >()
+
+async function requestEmployee(
+  client: WakuClient,
+  taskId: string,
+  id: string,
+  prompt: string,
+  delivery: 'queue' | 'interrupt',
+) {
+  const reply = await client.request(
+    {
+      type: 'employeeComposerPrompt',
+      viewedEmployeeId: taskId,
+      submissionId: id,
+      prompt,
+      delivery,
+    },
+    taskId,
+  )
+  if (reply.type !== 'boss' || reply.result.type !== 'saved')
+    throw new Error('The daemon did not confirm the employee message.')
+}
+
+// A direct steer is dropped on explicit rejection. A daemon-queued steer
+// already has an owner and the daemon parks it again without forwarding
+// this event. Never retry an ambiguous result as a new submission.
+async function parkRejectedSteer(
+  client: WakuClient,
+  route: EmployeeRoute,
+  task: AgentSession,
+  turnId: string,
+  id: string,
+  prompt: string,
+  recover: (id: string) => void,
+) {
+  let attempted: string | undefined
+  try {
+    const roster = await employeeRoster(client)
+    const active = roster.employees?.find((item) => item.sessionId === task.id)
+    const control = roster.employeePromptControls?.[task.id]
+    const latest = await loadComposerTarget(client, task)
+    if (
+      latest.messages.some((row) => row.id === id) ||
+      latest.queued_messages?.some((row) => row.id === id)
+    )
+      return
+    const turn = latest.turns.at(-1)
+    if (
+      !client.connected ||
+      !active ||
+      active.identity.id !== route.employee.id ||
+      roster.identity.id !== route.boss.id ||
+      control?.resumes ||
+      employeeControl(control ?? {}, latest).reason != null ||
+      !latest.boss_managed ||
+      latest.quarantined ||
+      latest.planning ||
+      turn?.id !== turnId ||
+      !(
+        turn &&
+        ((turn.status === 'running' && needsFollowUpQueue(latest)) ||
+          (turn.status === 'completed' && latest.status === 'idle'))
+      )
+    ) {
+      recover(id)
+      return
+    }
+    // The previous receipt is bound to interrupt delivery. Queue admission
+    // needs its own identity even though the prompt text is unchanged.
+    attempted = crypto.randomUUID()
+    await requestEmployee(client, task.id, attempted, prompt, 'queue')
+  } catch {
+    const pending = receipts.get(client)
+    if (attempted && pending && !pending.has(task.id))
+      pending.set(task.id, { id: attempted, prompt, delivery: 'queue' })
+    recover(attempted ?? id)
+    return
+  }
+  route.refresh()
+}
 
 export async function sendEmployeePrompt(
   client: WakuClient,
@@ -92,11 +171,11 @@ export async function sendEmployeePrompt(
     const id =
       retry?.prompt === prompt && retry.delivery === delivery ? retry.id : crypto.randomUUID()
     pending.set(task.id, { id, prompt, delivery })
+    const turn = task.turns.at(-1)
+    const turnId = turn?.status === 'running' ? turn.id : undefined
     const immediate =
       !needsFollowUpQueue(task) ||
-      ((steer || task.status === 'background') &&
-        route.supportsSteer &&
-        task.turns.at(-1)?.status === 'running')
+      ((steer || task.status === 'background') && route.supportsSteer && turnId)
     const preview =
       recover && immediate && !control?.resumes && !task.incognito
         ? employeePreviews(client).start(
@@ -113,21 +192,15 @@ export async function sendEmployeePrompt(
               if (!pending.has(task.id)) pending.set(task.id, { id, prompt, delivery })
               recover(id)
             },
+            steer && turnId
+              ? () => {
+                  void parkRejectedSteer(client, route, task, turnId, id, prompt, recover)
+                }
+              : undefined,
           )
         : undefined
     try {
-      const reply = await client.request(
-        {
-          type: 'employeeComposerPrompt',
-          viewedEmployeeId: task.id,
-          submissionId: id,
-          prompt,
-          delivery,
-        },
-        task.id,
-      )
-      if (reply.type !== 'boss' || reply.result.type !== 'saved')
-        throw new Error('The daemon did not confirm the employee message.')
+      await requestEmployee(client, task.id, id, prompt, delivery)
     } catch (error) {
       preview?.cancel()
       throw error

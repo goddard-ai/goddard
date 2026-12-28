@@ -2,7 +2,7 @@ import { employeePreviews } from './employee-preview'
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
 import { employeeControl, sendEmployeePrompt, type EmployeeRoute } from './employee-route'
-import { newTask } from './new-task'
+import { newTask, prepareNewTask } from './new-task'
 import { createQueueSaveJournal } from './queue-save-journal'
 import { createComposerDraftStore } from './composer-draft-store'
 import { createFollowUpStore } from './follow-up-store'
@@ -44,7 +44,10 @@ function fixture() {
             result: { type: 'session', session: boss, project: { id: 'boss', path: '/boss' } },
           }
         case 'hydrateSession':
-          return { type: 'session', session: structuredClone(boss) }
+          return {
+            type: 'session',
+            session: structuredClone(command.sessionId === employee.id ? employee : boss),
+          }
         case 'loadTaskState':
           return { type: 'taskState', projects: [] }
         case 'attachSession':
@@ -295,4 +298,55 @@ test('queued and resuming employees wait for the daemon before showing a message
   Object.assign(f.state.employeePromptControls.worker, { resumes: true })
   await f.send(false, 'resume', () => {})
   expect(employeePreviews(f.client).state.worker).toBeUndefined()
+})
+
+test('explicit employee rejection parks only the original running or cleanly completed turn', async () => {
+  for (const mode of ['running', 'completed', 'stopped', 'changed', 'blocked', 'queued', 'lost']) {
+    const f = fixture()
+    f.route.choose(true)
+    f.route.supportsSteer = true
+    Object.assign(f.employee, prepareNewTask(f.employee, 'Go').task, { status: 'working' })
+    const recovered: string[] = []
+    await f.send(true, 'steer me', (id) => recovered.push(id))
+    const first = f.sends[0]!
+    if (first.type !== 'employeeComposerPrompt') throw new Error('expected direct send')
+    const id = first.submissionId
+    const tracker = employeePreviews(f.client)
+    expect(tracker.lookup('worker', id)?.content).toBe('steer me')
+    if (mode === 'completed' || mode === 'stopped') {
+      f.employee.status = 'idle'
+      f.employee.turns.at(-1)!.status = mode === 'completed' ? 'completed' : 'interrupted'
+    }
+    if (mode === 'changed') f.employee.turns.at(-1)!.id = 'replacement'
+    if (mode === 'blocked') f.state.employeePromptControls.worker.reason = 'Taken over'
+    if (mode === 'queued')
+      f.employee.queued_messages = [{ id, content: 'steer me', created_at: 20 }]
+    if (mode === 'lost') f.lose()
+    tracker.reject('another', { submissionId: id })
+    tracker.reject('worker', { submissionId: id, hidden: true })
+    expect(tracker.lookup('worker', id)).toBeDefined()
+    tracker.reject('worker', { submissionId: id })
+    tracker.reject('worker', { submissionId: id })
+    await Bun.sleep(0)
+    expect(tracker.lookup('worker', id)).toBeUndefined()
+    if (['running', 'completed', 'lost'].includes(mode)) {
+      expect(f.sends).toHaveLength(2)
+      const parked = f.sends[1]!
+      if (parked.type !== 'employeeComposerPrompt') throw new Error('expected parked message')
+      expect(parked).toMatchObject({
+        delivery: 'queue',
+        prompt: 'steer me',
+        viewedEmployeeId: 'worker',
+      })
+      expect(parked.submissionId).not.toBe(id)
+      if (mode === 'lost') {
+        expect(recovered).toEqual([parked.submissionId])
+        await f.send(false, 'steer me')
+        expect(f.sends[2]).toMatchObject({ submissionId: parked.submissionId })
+      } else expect(recovered).toEqual([])
+    } else {
+      expect(f.sends).toHaveLength(1)
+      expect(recovered).toEqual(mode === 'queued' ? [] : [id])
+    }
+  }
 })

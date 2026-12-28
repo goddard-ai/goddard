@@ -105,3 +105,26 @@ test('accepted employee steers retain the visible text and attachments on the ru
   expect(task.messages.at(-1)).toMatchObject({ ...message, turn_id: turnId })
   expect(tracker.lookup(task.id, message.id)).toBeUndefined()
 })
+
+test('rejection racing admission waits for success and cannot requeue a failed send', () => {
+  for (const success of [true, false]) {
+    const { tracker, client, session } = fixture()
+    let rejected = 0
+    const handle = tracker.start(
+      client,
+      session.id,
+      { id: 'race', content: 'message', created_at: 8 },
+      () => {},
+      () => {
+        rejected++
+      },
+    )
+    tracker.reject(session.id, { submissionId: 'race' })
+    expect(rejected).toBe(0)
+    if (success) handle.accepted()
+    else handle.cancel()
+    tracker.reject(session.id, { submissionId: 'race' })
+    expect(rejected).toBe(success ? 1 : 0)
+    expect(tracker.lookup(session.id, 'race')).toBeUndefined()
+  }
+})

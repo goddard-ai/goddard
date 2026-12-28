@@ -642,6 +642,7 @@ export function createLiveRuntimeStore(
             hidden.get(client)?.delete(task.id)
             state$.previews = []
           }
+          if (kind === 'steerRejected') employeePreviews(client).reject(task.id, payload)
           const lookup = kind === 'steerAccepted'
             ? (session: string, id: string) =>
                 steerLookup?.(session, id) ?? employeePreviews(client).lookup(session, id)

@@ -2,7 +2,7 @@ import type { AgentSession, QueuedMessage, WakuClient } from '@waku/client'
 import { proxy, useSnapshot } from 'onyxia/valtio'
 import { useEffect } from 'react'
 
-type Entry = { taskId: string; message: QueuedMessage; cancel: () => void }
+type Entry = { taskId: string; message: QueuedMessage; cancel: () => void; reject: () => void }
 type Evidence = Pick<AgentSession, 'id' | 'messages' | 'queued_messages'>
 
 function confirmed(session: Evidence, id: string) {
@@ -22,7 +22,13 @@ export function createEmployeePreviews(
 ) {
   const state = proxy<Record<string, QueuedMessage[]>>({})
   const entries = new Map<string, Entry>()
-  function start(client: WakuClient, taskId: string, message: QueuedMessage, recover: () => void) {
+  function start(
+    client: WakuClient,
+    taskId: string,
+    message: QueuedMessage,
+    recover: () => void,
+    onRejected?: () => void,
+  ) {
     const { id } = message
     entries.get(id)?.cancel()
     let stop: (() => void) | undefined
@@ -34,7 +40,18 @@ export function createEmployeePreviews(
       if (rows?.length) state[taskId] = rows
       else delete state[taskId]
     }
-    entries.set(id, { taskId, message, cancel })
+    let rejected = false
+    function reject() {
+      if (!onRejected || entries.get(id)?.message !== message) return
+      rejected = true
+      // Provider events can race the command receipt. Only recover a saved
+      // submission, since an RPC failure leaves the original draft intact.
+      if (stop) {
+        cancel()
+        onRejected()
+      }
+    }
+    entries.set(id, { taskId, message, cancel, reject })
     state[taskId] = [...(state[taskId] ?? []), message]
     async function expire() {
       let delivered = false
@@ -53,6 +70,7 @@ export function createEmployeePreviews(
       cancel,
       accepted() {
         if (!stop && entries.get(id)?.message === message) stop = schedule(expire)
+        if (rejected) reject()
       },
     }
   }
@@ -65,7 +83,14 @@ export function createEmployeePreviews(
     const entry = entries.get(id)
     return entry?.taskId === taskId ? entry.message : undefined
   }
-  return { state, start, observe, lookup }
+  function reject(taskId: string, payload: unknown) {
+    if (!payload || typeof payload !== 'object') return
+    const { submissionId, hidden } = payload as Record<string, unknown>
+    if (typeof submissionId !== 'string' || hidden) return
+    const entry = entries.get(submissionId)
+    if (entry?.taskId === taskId) entry.reject()
+  }
+  return { state, start, observe, lookup, reject }
 }
 
 const clients = new WeakMap<WakuClient, ReturnType<typeof createEmployeePreviews>>()
