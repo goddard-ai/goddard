@@ -92,7 +92,7 @@ test('explicitly clearing annotations preserves draft fields and rejects stale v
             sessions: {
               a: {
                 text: 'draft',
-                attachments: [{ name: 'file' }],
+                attachments: [{ name: 'file', path: 'file', mention: '@file', is_dir: false, is_image: false }],
                 annotations: [{ id: 1, message_id: 'm', spans: [], comment: 'note' }],
               },
             },
@@ -112,14 +112,14 @@ test('explicitly clearing annotations preserves draft fields and rejects stale v
   expect(store.clearAnnotations(task, snapshot(store).drafts.a!.version)).toBe(true)
   expect(snapshot(store).drafts.a!.draft).toEqual({
     text: 'newer draft',
-    attachments: [{ name: 'file' }],
+    attachments: [{ name: 'file', path: 'file', mention: '@file', is_dir: false, is_image: false }],
     annotations: [],
   })
   await store.save(task)
   expect(writes).toHaveLength(1)
   expect((writes[0] as any).changes[0].draft).toEqual({
     text: 'newer draft',
-    attachments: [{ name: 'file' }],
+    attachments: [{ name: 'file', path: 'file', mention: '@file', is_dir: false, is_image: false }],
     annotations: [],
   })
 })
@@ -398,4 +398,73 @@ test('rewind progress belongs to its task and excludes another submission until 
   expect(store.beginSend('first')).toBe(true)
   expect(store.beginSend('first', 'rewind')).toBe(false)
   expect(snapshot(store).sending.first).toBe('prompt')
+})
+
+async function bossDraftFixture(enabled = true) {
+  const writes: unknown[] = []
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { composer_drafts_experiment_enabled: enabled } }
+      if (command.type === 'loadComposerDrafts')
+        return { type: 'composerDrafts', drafts: { sessions: { old: { text: 'saved' } } } }
+      writes.push(command)
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient
+  const store = createComposerDraftStore(client)
+  await store.load()
+  return { store, writes }
+}
+
+test('Boss rotation moves unsaved text, attachments and annotations and saves only the successor', async () => {
+  const { store, writes } = await bossDraftFixture()
+  const old = { id: 'old' }
+  store.edit(old, 'unsent')
+  store.setAttachments(old, [
+    { path: 'file', mention: '@file', name: 'file', is_dir: false, is_image: false },
+  ])
+  store.setAnnotations(old, [{ id: 1, message_id: 'message', spans: [], comment: 'check' }])
+  const draft = snapshot(store).drafts.old!.draft
+  const version = store.drafts.old!.version
+  expect(store.rotateBossDraft('old', 'next')).toBe(true)
+  await store.save({ id: 'next' })
+  expect(store.drafts.old).toBeUndefined()
+  expect(store.drafts.next!.draft).toEqual(draft)
+  expect(store.drafts.next!.version).toBeGreaterThan(version)
+  expect(writes).toEqual([
+    {
+      type: 'applyComposerDraftChanges',
+      changes: [{ target: { type: 'session', sessionId: 'next' }, draft }],
+    },
+  ])
+})
+
+test('rotation survives a delayed draft reload without writing a clean draft or reviving its source', async () => {
+  const { store, writes } = await bossDraftFixture()
+  const loading = store.load()
+  expect(store.rotateBossDraft('old', 'next')).toBe(true)
+  await loading
+  expect(store.drafts.old).toBeUndefined()
+  expect(store.drafts.next!.draft.text).toBe('saved')
+  expect(writes).toEqual([])
+})
+
+test('rotation respects newer edits, disabled persistence, clear and delivery ownership', async () => {
+  const { store, writes } = await bossDraftFixture(false)
+  const old = { id: 'old' }
+  store.edit(old, ' /clear ')
+  expect(store.rotateBossDraft('old', 'next')).toBe(false)
+  store.edit(old, 'keep')
+  store.beginSend('old')
+  expect(store.rotateBossDraft('old', 'next')).toBe(false)
+  store.endSend('old')
+  store.edit({ id: 'next' }, 'newer')
+  expect(store.rotateBossDraft('old', 'next')).toBe(false)
+  expect(store.drafts.next!.draft.text).toBe('newer')
+  expect(store.rotateBossDraft('old', 'another')).toBe(true)
+  store.markUncertain('another', 'message', store.drafts.another!.version)
+  expect(store.rotateBossDraft('another', 'last')).toBe(false)
+  expect(store.drafts.another!.draft.text).toBe('keep')
+  expect(writes).toEqual([])
 })

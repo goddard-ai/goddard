@@ -44,6 +44,7 @@ type DraftState = {
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   setAnnotations(task: Task, annotations: ComposerDraftAnnotation[]): void
   clearAnnotations(task: Task, version: number): boolean
+  rotateBossDraft(from: string, to: string): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
   beginSend(taskId: string, kind?: 'prompt' | 'rewind'): boolean
@@ -101,6 +102,7 @@ export function createComposerDraftStore(
     setAttachments,
     setAnnotations,
     clearAnnotations,
+    rotateBossDraft,
     clearSubmitted,
     save,
     beginSend,
@@ -277,6 +279,8 @@ export function createComposerDraftStore(
       // A delayed load cannot replace an edit or a write made while it ran.
       const next: Record<string, Slot> = {}
       for (const [id, draft] of result.drafts) {
+        // A Boss rotation may have retired this slot during the read.
+        if (versions.has(id) && !state$.drafts[id]) continue
         next[id] = {
           draft,
           dirty: false,
@@ -342,6 +346,38 @@ export function createComposerDraftStore(
     slot.version = ++nextVersion
     slot.dirty = true
     slot.error = null
+  }
+
+  // The daemon re-keys persisted drafts at rotation. Move our resident copy
+  // without writing a clean snapshot over edits from another client.
+  function rotateBossDraft(from: string, to: string) {
+    const source = state$.drafts[from]
+    const target = state$.drafts[to]
+    if (
+      !source ||
+      from === to ||
+      source.incognito ||
+      isEmptyComposerDraft(source.draft) ||
+      source.draft.text?.trim() === '/clear' ||
+      state$.queueRecoveryError ||
+      state$.sending[from] ||
+      state$.sending[to] ||
+      state$.uncertain[from] ||
+      state$.uncertain[to] ||
+      (target &&
+        (target.incognito || target.saving || target.dirty || !isEmptyComposerDraft(target.draft)))
+    )
+      return false
+    const moved = {
+      ...source,
+      version: ++nextVersion,
+      saving: false,
+      error: null,
+    }
+    state$.drafts[to] = moved
+    delete state$.drafts[from]
+    if (moved.dirty) void save({ id: to }).catch(() => {})
+    return true
   }
 
   function clearSubmitted(task: Task, version: number) {

@@ -31,7 +31,11 @@ export function ownsChatHost(remotes: Remotes, host: RemoteChatHost) {
 
 // Only observe existing, verified connections. Neither a cached host nor an
 // offline task row should start a connection to discover optional features.
-export function observeRemoteChats(remotes: Remotes, publish: (hosts: RemoteChatHost[]) => void) {
+export function observeRemoteChats(
+  remotes: Remotes,
+  publish: (hosts: RemoteChatHost[]) => void,
+  rotated?: (host: RemoteChatHost, from: string, to: string) => void,
+) {
   const active = new Map<string, { host: RemoteChatHost; dispose: () => void }>()
   function emit() {
     publish(
@@ -68,7 +72,10 @@ export function observeRemoteChats(remotes: Remotes, publish: (hosts: RemoteChat
         entry.host = { ...entry.host, rows: [...chats.state.rows] }
         emit()
       })
-      const stop = chats.observe()
+      const stop = chats.observe((from, to) => {
+        const host = active.get(hostId)?.host
+        if (host?.chats === chats && ownsChatHost(remotes, host)) rotated?.(host, from, to)
+      })
       active.set(hostId, {
         host: { hostId, name: view.name, identity, client, rows: [], chats },
         dispose() {

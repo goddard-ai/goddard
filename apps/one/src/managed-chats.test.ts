@@ -138,7 +138,8 @@ test('managed rows follow both experiment flags without opening chats', async ()
 test('a stale Boss document cannot reverse a rotation, but a new identity or connection can restart revisions', async () => {
   const f = fixture()
   const chats = managedChats(f.client)
-  const stop = chats.observe()
+  const rotations: string[][] = []
+  const stop = chats.observe((from, to) => rotations.push([from, to]))
   await Bun.sleep(0)
   async function refresh(id: string, revision: number) {
     f.boss.sessionId = id
@@ -158,6 +159,7 @@ test('a stale Boss document cannot reverse a rotation, but a new identity or con
   f.reconnect()
   await Bun.sleep(0)
   expect(chats.state.rows[0]?.sessionId).toBe('restored')
+  expect(rotations).toEqual([['boss', 'successor']])
   stop?.()
 })
 

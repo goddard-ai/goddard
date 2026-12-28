@@ -2071,17 +2071,31 @@ function DesktopWorkspace() {
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
   const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
-  useEffect(() => chats.observe(), [chats])
+  const bossRotation = useRef<(client: WakuClient, from: string, to: string, host?: RemoteChatHost) => void>(() => {})
+  useEffect(() => chats.observe((from, to) => {
+    if (connectedClient) bossRotation.current(connectedClient, from, to)
+  }), [chats, connectedClient])
   const localRoster = useSnapshot(chats.state)
   const chatRows = localRoster.rows
   const managedIds = useMemo(() => new Set(chatRows.map(row => row.sessionId)), [chatRows])
   const [chatHosts, setChatHosts] = useState<RemoteChatHost[]>([])
   useEffect(() => {
     setChatHosts([])
-    if (remoteWorkspace) return observeRemoteChats(remoteWorkspace.remotes, setChatHosts)
+    if (remoteWorkspace) return observeRemoteChats(remoteWorkspace.remotes, setChatHosts,
+      (host, from, to) => bossRotation.current(host.client, from, to, host))
   }, [remoteWorkspace])
   const managedRemoteIds = useMemo(() => remoteChatIds(chatHosts), [chatHosts])
   const openingChat = useRef<WakuClient | null>(null)
+  bossRotation.current = (client, from, to, host) => {
+    if (host ? !remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)
+      : connectedClientRef.current !== client) return
+    const store = host ? remoteDraftStore(host.identity) : drafts$
+    store.rotateBossDraft(from, to)
+    const selected = host ? remoteSelected === JSON.stringify([host.hostId, from])
+      : !remoteSelected && selectedTaskId === from
+    if (selected && !selectedTerminalId && !projectFile && !inboxOpen && !draftTask &&
+      openingChat.current !== client) void visitManagedChat('boss', host)
+  }
   async function visitManagedChat(role: ChatRole, host?: RemoteChatHost, reset?: ChatReset) {
     const client = host?.client ?? connectedClient
     if (!client || !taskState || openingChat.current === client) return

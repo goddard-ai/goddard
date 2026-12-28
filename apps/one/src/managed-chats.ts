@@ -176,7 +176,7 @@ export function managedChats(client: WakuClient | null) {
   })
   let refresh = () => {}
   const advice = createAdvice(client, () => refresh())
-  function observe() {
+  function observe(rotated?: (from: string, to: string) => void) {
     if (!client) return
     const owner = client
     let flags: DaemonSettings | undefined
@@ -203,6 +203,8 @@ export function managedChats(client: WakuClient | null) {
         // A delayed document must not bring back a retired Boss session.
         // Counsel decisions advance independently of the Boss revision.
         const { id } = roster.identity
+        const previous =
+          accepted?.id === id ? state.rows.find((row) => row.role === 'boss')?.sessionId : null
         if (accepted && accepted.id === id) {
           if (accepted.revision > roster.revision) return
           const counsel = advice.state.current
@@ -217,6 +219,8 @@ export function managedChats(client: WakuClient | null) {
         advice.apply(showCounsel ? roster.counsel : null)
         if (JSON.stringify(state.rows) !== JSON.stringify(rows)) state.rows = rows
         if (JSON.stringify(state.members) !== JSON.stringify(members)) state.members = members
+        if (previous && roster.sessionId && previous !== roster.sessionId)
+          rotated?.(previous, roster.sessionId)
       } catch {
         // A transient roster failure should not remove an open chat.
       } finally {

@@ -15,6 +15,7 @@ import { remoteComposerActions } from './remote-composer'
 const task = { ...newTask('private'), id: 'same', boss_managed: true, detail_loaded: false }
 function daemon(name: string, counselEnabled = true) {
   const calls: Command[] = []
+  let bossId = 'boss'
   let onOpen = () => {}
   let unsubscribed = 0
   const client = {
@@ -49,7 +50,10 @@ function daemon(name: string, counselEnabled = true) {
           if (op.type === 'view')
             return {
               type: 'boss',
-              result: { type: 'state', state: { identity: { name }, sessionId: 'boss', counsel } },
+              result: {
+                type: 'state',
+                state: { identity: { id: name, name }, sessionId: bossId, counsel },
+              },
             }
           if (op.type === 'counsel' && op.action.type === 'view')
             return { type: 'boss', result: { type: 'counsel', state: counsel } }
@@ -81,6 +85,9 @@ function daemon(name: string, counselEnabled = true) {
     client,
     calls,
     identity: {},
+    rotate(id: string) {
+      bossId = id
+    },
     onOpen(fn: () => void) {
       onOpen = fn
     },
@@ -88,7 +95,7 @@ function daemon(name: string, counselEnabled = true) {
   }
 }
 
-async function fixture() {
+async function fixture(rotated?: Parameters<typeof observeRemoteChats>[2]) {
   const hosts = proxy<Record<string, { name: string; phase: string }>>({
     a: { name: 'Alpha', phase: 'connected' },
     b: { name: 'Beta', phase: 'connected' },
@@ -109,9 +116,13 @@ async function fixture() {
     },
   } as unknown as Parameters<typeof observeRemoteChats>[0]
   let rows: RemoteChatHost[] = []
-  const stop = observeRemoteChats(remotes, (next) => {
-    rows = next
-  })
+  const stop = observeRemoteChats(
+    remotes,
+    (next) => {
+      rows = next
+    },
+    rotated,
+  )
   await Bun.sleep(0)
   return { remotes, hosts, daemons, refreshes, rows: () => rows, stop }
 }
@@ -228,6 +239,26 @@ test('a remote reset reopens only the originating host and does not replay after
     f.daemons.b = daemon('replacement')
     expect(await openRemoteChat(f.remotes, b!, 'boss', task, () => true, reset)).toBeUndefined()
     expect(f.daemons.b.calls).toEqual([])
+  } finally {
+    f.stop()
+  }
+})
+
+test('only the connected owner receives a Boss swap for identical remote session IDs', async () => {
+  const swaps: string[][] = []
+  const f = await fixture((host, from, to) => swaps.push([host.hostId, from, to]))
+  try {
+    f.daemons.b!.rotate('replacement')
+    for (const host of f.rows()) host.chats.refresh()
+    await Bun.sleep(0)
+    expect(swaps).toEqual([['b', 'boss', 'replacement']])
+    f.daemons.a!.rotate('late')
+    f.rows()
+      .find((host) => host.hostId === 'a')!
+      .chats.refresh()
+    f.hosts.a!.phase = 'offline'
+    await Bun.sleep(0)
+    expect(swaps).toHaveLength(1)
   } finally {
     f.stop()
   }

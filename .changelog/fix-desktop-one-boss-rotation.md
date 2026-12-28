@@ -1,0 +1,1 @@
+- In One, the open Boss chat and unsent draft follow a session rotation without replacing edits in the new chat.
