@@ -1,0 +1,1 @@
+- In One, a failed push refreshes the Push button in the commit dialog. A retry requires the same verified commit and destination.

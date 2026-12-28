@@ -10,6 +10,7 @@ import {
   loadCommitRecovery,
   loadCommitReview,
   resumeCommitReview,
+  refreshPushAvailability,
   resumePanelCommitReview,
   runCommitAction,
   type CommitAction,
@@ -88,6 +89,7 @@ function fixture() {
           state.afterHead()
           return reply({ type: 'commits', entries: state.unborn ? [] : [state.tip] })
         case 'push':
+          if (state.lost) throw new Error('Disconnected')
           return reply({ type: 'ack' })
         case 'commit':
           if (state.lost) throw new Error('Disconnected')
@@ -361,6 +363,7 @@ test('an uncertain task commit reopens read-only and shows the original scope an
     expect(resumed.message).toBe('')
     expect(resumed.include).toBe(false)
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push')).toHaveLength(1)
+    f.state.lost = false
     await runCommitAction(context, resumed.review, 'push', '', false, f.storage)
     expect(f.calls.filter(op => op.type === 'commit' || op.type === 'push').map(op => op.type))
       .toEqual(['commit', 'push'])
@@ -797,6 +800,48 @@ test('blank confirm reports an unavailable generator in the desktop language wit
     .rejects.toThrow('現在のエージェント CLI')
   expect(f.values.size).toBe(0)
   expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+})
+
+test('a lost push reply refreshes availability without retrying or replacing the commit review', async () => {
+  const f = fixture()
+  const review = await loadCommitReview(f.context)
+  f.state.lost = true
+  await expect(runCommitAction(f.context, review, 'push', '', false, f.storage))
+    .rejects.toThrow('Check the remote')
+  const original = f.state.next
+  for (const change of [
+    { can_push: false },
+    { head: 'other' },
+    { branch: 'another' },
+    { origin_url: 'elsewhere' },
+    { upstream: { name: 'origin/topic', ahead: 1, behind: 0 } },
+  ]) {
+    f.state.next = { ...original, ...change }
+    const refreshed = await refreshPushAvailability(f.context, review, f.storage)
+    expect(refreshed.counts.can_push).toBe(false)
+    expect(refreshed.reviewed).toBe(review.reviewed)
+  }
+  f.state.next = { ...original, staged: [] }
+  expect(await refreshPushAvailability(f.context, review, f.storage)).toBe(review)
+  expect(f.calls.filter(op => op.type === 'push')).toHaveLength(1)
+  expect(f.calls.some(op => op.type === 'commit')).toBe(false)
+})
+
+test('push refresh requires continuous ownership and a readable tip on legacy daemons', async () => {
+  const f = legacyIndex()
+  const review = await loadCommitReview(f.context)
+  const refresh = async () => (await refreshPushAvailability(f.context, review, f.storage)).counts.can_push
+  expect(await refresh()).toBe(true)
+  f.state.afterHead = f.reconnect
+  expect(await refresh()).toBe(false)
+  f.state.afterHead = () => { throw new Error('unavailable') }
+  expect(await refresh()).toBe(false)
+  f.state.afterHead = () => { f.state.active = false }
+  expect(await refresh()).toBe(false)
+  f.state.active = true
+  f.state.afterHead = () => { f.values.set('goddard.one.pending-commit:remote', 'unconfirmed') }
+  expect(await refresh()).toBe(false)
+  expect(f.calls.some(op => op.type === 'push')).toBe(false)
 })
 
 test('a receipt arriving during the last push inspection prevents publication', async () => {

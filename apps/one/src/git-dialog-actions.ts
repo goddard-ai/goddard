@@ -17,7 +17,7 @@ import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
 import { readWorkspaceReview } from './workspace-review-data'
 import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
-import { pushReviewedBranch, samePushTarget } from './git-push'
+import { pushReviewedBranch, samePushTarget, verifyReviewedPush } from './git-push'
 
 export type CommitContext = {
   client: WakuClient
@@ -198,6 +198,32 @@ export async function generateSubject(
   )
     throw new Error('Could not generate a commit message.')
   return reply.result.message.trim()
+}
+
+// A failed reply may follow a successful push. Update only the availability
+// of Push, keeping the original patch and destination for a separate retry.
+export async function refreshPushAvailability(
+  context: CommitContext,
+  review: Awaited<ReturnType<typeof loadCommitReview>>,
+  storage: Storage,
+) {
+  const { client, checkout, cwd, base } = context
+  const visit = watchGitCheckout(client, () => {
+    if (!client.connected || !context.current()) return false
+    requireClearGitJournal(storage, checkout)
+    return true
+  })
+  try {
+    if (visit.current()) {
+      await verifyReviewedPush(client, cwd, base, review, visit.current)
+      if (visit.current()) return review
+    }
+  } catch {
+    // Preserve the original push error when the follow-up read fails.
+  } finally {
+    visit.stop()
+  }
+  return { ...review, counts: { ...review.counts, can_push: false } }
 }
 
 export async function runCommitAction(

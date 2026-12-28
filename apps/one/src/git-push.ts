@@ -14,7 +14,7 @@ export function samePushTarget(reviewed: PushTarget, next: PushTarget) {
 }
 
 /** A standalone push publishes existing commits, independent of index and working tree edits. */
-export async function pushReviewedBranch(
+export async function verifyReviewedPush(
   client: WakuClient,
   cwd: string,
   base: string | null,
@@ -45,6 +45,18 @@ export async function pushReviewedBranch(
     throw new Error('Could not confirm the current commit. Refresh before pushing.')
   if (next.head !== reviewed.head || head !== expected)
     throw new Error('The branch commit changed after review. Review the latest commit before pushing.')
+}
+
+export async function pushReviewedBranch(
+  client: WakuClient,
+  cwd: string,
+  base: string | null,
+  review: Pick<CommitBaseline, 'reviewed' | 'historyHead'>,
+  current: () => boolean,
+  mode: 'standalone' | 'sync' | 'shortcut' = 'standalone',
+) {
+  await verifyReviewedPush(client, cwd, base, review, current, mode)
+  if (!current()) throw new Error('The checkout changed before pushing.')
   try {
     const response = await client.request({ type: 'workspace', operation: { type: 'push', cwd } })
     if (response.type !== 'workspace' || response.result.type !== 'ack')

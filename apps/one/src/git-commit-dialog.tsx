@@ -11,6 +11,7 @@ import {
   loadCommitRecovery,
   loadCommitReview,
   resumeCommitReview,
+  refreshPushAvailability,
   runCommitAction,
   type CommitAction,
 } from './git-dialog-actions'
@@ -131,9 +132,10 @@ export function GitCommitDialog({
     if (action === 'generate') cancelGeneration.current = release
     setPending(action)
     setError(null)
+    const active = { ...context, current: () => alive.current && context.current() }
     try {
       const result = await runCommitAction(
-        { ...context, current: () => alive.current && context.current() },
+        active,
         review,
         action,
         message,
@@ -158,6 +160,11 @@ export function GitCommitDialog({
         cause instanceof Error ? cause.message : 'Could not complete the Git operation.'
       if (alive.current) {
         setError(detail)
+        if (action === 'push' && active.current()) {
+          const refreshed = await refreshPushAvailability(active, review, localStorage)
+          if (!alive.current) return
+          setReview(refreshed)
+        }
         setReceipt(readPendingCommit(key))
       } else if (action !== 'generate' && context.current()) {
         context.notify(detail)
