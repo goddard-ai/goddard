@@ -29,7 +29,7 @@ import type { WorkspacePickerTarget } from './workspace-picker'
 import { UsageMeter } from './usage-meter'
 import type { LiveTranscript } from './live-transcript'
 import { SavedDraftControl } from './saved-draft-control'
-import { restoreRecentPrompt, savedDraftKey, type DraftDirectory } from './saved-drafts'
+import { recoverSavedDraft, restoreRecentPrompt, savedDraftKey, type DraftDirectory } from './saved-drafts'
 import { GoalChip } from './goal-chip'
 import { GoalDialog } from './goal-dialog'
 import { submitGoal, type GoalEditor } from './goal-command'
@@ -676,8 +676,23 @@ function EditableComposer({
             text,
           )
         : undefined
+      const submittedDraft = { text, attachments: [...(slot.draft.attachments ?? [])], annotations: annotations?.draft.annotations }
       const submissionId = employeeRoute
-        ? await sendEmployeePrompt(client, employeeRoute, task, text, attachments, steer, annotations, store.recordDirectPrompt)
+        ? await sendEmployeePrompt(
+            client, employeeRoute, task, text, attachments, steer, annotations,
+            store.recordDirectPrompt, (id) => {
+              let warning = desktopText(locale, 'transcript.employee_prompt_unconfirmed')
+              try {
+                if (!store.recoverEmployee(client, draftTarget, submittedDraft))
+                  recoverSavedDraft(localStorage, storageKey, {
+                    id, draft: submittedDraft, created_at: Math.floor(Date.now() / 1000),
+                  })
+              } catch {
+                warning += ' Could not restore the draft.'
+              }
+              if (mounted.current && currentClient.current === client && taskRef.current.id === task.id) setSendError(warning)
+            },
+          )
         : await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
       if (!task.incognito) recordPrompt(client, task.id, canned ?? submittedPrompt(locale, text))
       clearLandingFollowUp(client, task.id)

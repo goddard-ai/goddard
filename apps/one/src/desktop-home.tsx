@@ -1,3 +1,4 @@
+import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
 import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
@@ -3243,9 +3244,11 @@ function DesktopWorkspace() {
       }
     : savedPosition
 
-  const steerPreviews = (
+  const employeeRows = useEmployeePreviews(connectedClient, selectedTaskId, activeLive?.session)
+  const steers = (
     selectedTaskId ? (followUps.previews[selectedTaskId] ?? []) : []
   ) as readonly QueuedMessage[]
+  const steerPreviews = employeeRows && !activeLanding ? [...steers, ...employeeRows] : steers
   const queuedPreviewIds = new Set(
     (selectedTaskId ? (followUps.queues[selectedTaskId] ?? []) : [])
       .filter((message) => steerPreviews.some((preview) => preview.id === message.id))
@@ -6730,6 +6733,7 @@ function DesktopWorkspace() {
     supervisor?.identity && supervisor.sessionId ? {
       boss: supervisor.identity,
       employee: recipient.identity,
+      supportsSteer: live.taskId === panelTask?.id && live.supportsSteer,
       direct,
       reason: control?.reason,
       openSuccessor: successor && successor !== recipient.sessionId ? () => {

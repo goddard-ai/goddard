@@ -1,3 +1,4 @@
+import { employeePreviews } from './employee-preview'
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
 import { employeeControl, sendEmployeePrompt, type EmployeeRoute } from './employee-route'
@@ -96,6 +97,7 @@ function fixture() {
   }
   return {
     state,
+    client,
     boss,
     employee,
     route,
@@ -111,7 +113,7 @@ function fixture() {
     lose() {
       lost = true
     },
-    send: (steer = false, text = 'review') =>
+    send: (steer = false, text = 'review', recover?: (id: string) => void) =>
       sendEmployeePrompt(
         client,
         route,
@@ -121,6 +123,7 @@ function fixture() {
         steer,
         undefined,
         drafts.recordDirectPrompt,
+        recover,
       ),
   }
 }
@@ -262,4 +265,34 @@ test('workspace takeover supplies missing fields and leaves the Boss route avail
   f.route.choose(false)
   await f.send()
   expect(f.sends.map((command) => command.type)).toEqual(['promptWithConfiguration'])
+})
+
+test('an immediate direct preview shares the RPC identity and vanishes on failure or confirmation', async () => {
+  const f = fixture()
+  const tracker = employeePreviews(f.client)
+  const recover = () => {
+    throw new Error('unexpected recovery')
+  }
+  f.route.choose(true)
+  f.lose()
+  await expect(f.send(false, 'hello', recover)).rejects.toThrow('lost')
+  expect(tracker.state.worker).toBeUndefined()
+  await f.send(false, 'hello', recover)
+  const message = tracker.state.worker![0]!
+  expect(message.display_content).toBe('hello')
+  expect(f.sends).toMatchObject([{ submissionId: message.id }, { submissionId: message.id }])
+  tracker.observe({ ...f.employee, queued_messages: [message] })
+  expect(tracker.state.worker).toBeUndefined()
+})
+
+test('queued and resuming employees wait for the daemon before showing a message', async () => {
+  const f = fixture()
+  f.route.choose(true)
+  f.employee.status = 'working'
+  await f.send(false, 'queued', () => {})
+  expect(employeePreviews(f.client).state.worker).toBeUndefined()
+  f.employee.status = 'idle'
+  Object.assign(f.state.employeePromptControls.worker, { resumes: true })
+  await f.send(false, 'resume', () => {})
+  expect(employeePreviews(f.client).state.worker).toBeUndefined()
 })

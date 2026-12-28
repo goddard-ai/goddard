@@ -102,6 +102,7 @@ const keys = [
   'errors.task_link_unknown',
   'auto_prompts.disable',
   'auto_prompts.sent_by',
+  'transcript.employee_prompt_unconfirmed',
   'transcript.sent_by_agent',
   'transcript.sent_by_boss',
   'command_palette.new_terminal_in',

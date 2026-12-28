@@ -1,0 +1,1 @@
+- In One, direct employee messages appear while sending. If delivery remains unconfirmed, the message returns to drafts for review.

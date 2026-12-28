@@ -4339,6 +4339,11 @@
     "ja": "%{name} をコピー",
     "zh-CN": "复制%{name}"
   },
+  "transcript.employee_prompt_unconfirmed": {
+    "en": "Delivery could not be confirmed. Check the transcript before sending again.",
+    "ja": "送信を確認できませんでした。再送信する前に会話履歴を確認してください。",
+    "zh-CN": "无法确认消息是否送达。请先检查会话记录，再重新发送。"
+  },
   "transcript.checking_changes": {
     "en": "Checking for changes…",
     "ja": "変更を確認中…",

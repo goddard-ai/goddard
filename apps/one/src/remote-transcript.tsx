@@ -1,3 +1,4 @@
+import { useEmployeePreviews } from './employee-preview'
 import { ModelOptions } from './model-options'
 import type { WorkItem } from './background-work'
 import { TaskEnvironment } from './task-environment'
@@ -197,6 +198,7 @@ export function RemoteTranscript({
   const transcript = useSnapshot(store)
   const runtime = useSnapshot(selection.live)
   const activeLive = runtime.taskId === sessionId ? (runtime.live as LiveTranscript | null) : null
+  const employeeRows = useEmployeePreviews(client, sessionId, activeLive?.session)
   const live = searching ? null : activeLive
   const paging = live ? selection.live : store
   const data: SavedTranscript | null = live
@@ -406,7 +408,8 @@ export function RemoteTranscript({
   )
   const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
-  const previews = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
+  const steers = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
+  const previews = employeeRows && !searching ? [...steers, ...employeeRows] : steers
   const visibleIds = new Set(
     data?.kind === 'legacy'
       ? data.session.messages.map((message) => message.id)
@@ -822,7 +825,7 @@ export function RemoteTranscript({
           counsel={counsel}
           openCounsel={openCounsel}
           chatIntro={chatIntro}
-          employeeRoute={employeeRoute}
+          employeeRoute={employeeRoute && { ...employeeRoute, supportsSteer: runtime.taskId === sessionId && runtime.supportsSteer }}
           clearChat={clearChat}
           landCheckout={landingCheckout ?? undefined}
           landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}

@@ -1,3 +1,4 @@
+import { employeePreviews } from './employee-preview'
 import {
   attachmentPromptToken,
   type AgentSession,
@@ -20,6 +21,7 @@ export type EmployeeRoute = {
   boss: BossIdentity
   employee: BossIdentity
   direct: boolean
+  supportsSteer?: boolean
   reason?: string | null
   openSuccessor?: () => void
   choose: (direct: boolean) => void
@@ -56,6 +58,7 @@ export async function sendEmployeePrompt(
   steer: boolean,
   annotations: AnnotationSubmission | undefined,
   record: (owner: string, message: string, target: string) => void,
+  recover?: (id: string) => void,
 ) {
   const current = () => client.connected && route.current()
   function check() {
@@ -89,18 +92,47 @@ export async function sendEmployeePrompt(
     const id =
       retry?.prompt === prompt && retry.delivery === delivery ? retry.id : crypto.randomUUID()
     pending.set(task.id, { id, prompt, delivery })
-    const reply = await client.request(
-      {
-        type: 'employeeComposerPrompt',
-        viewedEmployeeId: task.id,
-        submissionId: id,
-        prompt,
-        delivery,
-      },
-      task.id,
-    )
-    if (reply.type !== 'boss' || reply.result.type !== 'saved')
-      throw new Error('The daemon did not confirm the employee message.')
+    const immediate =
+      !needsFollowUpQueue(task) ||
+      ((steer || task.status === 'background') &&
+        route.supportsSteer &&
+        task.turns.at(-1)?.status === 'running')
+    const preview =
+      recover && immediate && !control?.resumes && !task.incognito
+        ? employeePreviews(client).start(
+            client,
+            task.id,
+            {
+              id,
+              content: prompt,
+              display_content: annotations?.bubble ?? text.trim(),
+              attachments,
+              created_at: Math.floor(Date.now() / 1000),
+            },
+            () => {
+              if (!pending.has(task.id)) pending.set(task.id, { id, prompt, delivery })
+              recover(id)
+            },
+          )
+        : undefined
+    try {
+      const reply = await client.request(
+        {
+          type: 'employeeComposerPrompt',
+          viewedEmployeeId: task.id,
+          submissionId: id,
+          prompt,
+          delivery,
+        },
+        task.id,
+      )
+      if (reply.type !== 'boss' || reply.result.type !== 'saved')
+        throw new Error('The daemon did not confirm the employee message.')
+    } catch (error) {
+      preview?.cancel()
+      throw error
+    }
+    preview?.accepted()
     if (pending.get(task.id)?.id === id) pending.delete(task.id)
     route.refresh()
     return

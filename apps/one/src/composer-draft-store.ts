@@ -47,6 +47,7 @@ type DraftState = {
   setAnnotations(task: Task, annotations: ComposerDraftAnnotation[]): void
   clearAnnotations(task: Task, version: number): boolean
   rotateBossDraft(from: string, to: string, retarget?: RetargetAnnotations): boolean
+  recoverEmployee(client: WakuClient, task: Task, draft: ComposerDraft): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
   beginSend(taskId: string, kind?: 'prompt' | 'rewind'): boolean
@@ -106,6 +107,17 @@ export function createComposerDraftStore(
     clearAnnotations,
     rotateBossDraft,
     clearSubmitted,
+    recoverEmployee(owner, task, draft) {
+      const slot = state$.drafts[task.id]
+      if (!['ready', 'disabled', 'offline'].includes(state$.status) ||
+          client !== owner || !slot || slot.incognito || task.incognito ||
+          state$.sending[task.id] || state$.uncertain[task.id] || !isEmptyComposerDraft(slot.draft))
+        return false
+      edit(task, draft.text ?? '')
+      slot.draft = draft
+      void save(task).catch(() => {})
+      return true
+    },
     save,
     beginSend,
     endSend,

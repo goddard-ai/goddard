@@ -1,3 +1,4 @@
+import { employeePreviews } from './employee-preview'
 import { createBackgroundWork, type BackgroundWork } from './background-work'
 import type { SteerLookup } from './live-steer'
 import { retireInput } from './input-draft'
@@ -641,7 +642,11 @@ export function createLiveRuntimeStore(
             hidden.get(client)?.delete(task.id)
             state$.previews = []
           }
-          const { transcript, result } = applyLiveTranscriptEvent(state$.live, next, steerLookup)
+          const lookup = kind === 'steerAccepted'
+            ? (session: string, id: string) =>
+                steerLookup?.(session, id) ?? employeePreviews(client).lookup(session, id)
+            : steerLookup
+          const { transcript, result } = applyLiveTranscriptEvent(state$.live, next, lookup)
           if (kind === 'permission' && !result.permission && !result.daemonRequest) return 'defer'
           if (kind === 'userInputRequested' && !result.userInput) return 'defer'
           state$.live = ref(transcript)
