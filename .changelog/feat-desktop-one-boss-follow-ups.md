@@ -1,0 +1,1 @@
+- In One, you can queue, edit, remove, or steer follow-ups while Boss is working on a local or remote host.

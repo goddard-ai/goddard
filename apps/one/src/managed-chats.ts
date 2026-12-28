@@ -67,6 +67,25 @@ async function readRoster(client: WakuClient, flags: DaemonSettings) {
   return result.state
 }
 
+export async function checkBossQueue(client: WakuClient, task: AgentSession) {
+  if (
+    !task.boss_managed ||
+    task.planning ||
+    task.incognito ||
+    task.archived_at != null ||
+    task.quarantined
+  )
+    throw new Error('This task cannot accept Boss follow-ups.')
+  const roster = await readRoster(client, await settings(client))
+  if (
+    !client.connected ||
+    !roster ||
+    roster.sessionId !== task.id ||
+    roster.identity.id !== task.project_id
+  )
+    throw new Error('The Boss conversation changed. Check the active chat before continuing.')
+}
+
 function chatRows(roster: BossState | null, flags: DaemonSettings) {
   if (!roster) return []
   const { identity, sessionId, counsel } = roster
@@ -91,7 +110,8 @@ export async function managedProject(
   if (!client.connected || !current()) return
   const rows = chatRows(await readRoster(client, flags), flags)
   const chat = rows.find((row) => row.sessionId === task.id)
-  if (!chat || (requiredRole && chat.role !== requiredRole) || !current() || !client.connected) return
+  if (!chat || (requiredRole && chat.role !== requiredRole) || !current() || !client.connected)
+    return
   const cached = workspaces.get(client)?.get(chat.role)
   if (cached?.sessionId === task.id && cached.project.id === task.project_id) return cached.project
   // A restored selection can predate this connection. Reattach only when

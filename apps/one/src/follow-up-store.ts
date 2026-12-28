@@ -1,3 +1,4 @@
+import { checkBossQueue } from './managed-chats'
 import { nextContinuation } from './continue-turn'
 import { pauseNativeGoalForDecision } from './goal-command'
 import { forgetStatus, witnessStatus } from './status-store'
@@ -631,6 +632,44 @@ export function createFollowUpStore(
     if (exclusive.delete(taskId)) void refresh(taskId)
   }
 
+  function armBossQueue(task: AgentSession, owner: WakuClient) {
+    const binding = generation
+    const drain = bossDrains.get(task.id) ?? {
+      projectId: task.project_id,
+      current: () => generation === binding && client === owner && owner.connected,
+    }
+    // Use the daemon's representation, including any normalized defaults.
+    drain.carried = new Map((task.queued_messages ?? [])
+      .filter(item => !item.hidden && (!item.source || item.source === 'user') && !queuedMessageIsManagedGoal(item))
+      .map(item => [item.id, JSON.stringify(item)]))
+    bossDrains.set(task.id, drain)
+  }
+
+  async function saveBossQueue(owner: WakuClient, task: AgentSession, edit: QueuedMessage | string) {
+    // Managed merges treat a missing entry in a detail-loaded save as a
+    // deletion. Append with a list projection so concurrent entries survive.
+    const session = typeof edit === 'string'
+      ? { ...task, queued_messages: task.queued_messages?.filter(item => item.id !== edit) }
+      : { ...task, detail_loaded: false, messages: [], turns: [], transcript_blocks: [], queued_messages: [edit] }
+    const result = await owner.request({
+      type: 'saveTaskState', projects: [], liveSessionIds: [task.id], sessions: [session], sessionTails: [],
+    })
+    const saved = result.type === 'taskStateSaved' && result.sessions.find(row => row.id === task.id)
+    if (!saved || saved.archived_at != null || !saved.boss_managed || saved.project_id !== task.project_id ||
+      saved.history_generation !== task.history_generation || saved.detail_loaded === false)
+      throw new Error('Could not confirm the saved Boss queue.')
+    if (typeof edit === 'string') {
+      if (saved.queued_messages?.some(item => item.id === edit) || saved.messages.some(item => item.id === edit))
+        throw new Error('Could not confirm removal of the Boss follow-up.')
+    } else {
+      const queued = saved.queued_messages?.find(item => item.id === edit.id)
+      if (!saved.messages.some(item => item.id === edit.id) &&
+        (!queued || queued.hidden || (queued.source && queued.source !== 'user') || fingerprint(queued) !== fingerprint(edit)))
+        throw new Error('Could not confirm the saved Boss follow-up.')
+    }
+    return saved
+  }
+
   async function enqueue(
     task: AgentSession,
     text: string,
@@ -641,8 +680,15 @@ export function createFollowUpStore(
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
     const requestGeneration = generation
-    if (task.boss_managed)
-      throw new Error('Follow-ups for this task are not available yet.')
+    if (task.boss_managed) {
+      if ((mutations.get(task.id) ?? 0) > 1) throw new Error('Wait for the Boss queue to finish updating.')
+      await checkBossQueue(current, task)
+      task = await loadComposerTarget(current, task, asSteer)
+      if (requestGeneration !== generation || !current.connected || !task.boss_managed ||
+        task.planning || task.quarantined || task.incognito)
+        throw new Error('The Boss conversation changed.')
+      checkMutation(task.id)
+    }
     const message: QueuedMessage = {
       id: crypto.randomUUID(),
       content:
@@ -651,7 +697,7 @@ export function createFollowUpStore(
       attachments,
       configuration: promptConfigurationForSession(task),
       source: 'user',
-      durable: !task.incognito,
+      durable: !task.incognito && !task.boss_managed,
       created_at: Math.floor(Date.now() / 1000),
     }
     if (!message.content) throw new Error('Enter a message first.')
@@ -686,10 +732,16 @@ export function createFollowUpStore(
     })
     let response
     try {
-      response = await current.request(
-        { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
-        task.id,
-      )
+      if (task.boss_managed) {
+        const saved = await saveBossQueue(current, task, message)
+        if (generation === requestGeneration) armBossQueue(saved, current)
+        response = { type: 'ack' }
+      } else {
+        response = await current.request(
+          { type: 'setDesktopQueuedPrompt', queuedMessageId: message.id, message },
+          task.id,
+        )
+      }
     } catch (cause) {
       throw new QueuedPromptSaveUncertainError(
         `${cause instanceof Error ? cause.message : 'Connection failed.'} The follow-up may have been saved; check the queue before retrying.`,
@@ -810,13 +862,18 @@ export function createFollowUpStore(
     if (task.messages.some((item) => item.id === message.id)) return true
     const saved = task.queued_messages?.find((item) => item.id === message.id)
     if (!saved) return false
+    if (task.boss_managed) {
+      await checkBossQueue(current, task)
+      if (requestGeneration !== generation) throw new Error('The daemon connection changed.')
+    }
     if (
-      !saved.durable ||
+      (!saved.durable && !task.boss_managed) ||
       saved.hidden ||
       (saved.source !== undefined && saved.source !== 'user') ||
       fingerprint(saved) !== fingerprint(message)
     )
       throw new Error('The follow-up changed. Review the queue before continuing.')
+    if (task.boss_managed) armBossQueue(task, current)
     if (steerTurnId) await steerSaved(current, taskId, message.id, steerTurnId)
     await refresh(taskId)
     if (client !== current || generation !== requestGeneration || !current.connected)
@@ -845,11 +902,35 @@ export function createFollowUpStore(
       onChange()
       return
     }
-    const response = await current.request(
-      { type: 'setDesktopQueuedPrompt', queuedMessageId: id, message: null },
-      taskId,
-    )
-    if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
+    const listed = state$.queues[taskId]?.find(item => item.id === id)
+    if (listed && !listed.durable) {
+      if ((mutations.get(taskId) ?? 0) > 1) throw new Error('Wait for the Boss queue to finish updating.')
+      const binding = generation
+      const latest = await current.request({ type: 'hydrateSession', sessionId: taskId })
+      const selected = latest.type === 'session' && latest.session
+      if (!selected || selected.id !== taskId || binding !== generation)
+        throw new Error('Could not check the queued task.')
+      await checkBossQueue(current, selected)
+      // Removal replaces the client-owned queue. Read it after the roster
+      // check, immediately before saving, to retain intervening edits.
+      const task = await loadComposerTarget(current, selected)
+      if (!task.boss_managed || task.planning || task.quarantined || task.detail_loaded === false)
+        throw new Error('The Boss conversation changed.')
+      const item = task.queued_messages?.find(entry => entry.id === id)
+      if (binding !== generation || !item || item.hidden || item.durable ||
+        (item.source && item.source !== 'user') || fingerprint(item) !== fingerprint(listed))
+        throw new Error('The follow-up changed. Review the queue before removing it.')
+      checkMutation(taskId)
+      await saveBossQueue(current, task, id)
+      if (binding !== generation) return
+      bossDrains.get(taskId)?.carried?.delete(id)
+    } else {
+      const response = await current.request(
+        { type: 'setDesktopQueuedPrompt', queuedMessageId: id, message: null },
+        taskId,
+      )
+      if (response.type !== 'ack') throw new Error('The daemon did not remove the follow-up.')
+    }
     if (client === current && annotationDrafts.get(id)?.taskId === taskId)
       annotationDrafts.delete(id)
     paused.delete(id)
@@ -886,16 +967,22 @@ export function createFollowUpStore(
         throw new Error('The original turn ended; the follow-up remains queued.')
       const temporary = temporaryQueues.get(taskId)?.find((item) => item.id === id)
       if (temporary && !task.incognito) throw new Error('The task is no longer temporary.')
+      if (task.boss_managed) {
+        await checkBossQueue(current, task)
+        if (request !== generation) throw new Error('The daemon connection changed.')
+      }
       const isSavedSteer = (item: QueuedMessage) =>
-        item.id === id && item.durable && !item.hidden &&
+        item.id === id && (item.durable || task.boss_managed) && !item.hidden &&
         (item.source === undefined || item.source === 'user')
       const message = temporary ?? task.queued_messages?.find(isSavedSteer)
       if (!message) throw new Error('The follow-up is no longer queued.')
+      // Boss steers must match the exact saved payload. Unlike durable
+      // entries, the daemon validates their text as well as their ID.
       // Older queue entries may not have a separate display representation.
       // The daemon cannot amend a durable entry, so keep their original prompt
       // until delivery rather than exposing an expanded reference in the chat.
       const providerPrompt =
-        message.display_content == null
+        task.boss_managed || message.display_content == null
           ? message.content
           : await expandKnownTaskWorkItems(current, task, message.content)
       if (client !== current || request !== generation) throw new Error('The daemon connection changed.')
@@ -916,7 +1003,8 @@ export function createFollowUpStore(
       const latest = await loadComposerTarget(current, task, true)
       if (request !== generation || !current.connected) throw new Error('The daemon connection changed.')
       checkMutation(taskId)
-      if (latest.boss_managed) throw new Error('This task no longer accepts follow-ups.')
+      if (!!latest.boss_managed !== !!task.boss_managed || (latest.boss_managed && (latest.planning || latest.quarantined)))
+        throw new Error('This task no longer accepts follow-ups.')
       const saved = temporary
         ? temporaryQueues.get(taskId)?.find((item) => item.id === id)
         : latest.queued_messages?.find(isSavedSteer)
