@@ -205,6 +205,7 @@ func StartBossDispatch(ctx context.Context, db *sql.DB, owner *storage.DataDirec
 		raw, _, err := boss.ReadSnapshot(ctx, db)
 		return raw, err
 	}
+	runtime.SidebarBoss = &backend.SidebarBoss{DB: db, Gate: gate}
 	workerCtx, stop := context.WithCancel(ctx)
 	var worker *boss.QueueWorker
 	wake := func() { worker.Wake() }

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 )
 
@@ -153,4 +154,46 @@ func ApplyTaskMetadataEdit(session map[string]json.RawMessage, edit TaskMetadata
 		result["agent_rename_allowed"] = json.RawMessage("false")
 	}
 	return result, nil
+}
+
+// MatchesSidebar compares only the field owned by the edit. Placement and
+// archive timestamps identify a state, not the time chosen by another client.
+func (e TaskMetadataEdit) MatchesSidebar(row map[string]json.RawMessage) bool {
+	// Rust does not treat workspace moves as idempotent field assignments.
+	if e.kind == "workspace" {
+		return false
+	}
+	for key, want := range e.values {
+		switch key {
+		case "archived_at", "dormant_at", "pinned_at":
+			if metadataPresent(row, key) != (want != nil) {
+				return false
+			}
+		case "title":
+			if strings.TrimSpace(metadataString(row, key)) != strings.TrimSpace(want.(string)) {
+				return false
+			}
+		case "auto_route":
+			if metadataBool(row, key) != want {
+				return false
+			}
+		default:
+			raw := row[key]
+			if len(raw) == 0 {
+				raw = json.RawMessage("null")
+			}
+			if key == "route_decision" && string(raw) != "null" {
+				current, ok := decodeRouteDecision(raw)
+				if !ok || !reflect.DeepEqual(current, want) {
+					return false
+				}
+				continue
+			}
+			expected, err := json.Marshal(want)
+			if err != nil || !bytes.Equal(bytes.TrimSpace(raw), expected) {
+				return false
+			}
+		}
+	}
+	return true
 }

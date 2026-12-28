@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -17,6 +18,9 @@ import (
 // fixture. It has no terminals, Boss state, or automatic prompts. A production
 // host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
+	SidebarPath        string
+	SidebarBoss        *SidebarBoss
+	receipts           *sidebarReceipts
 	Sessions           *storage.LiveSessions
 	AllowBossResidents bool
 	Fallback           transport.RequestBackend
@@ -39,6 +43,12 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	var kind string
 	if json.Unmarshal(fields["type"], &kind) != nil {
 		return nil, errors.New("invalid command type")
+	}
+	if kind == "applySidebarIntent" && b.SidebarPath != "" {
+		if agent != "" {
+			return nil, errors.New("sidebar edits require user authority")
+		}
+		return b.applySidebar(ctx, request.Command)
 	}
 	if kind == "agentRenameSelf" {
 		return b.agentRenameSelf(ctx, request, agent)
@@ -101,6 +111,10 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.updateMetadataLocked(ctx, updates, nil)
+}
+
+func (b *FixtureMetadataBackend) updateMetadataLocked(ctx context.Context, updates []storage.TaskMetadataUpdate, verify func(map[string]json.RawMessage) error) (json.RawMessage, error) {
 	projects, sessions := b.Sessions.MetadataSnapshot()
 	paths := map[string]string{}
 	for _, p := range projects {
@@ -115,12 +129,16 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	if err != nil {
 		return nil, err
 	}
-	// Admission is restricted to fixture rows and must not silently claim Boss
-	// behavior merely because the fixture's Boss document is empty.
+	// Unrelated Boss residents must not prevent edits to ordinary tasks.
+	// Keep managed targets and archive cascades under the Boss owner.
 	for _, session := range sessions {
 		var managed bool
 		_ = json.Unmarshal(session["boss_managed"], &managed)
 		if managed {
+			var id string
+			if b.AllowBossResidents && json.Unmarshal(session["id"], &id) == nil && !slices.Contains(plan.SavedIDs, id) && !slices.Contains(plan.CascadedIDs, id) {
+				continue
+			}
 			return nil, errors.New("fixture daemon does not support Boss-managed tasks")
 		}
 	}
@@ -161,6 +179,11 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 		}
 		if err != nil {
 			return nil, err
+		}
+		if verify != nil && id == updates[0].SessionID {
+			if err := verify(session); err != nil {
+				return nil, err
+			}
 		}
 		originals[id], columns[id] = session, col
 	}

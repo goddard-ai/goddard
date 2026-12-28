@@ -123,7 +123,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	source.ProjectlessRoot = &projectlessRoot
 	projectless := storage.NewProjectlessStore(projectlessRoot)
 	metadata := &backend.FixtureMetadataBackend{
-		Sessions: state.Live, Fallback: reads, Hub: hub, Projectless: projectless, AllowBossResidents: true,
+		SidebarPath: filepath.Join(state.Owner.Root(), "app.sidebar-receipts.json"),
+		Sessions:    state.Live, Fallback: reads, Hub: hub, Projectless: projectless, AllowBossResidents: true,
 		Blobs: storage.NewBlobStore(state.Owner.Root()),
 	}
 	root := state.Owner.Root()
@@ -447,6 +448,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 			return err
 		}
 		defer stop()
+		metadata.SidebarBoss = runtime.SidebarBoss
 	}
 	if err := automations.RecoverRuns(runtimeCtx, state.DB); err != nil {
 		automations.Dispatch = nil

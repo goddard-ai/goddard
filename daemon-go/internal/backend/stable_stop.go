@@ -38,6 +38,7 @@ type stableStopRoute struct {
 // stable runtimes. It is experimental: the owning daemon must bind and retire routes,
 // provide localized labels, and integrate the other runtime commands.
 type StableRuntimeBackend struct {
+	SidebarBoss          *SidebarBoss
 	StopRemovedEmployees func(context.Context, []string)
 	IdleGate             *transport.IdleShutdownGate
 	// One winner per session, goal and turn for the lifetime of this daemon.
