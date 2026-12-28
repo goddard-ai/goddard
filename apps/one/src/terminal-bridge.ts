@@ -35,6 +35,7 @@ export class TerminalBridge {
       title: (title: string) => void
       shellEvent?: (event: TerminalShellEvent) => void
       commandRun?: (action: TerminalAction) => void
+      commandFinished?: (code: number | null) => void
       exit: () => void
       error: (message: string) => void
       shortcut?: (shortcut: TerminalBridgeShortcut) => void
@@ -56,6 +57,13 @@ export class TerminalBridge {
     // original begin and cwd markers. Keep the pane's last known state.
     this.checkout = new TerminalCheckout(client, shell)
     if (resume) this.events.shellEvent?.({ type: 'disconnected' })
+    // A PTY can close after reporting status, or replay the marker on reconnect.
+    let awaitingStatus = !!command
+    const finishCommand = (code: number | null) => {
+      if (!awaitingStatus || this.disposed) return
+      awaitingStatus = false
+      this.events.commandFinished?.(code)
+    }
     let completed = false
     let replaying = false
     const titles = new TerminalTitleParser((event) => {
@@ -70,6 +78,7 @@ export class TerminalBridge {
           if (!launchAction && !replaying && event.type === 'end')
             this.events.commandRun?.('terminal-command')
         }
+        if (event.type === 'command-exit') finishCommand(event.code)
         this.events.shellEvent?.(observed.event)
       }
     })
@@ -79,6 +88,7 @@ export class TerminalBridge {
       owner,
       cwd,
       {
+        commandStartFailed: () => finishCommand(null),
         commandStarted: () => events.commandRun?.(launchAction ?? 'terminal-command'),
         output: (bytes, replay) => {
           replaying = replay
@@ -103,6 +113,7 @@ export class TerminalBridge {
           // Exiting can unmount WebKit. Let queued writes reach it first.
           this.output = this.output
             .then(() => {
+              finishCommand(null)
               if (!this.disposed) this.events.exit()
             })
             .catch((cause) => this.fail(cause))

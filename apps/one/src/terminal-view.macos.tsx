@@ -61,6 +61,7 @@ export function TerminalView({
   onOpenServer,
   onTitle,
   onShellEvent,
+  onCommandFinished,
   onMissing,
   onExit,
   onError,
@@ -99,6 +100,7 @@ export function TerminalView({
   onOpenServer?: (inTab: boolean) => void
   onTitle: (title: string) => void
   onShellEvent: (event: TerminalShellEvent) => void
+  onCommandFinished?: (code: number | null) => void
   onMissing: (directory: string) => void
   onExit: () => void
   onError: (message: string) => void
@@ -166,6 +168,7 @@ export function TerminalView({
     onOpenServer,
     onTitle,
     onShellEvent,
+    onCommandFinished,
     onMissing,
     onExit,
     onError,
@@ -182,6 +185,7 @@ export function TerminalView({
     onOpenServer,
     onTitle,
     onShellEvent,
+    onCommandFinished,
     onMissing,
     onExit,
     onError,
@@ -301,6 +305,7 @@ export function TerminalView({
           },
           title: (title) => callbacks.current.onTitle(title),
           shellEvent: (event) => callbacks.current.onShellEvent(event),
+          commandFinished: (code) => callbacks.current.onCommandFinished?.(code),
           commandRun: (action) => {
             const task = commandOwner.current.commandTask()
             if (owner && task?.id !== owner) return

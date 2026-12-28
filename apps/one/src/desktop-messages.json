@@ -364,6 +364,26 @@
     "ja": "キャンセル",
     "zh-CN": "取消"
   },
+  "commands.running": {
+    "en": "Running %{name}…",
+    "ja": "%{name} を実行中…",
+    "zh-CN": "正在运行 %{name}…"
+  },
+  "commands.succeeded": {
+    "en": "%{name} finished",
+    "ja": "%{name} が完了しました",
+    "zh-CN": "%{name} 已完成"
+  },
+  "commands.failed": {
+    "en": "%{name} failed (exit %{code})",
+    "ja": "%{name} が失敗しました（終了コード %{code}）",
+    "zh-CN": "%{name} 失败（退出码 %{code}）"
+  },
+  "commands.failed_no_code": {
+    "en": "%{name} failed",
+    "ja": "%{name} が失敗しました",
+    "zh-CN": "%{name} 失败"
+  },
   "daemon.apply": {
     "en": "Apply",
     "ja": "適用",

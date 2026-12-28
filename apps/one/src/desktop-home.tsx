@@ -569,7 +569,7 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
-    message: string; version: number; archive: boolean; locate?: TaskState['projects'][number]
+    message: string; version: number; archive: boolean; runId?: string; failed?: boolean; locate?: TaskState['projects'][number]
   }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
@@ -4940,7 +4940,14 @@ function DesktopWorkspace() {
       shell: initialTerminalShell(launchDirectory, !!command),
     }
     setTerminals((current) => [...current, terminal])
-    if (background) return
+    if (background) {
+      const name = command?.name?.trim() || 'Command'
+      setTaskToast(({ version }) => ({
+        version: version + 1, runId: terminal.id, archive: false,
+        message: desktopText(desktopPreferences.locale, 'commands.running', { name }),
+      }))
+      return
+    }
     setTerminalsExpanded(true)
     if (owner) {
       if (sideTerminalScopes.has('task:' + owner) && pageScope === 'task:' + owner) {
@@ -4982,9 +4989,6 @@ function DesktopWorkspace() {
           command.close_on_success !== expected.close_on_success)
         throw new Error('The command changed. Reopen the command palette.')
       createTerminal(cwd, task.id, false, { command, background: true })
-      setTaskToast(({ version }) => ({
-        version: version + 1, message: `Running ${command.name?.trim() || 'command'}…`, archive: false,
-      }))
     } catch (cause) {
       if (current())
         setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the saved command.')
@@ -5633,7 +5637,21 @@ function DesktopWorkspace() {
       return live.length === queue.length ? queue : live
     })
   }, [terminals])
-  const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToast.message
+  const taskToastVisible = !!taskToast.message && (!taskToast.runId ||
+    (!remoteSelected && !selectedTerminalId && terminals.some(item =>
+      item.id === taskToast.runId && item.owner === selectedTask?.id && !item.detached &&
+      item.backgroundCommand && !item.error,
+    )))
+  useEffect(() => {
+    const runId = taskToast.runId
+    if (!runId) return
+    const dismiss = () => setTaskToast(current => current.runId === runId
+      ? { version: current.version, message: '', archive: false } : current)
+    if (!taskToastVisible) return dismiss()
+    const timer = setTimeout(dismiss, 2500)
+    return () => clearTimeout(timer)
+  }, [taskToast.runId, taskToastVisible])
+  const serverVisible = !archive.failure && !archive.working && !recoveryWarnings.length && !taskToastVisible
   const server = serverVisible ? servers[0] : servers[servers.length - 1]
   function dismissServer() {
     setServers(queue => queue.filter(item => item !== server))
@@ -7872,22 +7890,31 @@ function DesktopWorkspace() {
                       ),
                     )
                   }
-                  onShellEvent={(event) => {
-                    if (event.type === 'command-exit' && terminal.backgroundCommand) {
-                      const name = terminal.command?.name?.trim() || 'Command'
-                      if (!remoteSelected && selectedTaskRef.current?.id === terminal.owner) {
-                        setTaskToast(({ version }) => ({
-                          version: version + 1,
-                          message: event.code === 0 ? `${name} succeeded.` : `${name} failed (exit ${event.code}).`,
-                          archive: false,
-                        }))
-                        if (event.code !== 0) selectTerminal(terminal)
-                      }
-                      if (event.code === 0 && terminal.command?.close_on_success) {
-                        closeTerminal([terminal.id])
-                        return
-                      }
+                  onCommandFinished={terminal.backgroundCommand ? (code) => {
+                    if (terminalCloseIntents.current.has(terminal.id)) return
+                    const name = terminal.command?.name?.trim() || 'Command'
+                    const locale = desktopPreferences.locale
+                    if (!remoteSelected && !selectedTerminalId && !terminal.detached && selectedTaskRef.current?.id === terminal.owner) {
+                      const message = code === null
+                        ? desktopText(locale, 'commands.failed_no_code', { name })
+                        : code === 0
+                          ? desktopText(locale, 'commands.succeeded', { name })
+                          : desktopText(locale, 'commands.failed', { name, code })
+                      setTaskToast(({ version }) => ({
+                        version: version + 1, message, archive: false, failed: code !== 0,
+                      }))
+                      if (code !== 0) selectTerminal(terminal)
                     }
+                    if (code === 0 && terminal.command?.close_on_success) {
+                      closeTerminal([terminal.id])
+                      return
+                    }
+                    setTerminals(items => items.map(item => item.id !== terminal.id ? item : {
+                      ...item, backgroundCommand: false,
+                      shell: code === null ? { ...item.shell, running: false, initial: undefined } : item.shell,
+                    }))
+                  } : undefined}
+                  onShellEvent={(event) => {
                     const startedAt = event.type === 'begin' ? Date.now() : undefined
                     setTerminals((current) => {
                       const source = current.find((item) => item.id === terminal.id)
@@ -7908,8 +7935,6 @@ function DesktopWorkspace() {
                         return shell !== item.shell || unreadCompletion !== item.unreadCompletion || commandStartedAt !== item.commandStartedAt
                           ? {
                               ...item, shell, unreadCompletion, commandStartedAt,
-                              backgroundCommand: item.id === terminal.id && event.type === 'command-exit'
-                                ? false : item.backgroundCommand,
                             }
                           : item
                       })
@@ -9433,12 +9458,13 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!archive.failure && !archive.working && !recoveryWarnings.length && taskToast.message && (
+      {!archive.failure && !archive.working && !recoveryWarnings.length && taskToastVisible && (
         <TaskToast
           key={taskToast.version}
           message={taskToast.message}
           onUndo={taskToast.archive ? archive.undo : undefined}
-          error={!!taskToast.locate}
+          pending={!!taskToast.runId}
+          error={!!taskToast.locate || taskToast.failed}
           action={taskToast.locate && {
             label: desktopText(desktopPreferences.locale, 'project.locate'),
             run: () => { if (taskToast.locate) void projectLocations.locate(taskToast.locate) },

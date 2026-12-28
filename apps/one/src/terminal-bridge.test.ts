@@ -683,3 +683,68 @@ test('terminal action history ignores restored prompts and counts custom command
     await bridge.close()
   }
 })
+
+for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconnect'] as const) {
+  test(`background command reports one final status after ${scenario}`, async () => {
+    let emit!: (event: unknown) => void
+    let connection!: (state: 'connected' | 'disconnected') => void
+    const results: Array<number | null> = []
+    const client = {
+      subscribe: (_id: string, _runtime: string, listener: typeof emit) => {
+        emit = listener
+        return () => {}
+      },
+      subscribeConnectionState: (listener: typeof connection) => {
+        connection = listener
+        return () => {}
+      },
+      request: async ({ type }: { type: string }) => {
+        if (type === 'openCommandTerminal') {
+          if (scenario === 'rejected') throw Error('startup failed')
+          if (scenario === 'disconnect') {
+            connection('disconnected')
+            throw Error('lost acknowledgement')
+          }
+        }
+        return { type: 'ack' }
+      },
+    } as unknown as WakuClient
+    const bridge = new TerminalBridge(
+      client,
+      'id',
+      'task',
+      '/work',
+      {
+        write: async () => {},
+        title() {},
+        exit() {},
+        error() {},
+        commandFinished: (code) => results.push(code),
+      },
+      false,
+      { id: 'test', icon: 'terminal', script: 'true', close_on_success: true },
+    )
+    const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await tick()
+    if (scenario === 'disconnect') {
+      expect(results).toEqual([])
+      connection('connected')
+      await tick()
+    }
+    if (scenario !== 'rejected') {
+      if (scenario !== 'no status') {
+        const code = scenario === 'failure' ? 7 : 0
+        const data = btoa(`\x1b]2;goddard-command-exit:${code}\x07`)
+        emit({ event: { kind: 'terminalOutput', payload: { data } } })
+        emit({ event: { kind: 'terminalOutput', payload: { data } } })
+      }
+      emit({ event: { kind: 'terminalExited' } })
+    }
+    await tick()
+    expect(results).toEqual([
+      scenario === 'failure' ? 7 : scenario === 'no status' || scenario === 'rejected' ? null : 0,
+    ])
+    await bridge.close()
+  })
+}

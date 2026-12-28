@@ -32,6 +32,7 @@ export class TerminalSession {
     private readonly events: {
       output: (bytes: Uint8Array, replay: boolean) => void
       commandStarted?: () => void
+      commandStartFailed?: () => void
       exit: () => void
       error: (message: string) => void
       recovered?: (message: string) => void
@@ -160,6 +161,7 @@ export class TerminalSession {
           // and live output. Keep listening through the next connection.
           throw cause
         }
+        if (this.command) this.events.commandStartFailed?.()
         // Cleanup owns this failed startup. Never reclaim it on reconnect.
         this.unsubscribeAll()
         void this.closeRemote().catch(() => {})

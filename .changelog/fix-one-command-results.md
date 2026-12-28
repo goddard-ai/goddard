@@ -1,0 +1,1 @@
+- In One, failed saved commands and draft Git syncs now reveal their terminal even when the shell exits without reporting a status.
