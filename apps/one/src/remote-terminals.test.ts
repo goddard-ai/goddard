@@ -170,8 +170,40 @@ test('a saved remote dock restores shell identities, directories and split layou
   expect(restored.state.visible).toBe(false)
   expect(() => restored.restoreLayout(storage, 'host-a')).toThrow()
   const moved = remoteDock({}, 'task', '/other')
-  moved.restoreLayout(storage, 'host-a')
+  expect(() => moved.restoreLayout(storage, 'host-a')).toThrow()
   expect(moved.state.panes).toEqual([])
+})
+
+test('remote restore preserves live panes and saved ownership until a damaged layout is repaired', () => {
+  const pane = { id: crypto.randomUUID(), owner: 'task', cwd: '/repo', directory: '/repo/sub' }
+  let saved = ''
+  const storage = {
+    getItem: (_key: string) => saved || null,
+    setItem: (_key: string, value: string) => { saved = value },
+  } as Storage
+  const dock = remoteDock({}, 'task', '/repo')
+  dock.open()
+  const live = dock.state.selected
+  function activate() {
+    dock.restoreLayout(storage, 'scope', () => false, true)
+    dock.saveLayout(storage, 'scope')
+  }
+  for (const damaged of [
+    { ...pane, id: '' },
+    { ...pane, directory: '/other' },
+    { ...pane, id: crypto.randomUUID(), directory: 'relative' },
+    { ...pane, id: crypto.randomUUID(), owner: 'different' },
+  ]) {
+    const original = JSON.stringify({ terminals: [pane, damaged] })
+    saved = original
+    expect(activate).toThrow()
+    expect(saved).toBe(original)
+    expect(dock.state.panes.map(item => item.id)).toEqual([live])
+  }
+  saved = JSON.stringify({ terminals: [pane] })
+  activate()
+  expect(dock.state.panes.map(item => item.id)).toEqual([live, pane.id])
+  expect(dock.state.selected).toBe(live)
 })
 
 test('restoration excludes terminals with a durable close intent', () => {

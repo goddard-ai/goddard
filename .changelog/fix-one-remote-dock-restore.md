@@ -1,0 +1,1 @@
+- In One, a damaged remote terminal layout stays intact during reconnect so a later retry can recover the saved tabs.

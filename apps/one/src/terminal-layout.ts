@@ -57,20 +57,36 @@ const directory = (path: unknown): path is string =>
   typeof path === 'string' && path.startsWith('/') && !path.includes('\0')
 const key = (scope: string) => 'goddard.one.terminal-layout.v1:' + encodeURIComponent(scope)
 
+type TaskDock = { owner: string; cwd: string }
+const checkPath = (value: unknown): value is string =>
+  directory(value) && !value.split('/').some((segment) => segment === '.' || segment === '..')
+
+function verifyTaskPane(
+  pane: { owner?: unknown; cwd?: unknown; directory?: unknown },
+  dock: TaskDock,
+) {
+  if (
+    'remote' in pane ||
+    pane.owner !== dock.owner ||
+    pane.cwd !== dock.cwd ||
+    !checkPath(pane.cwd) ||
+    (pane.directory != null && !checkPath(pane.directory))
+  )
+    throw new Error('Saved terminal does not match its remote task')
+}
+
 /** Saved panes may still own a daemon terminal before the UI restores them. */
 export function savedTerminalLayoutUses(
   storage: Storage,
   scope: string,
   owners: readonly string[],
   workspace: string,
-  target?: { transport: string } | { owner: string; cwd: string },
+  target?: { transport: string } | TaskDock,
 ) {
   const raw = storage.getItem(key(scope))
   if (raw === null) return false
   const data = JSON.parse(raw)
   if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
-  const checkPath = (value: unknown) =>
-    directory(value) && !value.split('/').some((segment) => segment === '.' || segment === '..')
   return data.terminals.some((item: unknown) => {
     if (!item || typeof item !== 'object') throw new Error('Invalid saved terminal')
     const terminal = item as {
@@ -83,8 +99,7 @@ export function savedTerminalLayoutUses(
     // Task docks encode their host in the storage scope. Standalone
     // remote panes share a desktop layout and carry their own transport.
     if (target && 'owner' in target) {
-      if ('remote' in terminal || terminal.owner !== target.owner || terminal.cwd !== target.cwd)
-        throw new Error('Saved terminal does not match its remote task')
+      verifyTaskPane(terminal, target)
     } else if ('remote' in terminal) {
       if (!validHost(terminal.remote) || !checkPath(terminal.remoteCwd))
         throw new Error('Invalid remote terminal')
@@ -99,7 +114,7 @@ export function savedTerminalLayoutUses(
       throw new Error('Invalid saved terminal')
     return (
       (typeof terminal.owner === 'string' && owners.includes(terminal.owner)) ||
-      insideWorkspace(terminal.cwd as string, workspace) ||
+      insideWorkspace(terminal.cwd, workspace) ||
       (typeof terminal.directory === 'string' && insideWorkspace(terminal.directory, workspace))
     )
   })
@@ -205,7 +220,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
 export function readTerminalLayout(
   storage: Storage,
   scope: string,
-  sessions: readonly Owner[],
+  source: readonly Owner[] | TaskDock,
   closing: (id: string) => boolean,
   legacy?: () => Layout | undefined,
   remoteClosing?: (host: TerminalHost, id: string) => boolean,
@@ -217,11 +232,20 @@ export function readTerminalLayout(
   }
   const data = raw === null ? { terminals: [] } : JSON.parse(raw)
   if (!Array.isArray(data?.terminals)) throw new Error('Invalid terminal layout')
-  const owners = new Set(sessions.filter((item) => !item.incognito).map((item) => item.id))
+  const dock = 'owner' in source ? source : undefined
+  const owners = new Set('owner' in source
+    ? [source.owner]
+    : source.filter((item) => !item.incognito).map((item) => item.id))
   const terminals: DesktopTerminal[] = []
   const seen = new Set<string>()
   for (const item of data.terminals) {
-    if (!validId(item?.id) || seen.has(item.id)) continue
+    if (!validId(item?.id) || seen.has(item.id)) {
+      if (dock) throw new Error('Invalid remote terminal ID')
+      continue
+    }
+    // The dock writes back immediately on activation. Reject a partial
+    // restore before it can erase a saved worktree reference.
+    if (dock) verifyTaskPane(item, dock)
     const remote = 'remote' in item ? item.remote : undefined
     if (remote !== undefined && (!validHost(remote) || item.owner !== undefined || !remoteClosing))
       continue

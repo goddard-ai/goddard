@@ -47,10 +47,10 @@ function createDock(owner: string, cwd: string) {
     merge = false,
   ) {
     if (state.panes.length && !merge) throw new Error('The terminal dock is already in use.')
-    const layout = readTerminalLayout(storage, scope, [{ id: owner }], closing)
+    const layout = readTerminalLayout(storage, scope, { owner, cwd }, closing)
     const existing = new Set(state.panes.map((item) => item.id))
     const restored = layout.terminals
-      .filter((item) => item.owner === owner && item.cwd === cwd && !existing.has(item.id))
+      .filter((item) => !existing.has(item.id))
       .map((item) => ({
         id: item.id,
         cwd: item.shell.workingDirectory,
