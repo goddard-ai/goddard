@@ -18,6 +18,40 @@ use super::*;
 use waku_client::boss::{BossDeliverable, BossResourcePolicy};
 
 #[test]
+fn boss_chat_animates_live_arrivals_without_replaying_history() {
+    use waku_protocol::boss_chat::Appearance;
+
+    let appearance = |id| Appearance {
+        id: Uuid::from_u128(id),
+        event_id: Uuid::from_u128(id),
+        group_id: Uuid::from_u128(id),
+        repeated_context: false,
+        priority_after: None,
+        priority_before: None,
+    };
+    let (history, first, reply, last) = (appearance(1), appearance(2), appearance(3), appearance(4));
+    let reply_id = reply.id;
+    let mut previous = boss_state_for_queue_test();
+    previous.chat_timeline.has_older = true;
+    previous.chat_timeline.events.extend([first.id, last.id]);
+    previous.chat_appearances = vec![first.clone(), last.clone()];
+
+    let mut next = previous.clone();
+    next.revision += 1;
+    next.chat_timeline.has_older = false;
+    next.chat_timeline.events.extend([history.id, reply_id]);
+    next.chat_appearances = vec![history, first, reply, last];
+
+    let mut reader = BossChatReading::default();
+    let now = Instant::now();
+    reader.record_arrivals(&previous, &next, now);
+    assert_eq!(reader.arrivals, HashMap::from([(reply_id, now)]));
+
+    reader.record_arrivals(&next, &next, now + BOSS_CHAT_ARRIVAL_FADE);
+    assert!(reader.arrivals.is_empty());
+}
+
+#[test]
 fn instruction_views_keep_project_obligations_and_suggestions_separate() {
     use super::instruction_pins::PinView;
     use waku_protocol::instruction_pins::{InstructionPin, InstructionPinState};

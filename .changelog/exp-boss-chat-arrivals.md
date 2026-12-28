@@ -1,0 +1,1 @@
+- New replies, reports, and cards fade in as they arrive in Boss Chat.

@@ -402,6 +402,48 @@ pub(super) struct BossChatReading {
     pub prompts: HashMap<Uuid, usize>,
     pub request_turns: HashMap<Uuid, usize>,
     pub started_outcomes: HashMap<Uuid, Vec<usize>>,
+    pub arrivals: HashMap<Uuid, Instant>,
+}
+
+pub(super) const BOSS_CHAT_ARRIVAL_FADE: Duration = Duration::from_millis(220);
+
+impl BossChatReading {
+    fn record_arrivals(&mut self, previous: &BossState, next: &BossState, now: Instant) {
+        if previous.identity.id != next.identity.id
+            || previous.chat_timeline.generation != next.chat_timeline.generation
+        {
+            self.arrivals.clear();
+            return;
+        }
+        self.arrivals
+            .retain(|_, started| now.duration_since(*started) < BOSS_CHAT_ARRIVAL_FADE);
+        if next.revision <= previous.revision {
+            return;
+        }
+
+        // An expanded history page can arrive with live changes. Ignore the
+        // prepended history and keep new events anywhere in the prior window.
+        let mut rows = next.chat_appearances.as_slice();
+        if previous.chat_timeline.has_older
+            && let Some(first) = previous.chat_appearances.first()
+        {
+            let Some(start) = rows.iter().position(|row| row.id == first.id) else {
+                return;
+            };
+            rows = &rows[start..];
+        }
+        let old = &previous.chat_timeline;
+        let new = &next.chat_timeline;
+        self.arrivals.extend(rows.iter().filter_map(|row| {
+            let id = row.event_id;
+            (!row.repeated_context
+                && !old.events.contains(&id)
+                && !old.messages.contains_key(&id)
+                && (new.events.contains(&id)
+                    || new.messages.get(&id).is_some_and(|message| message.notice.is_some())))
+            .then_some((row.id, now))
+        }));
+    }
 }
 
 #[derive(Default)]
@@ -1373,10 +1415,18 @@ impl Waku {
                 })
                 .map(|employee| employee.session_id)
                 .collect());
+            let viewing_chat = self.transcript_boss_chat_key() == Some(key);
+            let reader = &mut self.boss_ui.chat_reading;
+            if viewing_chat
+                && reader.session.is_some()
+                && reader.session == state.session_id
+                && let Some(previous) = self.boss_ui.states.get(&key)
+            {
+                reader.record_arrivals(previous, &state, Instant::now());
+            }
             // Merged pages are sorted by time, but a reset can return storage
             // order at the same revision. Cached offsets then point at other
             // prompts or events even though the appearance count still matches.
-            let reader = &mut self.boss_ui.chat_reading;
             if reader.indexed_state == Some((key, state.revision, state.chat_appearances.len()))
                 && let Some(previous) = self.boss_ui.states.get(&key)
                 && (previous.chat_prompts.iter().map(|p| p.id)

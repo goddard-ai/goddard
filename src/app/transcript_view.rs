@@ -3131,6 +3131,20 @@ impl Waku {
                 }
             }));
         }
+        if boss_chat_key.is_some()
+            && !cx.reduce_motion()
+            && let TranscriptRowKind::BossChatContext(id) | TranscriptRowKind::BossChatDeliverable(id) =
+                kind
+            && let Some(started) = self.boss_ui.chat_reading.arrivals.get(&id)
+        {
+            let duration = super::boss::BOSS_CHAT_ARRIVAL_FADE;
+            let elapsed = started.elapsed();
+            if elapsed < duration {
+                motion::pulse_lease(window, cx);
+                let progress = elapsed.as_secs_f32() / duration.as_secs_f32();
+                row = row.opacity(1.0 - (1.0 - progress).powi(2));
+            }
+        }
         row.into_any_element()
     }
 

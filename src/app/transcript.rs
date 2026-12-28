@@ -921,6 +921,7 @@ impl Waku {
             });
             let reader = &mut self.boss_ui.chat_reading;
             reader.session = Some(session_id);
+            reader.arrivals.clear();
             reader.marker = first;
             reader.desired = first;
             reader.opening_landing = first.filter(|_| !search_landing);
