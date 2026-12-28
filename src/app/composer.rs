@@ -6936,11 +6936,6 @@ impl Waku {
         )
     }
 
-    /// The composer card — rounded field, chip row, send/stop button —
-    /// shared by the session column and a side chat's panel copy.
-    /// `surface` decides which session the card reports and where its
-    /// submit goes: a side chat's copy leaves out the affordances that
-    /// belong to the main draft and gives each side chat its own attachments.
     #[track_caller]
     fn render_boss_reply_preview(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = self.composer_session().and_then(|session| self.boss_chat_key_for(session))?;
@@ -6949,7 +6944,7 @@ impl Waku {
         let focus = self.transcript_control_focus("dismiss-boss-reply", cx);
         Some(div()
             .mx(px(12.0))
-            .px(px(8.0))
+            .pl(px(8.0))
             .rounded(px(6.0))
             .bg(theme.overlay)
             .flex()
@@ -6958,11 +6953,19 @@ impl Waku {
             .text_size(sp(12.0))
             .text_color(theme.text_secondary)
             .child(icon("icons/undo.svg", 14.0, theme.text_secondary).flex_none())
-            .child(div().flex_1().min_w_0().truncate().child(excerpt.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(
+                super::transcript_view::compact_markdown_preview(
+                    excerpt,
+                    &theme,
+                    theme.text_secondary,
+                    cx,
+                ),
+            ))
             .child(div()
                 .id("dismiss-boss-reply")
                 .track_focus(&focus)
                 .tab_index(0)
+                .flex_none()
                 .p(px(5.0))
                 .rounded(px(5.0))
                 .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -6977,6 +6980,11 @@ impl Waku {
             .into_any_element())
     }
 
+    /// The composer card — rounded field, chip row, send/stop button —
+    /// shared by the session column and a side chat's panel copy.
+    /// `surface` decides which session the card reports and where its
+    /// submit goes: a side chat's copy leaves out the affordances that
+    /// belong to the main draft and gives each side chat its own attachments.
     pub(super) fn render_composer_card(
         &self,
         surface: &ComposerCard,

@@ -7359,7 +7359,7 @@ impl Waku {
                     .child(if commentary.is_empty() {
                         SharedString::from("…").into_any_element()
                     } else {
-                        summon_card_preview(commentary, theme, cx)
+                        compact_markdown_preview(commentary, theme, theme.text_tertiary, cx)
                     }),
             )
             .when_some(checks, |row, (text, _)| {
@@ -8007,19 +8007,22 @@ fn markdown_preview_runs(commentary: &str) -> Option<Vec<md::parser::InlineRun>>
     }
 }
 
-/// The summon card's commentary prefers markdown styling — inline code,
-/// bold, and links read the way they do in the transcript — but only one
-/// paragraph of inline runs can join the two-line clamp.
-fn summon_card_preview(commentary: &str, theme: &Theme, cx: &App) -> AnyElement {
-    let Some(runs) = markdown_preview_runs(commentary) else {
-        return SharedString::from(commentary).into_any_element();
+/// Style a short inline excerpt while leaving wrapping and truncation to its container.
+pub(super) fn compact_markdown_preview(
+    text: &str,
+    theme: &Theme,
+    color: Hsla,
+    cx: &App,
+) -> AnyElement {
+    let Some(runs) = markdown_preview_runs(text) else {
+        return SharedString::from(text).into_any_element();
     };
     let flat = md::render::flatten(
         &runs,
         &MarkdownPalette::from_theme(theme),
         &crate::fonts::current(cx),
         FontWeight::NORMAL,
-        theme.text_tertiary,
+        color,
         &[],
     );
     gpui::StyledText::new(flat.text)
