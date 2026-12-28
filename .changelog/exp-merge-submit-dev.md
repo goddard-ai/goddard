@@ -1,0 +1,1 @@
+- Run `goddard-agent merge submit` without setting up the default local `dev` branch first. Goddard creates it from `origin/dev` when available or from local `main` otherwise.

@@ -4,13 +4,15 @@ use waku_protocol::landing::SubmittedCommit;
 
 const SUBMISSION_WINDOW_SECS: u64 = 30 * 24 * 60 * 60;
 
-fn submit_qa_branch(project: &Project, default: &str) -> String {
-    let configured = project
+fn qa_branch_override(project: &Project) -> Option<&str> {
+    project
         .qa_branch
         .as_deref()
         .filter(|branch| !branch.trim().is_empty())
-        .unwrap_or(default);
-    crate::review::qa_branch_name(configured)
+}
+
+fn submit_qa_branch(project: &Project, default: &str) -> String {
+    crate::review::qa_branch_name(qa_branch_override(project).unwrap_or(default))
 }
 
 pub(super) fn record_land_outcome(
@@ -354,6 +356,7 @@ impl WakuBackend {
             &worktree,
             base_branch.as_deref(),
             &branch,
+            qa_branch_override(&project).is_none(),
             Some(owner),
             move |sha, landed| {
                 if employee_submission

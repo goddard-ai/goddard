@@ -22,8 +22,18 @@ The QA branch defaults to the daemon-global setting (normally `dev`), and the
 boss can retarget a single project with
 `goddard-agent boss script --text 'op(#{type: "setProjectQaBranch", project: "<name>", branch: "<branch>"})'`
 — the override covers both `merge submit` landings and the review train; omit
-`branch` or set it to `()` to clear it. The named local branch must exist. If it
-has no checkout, Goddard creates a temporary managed worktree after source
+`branch` or set it to `()` to clear it. An explicit project override or a
+global target other than `dev` must already exist locally.
+
+With the default `dev` target and no project override, the first submission
+creates a missing local `dev`. If `origin` has a `dev` branch, Goddard fetches
+and tracks it. For a single-branch clone, this adds `dev` to the branches
+fetched from `origin`. If `origin` is absent or has no `dev`, Goddard starts from
+local `main` without setting an upstream. Submission stops if Goddard cannot
+check a configured `origin` or neither base exists. Branch creation is local
+and happens after verification or when the work is already integrated.
+
+If the QA branch has no checkout, Goddard creates a temporary managed worktree after source
 verification passes. Goddard removes it when safe. If the landing succeeds
 but cleanup cannot finish, the CLI returns the landed SHA and a
 `cleanupWarning` with the checkout path and reason. A checkout left after a
