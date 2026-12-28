@@ -15886,6 +15886,7 @@ mod live_employee_approvals {
 
     #[gpui::test]
     fn boss_chat_older_page_preserves_deliverable_scroll_anchor(cx: &mut gpui::TestAppContext) {
+        cx.skip_drawing();
         use waku_client::DaemonKey;
         use waku_protocol::boss_chat::{Appearance, Event, EventContent};
 
@@ -15913,7 +15914,7 @@ mod live_employee_approvals {
             priority_before: None,
         };
 
-        update_app(vcx, &view, |waku, _, _| {
+        update_app(vcx, &view, |waku, _, cx| {
             waku.state.boss_experiment_enabled = true;
             assert_eq!(waku.transcript_boss_chat_key(), Some(key));
             waku.sync_transcript_rows();
@@ -15947,8 +15948,35 @@ mod live_employee_approvals {
 
             let position = waku.active_transcript_rows().logical_scroll_top();
             assert_eq!(position.item_ix, item_ix + 1);
-            assert_eq!(position.offset_in_item, px(7.));
+            let old_padding = waku.boss_chat_top_padding(key, None, current_row);
+            let new_padding = waku.boss_chat_top_padding(
+                key,
+                Some(TranscriptRowKind::BossChatDeliverable(older)),
+                current_row,
+            );
+            assert_eq!(position.offset_in_item, px(7. + new_padding - old_padding));
             assert_eq!(waku.transcript_row_kinds.borrow()[position.item_ix], current_row);
+
+            waku.select_session(ids.first, cx);
+            assert_eq!(waku.state.selected_session, Some(ids.first));
+            let parked = waku.transcript_scroll_positions[&ids.boss];
+            assert_eq!(parked.entry_id, Some(current));
+
+            // Another page arrived while the chat was covered. The card's
+            // identity still resolves even though its index changed.
+            let earliest = Uuid::new_v4();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            state.chat_events.insert(0, event(earliest, 0));
+            state.chat_appearances.insert(0, appearance(earliest));
+            state.deliverables.push(boss_deliverable(earliest, 0, None));
+            state.revision += 1;
+            waku.state.boss_chat_seen_events.extend([earliest, older, current]);
+            waku.select_session(ids.boss, cx);
+            assert_eq!(waku.state.selected_session, Some(ids.boss));
+            assert_eq!(waku.prepare_boss_chat_landing(cx), None);
+            let restored = waku.active_transcript_rows().logical_scroll_top();
+            assert_eq!(restored.offset_in_item, parked.offset.offset_in_item);
+            assert_eq!(waku.transcript_row_kinds.borrow()[restored.item_ix], current_row);
         });
     }
 

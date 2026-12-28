@@ -1,0 +1,1 @@
+- Boss Chat restores your reading position when you return to it.

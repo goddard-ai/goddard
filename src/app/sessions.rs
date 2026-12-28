@@ -1230,8 +1230,14 @@ impl Waku {
                 .runtime_attach_misses
                 .get(&session_id)
                 .is_some_and(|misses| *misses >= super::runtime::MAX_RUNTIME_ATTACH_MISSES);
+            // Boss appearance IDs belong to its event stream, not the task index.
+            let boss_chat = self.state.sessions.iter().any(|session| {
+                session.id == session_id && self.boss_chat_key_for(session).is_some()
+            });
             let anchor = match landing {
-                Some(TranscriptLanding::EntryPosition { entry_id, .. }) if !recovering => {
+                Some(TranscriptLanding::EntryPosition { entry_id, .. })
+                    if !recovering && !boss_chat =>
+                {
                     Some(entry_id)
                 }
                 _ => None,
@@ -1748,6 +1754,9 @@ impl Waku {
                 });
             }
         }
+        if !session_changed && self.boss_chat_key().is_some() {
+            self.store_transcript_scroll_position();
+        }
         self.state.selected_session = Some(session_id);
         if session_changed && self.boss_chat_key().is_some() {
             self.index_boss_chat_rows();
@@ -1878,11 +1887,11 @@ impl Waku {
         } else {
             // A search reveal needs real rows, and unread attention still
             // targets the last turn even though the skeleton has no turns.
-            let landing = if attention {
+            let saved = self.saved_transcript_landing(session_id);
+            let landing = if attention && (self.boss_chat_key().is_none() || saved.is_none()) {
                 TranscriptLanding::LastTurn
             } else {
-                self.saved_transcript_landing(session_id)
-                    .unwrap_or(TranscriptLanding::Tail)
+                saved.unwrap_or(TranscriptLanding::Tail)
             };
             self.transcript_landing = Some((session_id, landing));
         }
@@ -2398,14 +2407,14 @@ impl Waku {
         // A bottom-aligned list reports a past-the-end index while parked on
         // the tail; there is nothing to restore — the tail is the default.
         if offset.item_ix < rows.item_count() {
-            let entry_id = self
-                .transcript_views
-                .contains_key(&session_id)
+            let boss_chat = self.transcript_boss_chat_key().is_some();
+            let needs_anchor = boss_chat || self.transcript_views.contains_key(&session_id);
+            let entry_id = needs_anchor
                 .then(|| self.transcript_scroll_entry(offset.item_ix))
                 .flatten();
-            // Keep a durable entry anchor for windowed offsets. A raw row
-            // index here would point elsewhere after an eviction.
-            if self.transcript_views.contains_key(&session_id) && entry_id.is_none() {
+            // A raw row index can point elsewhere after paging or after
+            // the Boss timeline changes.
+            if needs_anchor && entry_id.is_none() {
                 self.transcript_scroll_positions.remove(&session_id);
                 return;
             }
@@ -2413,7 +2422,7 @@ impl Waku {
                 session_id,
                 TranscriptScrollPosition {
                     offset,
-                    tail_while_busy: self.transcript_watches_live_turn(),
+                    tail_while_busy: !boss_chat && self.transcript_watches_live_turn(),
                     entry_id,
                 },
             );

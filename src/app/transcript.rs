@@ -1069,12 +1069,17 @@ impl Waku {
             let search_landing = self.transcript_landing.as_ref().is_some_and(|(_, landing)| {
                 matches!(landing, TranscriptLanding::MatchReveal(_))
             });
+            let parked_landing = matches!(
+                self.saved_transcript_landing(session_id),
+                Some(TranscriptLanding::EntryPosition { entry_id, .. })
+                    if self.transcript_scroll_entry_row(entry_id).is_some()
+            );
             let reader = &mut self.boss_ui.chat_reading;
             reader.session = Some(session_id);
             reader.arrivals.clear();
             reader.marker = first;
             reader.desired = first;
-            reader.opening_landing = first.filter(|_| !search_landing);
+            reader.opening_landing = first.filter(|_| !search_landing && !parked_landing);
             reader.wheel = self.transcript_last_wheel_scroll.get();
             reader.scrollbar_input_revision = self.transcript_scrollbar.input_revision();
         }
@@ -1710,8 +1715,11 @@ impl Waku {
             .iter()
             .any(|session| session.id == session_id && session.is_busy());
         let landing = transcript_position_landing(position, busy);
-        if self.transcript_views.contains_key(&session_id)
-            && matches!(landing, TranscriptLanding::Position(_))
+        if matches!(landing, TranscriptLanding::Position(_))
+            && (self.transcript_views.contains_key(&session_id)
+                || self.state.sessions.iter().any(|session| {
+                    session.id == session_id && self.boss_chat_key_for(session).is_some()
+                }))
         {
             // Legacy positions use row numbers from the complete transcript.
             // A bounded page has its own row numbers and starts at the tail.
@@ -1742,7 +1750,7 @@ impl Waku {
             }
         }
         let saved = self.saved_transcript_landing(session_id);
-        let landing = if attention {
+        let landing = if attention && (self.transcript_boss_chat_key().is_none() || saved.is_none()) {
             // Open on the last turn so the new work — or the pending
             // question — is what's on screen.
             self.last_transcript_prompt()
@@ -1813,16 +1821,7 @@ impl Waku {
             }
             TranscriptLanding::EntryPosition { entry_id, offset } => {
                 self.refresh_transcript_row_kinds();
-                let row = self.transcript_session().and_then(|session| {
-                    let kinds = self.transcript_row_kinds.borrow();
-                    kinds.iter().position(|&kind| {
-                        transcript_row_entry(session, kind) == Some(entry_id)
-                            || matches!(kind, TranscriptRowKind::TurnBlock(index)
-                                if session.transcript_blocks.get(index).is_some_and(|block|
-                                    block.activities.iter().any(|activity| activity.id == entry_id)))
-                    })
-                });
-                if let Some(item_ix) = row {
+                if let Some(item_ix) = self.transcript_scroll_entry_row(entry_id) {
                     self.scroll_to_transcript_landing(
                         TranscriptLanding::Position(ListOffset {
                             item_ix,
@@ -1875,6 +1874,16 @@ impl Waku {
                     .find(|message| message.role == MessageRole::User && !message.hidden)
                     .map(|message| message.id)
             })
+    }
+
+    fn transcript_scroll_entry_row(&self, entry_id: Uuid) -> Option<usize> {
+        let session = self.transcript_session()?;
+        self.transcript_row_kinds.borrow().iter().position(|&kind| {
+            transcript_row_entry(session, kind) == Some(entry_id)
+                || matches!(kind, TranscriptRowKind::TurnBlock(index)
+                    if session.transcript_blocks.get(index).is_some_and(|block|
+                        block.activities.iter().any(|activity| activity.id == entry_id)))
+        })
     }
 
     pub(super) fn transcript_scroll_entry(&self, row: usize) -> Option<Uuid> {
@@ -3844,7 +3853,10 @@ fn transcript_row_entry(session: &AgentSession, row: TranscriptRowKind) -> Optio
             .activities
             .first()
             .map(|activity| activity.id),
-        TranscriptRowKind::BossTrigger(message_id) | TranscriptRowKind::BossChatContext(message_id) => Some(message_id),
+        TranscriptRowKind::BossTrigger(id)
+        | TranscriptRowKind::BossChatContext(id)
+        | TranscriptRowKind::BossChatDeliverable(id)
+        | TranscriptRowKind::PendingPrompt(id) => Some(id),
         _ => {
             let turn_id = row_turn_id(session, row)?;
             session
