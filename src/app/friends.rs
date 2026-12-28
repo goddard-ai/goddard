@@ -1165,7 +1165,7 @@ impl Waku {
     }
 
     /// "Send request" for the add-friend field.
-    pub(super) fn send_friend_request(&self, cx: &mut Context<Self>) {
+    pub(super) fn send_friend_request(&mut self, cx: &mut Context<Self>) {
         let code = self.friend_code_input.read(cx).content().trim().to_string();
         if !code.starts_with("gfr-") {
             return;

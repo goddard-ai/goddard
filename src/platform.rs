@@ -283,7 +283,7 @@ mod voice_gate {
         if energy.sqrt() >= AMBIENT_RMS_THRESHOLD {
             AMBIENT_WINDOWS.store(AMBIENT_RELEASE_WINDOWS, Ordering::Relaxed);
         } else {
-            let _ = AMBIENT_WINDOWS.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |windows| {
+            let _ = AMBIENT_WINDOWS.try_update(Ordering::Relaxed, Ordering::Relaxed, |windows| {
                 Some(windows.saturating_sub(1))
             });
         }
