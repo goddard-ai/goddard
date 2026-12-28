@@ -161,7 +161,10 @@ impl SidebarRowStyle for Stateful<Div> {
             let (hover, active) = if multi_selected {
                 (theme.accent.opacity(0.2), theme.accent.opacity(0.26))
             } else {
-                (theme.sidebar_item_background, theme.overlay_strong)
+                (
+                    theme.sidebar_item_background.opacity(0.6),
+                    theme.overlay_strong,
+                )
             };
             self.relative()
                 .when(multi_selected, |row| row.bg(theme.accent.opacity(0.14)))
