@@ -519,7 +519,7 @@ impl Theme {
             inset: rgb(spec.inset).into(),
             terminal: rgb(spec.terminal).into(),
             overlay: neutral.opacity(0.04),
-            overlay_strong: neutral.opacity(0.09),
+            overlay_strong: neutral.opacity(0.03),
 
             border,
             border_strong,
