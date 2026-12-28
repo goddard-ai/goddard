@@ -293,6 +293,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return runtime.DispatchExistingAutomation(ctx, run, resolveAutomationProvider)
 	}
 	metadata.BindRuntime(runtime)
+	metadata.ArchiveAuthority = backend.ArchiveAuthority(state.DB, toolsEnabled)
 	runtimeRoot, binary := os.Getenv("WAKU_STABLE_RUNTIME_ROOT"), os.Getenv("WAKU_RUNTIME_HOST_BIN")
 	if binary == "" {
 		sibling := filepath.Join(filepath.Dir(executable), "waku-runtime-host")

@@ -234,7 +234,8 @@ func testStableIngressCLIThroughGoScratch(t *testing.T, failureMode string) {
 	}
 	metadata.Hub = askHub
 	askBackend := &StableRuntimeBackend{Hub: askHub, Sessions: live, Fallback: backend, AgentAskEnabled: func() bool { return true }}
-	metadata.RenameApproval = askBackend.RequestAgentRenameApproval
+	metadata.BindRuntime(askBackend)
+	metadata.ArchiveAuthority = ArchiveAuthority(db, askBackend.AgentAskEnabled)
 	if err = askBackend.Bind(fixtureID, runtime, attachment); err != nil {
 		t.Fatal(err)
 	}
@@ -371,12 +372,12 @@ func testStableIngressCLIThroughGoScratch(t *testing.T, failureMode string) {
 		defer askHub.Unsubscribe(sub)
 		pending := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "rename", "Approved through host")
 		pending.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, "GODDARD_RUNTIME_REQUEST_ID=90000000-0000-4000-8000-000000000035"}
-		type renameResult struct {
+		type permissionResult struct {
 			output []byte
 			err    error
 		}
-		finished := make(chan renameResult, 1)
-		go func() { output, err := pending.CombinedOutput(); finished <- renameResult{output, err} }()
+		finished := make(chan permissionResult, 1)
+		go func() { output, err := pending.CombinedOutput(); finished <- permissionResult{output, err} }()
 		var card struct {
 			RequestID string `json:"requestId"`
 		}
@@ -402,6 +403,49 @@ func testStableIngressCLIThroughGoScratch(t *testing.T, failureMode string) {
 		}
 		if err = db.QueryRow(`SELECT title,agent_rename_allowed FROM sessions WHERE id=?`, fixtureID).Scan(&renamed, &grant); err != nil || renamed != "Approved through host" || grant != 0 {
 			t.Fatalf("approved rename persistence: %q %d %v", renamed, grant, err)
+		}
+		// A scoped archive proposal must wait for a separate desktop decision.
+		for n, option := range []string{"deny", "archive"} {
+			for len(sub.Messages) > 0 {
+				<-sub.Messages
+			}
+			archive := exec.CommandContext(ctx, filepath.Join(launch.Agent.CLIDir, "goddard-agent"), "archive", fixtureID, "--reason", "done")
+			archive.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + cliHome, "GODDARD_RUNTIME_INGRESS=" + launch.Agent.Env["GODDARD_RUNTIME_INGRESS"], "GODDARD_TASK_ID=" + fixtureID, []string{"GODDARD_RUNTIME_REQUEST_ID=90000000-0000-4000-8000-000000000036", "GODDARD_RUNTIME_REQUEST_ID=90000000-0000-4000-8000-000000000037"}[n]}
+			go func() { output, err := archive.CombinedOutput(); finished <- permissionResult{output, err} }()
+			select {
+			case event := <-sub.Messages:
+				if event.Event.Kind != "permission" || json.Unmarshal(event.Event.Payload, &card) != nil || !strings.HasPrefix(card.RequestID, "agent-archive-") {
+					t.Fatalf("archive card: %+v", event)
+				}
+			case got := <-finished:
+				t.Fatalf("archive returned before approval: %s %v", got.output, got.err)
+			case <-ctx.Done():
+				t.Fatal("archive card was not published")
+			}
+			response, _ = json.Marshal(map[string]string{"type": "respond", "requestId": card.RequestID, "optionId": option})
+			if _, err := askBackend.Handle(ctx, transport.Request{SessionID: fixtureID, RuntimeID: runtime, Command: response}, ""); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case got := <-finished:
+				if option == "archive" && got.err != nil {
+					t.Fatalf("approved archive: %s %v", got.output, got.err)
+				}
+				if option == "deny" && (got.err == nil || !strings.Contains(string(got.output), "declined")) {
+					t.Fatalf("archive denial: %s %v", got.output, got.err)
+				}
+			case <-ctx.Done():
+				t.Fatal("archive response did not reach agent")
+			}
+			var archived bool
+			if err := db.QueryRowContext(ctx, "SELECT archived_at IS NOT NULL FROM sessions WHERE id=?", fixtureID).Scan(&archived); err != nil || archived != (option == "archive") {
+				t.Fatalf("archive after %s: %v %v", option, archived, err)
+			}
+		}
+		// Restore the fixture before starting its next provider turn.
+		restore := json.RawMessage(`{"type":"updateTaskMetadata","updates":[{"session_id":"` + fixtureID + `","edit":{"type":"archive","archived_at":null}}]}`)
+		if _, err := metadata.Handle(ctx, transport.Request{Command: restore}, ""); err != nil {
+			t.Fatal(err)
 		}
 	}
 	// The actual agent CLI and Rust host carry an ask while an unrelated

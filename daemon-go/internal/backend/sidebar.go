@@ -58,7 +58,7 @@ func (b *FixtureMetadataBackend) executeSidebar(ctx context.Context, i sidebarIn
 			return storage.ErrSessionWriteConflict
 		}
 		return nil
-	})
+	}, b.Sessions.ApplyTaskMetadataChanges)
 	if err != nil {
 		return sidebarResult{}, err
 	}

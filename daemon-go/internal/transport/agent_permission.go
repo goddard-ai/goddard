@@ -27,7 +27,7 @@ func (h *Hub) parkAgentPermission(session, runtime, id string, payload json.RawM
 	var fields struct {
 		RequestID string `json:"requestId"`
 	}
-	if !strings.HasPrefix(id, "agent-rename-") || json.Unmarshal(payload, &fields) != nil || fields.RequestID != id {
+	if (!strings.HasPrefix(id, "agent-rename-") && (durable || !strings.HasPrefix(id, "agent-archive-"))) || json.Unmarshal(payload, &fields) != nil || fields.RequestID != id {
 		return nil, errors.New("invalid agent permission")
 	}
 	h.mu.Lock()
@@ -36,7 +36,7 @@ func (h *Hub) parkAgentPermission(session, runtime, id string, payload json.RawM
 		return nil, errors.New("agent permission runtime was replaced")
 	}
 	if h.agentPermissions[session] != nil {
-		return nil, errors.New("task already has a rename request waiting on the user")
+		return nil, errors.New("task already has a request waiting on the user")
 	}
 	if h.agentPermissions == nil {
 		h.agentPermissions = make(map[string]*parkedAgentPermission)

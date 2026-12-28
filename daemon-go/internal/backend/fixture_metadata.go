@@ -18,6 +18,8 @@ import (
 // fixture. It has no terminals, Boss state, or automatic prompts. A production
 // host must implement those effects and coordinate all state owners.
 type FixtureMetadataBackend struct {
+	ArchiveAuthority   func(context.Context, string) (bool, error)
+	runtime            *StableRuntimeBackend
 	SidebarPath        string
 	SidebarBoss        *SidebarBoss
 	receipts           *sidebarReceipts
@@ -38,6 +40,7 @@ type FixtureMetadataBackend struct {
 // BindRuntime connects metadata mutations and approval requests to the same
 // runtime owner before either backend starts serving requests.
 func (b *FixtureMetadataBackend) BindRuntime(runtime *StableRuntimeBackend) {
+	b.runtime = runtime
 	b.Retire = runtime.RetireRuntimeSet
 	b.SaveGate = runtime.WithTaskStateSave
 	b.SwitchGate = runtime.WithProviderSwitch
@@ -58,6 +61,9 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 			return nil, errors.New("sidebar edits require user authority")
 		}
 		return b.applySidebar(ctx, request.Command)
+	}
+	if kind == "agentProposeArchive" {
+		return b.proposeArchive(ctx, request, agent)
 	}
 	if kind == "agentRenameSelf" {
 		return b.agentRenameSelf(ctx, request, agent)
@@ -120,10 +126,10 @@ func (b *FixtureMetadataBackend) Handle(ctx context.Context, request transport.R
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.updateMetadataLocked(ctx, updates, nil)
+	return b.updateMetadataLocked(ctx, updates, nil, b.Sessions.ApplyTaskMetadataChanges)
 }
 
-func (b *FixtureMetadataBackend) updateMetadataLocked(ctx context.Context, updates []storage.TaskMetadataUpdate, verify func(map[string]json.RawMessage) error) (json.RawMessage, error) {
+func (b *FixtureMetadataBackend) updateMetadataLocked(ctx context.Context, updates []storage.TaskMetadataUpdate, verify func(map[string]json.RawMessage) error, save func(context.Context, []storage.LiveSessionChange, []map[string]json.RawMessage) error) (json.RawMessage, error) {
 	projects, sessions := b.Sessions.MetadataSnapshot()
 	paths := map[string]string{}
 	for _, p := range projects {
@@ -243,7 +249,7 @@ func (b *FixtureMetadataBackend) updateMetadataLocked(ctx context.Context, updat
 		}
 		changes = append(changes, storage.LiveSessionChange{Expected: original, Candidate: candidate, Columns: col})
 	}
-	commit := func() error { return b.Sessions.ApplyTaskMetadataChanges(ctx, changes, removals) }
+	commit := func() error { return save(ctx, changes, removals) }
 	if b.Retire != nil && len(plan.CascadedIDs) > 0 {
 		err = b.Retire(plan.CascadedIDs, commit)
 	} else {

@@ -374,6 +374,13 @@ func isDeferredAgentAsk(request runtimeipc.ForwardedRequest) bool {
 	return json.Unmarshal(request.Subject, &command) == nil && command.Type == "agentAsk"
 }
 
+// Archive waits for a desktop response just like rename. An interrupted
+// archive retains its pending receipt and must never be executed again.
+func isDeferredAgentArchive(request runtimeipc.ForwardedRequest) bool {
+	var cmd struct{ Type string }
+	return json.Unmarshal(request.Subject, &cmd) == nil && cmd.Type == "agentProposeArchive"
+}
+
 func isDeferredAgentRename(request runtimeipc.ForwardedRequest) bool {
 	var command struct {
 		Type string `json:"type"`
@@ -468,7 +475,7 @@ func serviceCertifiedIngress(ctx context.Context, controller *runtimeipc.SharedC
 			if controller.DeferredIngressActive(request.RequestID) {
 				return nil
 			}
-			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request)) {
+			if deferred != nil && (isDeferredAgentAsk(request) || isDeferredAgentRename(request) || isDeferredAgentArchive(request)) {
 				return startDeferredAgentIngress(ctx, controller, service, db, route.legacy(), now, epoch, request, deferred)
 			}
 			if len(promptHandlers) == 1 && promptHandlers[0] != nil && isAgentPromptIngress(request) {

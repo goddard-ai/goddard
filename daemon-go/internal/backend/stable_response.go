@@ -37,6 +37,16 @@ func (b *StableRuntimeBackend) handleStableResponse(ctx context.Context, route *
 		if json.Unmarshal(fields["optionId"], &option) != nil || option == nil {
 			return nil, errors.New("invalid runtime response option")
 		}
+		if strings.HasPrefix(*id, "agent-archive-") {
+			task, err := wireuuid.Normalize(request.SessionID)
+			if err != nil {
+				return nil, err
+			}
+			if !b.Hub.ResolveAgentPermission(task, route.runtime, *id, *option) {
+				return nil, errors.New("agent archive request is no longer pending")
+			}
+			return json.RawMessage(`{"status":"ok","payload":{"type":"ack"}}`), nil
+		}
 		if strings.HasPrefix(*id, "agent-rename-") {
 			task, err := wireuuid.Normalize(request.SessionID)
 			if err != nil {
