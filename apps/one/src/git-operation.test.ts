@@ -1,5 +1,8 @@
 import { expect, test } from 'bun:test'
-import { beginGitOperation, gitRecoveryWarning, pendingGitOperation, requireClearGitJournal } from './git-operation'
+import {
+  beginGitOperation, commitStatus, gitOperationState, gitRecoveryWarning,
+  pendingGitOperation, requireClearGitJournal, watchGitOperation,
+} from './git-operation'
 
 test('a reopened panel waits for the original checkout operation before reading recovery state', async () => {
   const finish = beginGitOperation('east/repo')!
@@ -16,6 +19,27 @@ test('a reopened panel waits for the original checkout operation before reading 
   expect(beginGitOperation('east/repo')).toBeNull()
   next()
   other()
+})
+
+test('commit progress survives dialog dismissal and stays on its own checkout', async () => {
+  const checkout = 'east/feature'
+  const labels: Array<string | null> = []
+  const stop = watchGitOperation(checkout, () => {
+    const action = gitOperationState(checkout)?.action
+    labels.push(action ? commitStatus[action] : null)
+  })
+  const generating = beginGitOperation(checkout, 'generate')!
+  generating()
+  const finish = beginGitOperation(checkout, 'both')!
+  const pending = pendingGitOperation(checkout)
+  expect(beginGitOperation(checkout, 'push')).toBeNull()
+  generating()
+  expect(gitOperationState(checkout)?.action).toBe('both')
+  expect(gitOperationState('west/feature')).toBeUndefined()
+  finish()
+  await pending
+  stop()
+  expect(labels).toEqual(['commit.generating_message', null, 'commit.committing_and_pushing', null])
 })
 
 test('late Git failures distinguish remote tasks without disclosing private titles', () => {

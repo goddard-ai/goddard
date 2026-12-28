@@ -1,7 +1,16 @@
 import type { WakuClient } from '@waku/client'
 
+export const commitStatus = {
+  generate: 'commit.generating_message',
+  commit: 'commit.committing',
+  both: 'commit.committing_and_pushing',
+  push: 'commit.pushing',
+} as const
+
+type Operation = { done: Promise<void>; action?: keyof typeof commitStatus }
+
 // A panel can unmount while its daemon request still owns the recovery journal.
-const operations = new Map<string, Promise<void>>()
+const operations = new Map<string, Operation>()
 
 const observers = new Map<string, Set<() => void>>()
 
@@ -16,19 +25,23 @@ export function watchGitOperation(checkout: string, listener: () => void) {
 }
 
 export function pendingGitOperation(checkout: string) {
+  return operations.get(checkout)?.done
+}
+
+export function gitOperationState(checkout: string): Readonly<Operation> | undefined {
   return operations.get(checkout)
 }
 
-export function beginGitOperation(checkout: string) {
+export function beginGitOperation(checkout: string, action?: Operation['action']) {
   if (operations.has(checkout)) return null
   let finish!: () => void
   const pending = new Promise<void>((resolve) => {
     finish = resolve
   })
-  operations.set(checkout, pending)
+  operations.set(checkout, { done: pending, action })
   observers.get(checkout)?.forEach((listener) => listener())
   return () => {
-    if (operations.get(checkout) !== pending) return
+    if (operations.get(checkout)?.done !== pending) return
     operations.delete(checkout)
     finish()
     observers.get(checkout)?.forEach((listener) => listener())

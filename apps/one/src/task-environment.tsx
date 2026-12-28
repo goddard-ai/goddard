@@ -7,7 +7,7 @@ import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'r
 import type { AgentSession, WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { GitActionIcon } from './git-action-icon'
-import { pendingGitOperation, watchGitOperation } from './git-operation'
+import { commitStatus, gitOperationState, pendingGitOperation, watchGitOperation } from './git-operation'
 import { taskIdentifiers, type TaskIdentifier } from './task-identifiers'
 import type { TaskReviewRequest } from './workspace-review-data'
 import toolbar from './git-panel-toggle.style'
@@ -98,7 +98,7 @@ export function TaskEnvironment({
   const checkout = git ? JSON.stringify([git.daemon, git.cwd]) : ''
   const pending = useSyncExternalStore(
     (listener) => watchGitOperation(checkout, listener),
-    () => !!pendingGitOperation(checkout),
+    () => gitOperationState(checkout),
   )
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
@@ -137,7 +137,8 @@ export function TaskEnvironment({
                 <div className={styles.title}>{desktopText(locale, 'environment.title')}</div>
                 <Action
                   type="button"
-                  disabled={pending}
+                  disabled={!!pending}
+                  aria-busy={!!pending?.action}
                   onClick={() => {
                     if (!git.current() || !git.client.connected || pendingGitOperation(checkout))
                       return
@@ -146,7 +147,7 @@ export function TaskEnvironment({
                   }}
                 >
                   <GitActionIcon name={pending ? 'loading' : 'commit'} size={14} />
-                  {desktopText(locale, 'environment.commit_or_push')}
+                  {desktopText(locale, pending?.action ? commitStatus[pending.action] : 'environment.commit_or_push')}
                 </Action>
                 <Action
                   type="button"

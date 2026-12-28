@@ -1,3 +1,5 @@
+import { actionJournal } from './action-journal'
+import { suggestions } from './suggestion-settings'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
@@ -113,6 +115,31 @@ function fixture() {
     },
   }
 }
+
+test('commit dialog records only confirmed actions in Git order for the initiating task', async () => {
+  const enabled = suggestions.state.enabled
+  suggestions.state.enabled = true
+  try {
+    const f = fixture()
+    const journal = actionJournal(f.context.client)
+    f.context.task.id = crypto.randomUUID()
+    await f.run('both')
+    expect(journal.recent()).toEqual([])
+    f.context.task.incognito = false
+    await f.run('both', '  ')
+    expect(journal.recent()).toEqual([])
+    await f.run('both')
+    expect(journal.recent()).toEqual(['commit', 'push'])
+    expect(journal.latest(f.context.task.id)?.action).toBe('push')
+    await f.run('push')
+    await f.run('commit')
+    f.state.lost = true
+    await expect(f.run('both')).rejects.toThrow('Disconnected')
+    expect(journal.recent()).toEqual(['commit', 'push', 'push', 'commit'])
+  } finally {
+    suggestions.state.enabled = enabled
+  }
+})
 
 test('commit dialog does not dispatch or journal after a same-client reconnect', async () => {
   const f = fixture()

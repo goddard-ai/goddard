@@ -1,11 +1,10 @@
-import { recordOperation } from './action-journal'
 import { useGitShortcuts } from './use-git-shortcuts'
 import { GitActionIcon as Icon } from './git-action-icon'
 import { AlertDialog, TextArea } from 'one/ui'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
-import { beginGitOperation, gitPanelFor } from './git-operation'
+import { beginGitOperation, commitStatus, gitPanelFor } from './git-operation'
 import {
   generationLabel,
   commitAction,
@@ -19,10 +18,10 @@ import { commitBranchWarning, readPendingCommit } from './git-commit-journal'
 import styles from './git-commit-dialog.style'
 
 const actions = [
-  ['generate', 'commit.generate', 'commit.generating_message', 'generate'],
-  ['commit', 'commit.commit', 'commit.committing', 'commit'],
-  ['both', 'commit.commit_and_push', 'commit.committing_and_pushing', null],
-  ['push', 'commit.push', 'commit.pushing', null],
+  ['generate', 'commit.generate', 'generate'],
+  ['commit', 'commit.commit', 'commit'],
+  ['both', 'commit.commit_and_push', null],
+  ['push', 'commit.push', null],
 ] as const
 
 export function GitCommitDialog({
@@ -114,7 +113,7 @@ export function GitCommitDialog({
     const action = commitAction(requested, message)
     if (!review || busy.current || !enabled || (action === 'push' ? !counts?.can_push : !changes))
       return
-    const finish = context.current() && context.available() && beginGitOperation(checkout)
+    const finish = context.current() && context.available() && beginGitOperation(checkout, action)
     if (!finish) {
       setError('The checkout or pending Git operation changed.')
       return
@@ -148,8 +147,6 @@ export function GitCommitDialog({
           input.current?.focus()
         }
       } else {
-        if (action !== 'generate')
-          recordOperation(context.client, context.task, action === 'commit' ? 'commit' : 'push')
         if (context.current()) {
           context.notify(result.notice)
           context.refresh(false)
@@ -301,7 +298,7 @@ export function GitCommitDialog({
           )}
           <div className={styles.separator} />
           <div className={styles.actions}>
-            {actions.map(([kind, label, status, hint]) => (
+            {actions.map(([kind, label, hint]) => (
               <button
                 type="button"
                 key={kind}
@@ -316,7 +313,7 @@ export function GitCommitDialog({
               >
                 <Icon name={pending === kind ? 'loading' : kind} />
                 <span className={styles.label} aria-live="polite">
-                  {desktopText(locale, pending === kind ? status : label)}
+                  {desktopText(locale, pending === kind ? commitStatus[kind] : label)}
                 </span>
                 {hint && shortcuts.hint(hint) && <kbd>{shortcuts.hint(hint)}</kbd>}
               </button>

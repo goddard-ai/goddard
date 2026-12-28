@@ -1,3 +1,4 @@
+import { recordOperation } from './action-journal'
 import { generationInvocation, generationProviders } from './generation-invocation'
 import { invalidateCheckout } from './workspace-invalidation'
 import { desktopText, type DesktopLocale } from './desktop-language'
@@ -222,6 +223,7 @@ export async function runCommitAction(
     if (!current()) throw new Error('Check the checkout and pending Git operations.')
     if (action === 'push') {
       await pushReviewedBranch(client, cwd, base, review, current)
+      recordOperation(client, task, 'push')
       return { notice: desktopText(locale, 'commit.pushed') }
     }
     const head = action === 'generate' && review.historyHead === undefined
@@ -263,6 +265,8 @@ export async function runCommitAction(
     })
     if (reply.type !== 'workspace' || reply.result.type !== 'ack')
       throw new Error('The daemon did not confirm the commit.')
+    recordOperation(client, task, 'commit')
+    if (push) recordOperation(client, task, 'push')
     if (!clearCommitIntent(storage, key, receipt))
       throw new Error('Commit confirmed. Another pending commit needs review.')
     return { notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed') }

@@ -1,0 +1,1 @@
+- In One, the task environment shows commit and push progress after you dismiss the dialog. Commit and Push now records both actions for suggestions.
