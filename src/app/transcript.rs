@@ -167,6 +167,14 @@ pub(super) fn proposal_approval_receipt(
     }
 }
 
+fn approved_proposal(prompt: &Prompt, request: Option<&Request>) -> Option<Uuid> {
+    use waku_protocol::boss_chat::CoordinatorTurn;
+
+    prompt.reply_to.filter(|_| {
+        proposal_approval_receipt(prompt, request) == Some(CoordinatorTurn::Settled(true))
+    })
+}
+
 #[test]
 fn proposal_approval_uses_the_persisted_coordinator_receipt() {
     use waku_protocol::boss_chat::{APPROVE_PROPOSAL, CoordinatorTurn, Intent};
@@ -197,6 +205,7 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
         routing: Routing::Classified { request_id, intent: Intent::Decision },
     };
     assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+    assert_eq!(approved_proposal(&prompt, Some(&request)), None);
     for receipt in [
         CoordinatorTurn::Pending,
         CoordinatorTurn::Settled(true),
@@ -206,6 +215,10 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
         request.set_coordinator_turn(id, receipt);
         let reopened = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(proposal_approval_receipt(&prompt, Some(&reopened)), Some(receipt));
+        assert_eq!(
+            approved_proposal(&prompt, Some(&reopened)),
+            (receipt == CoordinatorTurn::Settled(true)).then_some(Uuid::from_u128(3)),
+        );
     }
     for routing in [
         Routing::Pending,
@@ -214,6 +227,7 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
     ] {
         prompt.routing = routing;
         assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
+        assert_eq!(approved_proposal(&prompt, Some(&request)), None);
     }
 }
 
@@ -837,6 +851,12 @@ impl Waku {
         let employees: HashMap<_, _> = state.retired_employees.iter().chain(state.employees.iter())
             .map(|employee| (employee.session_id, employee)).collect();
         let previous = std::mem::take(&mut reader.settled_cards);
+        reader.settled_cards.extend(reader.proposal_approval_prompts.values().filter_map(|&index| {
+            let prompt = &state.chat_prompts[index];
+            let request = reader.request_turns.get(&prompt.id)
+                .and_then(|&index| state.chat_requests.get(index));
+            approved_proposal(prompt, request)
+        }));
         for event in &state.chat_events {
             if let waku_protocol::boss_chat::EventContent::Blocker { text, .. } = &event.content
                 && let Some(employee) = event.task_id.and_then(|id| employees.get(&id))

@@ -1,1 +1,1 @@
-- Boss Chat shows when proposal approval is in progress and keeps the confirmation on the proposal.
+- Boss Chat shows when proposal approval is in progress, keeps failed approvals open, and collapses successfully approved proposals so you can reopen them when needed.

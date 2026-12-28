@@ -5894,7 +5894,11 @@ impl Waku {
         } else {
             receipt.map(|receipt| {
                 let (glyph, label) = match receipt {
-                    CoordinatorTurn::Pending | CoordinatorTurn::Settled(true) => {
+                    CoordinatorTurn::Pending => return (
+                        motion::spin_slow(icon("icons/loader-circle.svg", 14.0, theme.text_secondary)),
+                        tr!("boss.proposal_approving"),
+                    ),
+                    CoordinatorTurn::Settled(true) => {
                         ("icons/check.svg", tr!("boss.proposal_approved"))
                     }
                     CoordinatorTurn::Settled(false) => {
@@ -6524,6 +6528,21 @@ impl Waku {
             }
             _ => return None,
         };
+        if reader.settled_cards.contains(&event.id)
+            && event.content.is_proposal()
+            && let Some(text) = boss_event_message_text(event)
+        {
+            return Some(self.boss_card_disclosure(
+                event.id,
+                kind,
+                ("icons/circle-check.svg", tr!("boss.proposal_approved")),
+                None,
+                text,
+                false,
+                theme,
+                cx,
+            ));
+        }
         let mut background = theme.event_background;
         let (symbol, label, color) = match &event.content {
             EventContent::Planning { text, .. } => {
