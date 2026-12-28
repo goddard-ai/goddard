@@ -1317,7 +1317,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
         .clone()
         .unwrap_or_else(|| SharedString::from(waku_protocol::model::atom_visible_text(&content)));
     let message_id = message.id;
-    // Boss event headers and routing notices share the row's hover target.
+    // Assistant event footers can use the enclosing Boss event's hover target.
     let footer_group = |message_group: SharedString| {
         if boss_chat { BOSS_EVENT_GROUP.into() } else { message_group }
     };
@@ -1715,7 +1715,7 @@ pub(super) fn render_message(params: MessageRender, cx: &mut App) -> AnyElement 
                     SharedString::from(content.clone()),
                     copied,
                     false,
-                    footer_group(group_name),
+                    group_name,
                     false,
                     true,
                     None,

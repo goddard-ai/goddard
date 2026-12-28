@@ -1,0 +1,1 @@
+- Hover over your prompt in Boss Chat to reveal its timestamp. Nearby request and outcome events have their own hover areas.
