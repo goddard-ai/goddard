@@ -6772,10 +6772,13 @@ impl Waku {
             // closing a browser tab drops the focused address input — and
             // with nothing focused, action availability walks only the root
             // dispatch node, so every app menu item greys out. When focus
-            // dies with its element, send it home to the composer, the way
-            // Zed's workspace refocuses itself.
+            // dies with its element, restore it to the active main surface.
             cx.on_focus_lost(window, |this: &mut Self, window, cx| {
-                let focus = this.composer_focus(cx);
+                let focus = if this.git_commit_overview_visible() {
+                    this.git_commit_overview_focus(cx)
+                } else {
+                    this.composer_focus(cx)
+                };
                 window.focus(&focus, cx);
             })
             .detach();

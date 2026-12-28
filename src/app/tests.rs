@@ -11968,7 +11968,9 @@ mod live_employee_approvals {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.join("project"));
         std::fs::create_dir_all(&project.path).unwrap();
-        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.push_message(MessageRole::User, "Inspect the commit history");
+        let original_session_id = session.id;
         let daemon = FakeDaemon::start(
             dir,
             project.clone(),
@@ -12233,6 +12235,92 @@ mod live_employee_approvals {
         vcx.simulate_keystrokes("escape");
         vcx.run_until_parked();
         assert!(vcx.debug_bounds("git-panel-commit-0").is_some());
+
+        vcx.update(|_, cx| crate::bind_keys(cx));
+        for lose_focus in [false, true] {
+            for shortcut in [
+                "secondary-b",
+                "secondary-alt-b",
+                "secondary-w",
+                "secondary-n",
+            ] {
+                update_app(vcx, &view, |waku, _, cx| {
+                    if waku.state.selected_session != Some(original_session_id) {
+                        waku.select_session(original_session_id, cx);
+                    }
+                });
+                vcx.run_until_parked();
+                update_app(vcx, &view, |waku, window, cx| {
+                    assert_eq!(waku.state.selected_session, Some(original_session_id));
+                    if waku.git_panel_commit_diff.is_some() {
+                        waku.close_git_commit_overview(window, cx);
+                    }
+                    waku.set_git_panel_visible(true, window, cx);
+                    waku.composer
+                        .update(cx, |input, cx| input.set_content("Keep this draft", cx));
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string("Pasted text".into()));
+                });
+                wait_for(vcx, &view, |waku| {
+                    waku.git_panel
+                        .as_ref()
+                        .is_some_and(|panel| !panel.commits.is_empty())
+                });
+                for _ in 0..2 {
+                    vcx.update(|window, cx| {
+                        window.draw(cx).clear(cx);
+                        window.simulate_next_frame(cx);
+                    });
+                }
+                click(vcx, "git-panel-commit-0");
+                read_app(vcx, &view, |waku| {
+                    assert_eq!(
+                        waku.main_screen(false),
+                        MainScreen::GitCommitOverview,
+                        "open commit before {shortcut}, blur requested: {lose_focus}"
+                    );
+                });
+                vcx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    if lose_focus {
+                        window.blur(cx);
+                        window.draw(cx).clear(cx);
+                        window.draw(cx).clear(cx);
+                    }
+                });
+                update_app(vcx, &view, |waku, window, cx| {
+                    assert_eq!(waku.main_screen(false), MainScreen::GitCommitOverview);
+                    assert!(
+                        waku.git_commit_overview_focus(cx).is_focused(window),
+                        "commit overview focus before {shortcut}, after blur: {lose_focus}"
+                    );
+                });
+                vcx.simulate_event(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke {
+                        key: "x".into(),
+                        key_char: Some("x".into()),
+                        modifiers: gpui::Modifiers::none(),
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                });
+                vcx.simulate_keystrokes("secondary-v enter secondary-enter");
+                let sidebar_was_visible = update_app(vcx, &view, |waku, _, cx| {
+                    assert_eq!(waku.composer.read(cx).content(cx), "Keep this draft");
+                    waku.sidebar_visible
+                });
+                vcx.simulate_keystrokes(shortcut);
+                vcx.run_until_parked();
+                read_app(vcx, &view, |waku| match shortcut {
+                    "secondary-b" => assert_ne!(waku.sidebar_visible, sidebar_was_visible),
+                    "secondary-alt-b" => assert!(!waku.right_panel_visible),
+                    "secondary-w" => assert_eq!(waku.main_screen(false), MainScreen::Session),
+                    "secondary-n" => {
+                        assert_ne!(waku.state.selected_session, Some(original_session_id))
+                    }
+                    _ => unreachable!(),
+                });
+            }
+        }
     }
 
     // Deliver late snapshots explicitly so the ordering is deterministic.

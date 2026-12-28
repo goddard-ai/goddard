@@ -719,9 +719,13 @@ impl Waku {
         self.transcript_control_focus("git-panel-content", cx)
     }
 
+    pub(super) fn git_commit_overview_focus(&self, cx: &mut App) -> FocusHandle {
+        self.transcript_control_focus("git-commit-overview", cx)
+    }
+
     fn focus_after_git_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.git_commit_overview_visible() {
-            let focus = self.transcript_control_focus("git-commit-overview", cx);
+            let focus = self.git_commit_overview_focus(cx);
             window.focus(&focus, cx);
         } else if let Some(terminal) = self
             .selected_terminal
@@ -3503,10 +3507,7 @@ impl Waku {
             return;
         };
         self.open_commit_diff(panel.workspace.clone(), entry, cx);
-        window.focus(
-            &self.transcript_control_focus("git-commit-overview", cx),
-            cx,
-        );
+        window.focus(&self.git_commit_overview_focus(cx), cx);
     }
 
     fn navigate_git_commit(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
@@ -7278,7 +7279,7 @@ impl Waku {
         div()
             .id("git-panel-commit-view")
             .debug_selector(|| "git-panel-commit-view".into())
-            .track_focus(&self.transcript_control_focus("git-commit-overview", cx))
+            .track_focus(&self.git_commit_overview_focus(cx))
             .key_context(COMMIT_OVERVIEW_CONTEXT)
             .on_action(
                 cx.listener(|this, _: &PreviousCommitSearchResult, window, cx| {
