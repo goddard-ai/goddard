@@ -175,6 +175,12 @@ fn approved_proposal(prompt: &Prompt, request: Option<&Request>) -> Option<Uuid>
     })
 }
 
+pub(super) fn is_admitted_proposal_approval(prompt: &Prompt, request: Option<&Request>) -> bool {
+    prompt.text == waku_protocol::boss_chat::APPROVE_PROPOSAL
+        && prompt.reply_to.is_some()
+        && proposal_approval_receipt(prompt, request).is_some()
+}
+
 #[test]
 fn proposal_approval_uses_the_persisted_coordinator_receipt() {
     use waku_protocol::boss_chat::{APPROVE_PROPOSAL, CoordinatorTurn, Intent};
@@ -206,6 +212,7 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
     };
     assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);
     assert_eq!(approved_proposal(&prompt, Some(&request)), None);
+    assert!(!is_admitted_proposal_approval(&prompt, Some(&request)));
     for receipt in [
         CoordinatorTurn::Pending,
         CoordinatorTurn::Settled(true),
@@ -215,6 +222,10 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
         request.set_coordinator_turn(id, receipt);
         let reopened = serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
         assert_eq!(proposal_approval_receipt(&prompt, Some(&reopened)), Some(receipt));
+        assert!(is_admitted_proposal_approval(&prompt, Some(&reopened)));
+        let mut follow_up = prompt.clone();
+        follow_up.text = "Please continue.".into();
+        assert!(!is_admitted_proposal_approval(&follow_up, Some(&reopened)));
         assert_eq!(
             approved_proposal(&prompt, Some(&reopened)),
             (receipt == CoordinatorTurn::Settled(true)).then_some(Uuid::from_u128(3)),

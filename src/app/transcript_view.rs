@@ -6215,10 +6215,24 @@ impl Waku {
         let request = reader.request_turns.get(&prompt.id).and_then(|&i| state.chat_requests.get(i));
         let saved = state.chat_timeline.notices.get(&prompt.id).copied();
         let notice = request_notice_kind(prompt, request, saved)?;
-        let label = match notice {
-            RequestNotice::Started => tr!("boss.request_started"),
-            RequestNotice::Resumed => tr!("boss.request_resumed"),
-            RequestNotice::Updated => tr!("boss.request_updated"),
+        let approval = super::transcript::is_admitted_proposal_approval(prompt, request);
+        let settled = reader.settled_cards.contains(&prompt.id);
+        let approval_settled = settled
+            || request.is_some_and(|request| {
+                matches!(
+                    request.status,
+                    RequestStatus::Completed | RequestStatus::Failed | RequestStatus::Cancelled
+                )
+            });
+        let label = match (approval, notice, settled) {
+            (true, _, _) if approval_settled => tr!("boss.request_started_approved"),
+            (true, _, _) => tr!("boss.request_starting_approved"),
+            (false, RequestNotice::Started, false) => tr!("boss.request_started"),
+            (false, RequestNotice::Resumed, false) => tr!("boss.request_resumed"),
+            (false, RequestNotice::Updated, false) => tr!("boss.request_updated"),
+            (false, RequestNotice::Started, true) => tr!("boss.request_delegated"),
+            (false, RequestNotice::Resumed, true) => tr!("boss.request_did_resume"),
+            (false, RequestNotice::Updated, true) => tr!("boss.request_did_update"),
         };
         let project =
             self.boss_chat_context_label(request.and_then(|r| r.project_id).or(prompt.project_id));
@@ -6268,7 +6282,7 @@ impl Waku {
             RequestStatus::Failed => tr!("sidebar.status_failed"),
             RequestStatus::Cancelled => tr!("session.stopped"),
         };
-        let header = if reader.settled_cards.contains(&prompt.id) {
+        let header = if settled {
             let expanded = reader.expanded_cards.contains(&prompt.id);
             let completion = (expanded && request.status == RequestStatus::Completed).then(|| {
                 match request.employees.len() {
@@ -6280,11 +6294,6 @@ impl Waku {
             let summary = match &project {
                 Some(project) => format!("{title} · {project}"),
                 None => title.clone(),
-            };
-            let label = match notice {
-                RequestNotice::Started => tr!("boss.request_delegated"),
-                RequestNotice::Resumed => tr!("boss.request_did_resume"),
-                RequestNotice::Updated => tr!("boss.request_did_update"),
             };
             let disclosure = self.boss_card_disclosure(
                 prompt.id,

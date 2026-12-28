@@ -8340,6 +8340,10 @@ boss.request_updated:
   en: Updating work
 boss.request_resumed:
   en: Resuming work
+boss.request_starting_approved:
+  en: Starting approved work
+boss.request_started_approved:
+  en: Started approved work
 boss.request_delegated:
   en: Delegated work
 boss.request_did_update:
