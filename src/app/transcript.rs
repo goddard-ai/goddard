@@ -261,6 +261,7 @@ fn boss_request_updates_collapse_earlier_started_and_updated_cards() {
 
 fn started_boss_chat_outcomes(
     state: &waku_protocol::boss::BossState,
+    request_turns: &HashMap<Uuid, usize>,
 ) -> HashMap<Uuid, Vec<usize>> {
     use waku_protocol::boss::EmployeeLifecycle;
 
@@ -280,6 +281,15 @@ fn started_boss_chat_outcomes(
             started.entry(link.outcome_id).or_insert(request);
         }
     }
+    let mut latest_prompts = HashMap::new();
+    for (index, prompt) in state.chat_prompts.iter().enumerate() {
+        let Some(&request) = request_turns.get(&prompt.id) else {
+            continue;
+        };
+        let candidate = (prompt.submitted_at, index, prompt.id);
+        let latest = latest_prompts.entry(state.chat_requests[request].id).or_insert(candidate);
+        *latest = candidate.max(*latest);
+    }
     let mut grouped = HashMap::<Uuid, Vec<usize>>::new();
     for (index, outcome) in state.outcomes.iter().enumerate() {
         if outcome.outcome.trim().is_empty() {
@@ -291,7 +301,8 @@ fn started_boss_chat_outcomes(
             .find_map(|attempt| owners.get(&attempt.session))
             .or_else(|| started.get(&outcome.id));
         if let Some(&request) = owner {
-            grouped.entry(request).or_default().push(index);
+            let anchor = latest_prompts.get(&request).map_or(request, |&(_, _, id)| id);
+            grouped.entry(anchor).or_default().push(index);
         }
     }
     grouped
@@ -861,7 +872,7 @@ impl Waku {
                 .map(|plan| plan.id),
         );
         reader.expanded_cards.retain(|id| reader.settled_cards.contains(id));
-        reader.started_outcomes = started_boss_chat_outcomes(state);
+        reader.started_outcomes = started_boss_chat_outcomes(state, &reader.request_turns);
         reader.incoming = Self::boss_incoming_events(state);
         // Keep unread originals in service order. Scrolling removes the
         // crossed events locally until the next state revision reindexes.

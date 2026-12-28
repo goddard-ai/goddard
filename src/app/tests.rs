@@ -16882,11 +16882,11 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn boss_chat_groups_running_outcomes_under_the_originating_request(
+    fn boss_chat_groups_started_outcomes_under_the_latest_request_event(
         cx: &mut gpui::TestAppContext,
     ) {
         use waku_client::boss::{Assignment, EmployeeLifecycle, OutcomeState};
-        use waku_protocol::boss_chat::{Request, RequestStatus};
+        use waku_protocol::boss_chat::{Intent, Prompt, Request, RequestStatus, Routing};
 
         let (_env, _daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         update_app(vcx, &view, |waku, _, _| {
@@ -16945,10 +16945,33 @@ mod live_employee_approvals {
             assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&request], [0]);
 
             let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            let follow_up = Uuid::new_v4();
+            let request_state = state.chat_requests.last_mut().unwrap();
+            request_state.coordinator_session = Some(Uuid::new_v4());
+            request_state.coordinator_turns.insert(follow_up, None);
+            for (id, submitted_at, intent) in [
+                (follow_up, 2, Intent::FollowUp),
+                (request, 1, Intent::Request),
+                (Uuid::new_v4(), 3, Intent::Status),
+            ] {
+                state.chat_prompts.push(Prompt {
+                    id,
+                    text: "Check setup".into(),
+                    submitted_at,
+                    project_id: Some(ids.project.id),
+                    reply_to: None,
+                    reply_appearance: None,
+                    reply_excerpt: None,
+                    full_access_source: None,
+                    routing: Routing::Classified { request_id: request, intent },
+                });
+            }
+            request_state.coordinator_turns.insert(request, Some(true));
             state.outcomes[0].state = OutcomeState::Completed;
             state.revision += 1;
             waku.index_boss_chat_rows();
-            assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&request], [0]);
+            assert_eq!(waku.boss_ui.chat_reading.started_outcomes.len(), 1);
+            assert_eq!(waku.boss_ui.chat_reading.started_outcomes[&follow_up], [0]);
         });
     }
 
