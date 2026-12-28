@@ -21,7 +21,7 @@ import { ReviewFiles } from './review-files'
 import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import {
-  latestCommitReview,
+  commitReviewChecks,
   rememberCommitReview,
   verifyReviewedPatch,
   type ReviewedPatch,
@@ -652,7 +652,6 @@ function ReadyGitPanel({
     setActionError(null)
     let receipt: string | undefined
     const reviews = commitReviews.current
-    const patch = latestCommitReview(reviews, includeUnstaged, reviewed.unstaged.length > 0)
     const visit = watchGitCheckout(client, mutationCurrent)
     const confirmCheckout = () => {
       if (visit.interrupted())
@@ -677,8 +676,9 @@ function ReadyGitPanel({
         await verifyReviewedPatch(client, cwd, confirmAll.workingPatch, true, true)
         confirmCheckout()
       }
-      if (patch) {
-        await verifyReviewedPatch(client, cwd, patch, includeUnstaged, reviewed.unstaged.length > 0)
+      const hasUnstaged = reviewed.unstaged.length > 0
+      for (const patch of commitReviewChecks(reviews, includeUnstaged, hasUnstaged)) {
+        await verifyReviewedPatch(client, cwd, patch, includeUnstaged, hasUnstaged)
         confirmCheckout()
       }
       const status = await client.request({

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { ReviewDiffData, WakuClient } from '@waku/client'
 import {
-  latestCommitReview,
+  commitReviewChecks,
   loadReviewPatch,
   rememberCommitReview,
   verifyReviewedPatch,
@@ -140,9 +140,9 @@ test('switching to working and combined changes keeps a mixed checkout’s stage
   const combined = { data: { ...data, source: 'uncommitted' as const } }
   let history = rememberCommitReview([], staged)
   history = rememberCommitReview(history, working)
-  expect(latestCommitReview(history, false, true)).toBe(staged)
+  expect(commitReviewChecks(history, false, true)).toEqual([staged])
   history = rememberCommitReview(history, combined)
-  const patch = latestCommitReview(history, false, true)
+  const [patch] = commitReviewChecks(history, false, true)
   expect(patch).toBe(staged)
   const changed = { ...data, patch: '-old\n+two\n' }
   const { client, calls } = fixture(changed)
@@ -151,20 +151,53 @@ test('switching to working and combined changes keeps a mixed checkout’s stage
   )
   expect(calls).toEqual([{ type: 'collectReviewDiff', cwd: '/repo', source: 'staged' }])
 
-  expect(latestCommitReview(history, false, false)).toBe(combined)
+  expect(commitReviewChecks(history, false, false)).toEqual([combined])
   const refreshed = rememberCommitReview(history, { data: changed })
   expect(refreshed).toHaveLength(3)
-  await verifyReviewedPatch(client, '/repo', latestCommitReview(refreshed, false, true)!, false, true)
-  expect(latestCommitReview(history, false, true)).toBe(staged)
+  await verifyReviewedPatch(client, '/repo', commitReviewChecks(refreshed, false, true)[0]!, false, true)
+  expect(commitReviewChecks(history, false, true)).toEqual([staged])
 })
 
 test('commit all retains the latest working review across staged and history tabs', () => {
   const working = { data: { ...data, source: 'unstaged' as const } }
   const combined = { data: { ...data, source: 'uncommitted' as const } }
   const staged = rememberCommitReview([], { data })
-  expect(latestCommitReview(staged, true, true)).toBeUndefined()
+  expect(commitReviewChecks(staged, true, true)).toEqual([])
   const history = rememberCommitReview(rememberCommitReview([combined], working), { data })
-  expect(latestCommitReview(history, true, true)).toBe(working)
+  expect(commitReviewChecks(history, true, true)).toEqual([working])
   expect(rememberCommitReview(history, { data: { ...data, source: 'branch' } })).toBe(history)
-  expect(latestCommitReview(rememberCommitReview(history, combined), true, true)).toBe(combined)
+  expect(commitReviewChecks(rememberCommitReview(history, combined), true, true)).toEqual([combined])
+})
+
+test('fallback reviews retain other paths until the complete range is reviewed again', async () => {
+  const a = { data, file: { source: 'staged' as const, path: 'a.ts' } }
+  const b = { data: { ...data, patch: '+b' }, file: { ...a.file, path: 'b.ts' } }
+  const history = rememberCommitReview([a], b)
+  const checks = commitReviewChecks(history, false, true)
+  expect(checks).toEqual([b, a])
+  const { client, calls } = fixture(b.data)
+  const verify = async () => {
+    for (const patch of checks) await verifyReviewedPatch(client, '/repo', patch, false, true)
+  }
+  await expect(verify()).rejects.toThrow('since review')
+  expect(calls).toEqual([
+    { type: 'fileDiff', cwd: '/repo', path: 'b.ts', staged: true },
+    { type: 'fileDiff', cwd: '/repo', path: 'a.ts', staged: true },
+  ])
+  const refreshed = { ...a, data: { ...data, patch: '+updated' } }
+  const updated = rememberCommitReview(history, refreshed)
+  expect(updated).toEqual([refreshed, b])
+  expect(rememberCommitReview(updated, { data })).toEqual([{ data }])
+})
+
+test('reopening a single file cannot narrow a previous full review', () => {
+  const full = { data: { ...data, source: 'unstaged' as const } }
+  const combined = { data: { ...data, source: 'uncommitted' as const } }
+  const file = { ...full, file: { source: 'unstaged' as const, path: 'a.ts' } }
+  const history = rememberCommitReview([full, combined], file)
+  expect(commitReviewChecks(history, true, true)).toEqual([file, full])
+  expect(commitReviewChecks(history, false, true)).toEqual([])
+  const updated = rememberCommitReview(history, combined)
+  expect(commitReviewChecks(updated, true, true)).toEqual([combined])
+  expect(commitReviewChecks(rememberCommitReview(updated, file), true, true)).toEqual([file, combined])
 })

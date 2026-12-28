@@ -1,0 +1,1 @@
+- In One, when only individual file diffs are available, committing checks every reviewed file for changes, including files opened earlier.

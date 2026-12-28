@@ -8,26 +8,39 @@ import {
 
 export type ReviewedPatch = { data: ReviewDiffData; file?: ReviewTarget }
 
-// Keep the newest review per range, most recent first. Switching tabs
-// does not supersede a review of a different set of changes.
+// A full review replaces the whole range. A fallback updates only its path,
+// even when reopening Review after the previous view was unmounted.
 export function rememberCommitReview(history: readonly ReviewedPatch[], review: ReviewedPatch) {
   const source = review.data.source
   if (source !== 'staged' && source !== 'unstaged' && source !== 'uncommitted') return history
-  return [review, ...history.filter(item => item.data.source !== source)]
+  const { file } = review
+  return [
+    review,
+    ...history.filter(
+      item => item.data.source !== source || (file && item.file?.path !== file.path),
+    ),
+  ]
 }
 
 // The panel offers Commit All only when the index is empty. A combined
 // review covers a staged commit only when there are no other edits.
-export function latestCommitReview(
+export function commitReviewChecks(
   history: readonly ReviewedPatch[],
   includeUnstaged: boolean,
   hasUnstaged: boolean,
 ) {
-  return history.find(({ data: { source } }) =>
-    source === 'uncommitted'
-      ? includeUnstaged || !hasUnstaged
-      : source === (includeUnstaged ? 'unstaged' : 'staged'),
-  )
+  const checks: ReviewedPatch[] = []
+  for (const review of history) {
+    const { source } = review.data
+    if (source === 'uncommitted') {
+      if (!includeUnstaged && hasUnstaged) continue
+    } else if (source !== (includeUnstaged ? 'unstaged' : 'staged')) continue
+
+    checks.push(review)
+    // Older reviews are superseded only once the whole commit is covered.
+    if (!review.file) break
+  }
+  return checks
 }
 
 // A file link can still open if the daemon cannot produce the entire diff.
