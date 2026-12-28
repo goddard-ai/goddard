@@ -42,7 +42,7 @@ import type {
 } from '@waku/client'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { PermissionCard, UserInputCard } from './attention-card'
+import { TranscriptTop, PermissionCard, UserInputCard } from './attention-card'
 import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { SavedTranscript } from './transcript-data'
@@ -85,6 +85,7 @@ export function RemoteTranscript({
   openCounsel,
   clearChat,
   managedHeader,
+  bossLifecycle,
   chatIntro,
   projectName,
   turnNavigation,
@@ -118,6 +119,7 @@ export function RemoteTranscript({
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   managedHeader?: React.ReactNode
+  bossLifecycle?: React.ReactNode
   chatIntro?: React.ReactNode
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
@@ -489,14 +491,16 @@ export function RemoteTranscript({
         />
       )}
       <div ref={body} className={styles.taskBody}>
-        {attention && daemonRequest && (
-          <PermissionCard
-            pinned
-            key={runtime.daemonRequestRevision}
-            permission={daemonRequest}
-            onRespond={attention.respondPermission}
-          />
-        )}
+        <TranscriptTop lifecycle={bossLifecycle}>
+          {attention && daemonRequest && (
+            <PermissionCard
+              pinned
+              key={runtime.daemonRequestRevision}
+              permission={daemonRequest}
+              onRespond={attention.respondPermission}
+            />
+          )}
+        </TranscriptTop>
         {findOpen && client && !offline && (
           <TranscriptFind
             key={key + ':find:' + findRequest.revision}

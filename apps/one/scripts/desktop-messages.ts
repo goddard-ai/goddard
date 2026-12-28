@@ -2,6 +2,13 @@
 // Keep YAML parsing and filesystem reads out of the native runtime.
 const keys = [
   'boss.group',
+  'boss.rotation_delayed_title',
+  'boss.rotation_delayed_detail',
+  'boss.rotation_paused_title',
+  'boss.rotation_paused_detail',
+  'boss.rotation_retry',
+  'boss.failed',
+  'boss.unexpected_response',
   'boss.plan_retry',
   'boss.plan_retry_hint',
   'boss.resume_queued',

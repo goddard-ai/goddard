@@ -18,6 +18,24 @@ const Button = createButton(styles.button)
 const Option = createButton(() => styles.option)
 const Action = createButton(() => styles.action)
 
+export function TranscriptTop({
+  lifecycle,
+  children,
+}: {
+  lifecycle?: React.ReactNode
+  children: React.ReactNode
+}) {
+  if (!lifecycle && !children) return null
+  return (
+    <div className={styles.anchor}>
+      <div className={styles.strip}>
+        {lifecycle}
+        {children}
+      </div>
+    </div>
+  )
+}
+
 export function PermissionCard({
   permission,
   pinned = false,
@@ -44,11 +62,10 @@ export function PermissionCard({
     }
   }
   return (
-    <div className={pinned ? styles.anchor : styles.permissionLane}>
+    <div className={pinned ? undefined : styles.permissionLane}>
       <section
         aria-label={title}
         className={styles.permission}
-        data-pinned={pinned}
         onKeyDown={(event) => {
           if (event.key !== 'Escape') return
           const deny = permission.options.find((option) => !option.allow)

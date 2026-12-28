@@ -2,6 +2,7 @@ import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type R
 import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
+import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
@@ -188,7 +189,7 @@ import { createDaemonServiceRegistry } from './daemon-services'
 import { bindRemoteDrafts } from './remote-service-bindings'
 import type { LiveTranscript } from './live-transcript'
 import { Composer, type ComposerPromptHandle } from './composer'
-import { PermissionCard, UserInputCard } from './attention-card'
+import { TranscriptTop, PermissionCard, UserInputCard } from './attention-card'
 import {
   loadComposerTarget,
   needsFollowUpQueue,
@@ -6640,17 +6641,28 @@ function DesktopWorkspace() {
   const member = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
     ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
     : undefined
+  const managedVisit = () => remoteSelected
+    ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
+      workspaceCatalogs.current === remoteWorkspace.catalogs &&
+      ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
+    : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member?.sessionId
+  const refreshManaged = selectedChatHost?.chats.refresh ?? chats.refresh
+  const bossLifecycle = member?.rotation && panelClient && (
+    <BossLifecycle
+      key={JSON.stringify([pageScope, member.rotation.generation, member.rotation.rotationId, member.rotation.phase, member.rotation.since])}
+      member={member}
+      client={panelClient}
+      current={managedVisit}
+      refresh={refreshManaged}
+    />
+  )
   const managedHeader = member && panelClient && (
     <ManagedHeader
       key={JSON.stringify([pageScope, member.identity.id, member.identity.name])}
       client={panelClient}
       member={member}
-      current={() => remoteSelected
-        ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
-          workspaceCatalogs.current === remoteWorkspace.catalogs &&
-          ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
-        : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member.sessionId}
-      refresh={selectedChatHost?.chats.refresh ?? chats.refresh}
+      current={managedVisit}
+      refresh={refreshManaged}
       notify={pushNotice}
       openPlan={(taskId) => {
         if (!remoteSelected) {
@@ -7314,6 +7326,7 @@ function DesktopWorkspace() {
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
             managedHeader={managedHeader}
+            bossLifecycle={bossLifecycle}
             chatIntro={chatIntro}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
@@ -7760,14 +7773,16 @@ function DesktopWorkspace() {
         {showSideTerminal && !remoteSelected && <TerminalPanelResize />}
         </div>
         <div ref={transcriptBody} className={selectedTerminalId || remoteSelected ? styles.hiddenTerminalSurface : styles.taskBody}>
-        {daemonRequest && (
-          <PermissionCard
-            pinned
-            key={live.daemonRequestRevision}
-            permission={daemonRequest}
-            onRespond={localAttention.respondPermission}
-          />
-        )}
+        <TranscriptTop lifecycle={!remoteSelected && bossLifecycle}>
+          {daemonRequest && (
+            <PermissionCard
+              pinned
+              key={live.daemonRequestRevision}
+              permission={daemonRequest}
+              onRespond={localAttention.respondPermission}
+            />
+          )}
+        </TranscriptTop>
         {transcriptFindOpen && !remoteSelected && selectedTask && connectedClient && (
           <TranscriptFind
             key={transcriptFind.revision}

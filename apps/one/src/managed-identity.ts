@@ -15,6 +15,7 @@ export type ManagedMember = {
   jobTitle?: string
   assignment?: Assignment
   blockedAttempt?: string
+  rotation?: NonNullable<BossState['rotation']>
 }
 
 export function managedMembers(state: BossState, counselEnabled: boolean) {
@@ -54,6 +55,10 @@ export function managedMembers(state: BossState, counselEnabled: boolean) {
       role: 'boss',
       sessionId: state.sessionId,
       identity: state.identity,
+      rotation:
+        state.rotation?.phase === 'delayed' || state.rotation?.phase === 'paused'
+          ? state.rotation
+          : undefined,
     }
   return members
 }
@@ -94,6 +99,29 @@ async function checkedMember(client: WakuClient, member: ManagedMember, current:
   if (!latest || latest.role !== member.role || latest.identity.id !== member.identity.id)
     throw new Error('The managed identity changed. Review it and try again.')
   return latest
+}
+
+export async function retryBossRotation(
+  client: WakuClient,
+  member: ManagedMember,
+  current: () => boolean,
+) {
+  const expected = member.rotation
+  if (member.role !== 'boss' || expected?.phase !== 'paused') return
+  const latest = await checkedMember(client, member, current)
+  if (!latest || !current() || !client.connected) return
+  const status = latest.rotation
+  // The wire command is scoped only by daemon. Never retry a different handoff.
+  if (
+    status?.phase !== 'paused' ||
+    status.generation !== expected.generation ||
+    status.rotationId !== expected.rotationId ||
+    status.since !== expected.since
+  )
+    return
+  const result = await bossRequest(client, { type: 'retryRotation' })
+  if (!current() || !client.connected) return
+  return result.type === 'state' ? 'refreshed' : 'unexpected'
 }
 
 export async function retryPlanDelivery(

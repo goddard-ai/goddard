@@ -4684,10 +4684,45 @@
     "ja": "従業員のトランスクリプトは利用できません",
     "zh-CN": "员工聊天记录不可用"
   },
+  "boss.rotation_delayed_title": {
+    "en": "Boss is refreshing its session",
+    "ja": "Boss がセッションを更新中",
+    "zh-CN": "Boss 正在刷新会话"
+  },
+  "boss.rotation_delayed_detail": {
+    "en": "Messages are saved; employees continue.",
+    "ja": "メッセージは保存され、従業員は作業を続けます。",
+    "zh-CN": "消息已保存；员工继续工作。"
+  },
+  "boss.rotation_paused_title": {
+    "en": "Boss coordination paused to protect its instructions",
+    "ja": "指示を保護するため Boss の調整を一時停止中",
+    "zh-CN": "Boss 协调已暂停以保护其指令"
+  },
+  "boss.rotation_paused_detail": {
+    "en": "Messages and employee progress are preserved; retry runs automatically.",
+    "ja": "メッセージと従業員の進捗は保持され、自動で再試行します。",
+    "zh-CN": "消息和员工进度已保留；将自动重试。"
+  },
+  "boss.rotation_retry": {
+    "en": "Retry refresh",
+    "ja": "更新を再試行",
+    "zh-CN": "重试刷新"
+  },
   "boss.cleared": {
     "en": "Boss chat cleared",
     "ja": "Boss チャットをクリアしました",
     "zh-CN": "Boss 聊天已清空"
+  },
+  "boss.unexpected_response": {
+    "en": "The daemon returned an unexpected Boss response.",
+    "ja": "デーモンから予期しないボスの応答が返されました。",
+    "zh-CN": "守护进程返回了意外的老板响应。"
+  },
+  "boss.failed": {
+    "en": "Boss operation failed: %{error}",
+    "ja": "ボスの操作に失敗しました: %{error}",
+    "zh-CN": "老板操作失败：%{error}"
   },
   "boss.new_face": {
     "en": "New face",

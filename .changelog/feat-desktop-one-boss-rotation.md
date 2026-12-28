@@ -1,0 +1,1 @@
+- One shows delayed and paused Boss session refreshes above the transcript and lets you retry paused coordination.

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { BossState, Command, WakuClient } from '@waku/client'
-import { changeManagedIdentity, managedMembers } from './managed-identity'
+import { changeManagedIdentity, managedMembers, retryBossRotation } from './managed-identity'
 
 function fixture() {
   const identity = (name: string) => ({
@@ -95,6 +95,71 @@ test('rotation, reassignment and concurrent edits invalidate stale actions', asy
       changeManagedIdentity(client, members[id]!, { type: 'rename', name: 'Lee' }, () => true),
     ).rejects.toThrow('changed')
   }
+  expect(
+    calls.every(
+      (c) => c.type === 'getSettings' || (c.type === 'boss' && c.operation.type === 'view'),
+    ),
+  ).toBe(true)
+})
+
+const paused = {
+  phase: 'paused',
+  since: 42,
+  rotationId: 'handoff',
+  generation: 2,
+  cause: 'Unavailable',
+} as const
+
+test('only delayed and paused rotations surface in the active Boss transcript', async () => {
+  const { state, client, calls } = fixture()
+  for (const phase of ['refreshing', 'compactionIncident', 'delayed', 'paused'] as const) {
+    state.rotation = { ...paused, phase }
+    const members = managedMembers(state, true)
+    expect(members.boss!.rotation?.phase).toBe(
+      phase === 'paused' || phase === 'delayed' ? phase : undefined,
+    )
+    expect(members.counsel!.rotation).toBeUndefined()
+    expect(members.active!.rotation).toBeUndefined()
+    if (phase !== 'paused') await retryBossRotation(client, members.boss!, () => true)
+  }
+  expect(calls).toEqual([])
+  state.rotation = null
+  expect(managedMembers(state, true).boss!.rotation).toBeUndefined()
+})
+
+test('retry requests one reconciliation for the displayed paused handoff', async () => {
+  const { state, client, calls } = fixture()
+  state.rotation = paused
+  const boss = managedMembers(state, true).boss!
+  expect(await retryBossRotation(client, boss, () => true)).toBe('refreshed')
+  expect(calls).toEqual([
+    { type: 'getSettings' },
+    { type: 'boss', operation: { type: 'view' } },
+    { type: 'boss', operation: { type: 'retryRotation' } },
+  ])
+})
+
+test('do not retry after automatic recovery, handoff replacement, opt-out or host changes', async () => {
+  const { state, client, calls, settings } = fixture()
+  state.rotation = paused
+  const boss = managedMembers(state, true).boss!
+  await retryBossRotation(client, boss, () => calls.length < 2)
+  settings.boss_experiment_enabled = false
+  await retryBossRotation(client, boss, () => true)
+  settings.boss_experiment_enabled = true
+  for (const rotation of [
+    null,
+    { ...paused, phase: 'delayed' as const },
+    { ...paused, generation: 3 },
+    { ...paused, since: 99 },
+    { ...paused, rotationId: 'different' },
+  ]) {
+    state.rotation = rotation
+    await retryBossRotation(client, boss, () => true)
+  }
+  state.rotation = paused
+  state.sessionId = 'successor'
+  await expect(retryBossRotation(client, boss, () => true)).rejects.toThrow('changed')
   expect(
     calls.every(
       (c) => c.type === 'getSettings' || (c.type === 'boss' && c.operation.type === 'view'),
