@@ -252,18 +252,22 @@ fn superseded_boss_request_cards(
     notices: impl DoubleEndedIterator<Item = (usize, Uuid, RequestNotice)>,
 ) -> impl Iterator<Item = Uuid> {
     let mut updated = HashSet::new();
+    let mut continued = HashSet::new();
     notices.rev().filter_map(move |(request, prompt, notice)| {
         let superseded = match notice {
             RequestNotice::Started => updated.contains(&request),
-            RequestNotice::Updated => !updated.insert(request),
-            RequestNotice::Resumed => false,
+            RequestNotice::Updated => {
+                updated.insert(request);
+                !continued.insert(request)
+            }
+            RequestNotice::Resumed => !continued.insert(request),
         };
         superseded.then_some(prompt)
     })
 }
 
 #[test]
-fn boss_request_updates_collapse_earlier_started_and_updated_cards() {
+fn boss_request_continuations_collapse_superseded_cards() {
     use RequestNotice::{Resumed, Started, Updated};
 
     let id = Uuid::from_u128;
@@ -274,19 +278,21 @@ fn boss_request_updates_collapse_earlier_started_and_updated_cards() {
         (0, id(4), Resumed),
         (0, id(5), Updated),
         (2, id(6), Updated),
-        (0, id(7), Updated),
+        (0, id(7), Resumed),
+        (0, id(8), Resumed),
     ];
     let collapsed = |count| {
         superseded_boss_request_cards(notices[..count].iter().copied()).collect::<Vec<_>>()
     };
     assert!(collapsed(2).is_empty());
     assert_eq!(collapsed(3), [id(1)]);
-    assert_eq!(collapsed(4), [id(1)]);
-    assert_eq!(collapsed(6), [id(3), id(1)]);
-    assert_eq!(collapsed(7), [id(5), id(3), id(1)]);
+    assert_eq!(collapsed(4), [id(3), id(1)]);
+    assert_eq!(collapsed(6), [id(4), id(3), id(1)]);
+    assert_eq!(collapsed(7), [id(5), id(4), id(3), id(1)]);
+    assert_eq!(collapsed(8), [id(7), id(5), id(4), id(3), id(1)]);
     assert_eq!(
         superseded_boss_request_cards(notices[2..].iter().copied()).collect::<Vec<_>>(),
-        [id(5), id(3)],
+        [id(7), id(5), id(4), id(3)],
     );
 }
 
