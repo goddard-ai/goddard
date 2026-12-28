@@ -1,3 +1,4 @@
+import { createAdvice } from './counsel'
 import {
   bossRequest,
   reconcileSavedSession,
@@ -58,14 +59,14 @@ function enabled(flags: DaemonSettings, role: ChatRole) {
 }
 
 async function chatRows(client: WakuClient, flags: DaemonSettings) {
-  if (!enabled(flags, 'boss')) return []
+  if (!enabled(flags, 'boss')) return { rows: [], counsel: null }
   const result = await bossRequest(client, { type: 'view' })
   if (result.type !== 'state') throw new Error('Could not load managed chats.')
   const { identity, sessionId, counsel } = result.state
   const rows: ChatRow[] = [{ role: 'boss', identity, sessionId }]
   if (enabled(flags, 'counsel') && counsel)
     rows.push({ role: 'counsel', identity: counsel.identity, sessionId: counsel.sessionId })
-  return rows
+  return { rows, counsel: enabled(flags, 'counsel') ? counsel : null }
 }
 
 // LoadTaskState deliberately omits the daemon's private Boss project.
@@ -80,7 +81,7 @@ export async function managedProject(
   if (!task.boss_managed || task.planning || task.archived_at != null || !current()) return
   const flags = await settings(client)
   if (!client.connected || !current()) return
-  const rows = await chatRows(client, flags)
+  const { rows } = await chatRows(client, flags)
   const chat = rows.find((row) => row.sessionId === task.id)
   if (!chat || !current() || !client.connected) return
   const cached = workspaces.get(client)?.get(chat.role)
@@ -141,6 +142,7 @@ export function mergeChat(sessions: AgentSession[], chat: AgentSession) {
 export function managedChats(client: WakuClient | null) {
   const state = proxy<{ rows: ChatRow[] }>({ rows: [] })
   let refresh = () => {}
+  const advice = createAdvice(client, () => refresh())
   function observe() {
     if (!client) return
     const owner = client
@@ -162,7 +164,8 @@ export function managedChats(client: WakuClient | null) {
         const latest = flags ?? (await settings(owner))
         if (stopped || visit !== version) return
         flags = latest
-        const rows = await chatRows(owner, latest)
+        const { rows, counsel } = await chatRows(owner, latest)
+        if (!stopped && visit === version) advice.apply(counsel)
         if (!stopped && visit === version && JSON.stringify(state.rows) !== JSON.stringify(rows))
           state.rows = rows
       } catch {
@@ -188,23 +191,26 @@ export function managedChats(client: WakuClient | null) {
     const updates = owner.subscribeSettings((next) => {
       version++
       flags = next
+      if (!enabled(next, 'counsel')) advice.apply(null)
       state.rows = state.rows.filter((row) => enabled(next, row.role))
       void load()
     })
     const tasks = owner.subscribeTaskState(schedule)
     const connection = owner.subscribeConnectionState((status) => {
       version++
+      advice.apply(null)
       state.rows = []
       flags = undefined
       if (status === 'connected') void load()
     })
     return () => {
       stopped = true
+      advice.apply(null)
       clearTimeout(timer)
       updates()
       tasks()
       connection()
     }
   }
-  return { state, observe, refresh: () => refresh() }
+  return { state, advice, observe, refresh: () => refresh() }
 }

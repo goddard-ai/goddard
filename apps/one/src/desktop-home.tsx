@@ -3748,14 +3748,14 @@ function DesktopWorkspace() {
     }
   }
 
-  async function openTaskVisit(id: string, messageId?: string, signal?: AbortSignal) {
+  async function openTaskVisit(id: string, messageId?: string, signal?: AbortSignal, mode: 'visit' | 'inspect' = 'visit') {
     const client = connectedClient
     const selected = taskState?.sessions.find((task) => task.id === id)
     if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
     const version = ++navigationVersion.current
     const current = () => !signal?.aborted && navigationVersion.current === version &&
       connectedClientRef.current === client
-    if (selected.archived_at != null && !selected.boss_managed && !selected.friend_peer_id && !selected.side_chat_of) {
+    if (mode === 'visit' && selected.archived_at != null && !selected.boss_managed && !selected.friend_peer_id && !selected.side_chat_of) {
       try {
         const restored = await undoTaskArchive(
           {
@@ -7243,6 +7243,9 @@ function DesktopWorkspace() {
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
+            counselCards={selectedChatHost && remoteCounsel?.sessionId === remoteRow?.task.id
+              ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
+                  openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
             openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
               ? () => visitManagedChat('counsel', selectedChatHost) : undefined}
@@ -7757,6 +7760,21 @@ function DesktopWorkspace() {
             capturedCheckpoint={transcriptCheckpoint.captured}
             client={connectedClient}
             revealLocalAttachments={daemonConfig.kind === 'unconfigured'}
+            counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)
+              ? {
+                  advice: chats.advice,
+                  prompt: localPrompt,
+                  openBoss: () => void visitManagedChat('boss'),
+                  inspectSource: (id) => {
+                    if (selectedTaskRef.current?.id !== selectedTask.id) return
+                    if (!taskState?.sessions.some(task => task.id === id)) {
+                      setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+                      return
+                    }
+                    void openTaskVisit(id, undefined, undefined, 'inspect')
+                  },
+                }
+              : undefined}
             reportTasks={taskState?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (connectedClientRef.current !== connectedClient ||

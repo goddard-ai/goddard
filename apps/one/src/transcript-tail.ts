@@ -16,7 +16,7 @@ export type WorkingRow = {
   setup?: string
   waitUntil?: number
 }
-export type PresentedRow = DisplayRow | WorkingRow
+export type PresentedRow = DisplayRow | WorkingRow | import('./counsel').AdviceRow
 
 export function workingRow(
   sessionId: string,

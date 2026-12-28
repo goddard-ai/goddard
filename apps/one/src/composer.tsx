@@ -1,3 +1,4 @@
+import { counselDraftEdit } from './counsel'
 import { canReview, counselReviewPrompt } from './managed-chats'
 import type { SavedTranscript } from './transcript-data'
 import { continuationTarget, continuePrompt, continueState } from './continue-turn'
@@ -84,6 +85,7 @@ export type ComposerPromptHandle = {
   empty(): boolean
   read(): string
   restore(draft: ComposerDraft): boolean
+  prepend(text: string): boolean
   insert(text: string, current: () => boolean): boolean
   stopFromTerminal(): void
 }
@@ -293,6 +295,15 @@ function EditableComposer({
           setSendError(cause instanceof Error ? cause.message : 'Could not restore the prompt.')
           return false
         }
+      },
+      prepend(text) {
+        const field = input.current as HTMLTextAreaElement | null
+        if (!editable || !field) return false
+        const value = store.drafts[draftTarget.id]?.draft.text ?? ''
+        const edit = counselDraftEdit(value, text)
+        if (edit) applyTextEdit(field, edit)
+        field.focus()
+        return true
       },
       insert(text, current) {
         const field = input.current as HTMLTextAreaElement | null

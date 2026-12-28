@@ -4813,5 +4813,130 @@
     "en": "Counsel",
     "ja": "Counsel",
     "zh-CN": "Counsel"
+  },
+  "counsel.recommendation": {
+    "en": "Recommendation",
+    "ja": "提案",
+    "zh-CN": "建议"
+  },
+  "counsel.review": {
+    "en": "Review",
+    "ja": "確認する",
+    "zh-CN": "查看"
+  },
+  "counsel.collapse": {
+    "en": "Collapse",
+    "ja": "折りたたむ",
+    "zh-CN": "收起"
+  },
+  "counsel.show_details": {
+    "en": "Show details",
+    "ja": "詳細を表示",
+    "zh-CN": "查看详情"
+  },
+  "counsel.more": {
+    "en": "More",
+    "ja": "その他",
+    "zh-CN": "更多"
+  },
+  "counsel.saved_later": {
+    "en": "Saved for later",
+    "ja": "あとで確認するために保存済み",
+    "zh-CN": "已保存，稍后处理"
+  },
+  "counsel.dismissed": {
+    "en": "Dismissed",
+    "ja": "却下済み",
+    "zh-CN": "已忽略"
+  },
+  "counsel.approved": {
+    "en": "Approved · Awaiting delivery",
+    "ja": "承認済み · 送信待ち",
+    "zh-CN": "已批准 · 等待发送"
+  },
+  "counsel.awaiting_delivery": {
+    "en": "Counsel will send the approved message to Boss.",
+    "ja": "Counsel が承認済みのメッセージを Boss に送信します。",
+    "zh-CN": "Counsel 会将已批准的消息发送给 Boss。"
+  },
+  "counsel.delivery_pending": {
+    "en": "Sending to Boss",
+    "ja": "Boss に送信中",
+    "zh-CN": "正在发送给 Boss"
+  },
+  "counsel.delivery_failed": {
+    "en": "Delivery failed",
+    "ja": "送信に失敗しました",
+    "zh-CN": "发送失败"
+  },
+  "counsel.approval_saved": {
+    "en": "Your approval is saved for this message.",
+    "ja": "このメッセージの承認は保存されています。",
+    "zh-CN": "对此消息的批准已保存。"
+  },
+  "counsel.retry": {
+    "en": "Ask Counsel to retry",
+    "ja": "Counsel に再送を依頼",
+    "zh-CN": "请 Counsel 重试"
+  },
+  "counsel.retry_prompt": {
+    "en": "Retry delivery of the approved recommendation to Boss with `goddard-agent boss counsel send %{id} --revision %{revision}`. Use the saved approval for this exact instruction.",
+    "ja": "`goddard-agent boss counsel send %{id} --revision %{revision}` で承認済みの提案を Boss に再送してください。この指示に保存された承認を使用してください。",
+    "zh-CN": "请使用 `goddard-agent boss counsel send %{id} --revision %{revision}` 重新向 Boss 发送已批准的建议。请使用为这条原始指令保存的批准。"
+  },
+  "counsel.sent": {
+    "en": "Sent to Boss",
+    "ja": "Boss に送信済み",
+    "zh-CN": "已发送给 Boss"
+  },
+  "counsel.completed": {
+    "en": "Completed",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "counsel.approve": {
+    "en": "Approve for Boss",
+    "ja": "承認して Boss へ",
+    "zh-CN": "批准并交给 Boss"
+  },
+  "counsel.later": {
+    "en": "Save for later",
+    "ja": "あとで見る",
+    "zh-CN": "保存以便稍后查看"
+  },
+  "counsel.dismiss": {
+    "en": "Dismiss",
+    "ja": "却下",
+    "zh-CN": "忽略"
+  },
+  "counsel.revise": {
+    "en": "Request changes",
+    "ja": "変更を依頼",
+    "zh-CN": "请求修改"
+  },
+  "counsel.revise_prompt": {
+    "en": "Revise the recommendation “%{title}” (ID %{id}). Use its ID as replaces when proposing the revision. My changes:",
+    "ja": "提案「%{title}」（ID：%{id}）を修正してください。修正版を提案するときは、元の ID を replaces に指定してください。変更点：",
+    "zh-CN": "请修改建议“%{title}”（ID：%{id}）。提交修订建议时，请将原建议的 ID 填入 replaces。我的修改："
+  },
+  "counsel.message_to_boss": {
+    "en": "Message to Boss",
+    "ja": "Boss へのメッセージ",
+    "zh-CN": "给 Boss 的消息"
+  },
+  "counsel.source": {
+    "en": "Source session",
+    "ja": "元のセッション",
+    "zh-CN": "来源会话"
+  },
+  "counsel.sources": {
+    "en": "Sources",
+    "ja": "参照元",
+    "zh-CN": "来源"
+  },
+  "counsel.open_boss": {
+    "en": "Open Boss",
+    "ja": "Boss を開く",
+    "zh-CN": "打开 Boss"
   }
 }

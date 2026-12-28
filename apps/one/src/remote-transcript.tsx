@@ -81,6 +81,7 @@ export function useRemoteSelection(workspace: RemoteWorkspace | null) {
 
 export function RemoteTranscript({
   counsel,
+  counselCards,
   openCounsel,
   projectName,
   turnNavigation,
@@ -112,6 +113,7 @@ export function RemoteTranscript({
   ...terminal
 }: RemoteTerminalProps & {
   counsel?: boolean
+  counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   openCounsel?: () => Promise<boolean | undefined>
   projectName: (projectId: string, hostId?: string) => string | undefined
   turnNavigation: React.ComponentProps<typeof TranscriptView>['turnNavigation']
@@ -602,6 +604,7 @@ export function RemoteTranscript({
             onRunCodeBlock={dock && git ? (command) => {
               if (current() && git.current() && git.client.connected) dock.runCommand(command)
             } : undefined}
+            counsel={counselCards}
             reportTasks={catalog?.sessions}
             onLinkPress={(target, resolvedReference) => {
               if (!current()) return

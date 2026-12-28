@@ -12,6 +12,8 @@ import { TranscriptRail, railViewport } from './transcript-rail'
 import railStyles from './transcript-rail.style'
 import { firstTranscriptMatch, turnDestination, type TurnNavigation } from './transcript-turn-navigation'
 import { waitDeadline } from './compaction-wait'
+import { CounselCard, type CounselCards } from './counsel-card'
+import { emptyAdvice, spliceAdvice } from './counsel'
 import { transcriptTail, workingRow, type PresentedRow } from './transcript-tail'
 import { useWorkingIndicator, WorkingIndicator } from './working-indicator'
 import { displayMessage } from './message-display'
@@ -165,6 +167,7 @@ export function TranscriptView({
   capturedCheckpoint,
   onLinkPress,
   reportTasks,
+  counsel,
   data,
   live,
   disablePaging,
@@ -219,7 +222,8 @@ export function TranscriptView({
   onTurnPage?: (messageId: string) => void
   onTurnTail?: () => void
   revealLocalAttachments?: boolean
-  reportTasks?: readonly { id: string; archived_at?: number | null }[]
+  counsel?: CounselCards
+  reportTasks?: readonly { id: string; title?: string; auto_title?: string | null; archived_at?: number | null }[]
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
   onRunCodeBlock?: (command: CustomCommand) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
@@ -362,9 +366,11 @@ export function TranscriptView({
   )
   const indicator = useWorkingIndicator(task.id, activeWork, hasMoreAfter)
   const tailQueue = tailSession?.queued_messages ?? tailWindow?.queuedMessages ?? task.queued_messages
-  const visibleRows = useMemo(() => transcriptTail(
+  const advice = useSnapshot(counsel?.advice.state ?? emptyAdvice).current
+  const records = advice?.sessionId === task.id ? advice.recommendations : undefined
+  const visibleRows = useMemo(() => spliceAdvice(transcriptTail(
     visibleTranscript(rows, folds, openTurns), tailQueue ?? [], steerPreviews, indicator, hasMoreAfter,
-  ), [rows, folds, openTurns, tailQueue, steerPreviews, indicator, hasMoreAfter])
+  ), records, tailSession, tailWindow), [rows, folds, openTurns, tailQueue, steerPreviews, indicator, hasMoreAfter, records, tailSession, tailWindow])
   const keys = useMemo(() => visibleRows.map((row) => row.key), [visibleRows])
   const revision = data.kind === 'window' ? data.window.revision : undefined
   const initial = useRef(initialPosition)
@@ -468,7 +474,7 @@ export function TranscriptView({
     const row = visibleRows[first]
     const entryId = row?.kind === 'message' ? row.message.id
       : row?.kind === 'activity-group' ? row.items[0]?.activity.id
-      : row?.kind === 'turn-fold' || row?.kind === 'report' ? row.entryId : undefined
+      : row?.kind === 'turn-fold' || row?.kind === 'report' || row?.kind === 'counsel' ? row.entryId : undefined
     position.current = next.kind === 'row' ? { ...next, entryId } : next
     if (saveTimer.current !== null) clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(() => {
@@ -782,6 +788,9 @@ export function TranscriptView({
   }, [visibleRows, expanded, disablePaging, refreshing, loadingPayload, onMoreActivity])
   const renderRow = useCallback(
     (row: PresentedRow) => {
+      if (row.kind === 'counsel') return counsel ? (
+        <CounselCard cards={counsel} session={task.id} record={row.record} tasks={reportTasks} visit={onLinkPress} />
+      ) : null
       if (row.kind === 'report') {
         const key = 'report-' + row.reports[0]!.eventId
         const open = expanded.has(key)
@@ -1244,6 +1253,8 @@ export function TranscriptView({
     [
       expanded,
       reportTargets,
+      reportTasks,
+      counsel,
       messageSources,
       openTurns,
       task.provider,
