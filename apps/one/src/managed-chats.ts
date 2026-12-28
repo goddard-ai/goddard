@@ -1,4 +1,9 @@
-import { managedMembers, type ManagedMember } from './managed-identity'
+import {
+  employeeRecipients,
+  managedMembers,
+  type EmployeeRecipient,
+  type ManagedMember,
+} from './managed-identity'
 import { createAdvice } from './counsel'
 import {
   bossRequest,
@@ -225,7 +230,13 @@ export function bossLinkTarget<T extends ChatTask>(
 }
 
 export function managedChats(client: WakuClient | null) {
-  const state = proxy<{ direct: string | null; rows: ChatRow[]; members: Record<string, ManagedMember> }>({
+  const state = proxy<{
+    recipients: Record<string, EmployeeRecipient>
+    direct: string | null
+    rows: ChatRow[]
+    members: Record<string, ManagedMember>
+  }>({
+    recipients: {},
     direct: null,
     rows: [],
     members: {},
@@ -279,6 +290,9 @@ export function managedChats(client: WakuClient | null) {
         const showCounsel = enabled(latest, 'counsel')
         const rows = chatRows(roster, latest)
         const members = managedMembers(roster, showCounsel)
+        const recipients = employeeRecipients(roster)
+        if (JSON.stringify(state.recipients) !== JSON.stringify(recipients))
+          state.recipients = recipients
         advice.apply(showCounsel ? roster.counsel : null)
         if (JSON.stringify(state.rows) !== JSON.stringify(rows)) state.rows = rows
         if (JSON.stringify(state.members) !== JSON.stringify(members)) state.members = members
@@ -316,6 +330,7 @@ export function managedChats(client: WakuClient | null) {
         accepted = undefined
         retired.clear()
         state.direct = null
+        state.recipients = {}
         state.members = {}
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
@@ -331,6 +346,7 @@ export function managedChats(client: WakuClient | null) {
       retired.clear()
       advice.apply(null)
       state.direct = null
+      state.recipients = {}
       state.members = {}
       state.rows = []
       flags = undefined

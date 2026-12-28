@@ -7,6 +7,7 @@ import {
 } from '@waku/client'
 import type { AnnotationSubmission } from './annotation-submission'
 import type { createFollowUpStore } from './follow-up-store'
+import type { EmployeeRecipient } from './managed-identity'
 import { employeeRoster, openManagedChat } from './managed-chats'
 import { needsFollowUpQueue, sendLocalComposerPrompt } from './send-prompt'
 
@@ -19,11 +20,26 @@ export type EmployeeRoute = {
   boss: BossIdentity
   employee: BossIdentity
   direct: boolean
+  reason?: string | null
+  openSuccessor?: () => void
   choose: (direct: boolean) => void
   current: () => boolean
   queue: (id: string) => Promise<Queue | null>
   showBoss: () => void
   refresh: () => void
+}
+
+export function employeeControl(
+  employee: Pick<EmployeeRecipient, 'reason' | 'successorId'>,
+  task: Pick<AgentSession, 'workspace'>,
+) {
+  const adopter = task.workspace?.kind === 'worktree' ? task.workspace.adoptedBy : null
+  return {
+    reason:
+      employee.reason ??
+      (adopter ? "This employee's workspace has been taken over by another employee." : null),
+    successorId: employee.successorId ?? adopter,
+  }
 }
 
 const receipts = new WeakMap<
@@ -48,7 +64,8 @@ export async function sendEmployeePrompt(
   check()
   const roster = await employeeRoster(client)
   check()
-  const employee = roster.employees?.find((item) => item.sessionId === task.id)
+  const active = roster.employees?.find((item) => item.sessionId === task.id)
+  const employee = active ?? roster.retiredEmployees?.find((item) => item.sessionId === task.id)
   if (
     !employee ||
     employee.identity.id !== route.employee.id ||
@@ -56,10 +73,10 @@ export async function sendEmployeePrompt(
   )
     throw new Error('The employee is no longer available.')
   if (route.direct) {
-    const reason = roster.employeePromptControls?.[task.id]?.reason
-    if (reason) throw new Error(reason)
-    if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
-      throw new Error("This employee's workspace has been taken over by another employee.")
+    const control = roster.employeePromptControls?.[task.id]
+    if (!active && !control) throw new Error('The employee is no longer available.')
+    const { reason } = employeeControl(control ?? {}, task)
+    if (reason != null) throw new Error(reason)
     const body =
       annotations?.providerBody ??
       [text.trim(), ...attachments.map(attachmentPromptToken)].filter(Boolean).join(' ')

@@ -18,6 +18,34 @@ export type ManagedMember = {
   rotation?: NonNullable<BossState['rotation']>
 }
 
+export type EmployeeRecipient = {
+  sessionId: string
+  identity: BossIdentity
+  reason?: string | null
+  successorId?: string | null
+  retired: boolean
+}
+
+// Retired employee conversations retain their destination chip without
+// rejoining the active roster or exposing its edit controls.
+export function employeeRecipients(state: BossState) {
+  const recipients: Record<string, EmployeeRecipient> = {}
+  function add(employee: BossState['employees'][number], retired: boolean) {
+    const { sessionId, identity } = employee
+    const control = state.employeePromptControls?.[sessionId]
+    recipients[sessionId] = {
+      sessionId,
+      identity,
+      retired,
+      reason: control?.reason,
+      successorId: control?.successorId,
+    }
+  }
+  for (const employee of state.retiredEmployees ?? []) add(employee, true)
+  for (const employee of state.employees ?? []) add(employee, false)
+  return recipients
+}
+
 export function managedMembers(state: BossState, counselEnabled: boolean) {
   const members: Record<string, ManagedMember> = {}
   const assignmentFor = assignmentLookup(state)

@@ -4829,6 +4829,11 @@
     "ja": "グループの分割を解除",
     "zh-CN": "取消组内拆分"
   },
+  "boss.message_current_employee": {
+    "en": "Message current employee",
+    "ja": "現在の従業員にメッセージを送信",
+    "zh-CN": "给当前员工发消息"
+  },
   "command_palette.search_worktrees": {
     "en": "Search worktrees…",
     "ja": "ワークツリーを検索…",

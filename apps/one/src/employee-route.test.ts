@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, Command, WakuClient } from '@waku/client'
-import { sendEmployeePrompt, type EmployeeRoute } from './employee-route'
+import { employeeControl, sendEmployeePrompt, type EmployeeRoute } from './employee-route'
 import { newTask } from './new-task'
 import { createQueueSaveJournal } from './queue-save-journal'
 import { createComposerDraftStore } from './composer-draft-store'
@@ -14,6 +14,7 @@ function fixture() {
   const state = {
     sessionId: 'retired',
     identity: supervisor,
+    retiredEmployees: [] as { sessionId: string; identity: typeof identity }[],
     employees: [{ sessionId: employee.id, identity }],
     employeePromptControls: { worker: { reason: null as string | null } },
   }
@@ -222,4 +223,43 @@ test('leaving the viewed employee during roster lookup cancels both destinations
     expect(f.sends).toHaveLength(0)
     expect(f.opened()).toBe(0)
   }
+})
+
+test('retired conversations accept direct messages only with an explicit daemon control', async () => {
+  const f = fixture()
+  f.state.retiredEmployees = f.state.employees.splice(0)
+  f.route.choose(true)
+  await f.send()
+  expect(f.sends[0]?.type).toBe('employeeComposerPrompt')
+  Reflect.deleteProperty(f.state.employeePromptControls, 'worker')
+  await expect(f.send()).rejects.toThrow('no longer available')
+  expect(f.sends).toHaveLength(1)
+  f.route.choose(false)
+  await f.send()
+  expect(f.sends[1]?.type).toBe('promptWithConfiguration')
+})
+
+test('workspace takeover supplies missing fields and leaves the Boss route available', async () => {
+  const f = fixture()
+  const workspace = {
+    kind: 'worktree' as const,
+    name: 'blue',
+    path: '/blue',
+    borrowed: false,
+    adoptedBy: 'owner',
+  }
+  f.employee.workspace = workspace
+  expect(employeeControl({ reason: 'Retired', successorId: 'current' }, f.employee)).toEqual({
+    reason: 'Retired',
+    successorId: 'current',
+  })
+  expect(employeeControl({ reason: 'Retired' }, f.employee)).toEqual({
+    reason: 'Retired',
+    successorId: 'owner',
+  })
+  f.route.choose(true)
+  await expect(f.send()).rejects.toThrow('taken over')
+  f.route.choose(false)
+  await f.send()
+  expect(f.sends.map((command) => command.type)).toEqual(['promptWithConfiguration'])
 })

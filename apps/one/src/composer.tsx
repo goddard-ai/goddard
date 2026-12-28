@@ -78,6 +78,7 @@ import { QueuedPromptSaveUncertainError } from './follow-up-store'
 
 type Store = ReturnType<typeof createComposerDraftStore>
 
+const SuccessorButton = createButton(() => styles.successor)
 const ContinueButton = createButton(styles.continueButton)
 const SendButton = createButton(styles.sendButton)
 
@@ -274,7 +275,9 @@ function EditableComposer({
   }, [store, state.queueRecoveryError])
   const storageKey = savedDraftKey(draftOwner, task.project_id, draftTarget.id)
   const rich = Boolean(slot?.draft.annotations?.length)
+  const promptBlocked = employeeRoute?.direct && employeeRoute.reason != null
   const editable =
+    !promptBlocked &&
     !transitioning &&
     (state.status === 'ready' || state.status === 'disabled' || state.status === 'offline')
   useEffect(() => {
@@ -562,6 +565,7 @@ function EditableComposer({
   async function submit(steer = false, canned?: PromptId) {
     const slot = store.drafts[draftTarget.id]
     if (
+      promptBlocked ||
       transitioningRef.current ||
       sendBlocked ||
       !slot ||
@@ -781,7 +785,7 @@ function EditableComposer({
   const predictions = predictionQueue(client)
   const ticket = useSnapshot(predictions)[task.id]
   const templates = useSnapshot(suggestedPrompts.state)
-  const canSuggest = !!client?.connected && !busy && !approval && !draftProjectId &&
+  const canSuggest = !promptBlocked && !!client?.connected && !busy && !approval && !draftProjectId &&
     !task.incognito && !task.planning && task.status === 'idle' && !task.queued_messages?.length
   const canPredict = canSuggest && choices.enabled
   const resumeTask = useMemo(() => continuationTarget(task, usageLive?.session, savedTranscript),
@@ -790,7 +794,7 @@ function EditableComposer({
   const status = useSnapshot(statusStore(client))[turnId ?? '']
   const review = counsel && resumeTask && (usageLive || savedTranscript) && canReview(resumeTask)
   const resumeId = turnId ?? (review ? task.id : undefined)
-  const continuation = resumeTask && !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
+  const continuation = !promptBlocked && resumeTask && !draftProjectId && !approval && !busy && emptyApprovalDraft(slot)
     ? review ? 'ready' : continueState(resumeTask, choices.markers ? status : undefined)
     : undefined
   const resumed = useRef<string | null>(null)
@@ -858,7 +862,7 @@ function EditableComposer({
     ? followUp.phase === 'push' ? 'Push changes' : followUp.phase === 'queued' ? null : 'Archive'
     : gitAction ? desktopText(locale, `suggestions.${gitAction}`)
     : canned ? shortLabel(canned.label) : landOffer ? 'Land' : null
-  const showSuggestion = !approval && approvalShortcut && !!suggestion
+  const showSuggestion = !promptBlocked && !approval && approvalShortcut && !!suggestion
   const gitOffer = gitAction && checkout && client && landCheckout
     ? { action: gitAction, taskId: task.id, client, checkout: landCheckout, revision: checkout.revision }
     : null
@@ -967,9 +971,9 @@ function EditableComposer({
           }}
         />
       )}
-      {picker.popup}
-      {filePicker.popup}
-      {workItemPicker.popup}
+      {!promptBlocked && picker.popup}
+      {!promptBlocked && filePicker.popup}
+      {!promptBlocked && workItemPicker.popup}
       {showSuggestion && <LandSuggestionChip git={gitAction} prompt={canned?.prompt} label={suggestion} accept={acceptSuggestion}>
         <FloatingStatus client={client} task={task} turn={turnId} composer />
       </LandSuggestionChip>}
@@ -988,7 +992,7 @@ function EditableComposer({
               type="button"
               className={styles.annotationClear}
               aria-label="Remove all annotations"
-              disabled={!['ready', 'disabled', 'offline'].includes(state.status)}
+              disabled={!editable}
               onClick={() => {
                 try {
                   if (!store.clearAnnotations(draftTarget, slot.version))
@@ -1145,6 +1149,7 @@ function EditableComposer({
             })
           }}
           onKeyDown={(event) => {
+            if (promptBlocked) return
             if (workItemPicker.handleKey(event) || filePicker.handleKey(event) || picker.handleKey(event)) return
             if (event.nativeEvent.isComposing) return
             if (editable && event.metaKey && !event.ctrlKey && !event.altKey &&
@@ -1217,12 +1222,24 @@ function EditableComposer({
             void submit(Boolean(event.metaKey || event.ctrlKey) !== enterSteers)
           }}
           onValueChange={(text) => {
+            if (promptBlocked) return
             const current = store.drafts[draftTarget.id]?.version
             editText(text)
             editHistory.nativeEdit(current, store.drafts[draftTarget.id]!.version)
           }}
+          data-blocked={promptBlocked}
           className={styles.input}
         />
+        {promptBlocked && (
+          <div className={styles.restriction} role="status">
+            {employeeRoute.reason}
+            {employeeRoute.openSuccessor && (
+              <SuccessorButton type="button" onClick={employeeRoute.openSuccessor}>
+                {desktopText(locale, 'boss.message_current_employee')}
+              </SuccessorButton>
+            )}
+          </div>
+        )}
         {message && (
           <div className={styles.status} role="status">
             {message}
@@ -1341,7 +1358,7 @@ function EditableComposer({
             store={store}
             target={draftTarget}
             input={input}
-            blocked={sending || !!uncertain || !!task.incognito}
+            blocked={promptBlocked || sending || !!uncertain || !!task.incognito}
             report={setSendError}
           />
           {goalState && compact && compact.client === client && compact.task.id === task.id && (
@@ -1421,8 +1438,7 @@ function EditableComposer({
               type="button"
               aria-label={rewinding ? 'Rewinding…' : undefined}
               disabled={
-                transitioning ||
-                !['ready', 'disabled', 'offline'].includes(state.status) ||
+                !editable ||
                 !client?.connected ||
                 !!state.queueRecoveryError ||
                 !!uncertain ||

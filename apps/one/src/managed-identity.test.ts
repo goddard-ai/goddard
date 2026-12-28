@@ -1,6 +1,11 @@
 import { expect, test } from 'bun:test'
 import type { BossState, Command, WakuClient } from '@waku/client'
-import { changeManagedIdentity, managedMembers, retryBossRotation } from './managed-identity'
+import {
+  changeManagedIdentity,
+  employeeRecipients,
+  managedMembers,
+  retryBossRotation,
+} from './managed-identity'
 
 function fixture() {
   const identity = (name: string) => ({
@@ -165,4 +170,20 @@ test('do not retry after automatic recovery, handoff replacement, opt-out or hos
       (c) => c.type === 'getSettings' || (c.type === 'boss' && c.operation.type === 'view'),
     ),
   ).toBe(true)
+})
+
+test('retired recipients retain prompt restrictions without replacing an active identity', () => {
+  const { state } = fixture()
+  state.retiredEmployees.push({ ...state.retiredEmployees[0]!, sessionId: 'active' })
+  state.employeePromptControls = {
+    retired: { reason: 'Reassigned', successorId: 'active', resumes: false },
+  }
+  const recipients = employeeRecipients(state)
+  expect(recipients.retired).toMatchObject({
+    retired: true,
+    reason: 'Reassigned',
+    successorId: 'active',
+  })
+  expect(recipients.active).toMatchObject({ retired: false, identity: { name: 'Alex' } })
+  expect(managedMembers(state, true).retired).toBeUndefined()
 })

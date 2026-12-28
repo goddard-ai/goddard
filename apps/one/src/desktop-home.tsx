@@ -1,4 +1,4 @@
-import type { EmployeeRoute } from './employee-route'
+import { employeeControl, type EmployeeRoute } from './employee-route'
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
 import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
@@ -6716,22 +6716,54 @@ function DesktopWorkspace() {
     ? !!selectedChatHost && !!remoteWorkspace && !!remoteFinderVisit?.() &&
       workspaceCatalogs.current === remoteWorkspace.catalogs &&
       ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
-    : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member?.sessionId
+    : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === panelTask?.id
   const refreshManaged = selectedChatHost?.chats.refresh ?? chats.refresh
   const employeeChats = remoteSelected ? selectedChatHost?.chats : chats
   const employeeRoster = remoteSelected ? selectedChatHost?.chats.state : localRoster
   const supervisor = employeeRoster?.rows.find(row => row.role === 'boss')
-  const direct = employeeRoster?.direct === member?.sessionId
-  const employeeRoute: EmployeeRoute | undefined = member?.role === 'employee' && employeeChats &&
+  const recipient = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
+    ? employeeRoster?.recipients[panelTask.id] : undefined
+  const direct = !!recipient && employeeRoster?.direct === recipient.sessionId
+  const control = direct && panelTask ? employeeControl(recipient, panelTask) : undefined
+  const successor = control?.successorId
+  const employeeRoute: EmployeeRoute | undefined = recipient && employeeChats &&
     supervisor?.identity && supervisor.sessionId ? {
       boss: supervisor.identity,
-      employee: member.identity,
+      employee: recipient.identity,
       direct,
+      reason: control?.reason,
+      openSuccessor: successor && successor !== recipient.sessionId ? () => {
+        const roster = employeeChats.state
+        const stillAssigned = () => {
+          const source = roster.recipients[recipient.sessionId]
+          return roster.direct === recipient.sessionId && source?.identity.id === recipient.identity.id &&
+            panelTask && employeeControl(source, panelTask).successorId === successor
+        }
+        if (!managedVisit() || !stillAssigned()) return
+        const unavailable = () => {
+          employeeChats.refresh()
+          setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+        }
+        const next = roster.recipients[successor]
+        if (!next) return unavailable()
+        const select = async () => {
+          if (!selectedChatHost) return openTaskVisit(successor, undefined, undefined, 'inspect')
+          const { hostId, identity } = selectedChatHost
+          const catalog = remoteWorkspace?.remotes.state.hosts[hostId]?.catalog
+          const task = catalog?.sessions.find(row => row.id === successor)
+          if (!task) return unavailable()
+          return openRemoteTask(remoteTaskVisit(hostId, identity, task))
+        }
+        void select().then(opened => {
+          if (opened && stillAssigned() && roster.recipients[successor]?.identity.id === next.identity.id)
+            roster.direct = successor
+        })
+      } : undefined,
       choose: value => {
-        if (managedVisit()) employeeChats.state.direct = value ? member.sessionId : null
+        if (managedVisit()) employeeChats.state.direct = value ? recipient.sessionId : null
       },
-      current: () => managedVisit() && (employeeChats.state.direct === member.sessionId) === direct &&
-        employeeChats.state.members[member.sessionId]?.identity.id === member.identity.id,
+      current: () => managedVisit() && (employeeChats.state.direct === recipient.sessionId) === direct &&
+        employeeChats.state.recipients[recipient.sessionId]?.identity.id === recipient.identity.id,
       queue: async id => selectedChatHost
         ? await remoteWorkspace?.catalogs.followUps.watchReady(selectedChatHost.hostId, selectedChatHost.identity, id) ?? null
         : followUps$,

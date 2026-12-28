@@ -8,6 +8,7 @@ const keys = [
   'boss.command_send_to',
   'boss.command_target_boss',
   'boss.command_target_employee',
+  'boss.message_current_employee',
   'boss.rotation_delayed_title',
   'boss.rotation_delayed_detail',
   'boss.rotation_paused_title',
