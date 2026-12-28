@@ -1,0 +1,1 @@
+- Hide the Git indicator in Boss-owned side chats and show a detached checkout only when Git reports it.

@@ -7857,25 +7857,8 @@ impl Waku {
             !session.is_some_and(|session| session.is_busy()) && !self.branch_operation_pending;
         let picks_base = worktrees::workspace_picks_base(&workspace, session);
         let snapshot = self.branch_snapshot_for_workspace(&workspace_path, cx)?;
-        let selected_branch = workspace_selected_branch(&snapshot, &workspace, picks_base);
-        // A detached HEAD reads as a bare SHA; name the base it sits on.
-        let branch_label = if snapshot.current.is_none() {
-            let base = match &workspace {
-                SessionWorkspace::NewWorktree { base_branch }
-                | SessionWorkspace::Worktree { base_branch, .. } => base_branch
-                    .clone()
-                    .or_else(|| snapshot.default_branch.clone()),
-                SessionWorkspace::Local => snapshot.default_branch.clone(),
-            };
-            match base {
-                Some(base) if base != selected_branch => {
-                    format!("{selected_branch} ({base})")
-                }
-                _ => selected_branch.clone(),
-            }
-        } else {
-            selected_branch.clone()
-        };
+        let selected_branch = workspace_selected_branch(&snapshot, &workspace, picks_base)?;
+        let branch_label = format_workspace_branch_label(&snapshot, &workspace, &selected_branch);
 
         let weak = cx.entity().downgrade();
         let search = self.branch_search.clone();
@@ -8325,10 +8308,11 @@ impl Waku {
             .to_path_buf();
         let snapshot = self.branch_snapshot_for_workspace(&workspace_path, cx)?;
         let picks_base = worktrees::workspace_picks_base(&session.workspace, Some(session));
+        let selected_branch = workspace_selected_branch(&snapshot, &session.workspace, picks_base)?;
         Some(format_workspace_branch_label(
             &snapshot,
             &session.workspace,
-            picks_base,
+            &selected_branch,
         ))
     }
 
@@ -9290,33 +9274,34 @@ impl Waku {
             )
             .max_w(px(180.0));
 
-        let branch_label = self
-            .workspace_branch_label(&session, cx)
-            .unwrap_or_else(|| match &workspace {
-                SessionWorkspace::NewWorktree { base_branch } => base_branch
-                    .clone()
-                    .unwrap_or_else(|| tr!("branches.detached_head")),
-                SessionWorkspace::Worktree {
-                    branch,
-                    base_branch,
-                    ..
-                } => branch
-                    .clone()
-                    .or_else(|| base_branch.clone())
-                    .unwrap_or_else(|| tr!("branches.detached_head")),
-                SessionWorkspace::Local => tr!("branches.detached_head"),
-            });
-        let workspace_gitless = session
-            .workspace
-            .path()
-            .or_else(|| project.as_ref().map(|project| project.path.as_path()))
-            .is_some_and(|path| self.workspace_path_confirmed_non_git(path));
-        let branch_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-branch"))
-            .icon("icons/git-branch.svg", theme.text_tertiary)
-            .label(branch_label)
-            .caret(false)
-            .disabled(true)
-            .max_w(px(210.0));
+        let branch_chip = if self.session_is_boss_owned(&session) {
+            None
+        } else {
+            let branch_label = self.workspace_branch_label(&session, cx);
+            let workspace_gitless = workspace
+                .path()
+                .or_else(|| project.as_ref().map(|project| project.path.as_path()))
+                .is_some_and(|path| self.workspace_path_confirmed_non_git(path));
+            branch_label
+                .or_else(|| match &workspace {
+                    SessionWorkspace::NewWorktree { base_branch } => base_branch.clone(),
+                    SessionWorkspace::Worktree {
+                        branch,
+                        base_branch,
+                        ..
+                    } => branch.clone().or_else(|| base_branch.clone()),
+                    SessionWorkspace::Local => None,
+                })
+                .filter(|_| !workspace_gitless)
+                .map(|label| {
+                    MenuChip::new(format!("side-chat-{session_id}-workspace-branch"))
+                        .icon("icons/git-branch.svg", theme.text_tertiary)
+                        .label(label)
+                        .caret(false)
+                        .disabled(true)
+                        .max_w(px(210.0))
+                })
+        };
         let usage_meter = self.render_usage_meter_for(
             &session,
             format!("side-chat-{session_id}-usage-meter"),
@@ -9343,10 +9328,7 @@ impl Waku {
                     .gap(px(2.0))
                     .child(project_chip)
                     .child(workspace_chip)
-                    // A workspace that is not a Git repository has no branch
-                    // to describe — the chip would otherwise read "Detached
-                    // HEAD" as a fallback.
-                    .when(!workspace_gitless, |row| row.child(branch_chip))
+                    .children(branch_chip)
                     .child(div().flex_1())
                     .children(usage_meter),
             )
@@ -9357,7 +9339,7 @@ fn workspace_selected_branch(
     snapshot: &BranchSnapshot,
     workspace: &SessionWorkspace,
     picks_base: bool,
-) -> String {
+) -> Option<String> {
     match workspace {
         SessionWorkspace::Local => snapshot.display_branch().map(str::to_owned),
         SessionWorkspace::NewWorktree { base_branch } => base_branch
@@ -9376,15 +9358,13 @@ fn workspace_selected_branch(
             .or_else(|| branch.clone())
             .or_else(|| snapshot.detached_head.clone()),
     }
-    .unwrap_or_else(|| tr!("branches.detached_head"))
 }
 
 fn format_workspace_branch_label(
     snapshot: &BranchSnapshot,
     workspace: &SessionWorkspace,
-    picks_base: bool,
+    selected_branch: &str,
 ) -> String {
-    let selected_branch = workspace_selected_branch(snapshot, workspace, picks_base);
     if snapshot.current.is_none() {
         let base = match workspace {
             SessionWorkspace::NewWorktree { base_branch }
@@ -9395,10 +9375,10 @@ fn format_workspace_branch_label(
         };
         match base {
             Some(base) if base != selected_branch => format!("{selected_branch} ({base})"),
-            _ => selected_branch,
+            _ => selected_branch.to_owned(),
         }
     } else {
-        selected_branch
+        selected_branch.to_owned()
     }
 }
 
