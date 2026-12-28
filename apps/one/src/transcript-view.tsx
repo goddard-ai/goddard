@@ -50,7 +50,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { SavedTranscript } from './transcript-data'
 import { groupOpen, hasActivityDetail, itemOpen, setDisclosure, liveTranscriptRows, transcriptRows } from './transcript-rows'
 import type { LiveTranscript } from './live-transcript'
-import type { CustomCommand, QueuedMessage } from '@waku/client'
+import type { CustomCommand, Message, QueuedMessage } from '@waku/client'
 import { utf8Length } from './utf8'
 import {
   assistantCopies,
@@ -228,7 +228,7 @@ export function TranscriptView({
   bossNotices?: BossNotices
   reportTasks?: readonly { id: string; title?: string; auto_title?: string | null; archived_at?: number | null }[]
   onLinkPress?: (target: string, resolvedReference?: boolean) => void
-  onRunCodeBlock?: (command: CustomCommand) => void
+  onRunCodeBlock?: (command: CustomCommand, code: string, message: Message) => void
   onReviewTurn?: (request: TurnReviewRequest) => void
   backgroundWork?: BackgroundWork | null
   onWork?: (runtimeId: string, item: WorkItem) => void
@@ -1134,7 +1134,7 @@ export function TranscriptView({
               >
                 <TranscriptMarkdown
                   source={content}
-                  run={onRunCodeBlock}
+                  run={onRunCodeBlock && ((command, code) => onRunCodeBlock(command, code, row.message))}
                   commitClient={row.message.role === 'assistant' || row.message.notice ? client ?? undefined : undefined}
                   commitCwd={referencePath ?? workspacePath ?? undefined}
                   commitContext={row.message.turn_id ? turnReferences.get(row.message.turn_id) : undefined}

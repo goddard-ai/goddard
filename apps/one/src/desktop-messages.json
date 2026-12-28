@@ -239,6 +239,16 @@
     "ja": "ブランチを同期するプロジェクトを選択…",
     "zh-CN": "选择要同步分支的项目…"
   },
+  "command_palette.code_block_project_placeholder": {
+    "en": "Select a project to run in…",
+    "ja": "実行するプロジェクトを選択…",
+    "zh-CN": "选择运行项目…"
+  },
+  "command_palette.no_code_block_projects_hint": {
+    "en": "Open a project to run the code block in",
+    "ja": "コードブロックを実行するプロジェクトを開いてください",
+    "zh-CN": "打开项目以运行代码块"
+  },
   "command_palette.choose_model": {
     "en": "Choose model…",
     "ja": "モデルを選択…",
@@ -1943,6 +1953,21 @@
     "en": "Copied",
     "ja": "コピーしました",
     "zh-CN": "已复制"
+  },
+  "common.copy_code": {
+    "en": "Copy Code",
+    "ja": "コードをコピー",
+    "zh-CN": "复制代码"
+  },
+  "code_block.run_in_terminal": {
+    "en": "Run in terminal",
+    "ja": "ターミナルで実行",
+    "zh-CN": "在终端中运行"
+  },
+  "code_block.no_local_workspace": {
+    "en": "This task has no local folder for a terminal",
+    "ja": "このタスクにはターミナルを開けるローカルフォルダがありません",
+    "zh-CN": "此任务没有可打开终端的本地文件夹"
   },
   "common.cancel": {
     "en": "Cancel",

@@ -126,6 +126,12 @@ function chatRows(roster: BossState | null, flags: DaemonSettings) {
 // Keep Open's result out of the ordinary project picker and scoped to its client.
 const workspaces = new WeakMap<WakuClient, Map<ChatRole, { sessionId: string; project: Project }>>()
 
+export function cachedManagedProject(client: WakuClient, projectId: string) {
+  for (const { project } of workspaces.get(client)?.values() ?? []) {
+    if (project.id === projectId) return project
+  }
+}
+
 export async function managedProject(
   client: WakuClient,
   task: AgentSession,

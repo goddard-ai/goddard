@@ -1,3 +1,4 @@
+import { DesktopLanguage, desktopText } from './desktop-language'
 import { GitPanelEnabled } from './git-panel-toggle'
 import type { CommitEntry, CustomCommand, ReferenceContext, TranscriptWindow, WakuClient } from '@waku/client'
 import { One } from 'one'
@@ -12,7 +13,7 @@ import styles from './transcript-code-block.style'
 export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, commitCwd, commitContext, commitWindow, commitTurnId, onCommit }: {
   source: string
   onLinkPress?: (target: string) => void
-  run?: (command: CustomCommand) => void
+  run?: (command: CustomCommand, code: string) => void
   commitClient?: WakuClient
   commitCwd?: string
   commitContext?: ReferenceContext
@@ -76,10 +77,12 @@ function CodeBlock({ source, language, text, run }: {
   source: string
   language: string
   text: string
-  run?: (command: CustomCommand) => void
+  run?: (command: CustomCommand, code: string) => void
 }) {
   const [copyState, setCopyState] = useState<'copied' | 'failed'>()
-  const copyLabel = copyState === 'copied' ? 'Copied' : copyState === 'failed' ? 'Could not copy code' : 'Copy code'
+  const locale = useContext(DesktopLanguage)
+  const runLabel = desktopText(locale, 'code_block.run_in_terminal')
+  const copyLabel = copyState === 'copied' ? desktopText(locale, 'common.copied') : copyState === 'failed' ? 'Could not copy code' : desktopText(locale, 'common.copy_code')
   return (
     <div className={styles.block}>
       <Markdown source={source} />
@@ -88,17 +91,17 @@ function CodeBlock({ source, language, text, run }: {
           <Tooltip.Root>
             <Tooltip.Trigger
               className={styles.button}
-              aria-label="Run in terminal"
+              aria-label={runLabel}
               onClick={() => {
                 const command = codeBlockCommand(language, text)
-                if (command) run(command)
+                if (command) run(command, text)
               }}
             >
               <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                 <path d="M6 3l15 9-15 9z" />
               </svg>
             </Tooltip.Trigger>
-            <Tooltip.Popup className={styles.tooltip}>Run in terminal</Tooltip.Popup>
+            <Tooltip.Popup className={styles.tooltip}>{runLabel}</Tooltip.Popup>
           </Tooltip.Root>
         )}
         <Tooltip.Root>

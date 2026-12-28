@@ -1,7 +1,7 @@
 import { useEmployeePreviews } from './employee-preview'
 import { employeeControl, type EmployeeRoute } from './employee-route'
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
-import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
+import { bossLinkTarget, cachedManagedProject, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { bossAnnotationHistory } from './boss-annotation-history'
@@ -108,7 +108,7 @@ import {
   desktopLinks,
   waitForLinkedTask,
 } from './desktop-deep-link'
-import type { ComposerDraft, CustomCommand, Project } from '@waku/client'
+import type { ComposerDraft, CustomCommand, Message, Project } from '@waku/client'
 import { routeSaveShortcut } from './palette-save'
 import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
@@ -248,6 +248,7 @@ import { NewTaskOptions } from './new-task-options'
 import { addProject, discoverTaskDirectories, pickProjectFolder, type ProjectPickerMode } from './projects'
 import { recentTasks, projectVisitOrder } from './task-switch'
 import { orderScriptProjects, readScriptHistory, rememberScript } from './project-script-history'
+import { codeRunDirectory, codeTurnTasks } from './code-block-directory'
 import { ProjectScriptPicker } from './project-script-picker'
 import { ProviderResumePicker, type ProviderResumeSource } from './provider-resume-picker'
 import { projectScriptCommand, listScriptWorktrees, scriptLocations, scriptDirectoryAvailable, type ProjectScript, type ScriptLocation } from './project-scripts'
@@ -424,8 +425,10 @@ function DesktopWorkspace() {
   const [finderProjectPickerOpen, setFinderProjectPickerOpen] = useState<false | 'files' | 'terminal' | 'task'>(false)
   const [taskPickerIncognito, setTaskPickerIncognito] = useState(false)
   const scriptHistory = useRef<ReturnType<typeof readScriptHistory>>([])
+  const codeRunAttempt = useRef(0)
   const [scriptPicker, setScriptPicker] = useState<{
     client: WakuClient; visit: number; restoreFocus: () => void; recent: string[]
+    code?: { candidates: string[]; current(): boolean; choose(project: FinderProject): void }
   } | null>(null)
   const [resumePicker, setResumePicker] = useState<{ sources: ProviderResumeSource[]; visit: number } | null>(null)
   const [projectIncognitoDisclosure, setProjectIncognitoDisclosure] = useState<{
@@ -5083,6 +5086,73 @@ function DesktopWorkspace() {
     }
   }
 
+  async function runTranscriptBlock(
+    task: AgentSession, client: WakuClient, command: CustomCommand, code: string, message: Message,
+  ) {
+    if (selectedTaskRef.current !== task || remoteSelected) return
+    const attempt = ++codeRunAttempt.current
+    const visit = navigationVersion.current
+    const matches = (row?: AgentSession) => row?.id === task.id &&
+      row.project_id === task.project_id && row.history_generation === task.history_generation
+    const current = () => attempt === codeRunAttempt.current && navigationVersion.current === visit &&
+      connectedClientRef.current === client && client.connected && matches(selectedTaskRef.current)
+    const unavailable = () => pushNotice(desktopText(desktopPreferences.locale, 'code_block.no_local_workspace'))
+    const launch = (path: string) => {
+      if (!current()) return
+      codeRunAttempt.current++
+      createTerminal(path, task.side_chat_of ?? task.id, false, { command })
+      setTerminalFocusRequest((value) => value + 1)
+    }
+    if (!current()) return
+    const chat = chats.state.rows.find(row => row.identity?.id === task.project_id)
+    const cached = cachedManagedProject(client, task.project_id)
+    if (!chat && !cached && (!task.boss_managed || gitCwd)) {
+      return gitCwd ? launch(gitCwd) : unavailable()
+    }
+    try {
+      // A windowed transcript can omit the report that triggered this reply.
+      const response = await client.request({ type: 'hydrateSession', sessionId: task.id })
+      if (!current()) return
+      const session = response.type === 'session' ? response.session : null
+      if (!session || !matches(session)) return unavailable()
+      const source = session.messages.find(row => row.id === message.id && row.turn_id === message.turn_id)
+      if (!source) return unavailable()
+      // Restored conversations may predate the current client connection.
+      const workspace = cachedManagedProject(client, task.project_id) ??
+        await managedProject(client, task, current)
+      if (!current()) return
+      if (!workspace && !chat) return unavailable()
+      const roots = [...ordinaryProjectsRef.current]
+      if (workspace && !roots.some(row => row.id === workspace.id)) roots.push(workspace)
+      const destination = codeRunDirectory(
+        roots, localCatalog.current.taskState?.sessions ?? [], codeTurnTasks(source, session.messages),
+        source.display_content ?? source.content, code, localHomePath.current, workspace?.path ?? gitCwd,
+        (path, directory) => {
+          if (!directory) return FileManager.default.fileExistsAtPath(path)
+          const info = FileManager.default.fileExistsAtPathIsDirectory(path)
+          return info.$ret && info.$out.isDirectory
+        },
+      )
+      if ('directory' in destination) return launch(destination.directory)
+      setScriptPicker({
+        client, visit, restoreFocus: captureShortcutFocus(), recent: recentTaskIds(),
+        code: {
+          current,
+          candidates: destination.candidates,
+          choose(project) {
+            if (!current()) return
+            setScriptPicker(null)
+            if (!ordinaryProjectsRef.current.some(row => row.id === project.id && row.path === project.path))
+              return unavailable()
+            launch(project.path)
+          },
+        },
+      })
+    } catch {
+      if (current()) unavailable()
+    }
+  }
+
   function openProjectScripts(terminalId?: string) {
     if (daemonConfig.kind !== 'unconfigured' || !connectedClient?.connected || !allOrdinaryProjects.length) {
       pushNotice(desktopText(desktopPreferences.locale, 'command_palette.run_script_remote'))
@@ -5145,7 +5215,8 @@ function DesktopWorkspace() {
   }
   useEffect(() => {
     if (scriptPicker && (scriptPicker.client !== connectedClient ||
-        scriptPicker.visit !== navigationVersion.current)) setScriptPicker(null)
+        scriptPicker.visit !== navigationVersion.current ||
+        (scriptPicker.code && !scriptPicker.code.current()))) setScriptPicker(null)
   })
 
   async function runProjectScript(project: FinderProject, script: ProjectScript | string, location: ScriptLocation) {
@@ -8051,13 +8122,8 @@ function DesktopWorkspace() {
               }
               void One.Linking.open(target).catch(console.error)
             }}
-            onRunCodeBlock={daemonConfig.kind === 'unconfigured' && gitCwd && !selectedTask.boss_managed
-              ? (command) => {
-                  if (connectedClientRef.current !== connectedClient ||
-                      selectedTaskRef.current !== selectedTask || !connectedClient.connected) return
-                  createTerminal(gitCwd, selectedTask.id, false, { command })
-                  setTerminalFocusRequest((current) => current + 1)
-                }
+            onRunCodeBlock={daemonConfig.kind === 'unconfigured'
+              ? (command, code, message) => void runTranscriptBlock(selectedTask, connectedClient, command, code, message)
               : undefined}
             task={selectedTask}
             forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
@@ -9600,6 +9666,8 @@ function DesktopWorkspace() {
       )}
       {scriptPicker && scriptPicker.client === connectedClient && scriptPicker.visit === navigationVersion.current && (
         <ProjectScriptPicker
+          key={scriptPicker.code ? 'code' : 'script'}
+          code={scriptPicker.code}
           client={scriptPicker.client}
           home={localHomePath.current}
           history={scriptHistory.current}
@@ -9615,6 +9683,7 @@ function DesktopWorkspace() {
           sessions={taskState?.sessions ?? []}
           back={() => {
             setScriptPicker(null)
+            if (scriptPicker.code) return scriptPicker.restoreFocus()
             if (!commandPaletteOpen) setCommandPaletteOpen(true)
           }}
           close={() => {

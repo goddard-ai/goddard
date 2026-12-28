@@ -1,3 +1,4 @@
+import { prioritizeCodeProjects } from './code-block-directory'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { Input } from 'one/ui'
@@ -54,6 +55,7 @@ const Row = createButton(() => styles.row)
 export function ProjectScriptPicker({
   client,
   projects,
+  code,
   selected,
   sessions,
   home,
@@ -63,6 +65,7 @@ export function ProjectScriptPicker({
   run,
 }: {
   client: WakuClient
+  code?: { candidates: string[]; choose(project: FinderProject): void }
   projects: readonly FinderProject[]
   selected?: AgentSession
   sessions: readonly AgentSession[]
@@ -151,7 +154,7 @@ export function ProjectScriptPicker({
     if (score !== null) rows.push({ id, label, detail, icon, score, pick })
   }
   if (choice.kind === 'project') {
-    for (const project of projects)
+    for (const project of code ? prioritizeCodeProjects(projects, code.candidates) : projects)
       add(
         project.id,
         project.name,
@@ -162,8 +165,8 @@ export function ProjectScriptPicker({
           .filter(Boolean)
           .join(' · '),
         'folder',
-        () => show({ kind: 'script', project }),
-        project.path,
+        () => (code ? code.choose(project) : show({ kind: 'script', project })),
+        code ? project.path + ' project run code block' : project.path,
       )
   } else if (choice.kind === 'custom') {
     if (query.trim())
@@ -228,7 +231,9 @@ export function ProjectScriptPicker({
   const placeholder = desktopText(
     locale,
     choice.kind === 'project'
-      ? 'command_palette.run_script_project_placeholder'
+      ? code
+        ? 'command_palette.code_block_project_placeholder'
+        : 'command_palette.run_script_project_placeholder'
       : choice.kind === 'custom'
         ? 'command_palette.custom_script_placeholder'
         : choice.kind === 'script'
@@ -240,7 +245,7 @@ export function ProjectScriptPicker({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={desktopText(locale, 'command_palette.run_script')}
+        aria-label={code ? placeholder : desktopText(locale, 'command_palette.run_script')}
         className={styles.dialog}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -313,7 +318,9 @@ export function ProjectScriptPicker({
               {desktopText(
                 locale,
                 choice.kind === 'project'
-                  ? 'command_palette.no_projects'
+                  ? code
+                    ? 'command_palette.no_code_block_projects_hint'
+                    : 'command_palette.no_projects'
                   : choice.kind === 'script'
                     ? 'command_palette.no_scripts'
                     : 'command_palette.no_results',
