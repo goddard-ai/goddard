@@ -9216,10 +9216,17 @@ impl Waku {
         .detach();
     }
 
-    pub(super) fn refresh_runtime_submission_indicator(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(super) fn refresh_runtime_submission_indicator(
+        &mut self,
+        session_id: Uuid,
+        cx: &mut Context<Self>,
+    ) {
         if self.transcript_session_id() == Some(session_id) {
-            let previous_kinds = self.transcript_row_kinds.borrow().clone();
-            if previous_kinds.len() == self.active_transcript_rows().item_count() {
+            if self.transcript_boss_chat_key().is_none()
+                && self.transcript_row_kinds.borrow().len()
+                    == self.active_transcript_rows().item_count()
+            {
+                let previous_kinds = self.transcript_row_kinds.borrow().clone();
                 self.splice_active_transcript_rows_after_visibility_change(&previous_kinds);
             } else {
                 self.sync_transcript_rows();

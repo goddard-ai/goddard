@@ -1952,6 +1952,16 @@ impl Waku {
             return;
         };
         let boss_chat = self.transcript_boss_chat_key().is_some();
+        // Check the viewport before the splice invalidates the old tail's
+        // bounds. A reader can be at the bottom with an explicit row offset.
+        let list = self.active_transcript_rows();
+        let follow_boss_tail = boss_chat
+            && !self.transcript_scrollbar.is_grabbed()
+            && (list.logical_scroll_top().item_ix == list.item_count()
+                || self
+                    .transcript_rests_at_tail_now()
+                    .or_else(|| list.is_scrolled_to_end())
+                    == Some(true));
         let start = range.start;
         self.transcript_rows.splice(range.clone(), new_count);
         if boss_chat {
@@ -1962,6 +1972,9 @@ impl Waku {
             if boss_chat {
                 update_chat_splice_measurements(&self.anchored_transcript_rows, start, new_count);
             }
+        }
+        if follow_boss_tail {
+            self.pin_transcript_to_tail();
         }
     }
 
@@ -2045,9 +2058,10 @@ impl Waku {
         let transcript_rows = self.active_transcript_rows();
         let current = transcript_rows.item_count();
         if count > current {
-            transcript_rows.splice(current..current, count - current);
             if self.transcript_boss_chat_key().is_some() {
-                update_chat_splice_measurements(transcript_rows, current, count - current);
+                self.splice_transcript_rows(Some((current..current, count - current)));
+            } else {
+                transcript_rows.splice(current..current, count - current);
             }
         } else if count < current {
             self.reset_transcript_rows(count);

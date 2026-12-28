@@ -1,1 +1,1 @@
-- Sending a prompt in Boss chat keeps your place in the conversation.
+- Boss Chat stays at the bottom as you send or receive messages, and keeps your place when you scroll up to read earlier messages.

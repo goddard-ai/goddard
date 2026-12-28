@@ -16782,6 +16782,89 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_stays_at_the_bottom_when_messages_arrive_or_are_sent(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_client::DaemonKey;
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events: Vec<_> = (0..30)
+            .map(|index| Event {
+                id: Uuid::new_v4(),
+                request_id,
+                created_at: index,
+                project_id: Some(ids.project.id),
+                task_id: Some(ids.first),
+                outcome_id: None,
+                parent_id: None,
+                content: EventContent::Outcome {
+                    text: format!("Result {index}"),
+                },
+            })
+            .collect();
+        let mut incoming = events.last().unwrap().clone();
+        incoming.id = Uuid::new_v4();
+        incoming.created_at += 1;
+        let incoming_id = incoming.id;
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.scroll_transcript_to_bottom(cx)
+        });
+        vcx.run_until_parked();
+
+        let park_at_bottom = |waku: &Waku| {
+            waku.pin_transcript_for_disclosure();
+            assert_eq!(waku.transcript_rests_at_tail_now(), Some(true));
+            let list = waku.active_transcript_rows();
+            assert!(list.logical_scroll_top().item_ix < list.item_count());
+        };
+        let assert_pinned = |waku: &Waku| {
+            let list = waku.active_transcript_rows();
+            assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+            assert!(!waku.transcript_is_scrolled.get());
+        };
+        update_app(vcx, &view, |waku, _, cx| {
+            park_at_bottom(waku);
+            let mut state = waku.boss_ui.states[&DaemonKey::Local].clone();
+            state.chat_events.push(incoming);
+            state.chat_timeline.events.insert(incoming_id);
+            state.chat_appearances.push(Appearance {
+                id: incoming_id,
+                event_id: incoming_id,
+                group_id: incoming_id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            state.revision += 1;
+            waku.boss_tx.send((DaemonKey::Local, state)).unwrap();
+            assert!(waku.drain_boss_events(cx));
+            waku.sync_transcript_rows();
+            assert!(
+                waku.transcript_row_kinds
+                    .borrow()
+                    .contains(&TranscriptRowKind::BossChatContext(incoming_id))
+            );
+            assert_pinned(waku);
+        });
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            park_at_bottom(waku);
+            waku.state.boss_experiment_enabled = true;
+            waku.submit_composer_submission(ComposerSubmission::plain("Follow up".into()), cx);
+            assert!(
+                waku.transcript_row_kinds
+                    .borrow()
+                    .iter()
+                    .any(|row| matches!(row, TranscriptRowKind::PendingPrompt(_)))
+            );
+            assert_pinned(waku);
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_inserting_new_divider_keeps_the_visible_message_in_place(cx: &mut gpui::TestAppContext) {
         use waku_protocol::boss_chat::{Event, EventContent};
 
