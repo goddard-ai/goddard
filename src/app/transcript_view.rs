@@ -6047,6 +6047,7 @@ impl Waku {
         tag: (&'static str, String),
         label: Option<String>,
         summary: &str,
+        faded: bool,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -6061,6 +6062,7 @@ impl Waku {
             None => format!("{tag_label} · {summary}"),
         };
         let overhang = px(8.);
+        let detail_color = if faded { theme.text_tertiary } else { theme.text_secondary };
         div()
             .id(SharedString::from(control.clone()))
             .debug_selector(move || control.clone())
@@ -6076,8 +6078,9 @@ impl Waku {
             .px(overhang - hairline())
             .py(px(5.) - hairline())
             .raised_card(theme, Card::File)
+            .when(faded, |row| row.bg(theme.surface.opacity(0.55)))
             .ui_text(TextRole::Compact)
-            .text_color(theme.text_secondary)
+            .text_color(detail_color)
             .cursor_pointer()
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .aria_label(aria)
@@ -6090,7 +6093,7 @@ impl Waku {
             ))
             .when_some(label, |row, label| row.child(div().flex_none().child(label)))
             .child(div().flex_1().min_w_0().truncate().child(summary))
-            .child(icon(arrow, 14.0, theme.text_secondary).flex_none())
+            .child(icon(arrow, 14.0, detail_color).flex_none())
             .into_any_element()
     }
 
@@ -6272,6 +6275,7 @@ impl Waku {
                 ("icons/message-square.svg", label),
                 completion,
                 &summary,
+                request.status == RequestStatus::Completed,
                 theme,
                 cx,
             );
@@ -6517,6 +6521,7 @@ impl Waku {
                         ("icons/circle-check.svg", tr!("boss.plan_approved")),
                         None,
                         text,
+                        false,
                         theme,
                         cx,
                     ));
@@ -6551,6 +6556,7 @@ impl Waku {
                     ("icons/circle-check.svg", tr!("boss.chat_unblocked")),
                     None,
                     summary,
+                    true,
                     theme,
                     cx,
                 ));
