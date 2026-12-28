@@ -589,6 +589,7 @@ impl WakuBackend {
                 purpose,
                 request_id,
                 needs_attention,
+                delivery,
             } => {
                 let (session_id, newly_admitted) = self.boss.with_operation_lock(|| {
                     self.summon_employee(
@@ -623,6 +624,7 @@ impl WakuBackend {
                         purpose,
                         request_id,
                         needs_attention,
+                        delivery,
                         events,
                     )
                 })?;

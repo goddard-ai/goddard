@@ -452,7 +452,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent read TASK_ID --turn 3".to_owned(),
         ),
         "boss assist" => (
-            json!({"--workspace":{"enum":["local","existing"],"optional":true},"--existing-worktree":{"requiredWhen":"workspace=existing; absolute linked checkout path"},"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local"],"default":"local"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
+            json!({"--title":{"required":true,"type":"job title"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--persona":{"type":"exact visible persona name or UUID","optional":true},"--icon":{"enum":employee_icons,"optional":true},"--project":{"type":"absolute project path","default":"CLI current working directory"},"--workspace":{"enum":["local","existing"],"default":"local"},"--existing-worktree":{"requiredWhen":"workspace=existing; absolute linked checkout path"},"--delivery":{"enum":["answer","internal"],"default":"answer"},"--model":"optional Codex model","--effort":"optional reasoning effort","--service-tier":"optional Codex service tier","--request-id":"optional UUID idempotency key","--needs-attention":{"type":"boolean flag","default":false}}),
             employee_launch_output(),
             "goddard-agent boss assist --title 'Explain the task filter' --file question.md".to_owned(),
         ),
@@ -2806,7 +2806,9 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "boss-authority",
     ];
     let mut options = common.to_vec();
-    if !assist {
+    if assist {
+        options.push("delivery");
+    } else {
         options.extend(actor_options);
     }
     let (_, opts) = flags(args, &options, false)?;
@@ -2942,7 +2944,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "outcomeId":opts.get("outcome-id"), "newOutcome":structured("new-outcome")?,
         "afterSuccess":opts.get("after-success"), "finishesOutcome":opts.contains_key("finishes-outcome"),
         "prerequisites":prerequisites, "needsAttention":opts.contains_key("needs-attention"),
-        "bossAuthority":opts.contains_key("boss-authority")
+        "delivery":opts.get("delivery"), "bossAuthority":opts.contains_key("boss-authority")
 
     }))?;
     match boss_request(operation)? {

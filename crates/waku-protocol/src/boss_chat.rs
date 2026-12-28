@@ -146,6 +146,10 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[ts(skip)]
     pub recovery_prompts: std::collections::BTreeMap<Uuid, Uuid>,
+    /// Private research continuations, including those superseded before delivery.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[ts(skip)]
+    pub internal_reports: std::collections::BTreeSet<Uuid>,
     /// Follow-ups admitted after the request had completed or failed.
     #[serde(default)]
     pub resumed_prompts: std::collections::BTreeSet<Uuid>,

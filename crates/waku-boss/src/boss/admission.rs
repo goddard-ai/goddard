@@ -192,8 +192,9 @@ impl BossService {
                 outcome.finishing_assignment = Some(employee.session_id);
                 outcome.completion_conflict = None;
             }
+            Self::enqueue_employee(state, &mut employee, ticket)?;
             crate::boss_chat::attach_employee(state, chat_prompt, &employee);
-            Self::enqueue_employee(state, &mut employee, ticket)
+            Ok(())
         };
         if let Some(host) = host {
             self.update_with_session(change, host)?;
@@ -1006,6 +1007,7 @@ mod tests {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt: None,
+            internal_research: false,
             assistant_full_access: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
@@ -1128,6 +1130,7 @@ mod tests {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt: None,
+            internal_research: false,
             assistant_full_access: None,
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),

@@ -5002,7 +5002,7 @@ impl Waku {
             .iter()
             .find(|session| session.id == session_id)
             .is_some_and(|session| {
-                session.thread_goal.as_ref().is_some_and(|goal| {
+                session.internal_research || session.thread_goal.as_ref().is_some_and(|goal| {
                     goal.status == crate::model::ThreadGoalStatus::Active
                 })
             })

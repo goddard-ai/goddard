@@ -473,6 +473,7 @@ impl WakuBackend {
                 force_start: false,
                 composer_receipts: Vec::new(),
                 assistant_prompt: None,
+                internal_research: false,
                 assistant_full_access: None,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),

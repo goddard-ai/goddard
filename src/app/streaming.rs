@@ -1399,7 +1399,10 @@ impl Waku {
                 if finished_turn_id.is_none() {
                     return true;
                 }
-                let task_notification = (self.state.notify_turn_finished
+                let private_research = self.state.sessions.iter().find(|session| session.id == session_id)
+                    .is_some_and(|session| session.internal_research);
+                let task_notification = (!private_research
+                    && self.state.notify_turn_finished
                     && cx.active_window().is_none())
                 .then(|| {
                     self.task_notification_title(session_id).map(|title| {
@@ -1546,15 +1549,17 @@ impl Waku {
                 let continuing = success
                     && (active_goal
                         || finished.is_some_and(|session| !session.queued_messages.is_empty()));
-                if !active_goal && !managed_last_turn {
+                if !private_research && !active_goal && !managed_last_turn {
                     self.play_attention_sound(session_id);
                 }
                 // A turn settling off screen is an away-completion
                 // candidate; on screen it is simply read.
-                if allow_queue_drain && !continuing {
-                    self.queue_rush_attention(session_id);
+                if !private_research {
+                    if allow_queue_drain && !continuing {
+                        self.queue_rush_attention(session_id);
+                    }
+                    self.note_voice_briefing_completion(session_id, cx);
                 }
-                self.note_voice_briefing_completion(session_id, cx);
                 if let Some((title, body)) = task_notification
                     && inside_focus
                 {

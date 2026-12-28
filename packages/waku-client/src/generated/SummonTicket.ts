@@ -73,7 +73,7 @@ forceStart: boolean,
  * Kept across generations so a lost-response retry cannot start a
  * second turn, including after expiry or daemon replacement.
  */
-composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null,
+composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null, internalResearch?: boolean,
 /**
  * Fixed at admission from the originating human send.
  */

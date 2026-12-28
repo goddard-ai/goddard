@@ -8896,6 +8896,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
             item: None,
             request_id: None,
             needs_attention: false,
+            delivery: None,
         },
         &EventSink::detached(),
     );
@@ -8983,6 +8984,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
             item: None,
             request_id: None,
             needs_attention: false,
+            delivery: None,
         },
         &EventSink::detached(),
     );
@@ -9225,6 +9227,7 @@ impl AdoptFixture {
                 item: None,
                 request_id: None,
                 needs_attention: false,
+                delivery: None,
             },
             &EventSink::detached(),
         )
@@ -9590,6 +9593,7 @@ fn boss_summon_validates_the_requested_reasoning_effort() {
                 item: None,
                 request_id: None,
                 needs_attention: false,
+                delivery: None,
             },
             &EventSink::detached(),
         )
@@ -9933,6 +9937,7 @@ pub(super) fn summon_op(
         item: None,
         request_id: None,
         needs_attention: false,
+        delivery: None,
     }
 }
 
@@ -18241,6 +18246,7 @@ fn summon_with_tag(
         after_success: None,
         finishes_outcome: false,
         needs_attention: false,
+        delivery: None,
         plan,
         item,
         request_id,
@@ -20940,6 +20946,130 @@ fn boss_submission_rejects_legacy_employee_kinds() {
 }
 
 #[test]
+fn boss_chat_internal_assistant_research_resumes_privately() {
+    use crate::model::{AgentSession, TurnStatus};
+    use waku_protocol::boss::{BossOperation, BossResult, AssistantDelivery, EmployeeGoal, EmployeeSettle};
+    use waku_protocol::boss_chat::{Prompt, RequestStatus, Routing};
+
+    for terminal in [
+        RequestStatus::Completed,
+        RequestStatus::Failed,
+        RequestStatus::Cancelled,
+    ] {
+        let root = std::env::temp_dir().join(format!("assistant-internal-{}", Uuid::new_v4()));
+        let (backend, boss, _) = chain_backend(&root);
+        assert_eq!(open_test_boss(&backend), boss);
+        let mut session = AgentSession::new(
+            backend.boss.identity_and_session().0.id,
+            ProviderKind::Codex,
+        );
+        session.boss_managed = true;
+        let owner = session.id;
+        session.begin_turn("Find the earlier card design");
+        let message = session.messages.last().unwrap().clone();
+        let question = message.id;
+        {
+            let mut tasks = backend.task_state.lock();
+            tasks.push_session(session);
+            backend.task_store.save(&mut tasks).unwrap();
+        }
+        backend
+            .boss
+            .accept_chat_submission(
+                Prompt {
+                    id: question,
+                    text: "Find the earlier card design".into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    reply_excerpt: None,
+                    full_access_source: Some(boss),
+                    routing: Routing::Pending,
+                },
+                boss,
+                message,
+            )
+            .unwrap();
+        backend.boss.route_chat_prompt(question, waku_protocol::boss_chat::Routing::Routed { request_id: question }).unwrap();
+        backend
+            .boss
+            .bind_chat_coordinator(question, owner, None)
+            .unwrap();
+
+        backend
+            .summon_scheduler_started
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let mut operation = summon_op(
+            &backend, &root, "Gather evidence", ProviderKind::Codex, Some("gpt-5.5"),
+        );
+        let BossOperation::Summon { work_goal, delivery, .. } = &mut operation else {
+            unreachable!()
+        };
+        *work_goal = EmployeeGoal::Assistant;
+        *delivery = Some(AssistantDelivery::Internal);
+        let BossResult::Summoned { session_id, .. } = backend
+            .submit_boss_operation(Some(owner), operation, &EventSink::detached())
+            .unwrap()
+        else {
+            panic!("expected an Assistant")
+        };
+        assert!(!backend.boss.employee(session_id).unwrap().assistant_full_access());
+        let turn = {
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(owner).unwrap();
+            let turn = session.active_turn_id().unwrap();
+            session.finish_active_turn(TurnStatus::Completed);
+            session.status = SessionStatus::Idle;
+            tasks.mark_session_dirty(owner);
+            backend.task_store.save(&mut tasks).unwrap();
+            turn
+        };
+        backend.boss.settle_chat_coordinator_turn(owner, turn, question, 2, true, None).unwrap();
+        if terminal == RequestStatus::Cancelled {
+            let version = backend.boss.document().chat_requests[0].version;
+            backend.boss.transition_chat_request(question, version, terminal).unwrap();
+        }
+        if terminal != RequestStatus::Failed {
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(session_id).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            session.push_message(crate::model::MessageRole::Assistant, "Private evidence");
+            tasks.mark_session_dirty(session_id);
+            backend.task_store.save(&mut tasks).unwrap();
+        }
+        for _ in 0..2 {
+            backend.finish_boss_employee(session_id, false, EmployeeSettle::TurnFinished).unwrap();
+        }
+        let state = backend.boss.document();
+        let request = &state.chat_requests[0];
+        assert!(request.delegated_prompts.is_empty());
+        assert!(state.chat_events.is_empty());
+        if terminal == RequestStatus::Cancelled {
+            assert!(request.recovery_prompts.is_empty());
+        } else {
+            assert_eq!(request.recovery_prompts.len(), 1);
+            let id = *request.recovery_prompts.keys().next().unwrap();
+            assert_eq!(request.recovery_prompts[&id], question);
+            assert!(state.completion_reports.is_empty());
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(owner).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            let mut messages = session.messages.iter().filter(|message| message.id == id);
+            let report = messages.next().unwrap();
+            assert!(messages.next().is_none());
+            assert!(report.hidden);
+            assert!(report.content.contains(if terminal == RequestStatus::Failed {
+                "did not produce a verified result"
+            } else {
+                "Private evidence"
+            }));
+        }
+        remove_tree(root);
+    }
+}
+
+#[test]
 fn boss_chat_failed_assistant_recovery_preserves_the_question_and_is_bounded() {
     use crate::model::{AgentSession, TurnStatus};
     use waku_protocol::boss::{BossOperation, BossResult, EmployeeGoal, EmployeeSettle};
@@ -21140,6 +21270,14 @@ fn assistant_answers_the_originating_prompt_without_opening_a_boss_turn() {
         unreachable!()
     };
     *work_goal = EmployeeGoal::Assistant;
+    let mut internal = operation.clone();
+    if let BossOperation::Summon { delivery, .. } = &mut internal {
+        *delivery = Some(waku_protocol::boss::AssistantDelivery::Internal);
+    }
+    let error = backend
+        .submit_boss_operation(Some(boss), internal, &EventSink::detached())
+        .unwrap_err();
+    assert!(error.to_string().contains("internal delivery requires an active Boss Chat request"));
     let BossResult::Summoned {
         session_id: assistant,
         ..

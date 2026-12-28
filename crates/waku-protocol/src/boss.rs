@@ -1250,6 +1250,8 @@ pub struct SummonTicket {
     pub composer_receipts: Vec<EmployeeComposerReceipt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assistant_prompt: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub internal_research: bool,
     /// Fixed at admission from the originating human send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -3476,6 +3478,13 @@ pub struct BossFile {
     pub directory: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum AssistantDelivery {
+    Answer,
+    Internal,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 #[serde(
     tag = "type",
@@ -3778,6 +3787,9 @@ pub enum BossOperation {
         /// whether or not the job published anything.
         #[serde(default)]
         needs_attention: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        delivery: Option<AssistantDelivery>,
     },
     /// Replace the boss-set admission policy atomically. `expectedRevision`
     /// must match the current `resource_policy.revision`. Boss/human only —

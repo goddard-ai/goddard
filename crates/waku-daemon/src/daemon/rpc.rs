@@ -1585,6 +1585,7 @@ impl Backend for WakuBackend {
                                 &mut projection,
                                 boss.employees
                                     .iter()
+                                    .chain(boss.retired_employees.iter())
                                     .find(|employee| employee.session_id == session.id),
                             );
                             projection
@@ -2135,7 +2136,7 @@ impl Backend for WakuBackend {
                 let sessions = sessions
                     .into_iter()
                     .map(|mut session| {
-                        let employee = self.boss.employee(session.id);
+                        let employee = self.boss.employee_including_retired(session.id);
                         project_employee_selection(&mut session, employee.as_ref());
                         session
                     })
@@ -2314,7 +2315,7 @@ impl Backend for WakuBackend {
                 };
                 trim_resident_transcripts(&mut state, &pinned);
                 let session = session.map(|mut session| {
-                    let employee = self.boss.employee(session.id);
+                    let employee = self.boss.employee_including_retired(session.id);
                     project_employee_selection(&mut session, employee.as_ref());
                     session
                 });

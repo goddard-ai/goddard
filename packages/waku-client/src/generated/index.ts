@@ -28,6 +28,7 @@ export type { Assignment } from "./Assignment";
 export type { AssignmentFinish } from "./AssignmentFinish";
 export type { AssignmentSettle } from "./AssignmentSettle";
 export type { AssignmentVerdict } from "./AssignmentVerdict";
+export type { AssistantDelivery } from "./AssistantDelivery";
 export type { AttachmentUpload } from "./AttachmentUpload";
 export type { AttachmentUploadEntry } from "./AttachmentUploadEntry";
 export type { AutoPromptQuestion } from "./AutoPromptQuestion";

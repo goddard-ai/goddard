@@ -3532,6 +3532,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         friend_peer_name,
         agent_rename_allowed,
         boss_managed,
+        internal_research: false,
         planning,
         provider: serde_json::from_value(serde_json::Value::String(provider)).ok()?,
         antigravity_acp: false,

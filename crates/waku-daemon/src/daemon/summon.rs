@@ -1635,6 +1635,7 @@ impl WakuBackend {
         purpose: Option<waku_protocol::boss::EmployeePurpose>,
         request_id: Option<Uuid>,
         needs_attention: bool,
+        delivery: Option<waku_protocol::boss::AssistantDelivery>,
         events: &EventSink,
     ) -> anyhow::Result<(Uuid, bool)> {
         use waku_protocol::boss::{EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
@@ -1646,6 +1647,10 @@ impl WakuBackend {
             bail!("agent sessions require a prompt");
         }
         let assistant = work_goal == EmployeeGoal::Assistant;
+        let internal_research = delivery == Some(waku_protocol::boss::AssistantDelivery::Internal);
+        anyhow::ensure!(delivery.is_none() || assistant, "delivery is only supported for Assistants");
+        anyhow::ensure!(!internal_research || !needs_attention,
+            "internal delivery conflicts with --needs-attention");
         if assistant {
             anyhow::ensure!(
                 self.boss.is_boss(supervisor) || self.boss.is_chat_coordinator(supervisor),
@@ -1736,6 +1741,11 @@ impl WakuBackend {
             fingerprint_fields["purpose"] = serde_json::to_value(purpose)?;
         }
         let fingerprint = serde_json::to_string(&fingerprint_fields)?;
+        let fingerprint = if internal_research {
+            format!("internal:{fingerprint}")
+        } else {
+            fingerprint
+        };
         if let Some(request_id) = request_id {
             let document = self.boss.document();
             if let Some(existing) = document
@@ -1875,12 +1885,25 @@ impl WakuBackend {
             None
         };
         let assistant_prompt = if assistant {
-            let id = chat_prompt.context("an Assistant needs an originating user prompt")?;
+            let id = chat_prompt.context("an Assistant needs an originating user prompt; dispatch from an active Boss Chat request")?;
             Some(self.boss.chat_recovery_origin(supervisor, id).unwrap_or(id))
         } else {
             None
         };
-        let assistant_full_access = !existing
+        if internal_research {
+            let document = self.boss.document();
+            anyhow::ensure!(document.chat_requests.iter().any(|request| {
+                request.coordinator_session == Some(supervisor)
+                    && matches!(request.status, waku_protocol::boss_chat::RequestStatus::Active
+                        | waku_protocol::boss_chat::RequestStatus::Blocked)
+                    && document.chat_prompts.iter().any(|prompt| {
+                        Some(prompt.id) == assistant_prompt
+                            && prompt.routing.request_id() == Some(request.id)
+                    })
+            }), "internal delivery requires an active Boss Chat request; dispatch from that request");
+        }
+        let assistant_full_access = !internal_research
+            && !existing
             && assistant_prompt.is_some_and(|id| {
                 self.boss
                     .document()
@@ -1912,7 +1935,11 @@ impl WakuBackend {
             model: model_id,
             reasoning_effort: resolved.reasoning_effort.clone(),
             service_tier,
-            prompt: prompt.clone(),
+            prompt: if internal_research {
+                format!("Report the requested evidence, sources, and limitations to Boss in your final response. Boss owns the request update.\n\n{prompt}")
+            } else {
+                prompt.clone()
+            },
             project: project.clone(),
             workspace,
             base_branch,
@@ -1923,6 +1950,7 @@ impl WakuBackend {
             force_start: false,
             composer_receipts: Vec::new(),
             assistant_prompt,
+            internal_research,
             assistant_full_access: assistant_full_access.then_some(true),
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
@@ -3078,6 +3106,7 @@ impl WakuBackend {
                 force_start: false,
                 composer_receipts: Vec::new(),
                 assistant_prompt: None,
+                internal_research: false,
                 assistant_full_access: None,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),

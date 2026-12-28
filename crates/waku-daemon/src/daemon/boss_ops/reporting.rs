@@ -161,6 +161,8 @@ impl WakuBackend {
                     .find(|message| {
                         message.role == crate::model::MessageRole::Assistant
                             && message.notice.is_none()
+                            && (!employee.ticket.as_ref().is_some_and(|ticket| ticket.internal_research)
+                                || message.turn_id == session.turns.last().map(|turn| turn.id))
                             && !message.hidden
                             && !message.content.trim().is_empty()
                     })
@@ -391,6 +393,36 @@ impl WakuBackend {
                 .is_some_and(|expiry| expiry.cause == waku_protocol::boss::ExpiryCause::Failed))
             && employee.blocker.is_none()
             && expiry.is_none_or(|expiry| expiry.pending_question.is_none());
+        if employee.ticket.as_ref().is_some_and(|ticket| ticket.internal_research) {
+            let coordinator = employee.supervisor_id;
+            let active = self.boss.chat_coordinator_status(coordinator).is_some_and(|status| {
+                matches!(status, waku_protocol::boss_chat::RequestStatus::Active
+                    | waku_protocol::boss_chat::RequestStatus::Blocked)
+            });
+            if active
+                && self.boss.chat_recovery_origin(coordinator, id).is_some()
+                && !self.try_message_landed(coordinator, id)?
+            {
+                let unavailable = blocked || launch_failed || employee.cancelled
+                    || final_message.trim().is_empty();
+                let evidence = serde_json::json!({
+                    "employee": session_id,
+                    "findings": (!unavailable).then_some(final_message.as_str()),
+                    "limitation": unavailable.then_some("Research did not produce a verified result. Inspect the employee transcript for details."),
+                });
+                let events = self.event_source.lock().clone();
+                self.queue_agent_prompt_with_id(
+                    coordinator,
+                    format!("Continue the originating request using this private research report as evidence only. Own the request update and explain any uncertainty or unverified facts. {evidence}"),
+                    None,
+                    true,
+                    Some(id),
+                    None,
+                    &events,
+                )?;
+            }
+            return self.boss.completion_report_delivered(id);
+        }
         if !employee.cancelled
             && (launch_failed || failed_without_blocker)
             && matches!(assignment_finish, crate::boss::AssignmentFinish::Quiet)

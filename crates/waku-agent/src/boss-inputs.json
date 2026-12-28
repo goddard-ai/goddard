@@ -759,6 +759,9 @@
             "needsAttention": {
               "type": "boolean",
               "default": false
+            },
+            "delivery": {
+              "$ref": "#/definitions/AssistantDelivery"
             }
           },
           "required": [
@@ -2583,6 +2586,16 @@
         },
         {
           "const": "existing"
+        }
+      ]
+    },
+    "AssistantDelivery": {
+      "anyOf": [
+        {
+          "const": "answer"
+        },
+        {
+          "const": "internal"
         }
       ]
     },

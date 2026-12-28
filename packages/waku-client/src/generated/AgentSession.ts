@@ -219,6 +219,10 @@ agent_rename_allowed?: boolean,
  */
 boss_managed?: boolean,
 /**
+ * Private research results are available in the transcript without completion alerts.
+ */
+internal_research?: boolean,
+/**
  * The planning-session kind marker — `Some` only on boss-managed
  * sessions opened through `createPlan`. Daemon-owned like
  * `boss_managed`: client saves can never unset it or unfreeze a plan.

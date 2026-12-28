@@ -15,7 +15,39 @@ pub(crate) fn recovery_origin(state: &BossState, coordinator: Uuid, id: Uuid) ->
         .recovery_prompts.get(&id).copied()
 }
 
+fn is_latest_request_input(prompts: &[Prompt], request: &Request, origin: Uuid) -> bool {
+    prompts.iter().rev()
+        .find(|prompt| request.coordinator_turn(prompt.id).is_some())
+        .is_some_and(|prompt| prompt.id == origin)
+}
+
+pub(crate) fn superseded_internal_report(state: &BossState, coordinator: Uuid, id: Uuid) -> bool {
+    state.chat_requests.iter().any(|request| {
+        request.coordinator_session == Some(coordinator)
+            && request.internal_reports.contains(&id)
+            && request.recovery_prompts.get(&id).is_none_or(|&origin| {
+                !is_latest_request_input(&state.chat_prompts, request, origin)
+            })
+    })
+}
+
 impl BossService {
+    pub fn discard_superseded_internal_report(&self, coordinator: Uuid, id: Uuid) -> anyhow::Result<bool> {
+        if !self.is_superseded_internal_report(coordinator, id) {
+            return Ok(false);
+        }
+        self.update(|state| {
+            if let Some(request) = state.chat_requests.iter_mut().find(|request| {
+                request.coordinator_session == Some(coordinator) && request.recovery_prompts.contains_key(&id)
+            }) {
+                request.set_coordinator_turn(id, CoordinatorTurn::Settled(true));
+                let request_id = request.id;
+                reconcile_chat_request(state, request_id)?;
+            }
+            Ok(())
+        })?;
+        Ok(true)
+    }
 
     /// Keep the presentation of quiet Boss cards even if the session mirror
     /// goes away. Some handoff and chain cards have no associated request.
@@ -975,6 +1007,7 @@ impl BossService {
             else {
                 return Ok(());
             };
+            let superseded = superseded_internal_report(state, coordinator, prompt_id);
             let origin = recovery_origin(state, coordinator, prompt_id);
             let parent = origin.unwrap_or(prompt_id);
             let Some(prompt) = state.chat_prompts.iter().find(|row| row.id == parent) else {
@@ -1010,7 +1043,7 @@ impl BossService {
                 || state.employees.iter().chain(state.retired_employees.iter()).any(|employee| {
                     employee.supervisor_id == coordinator
                         && employee.ticket.as_ref().is_some_and(|ticket| {
-                            ticket.assistant_prompt == Some(prompt_id)
+                            !ticket.internal_research && ticket.assistant_prompt == Some(prompt_id)
                         })
                 });
             let started_plan = state.chat_events.iter().any(|event| {
@@ -1018,8 +1051,8 @@ impl BossService {
                     && matches!(event.content, EventContent::Planning { coordinator_turn_id, .. }
                         if coordinator_turn_id == turn_id)
             });
-            let success = success && (origin.is_none() || delegated || started_plan
-                || text.as_ref().is_some_and(|answer| !answer.trim().is_empty()));
+            let success = superseded || (success && (origin.is_none() || delegated || started_plan
+                || text.as_ref().is_some_and(|answer| !answer.trim().is_empty())));
             for &id in inputs {
                 if id == prompt_id || request.coordinator_turns.contains_key(&id) {
                     request.set_coordinator_turn(id, CoordinatorTurn::Settled(success));
@@ -1030,7 +1063,7 @@ impl BossService {
             } else {
                 Some("The Boss coordinator could not finish this turn.".into())
             };
-            if let Some(text) = text {
+            if let Some(text) = text.filter(|_| !superseded) {
                 let event = Event {
                     id: turn_id,
                     request_id,
@@ -1110,6 +1143,7 @@ fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -
         boss_sessions: session.into_iter().collect(),
         coordinator_session: None,
         recovery_prompts: Default::default(),
+        internal_reports: Default::default(),
         coordinator_turns: Default::default(),
         resumed_prompts: Default::default(),
         delegated_prompts: Default::default(),
@@ -1194,6 +1228,22 @@ pub(crate) fn reserve_chat_recovery(state: &mut BossState, employee: &BossEmploy
     use waku_protocol::boss::ExpiryCause;
     let Some(expiry) = &employee.expiry else { return };
     let Some(id) = expiry.completion_report_id else { return };
+    if let Some(ticket) = employee.ticket.as_ref().filter(|ticket| ticket.internal_research) {
+        let Some(origin) = ticket.assistant_prompt else { return };
+        let Some(request) = state.chat_requests.iter_mut().find(|request| {
+            request.coordinator_session == Some(employee.supervisor_id)
+                && matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+                && request.employees.get(request.current_employees_from..)
+                    .is_some_and(|current| current.contains(&employee.session_id))
+        }) else { return };
+        if is_latest_request_input(&state.chat_prompts, request, origin)
+        {
+            request.internal_reports.insert(id);
+            request.recovery_prompts.insert(id, origin);
+            request.set_coordinator_turn(id, CoordinatorTurn::Pending);
+        }
+        return;
+    }
     if expiry.cause != ExpiryCause::Failed || employee.cancelled
         || expiry.pending_question.is_some() || (!launch && employee.blocker.is_some())
         || state.chains.iter().flat_map(|chain| &chain.steps).flat_map(|step| &step.attempts)
@@ -1210,7 +1260,7 @@ pub(crate) fn reserve_chat_recovery(state: &mut BossState, employee: &BossEmploy
                 .is_some_and(|current| current.contains(&employee.session_id))
     }) else { return };
     // Bound the whole request even if each retry creates a fresh employee.
-    if request.recovery_prompts.len() >= 2 {
+    if request.recovery_prompts.keys().filter(|id| !request.internal_reports.contains(id)).count() >= 2 {
         return;
     }
     let origin = employee.ticket.as_ref().and_then(|ticket| ticket.assistant_prompt)
@@ -1334,7 +1384,9 @@ pub(crate) fn attach_employee(
         request.filter(|request| !request.employees.contains(&employee.session_id))
     {
         request.employees.push(employee.session_id);
-        if let Some(prompt_id) = prompt_id {
+        if let Some(prompt_id) = prompt_id
+            && !employee.ticket.as_ref().is_some_and(|ticket| ticket.internal_research)
+        {
             request.delegated_prompts.insert(prompt_id);
         }
     }

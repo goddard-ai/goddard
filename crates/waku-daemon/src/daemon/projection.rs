@@ -151,6 +151,8 @@ pub(super) fn project_employee_selection(
     employee: Option<&waku_protocol::boss::BossEmployee>,
 ) {
     use waku_protocol::boss::EmployeeLifecycle;
+    session.internal_research = employee.and_then(|employee| employee.ticket.as_ref())
+        .is_some_and(|ticket| ticket.internal_research);
     if let Some(employee) = employee
         && matches!(
             employee.lifecycle(),

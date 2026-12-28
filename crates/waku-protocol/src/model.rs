@@ -2032,6 +2032,9 @@ pub struct AgentSession {
     /// ordinary task.
     #[serde(default, skip_serializing_if = "is_false")]
     pub boss_managed: bool,
+    /// Private research results are available in the transcript without completion alerts.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub internal_research: bool,
     /// The planning-session kind marker — `Some` only on boss-managed
     /// sessions opened through `createPlan`. Daemon-owned like
     /// `boss_managed`: client saves can never unset it or unfreeze a plan.
@@ -2214,6 +2217,7 @@ impl AgentSession {
             incognito: false,
             agent_rename_allowed: false,
             boss_managed: false,
+            internal_research: false,
             planning: None,
             detail_loaded: true,
             provider_cursor: None,
@@ -2295,6 +2299,7 @@ impl AgentSession {
             // A list column: the sidebar keeps a retired employee's task
             // out of the ordinary rows without consulting the roster.
             boss_managed: self.boss_managed,
+            internal_research: self.internal_research,
             // A list column: planning rows badge and order on it.
             planning: self.planning.clone(),
             // Incognito sessions persist nowhere, so the client's skeleton
@@ -3616,6 +3621,7 @@ impl AgentSession {
         fork.agent_rename_allowed = false;
         // The fork is the user's ordinary task, whatever its source was.
         fork.boss_managed = false;
+        fork.internal_research = false;
         fork.spawn_group_root = None;
         fork.agent_created = false;
         fork.auto_title = Some(fork_title.to_owned());
