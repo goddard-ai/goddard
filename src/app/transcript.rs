@@ -82,7 +82,7 @@ fn boss_chat_projection_keeps_partial_pages_and_repeated_context_in_stored_order
     );
 }
 
-pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0;
+pub(super) const BOSS_DIVIDER_HEIGHT: f32 = 24.0 + 2.0 * BOSS_CHAT_GROUP_GAP;
 pub(super) const BOSS_EVENT_GROUP: &str = "boss-chat-event";
 pub(super) const BOSS_CHAT_GROUP_GAP: f32 = 8.0;
 const BOSS_CHAT_ITEM_GROUP_GAP: f32 = 24.0;

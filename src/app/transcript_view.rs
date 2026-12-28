@@ -128,10 +128,10 @@ fn unread_divider(theme: &Theme) -> Div {
         .h(px(super::transcript::BOSS_DIVIDER_HEIGHT))
         .flex()
         .items_center()
+        .gap(px(BOSS_CHAT_GROUP_GAP))
         .child(rule())
         .child(
             div()
-                .mx(px(-2.))
                 .px(px(9.) - hairline())
                 .min_w(px(44.))
                 .min_h(px(20.))
