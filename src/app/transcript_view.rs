@@ -6034,7 +6034,7 @@ impl Waku {
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let excerpt = waku_protocol::boss_chat::reply_preview(content);
+        let excerpt = super::composer::boss_composer_reply_excerpt(content);
         let focus = self.transcript_control_focus(id.clone(), cx);
         div()
             .id(SharedString::from(id))
@@ -8082,7 +8082,7 @@ fn markdown_preview_runs(commentary: &str) -> Option<Vec<md::parser::InlineRun>>
 }
 
 /// Style a short inline excerpt while leaving wrapping and truncation to its container.
-pub(super) fn compact_markdown_preview(
+fn compact_markdown_preview(
     text: &str,
     theme: &Theme,
     color: Hsla,

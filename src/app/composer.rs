@@ -5299,7 +5299,7 @@ impl Waku {
                     }
                 });
             if let Some(text) = text {
-                let excerpt = waku_protocol::boss_chat::reply_preview(text);
+                let excerpt = boss_composer_reply_excerpt(text);
                 self.boss_ui.reply_drafts.insert(key, (target, excerpt));
             }
         }
@@ -6953,14 +6953,7 @@ impl Waku {
             .text_size(sp(12.0))
             .text_color(theme.text_secondary)
             .child(icon("icons/undo.svg", 14.0, theme.text_secondary).flex_none())
-            .child(div().flex_1().min_w_0().truncate().child(
-                super::transcript_view::compact_markdown_preview(
-                    excerpt,
-                    &theme,
-                    theme.text_secondary,
-                    cx,
-                ),
-            ))
+            .child(div().flex_1().min_w_0().truncate().child(excerpt.clone()))
             .child(div()
                 .id("dismiss-boss-reply")
                 .track_focus(&focus)
@@ -10687,6 +10680,10 @@ fn composer_content_is_empty(
     annotations_empty: bool,
 ) -> bool {
     text.trim().is_empty() && attachments_empty && inline_atoms_empty && annotations_empty
+}
+
+pub(super) fn boss_composer_reply_excerpt(markdown: &str) -> String {
+    waku_protocol::boss_chat::reply_preview(&waku_ui::md::parser::reply_quote_text(markdown))
 }
 
 #[cfg(test)]
