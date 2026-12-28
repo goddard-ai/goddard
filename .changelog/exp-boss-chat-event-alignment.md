@@ -1,1 +1,1 @@
-- Collapsed events in Boss Chat now line up with other event headings and keep the same background when hovered.
+- Collapsed events in Boss Chat now line up with other event headings, have even padding on all sides, and keep the same background when hovered.

@@ -6061,7 +6061,7 @@ impl Waku {
             Some(label) => format!("{tag_label} · {label} · {summary}"),
             None => format!("{tag_label} · {summary}"),
         };
-        let overhang = px(8.);
+        let overhang = px(5.);
         let detail_color = if faded { theme.text_tertiary } else { theme.text_secondary };
         div()
             .id(SharedString::from(control.clone()))
@@ -6075,8 +6075,7 @@ impl Waku {
             .flex()
             .items_center()
             .gap(px(8.0))
-            .px(overhang - hairline())
-            .py(px(5.) - hairline())
+            .p(overhang - hairline())
             .raised_card(theme, Card::File)
             .when(faded, |row| row.bg(theme.surface.opacity(0.55)))
             .ui_text(TextRole::Compact)
