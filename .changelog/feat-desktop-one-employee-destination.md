@@ -1,0 +1,1 @@
+- In One, employee chats now show who will receive your message. Send to Boss with the employee attached, or choose the employee to message them directly.

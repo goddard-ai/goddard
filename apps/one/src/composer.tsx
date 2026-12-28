@@ -1,3 +1,5 @@
+import { EmployeeDestination } from './employee-destination'
+import { sendEmployeePrompt, type EmployeeRoute } from './employee-route'
 import { counselDraftEdit } from './counsel'
 import { canReview, counselReviewPrompt } from './managed-chats'
 import type { SavedTranscript } from './transcript-data'
@@ -120,6 +122,7 @@ function EditableComposer({
   savedTranscript,
   counsel = false,
   openCounsel,
+  employeeRoute,
   clearChat,
   chatIntro,
   landTurn,
@@ -159,6 +162,7 @@ function EditableComposer({
   savedTranscript?: SavedTranscript | null
   counsel?: boolean
   chatIntro?: React.ReactNode
+  employeeRoute?: EmployeeRoute
   clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
   landTurn?: LandCandidate | null
@@ -668,7 +672,9 @@ function EditableComposer({
             text,
           )
         : undefined
-      const submissionId = await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
+      const submissionId = employeeRoute
+        ? await sendEmployeePrompt(client, employeeRoute, task, text, attachments, steer, annotations, store.recordDirectPrompt)
+        : await send(task, text, attachments, steer, annotations, canned ? 'suggestion' : undefined)
       if (!task.incognito) recordPrompt(client, task.id, canned ?? submittedPrompt(locale, text))
       clearLandingFollowUp(client, task.id)
       store.clearSubmitted(draftTarget, version)
@@ -677,9 +683,9 @@ function EditableComposer({
       if (!task.incognito) onSubmittedPrompt?.({ text, attachments })
       return true
     } catch (cause) {
-      if (cause instanceof PromptDeliveryUncertainError && !draftProjectId)
+      if (!employeeRoute && cause instanceof PromptDeliveryUncertainError && !draftProjectId)
         store.markUncertain(task.id, cause.messageId, version)
-      if (cause instanceof QueuedPromptSaveUncertainError && !draftProjectId)
+      if (!employeeRoute && cause instanceof QueuedPromptSaveUncertainError && !draftProjectId)
         store.markUncertain(
           task.id,
           cause.queuedMessage.id,
@@ -1084,7 +1090,9 @@ function EditableComposer({
           onSelect={() => { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }}
           value={slot?.draft.text ?? ''}
           readOnly={!editable}
-          placeholder="Message…"
+          placeholder={employeeRoute ? employeeRoute.direct
+            ? desktopText(locale, 'boss.command_placeholder_direct', { name: employeeRoute.employee.name })
+            : desktopText(locale, 'boss.command_placeholder_employee') : 'Message…'}
           onPaste={(event) => {
             if (!editable) {
               event.preventDefault()
@@ -1251,7 +1259,7 @@ function EditableComposer({
                       uncertain.steerTurnId,
                     )
                   } else {
-                    const sessionId = uncertain.firstTurn?.taskId ?? task.id
+                    const sessionId = uncertain.firstTurn?.taskId ?? uncertain.routedTo ?? task.id
                     const response = await client.request({ type: 'hydrateSession', sessionId })
                     if (response.type !== 'session') throw new Error('Could not check the task.')
                     const original = response.session
@@ -1317,6 +1325,7 @@ function EditableComposer({
           </div>
         )}
         <div className={styles.actions}>
+          {employeeRoute && <EmployeeDestination route={employeeRoute} disabled={sending || !!uncertain} />}
           {modelControls}
           {task.incognito && (
             <IncognitoChip

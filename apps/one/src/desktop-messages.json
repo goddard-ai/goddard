@@ -4684,6 +4684,36 @@
     "ja": "従業員のトランスクリプトは利用できません",
     "zh-CN": "员工聊天记录不可用"
   },
+  "boss.command_placeholder_employee": {
+    "en": "Use the boss to control this employee...",
+    "ja": "ボス経由でこの従業員を操作…",
+    "zh-CN": "通过老板控制这位员工…"
+  },
+  "boss.command_placeholder_direct": {
+    "en": "Message %{name} directly…",
+    "ja": "%{name} に直接メッセージを送信…",
+    "zh-CN": "直接向 %{name} 发消息…"
+  },
+  "boss.command_hint": {
+    "en": "Messages go to %{name}",
+    "ja": "メッセージは %{name} に送信されます",
+    "zh-CN": "消息将发送给 %{name}"
+  },
+  "boss.command_send_to": {
+    "en": "Send to",
+    "ja": "送信先",
+    "zh-CN": "发送至"
+  },
+  "boss.command_target_boss": {
+    "en": "Boss",
+    "ja": "Boss",
+    "zh-CN": "Boss"
+  },
+  "boss.command_target_employee": {
+    "en": "Employee",
+    "ja": "従業員",
+    "zh-CN": "员工"
+  },
   "boss.rotation_delayed_title": {
     "en": "Boss is refreshing its session",
     "ja": "Boss がセッションを更新中",

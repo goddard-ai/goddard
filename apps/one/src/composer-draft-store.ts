@@ -36,6 +36,7 @@ type DraftState = {
       queuedMessage?: QueuedMessage
       steerTurnId?: string | null
       journaled?: boolean
+      routedTo?: string
       firstTurn?: QueueSaveEntry['firstTurn']
     }
   >
@@ -59,7 +60,7 @@ type DraftState = {
   ): void
   checkFirstPrompt(projectId: string): void
   recordFirstPrompt(projectId: string, ids: { taskId: string; turnId: string; messageId: string }): void
-  recordDirectPrompt(taskId: string, messageId: string): void
+  recordDirectPrompt(taskId: string, messageId: string, routedTo?: string): void
   notePendingQueueSave(taskId: string, draftVersion: number): void
   finishQueueSave(task: Task, messageId: string): Promise<void>
   retryQueueRecovery(): void
@@ -118,9 +119,9 @@ export function createComposerDraftStore(
       if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
       queueSaveJournal.begin('new:' + projectId, { messageId, firstTurn: { taskId, turnId } })
     },
-    recordDirectPrompt(taskId, messageId) {
+    recordDirectPrompt(taskId, messageId, routedTo) {
       if (!queueSaveJournal) throw new Error('Message recovery storage is unavailable.')
-      queueSaveJournal.begin(taskId, { messageId })
+      queueSaveJournal.begin(taskId, { messageId, ...(routedTo ? { routedTo } : {}) })
     },
     notePendingQueueSave,
     finishQueueSave,

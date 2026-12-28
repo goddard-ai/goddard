@@ -60,12 +60,14 @@ type State = {
     text: string,
     attachments?: MessageAttachment[],
     annotations?: AnnotationSubmission,
+    draftOwner?: string,
   ): Promise<string>
   enqueueSteer(
     task: AgentSession,
     text: string,
     attachments?: MessageAttachment[],
     annotations?: AnnotationSubmission,
+    draftOwner?: string,
   ): Promise<string>
   checkUncertainSave(
     taskId: string,
@@ -175,10 +177,10 @@ export function createFollowUpStore(
         explicitCleanup.set(task.id, { messageId, turnId: turn?.id })
       return messageId
     }),
-    enqueue: (task, text, attachments, annotations) =>
-      mutate(task.id, () => enqueue(task, text, attachments, false, annotations)),
-    enqueueSteer: (task, text, attachments, annotations) =>
-      mutate(task.id, () => enqueueSteer(task, text, attachments, annotations)),
+    enqueue: (task, text, attachments, annotations, draftOwner) =>
+      mutate(task.id, () => enqueue(task, text, attachments, false, annotations, draftOwner)),
+    enqueueSteer: (task, text, attachments, annotations, draftOwner) =>
+      mutate(task.id, () => enqueueSteer(task, text, attachments, annotations, draftOwner)),
     checkUncertainSave: (taskId, message, steerTurnId) =>
       mutate(taskId, () => checkUncertainSave(taskId, message, steerTurnId)),
     remove: (taskId, id) => mutate(taskId, () => remove(taskId, id)),
@@ -676,6 +678,7 @@ export function createFollowUpStore(
     attachments: MessageAttachment[] = [],
     asSteer = false,
     annotations?: AnnotationSubmission,
+    draftOwner?: string,
   ) {
     const current = client
     if (!current) throw new Error('The daemon is disconnected.')
@@ -726,8 +729,9 @@ export function createFollowUpStore(
       : undefined
     // Persist only the identity before sending. If the app exits during the
     // request, the next launch must not silently submit the same draft again.
-    queueSaveJournal?.begin(task.id, {
+    queueSaveJournal?.begin(draftOwner ?? task.id, {
       messageId: message.id,
+      ...(draftOwner ? { routedTo: task.id } : {}),
       ...(steerTurnId !== undefined ? { steerTurnId } : {}),
     })
     let response
@@ -776,10 +780,11 @@ export function createFollowUpStore(
     text: string,
     attachments: MessageAttachment[] = [],
     annotations?: AnnotationSubmission,
+    draftOwner?: string,
   ) {
     const current = client
     const requestGeneration = generation
-    const id = await enqueue(task, text, attachments, true, annotations)
+    const id = await enqueue(task, text, attachments, true, annotations, draftOwner)
     if (client !== current || generation !== requestGeneration)
       throw new Error('The daemon connection changed after saving the follow-up.')
     delete state$.steering[id]

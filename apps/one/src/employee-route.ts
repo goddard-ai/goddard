@@ -1,0 +1,148 @@
+import {
+  attachmentPromptToken,
+  type AgentSession,
+  type BossIdentity,
+  type MessageAttachment,
+  type WakuClient,
+} from '@waku/client'
+import type { AnnotationSubmission } from './annotation-submission'
+import type { createFollowUpStore } from './follow-up-store'
+import { employeeRoster, openManagedChat } from './managed-chats'
+import { needsFollowUpQueue, sendLocalComposerPrompt } from './send-prompt'
+
+type Queue = Pick<
+  ReturnType<typeof createFollowUpStore>,
+  'enqueue' | 'enqueueSteer' | 'allowsComposerSend'
+>
+
+export type EmployeeRoute = {
+  boss: BossIdentity
+  employee: BossIdentity
+  direct: boolean
+  choose: (direct: boolean) => void
+  current: () => boolean
+  queue: (id: string) => Promise<Queue | null>
+  showBoss: () => void
+  refresh: () => void
+}
+
+const receipts = new WeakMap<
+  WakuClient,
+  Map<string, { prompt: string; delivery: string; id: string }>
+>()
+
+export async function sendEmployeePrompt(
+  client: WakuClient,
+  route: EmployeeRoute,
+  task: AgentSession,
+  text: string,
+  attachments: MessageAttachment[],
+  steer: boolean,
+  annotations: AnnotationSubmission | undefined,
+  record: (owner: string, message: string, target: string) => void,
+) {
+  const current = () => client.connected && route.current()
+  function check() {
+    if (!current()) throw new Error('The employee conversation changed.')
+  }
+  check()
+  const roster = await employeeRoster(client)
+  check()
+  const employee = roster.employees?.find((item) => item.sessionId === task.id)
+  if (
+    !employee ||
+    employee.identity.id !== route.employee.id ||
+    roster.identity.id !== route.boss.id
+  )
+    throw new Error('The employee is no longer available.')
+  if (route.direct) {
+    const reason = roster.employeePromptControls?.[task.id]?.reason
+    if (reason) throw new Error(reason)
+    if (task.workspace?.kind === 'worktree' && task.workspace.adoptedBy)
+      throw new Error("This employee's workspace has been taken over by another employee.")
+    const body =
+      annotations?.providerBody ??
+      [text.trim(), ...attachments.map(attachmentPromptToken)].filter(Boolean).join(' ')
+    const prompt = ((annotations?.providerPrefix ?? '') + body).trimEnd()
+    if (!prompt.trim()) throw new Error('Enter a message first.')
+    const delivery = steer ? 'interrupt' : 'queue'
+    let pending = receipts.get(client)
+    if (!pending) receipts.set(client, (pending = new Map()))
+    const retry = pending.get(task.id)
+    const id =
+      retry?.prompt === prompt && retry.delivery === delivery ? retry.id : crypto.randomUUID()
+    pending.set(task.id, { id, prompt, delivery })
+    const reply = await client.request(
+      {
+        type: 'employeeComposerPrompt',
+        viewedEmployeeId: task.id,
+        submissionId: id,
+        prompt,
+        delivery,
+      },
+      task.id,
+    )
+    if (reply.type !== 'boss' || reply.result.type !== 'saved')
+      throw new Error('The daemon did not confirm the employee message.')
+    if (pending.get(task.id)?.id === id) pending.delete(task.id)
+    route.refresh()
+    return
+  }
+
+  const opened = await openManagedChat(client, 'boss', task, current)
+  if (!opened || opened.project.id !== route.boss.id)
+    throw new Error('The Boss conversation changed.')
+  // Open returns a list projection. Runtime options come from the hydrated
+  // session, which may already be the successor of the cached Boss chat.
+  const detail = await client.request({ type: 'hydrateSession', sessionId: opened.session.id })
+  check()
+  const boss = detail.type === 'session' ? detail.session : null
+  if (
+    !boss ||
+    boss.id !== opened.session.id ||
+    boss.project_id !== opened.project.id ||
+    boss.archived_at != null ||
+    !boss.boss_managed ||
+    boss.incognito ||
+    boss.planning ||
+    boss.quarantined
+  )
+    throw new Error('The Boss conversation is unavailable.')
+  const queue = await route.queue(boss.id)
+  check()
+  if (!queue?.allowsComposerSend(boss.id, client))
+    throw new Error('Wait for Boss recovery before sending.')
+  const reference: MessageAttachment = {
+    name: employee.identity.name,
+    path: '',
+    mention: '',
+    is_dir: false,
+    is_image: false,
+    session_id: task.id,
+  }
+  reference.mention = attachmentPromptToken(reference)
+  const files = [...attachments, reference]
+  let receipt: string | undefined
+  if (needsFollowUpQueue(boss)) {
+    receipt = steer
+      ? await queue.enqueueSteer(boss, text, files, annotations, task.id)
+      : await queue.enqueue(boss, text, files, annotations, task.id)
+  } else {
+    receipt = await sendLocalComposerPrompt(
+      client,
+      boss,
+      text,
+      async () => {},
+      files,
+      annotations,
+      () => {
+        check()
+        if (!queue.allowsComposerSend(boss.id, client))
+          throw new Error('The Boss conversation changed.')
+      },
+      (target, message) => record(task.id, message, target),
+    )
+  }
+  if (current()) route.showBoss()
+  return receipt
+}

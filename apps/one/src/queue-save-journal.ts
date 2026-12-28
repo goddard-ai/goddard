@@ -1,5 +1,6 @@
 export type QueueSaveEntry = {
   messageId: string
+  routedTo?: string
   steerTurnId?: string | null
   firstTurn?: { taskId: string; turnId: string }
 }
@@ -8,6 +9,7 @@ export type QueueSaveEntry = {
 export function createQueueSaveJournal(daemon: string, backing?: Storage) {
   const key = `goddard.one.queue-save.v1:${JSON.stringify(daemon)}`
   // Keep new-task records out of the strict v1 queue format for rollback.
+  const routedKey = `goddard.one.routed-prompt.v1:${JSON.stringify(daemon)}`
   const firstKey = `goddard.one.first-turn.v1:${JSON.stringify(daemon)}`
   const attempts = new Map<string, string>()
   function read(storageKey: string): Map<string, QueueSaveEntry> {
@@ -53,11 +55,14 @@ export function createQueueSaveJournal(daemon: string, backing?: Storage) {
           (typeof entry.steerTurnId !== 'string' ||
             !entry.steerTurnId ||
             entry.steerTurnId.length > 256)) ||
-        Object.keys(entry).some((key) => key !== 'messageId' && key !== 'steerTurnId')
+        (storageKey === routedKey && (typeof entry.routedTo !== 'string' || !entry.routedTo || entry.routedTo.length > 256)) ||
+        Object.keys(entry).some((key) => key !== 'messageId' && key !== 'steerTurnId' &&
+          !(key === 'routedTo' && storageKey === routedKey))
       )
         throw new Error('Message recovery storage is damaged.')
       entries.set(task, {
         messageId: entry.messageId,
+        ...(storageKey === routedKey ? { routedTo: entry.routedTo as string } : {}),
         ...(entry.steerTurnId !== undefined
           ? { steerTurnId: entry.steerTurnId as string | null }
           : {}),
@@ -71,14 +76,14 @@ export function createQueueSaveJournal(daemon: string, backing?: Storage) {
   }
   return {
     read() {
-      return new Map([...read(key), ...read(firstKey)])
+      return new Map([...read(key), ...read(firstKey), ...read(routedKey)])
     },
     begin(task: string, entry: QueueSaveEntry) {
-      const storageKey = task.startsWith('new:') ? firstKey : key
+      const storageKey = task.startsWith('new:') ? firstKey : entry.routedTo ? routedKey : key
       const entries = read(storageKey)
       if (Boolean(entry.firstTurn) !== (storageKey === firstKey))
         throw new Error('The message recovery target changed.')
-      if (entries.has(task)) throw new Error('Check the previous message before sending again.')
+      if (entries.has(task) || (storageKey !== firstKey && read(storageKey === key ? routedKey : key).has(task))) throw new Error('Check the previous message before sending again.')
       entries.set(task, entry)
       write(storageKey, entries)
       attempts.set(task, entry.messageId)
@@ -87,7 +92,7 @@ export function createQueueSaveJournal(daemon: string, backing?: Storage) {
       return attempts.get(task)
     },
     remove(task: string, messageId: string) {
-      const storageKey = task.startsWith('new:') ? firstKey : key
+      const storageKey = task.startsWith('new:') ? firstKey : read(routedKey).has(task) ? routedKey : key
       const entries = read(storageKey)
       const entry = entries.get(task)
       if (!entry) return

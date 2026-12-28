@@ -1,3 +1,4 @@
+import type { EmployeeRoute } from './employee-route'
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
 import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
@@ -6717,6 +6718,26 @@ function DesktopWorkspace() {
       ownsChatHost(remoteWorkspace.remotes, selectedChatHost)
     : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === member?.sessionId
   const refreshManaged = selectedChatHost?.chats.refresh ?? chats.refresh
+  const employeeChats = remoteSelected ? selectedChatHost?.chats : chats
+  const employeeRoster = remoteSelected ? selectedChatHost?.chats.state : localRoster
+  const supervisor = employeeRoster?.rows.find(row => row.role === 'boss')
+  const direct = employeeRoster?.direct === member?.sessionId
+  const employeeRoute: EmployeeRoute | undefined = member?.role === 'employee' && employeeChats &&
+    supervisor?.identity && supervisor.sessionId ? {
+      boss: supervisor.identity,
+      employee: member.identity,
+      direct,
+      choose: value => {
+        if (managedVisit()) employeeChats.state.direct = value ? member.sessionId : null
+      },
+      current: () => managedVisit() && (employeeChats.state.direct === member.sessionId) === direct &&
+        employeeChats.state.members[member.sessionId]?.identity.id === member.identity.id,
+      queue: async id => selectedChatHost
+        ? await remoteWorkspace?.catalogs.followUps.watchReady(selectedChatHost.hostId, selectedChatHost.identity, id) ?? null
+        : followUps$,
+      showBoss: () => { if (managedVisit()) void visitManagedChat('boss', selectedChatHost || undefined) },
+      refresh: refreshManaged,
+    } : undefined
   const bossLifecycle = member?.rotation && panelClient && rotationLog && (
     <BossLifecycle
       key={JSON.stringify([pageScope, member.rotation.generation, member.rotation.rotationId, member.rotation.phase, member.rotation.since])}
@@ -7400,6 +7421,7 @@ function DesktopWorkspace() {
             bossLifecycle={bossLifecycle}
             bossNotices={rotationLog}
             chatIntro={chatIntro}
+            employeeRoute={employeeRoute}
             clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
               ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
             openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
@@ -8429,6 +8451,7 @@ function DesktopWorkspace() {
             savedTranscript={savedTranscript}
             counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)}
             chatIntro={!remoteSelected && chatIntro}
+            employeeRoute={employeeRoute}
             clearChat={managedIds.has(selectedTask.id)
               ? (role, reset) => visitManagedChat(role, undefined, reset) : undefined}
             openCounsel={managedIds.has(selectedTask.id) && chatRows.some(row => row.role === 'counsel')

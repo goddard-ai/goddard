@@ -1,0 +1,225 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, Command, WakuClient } from '@waku/client'
+import { sendEmployeePrompt, type EmployeeRoute } from './employee-route'
+import { newTask } from './new-task'
+import { createQueueSaveJournal } from './queue-save-journal'
+import { createComposerDraftStore } from './composer-draft-store'
+import { createFollowUpStore } from './follow-up-store'
+
+function fixture() {
+  const employee = { ...newTask('repo'), id: 'worker', boss_managed: true }
+  const boss: AgentSession = { ...newTask('boss'), id: 'live', boss_managed: true }
+  const identity = { id: 'face', name: 'Rhea', avatarStyle: 'gaze' as const, avatarSeed: 'seed' }
+  const supervisor = { ...identity, id: 'boss', name: 'Avery' }
+  const state = {
+    sessionId: 'retired',
+    identity: supervisor,
+    employees: [{ sessionId: employee.id, identity }],
+    employeePromptControls: { worker: { reason: null as string | null } },
+  }
+  let lost = false
+  let opened = 0
+  let active = true
+  const sends: Command[] = []
+  const storage = new Map<string, string>()
+  const backing = {
+    getItem: (key: string) => storage.get(key) ?? null,
+    setItem: (key: string, value: string) => storage.set(key, value),
+  } as unknown as Storage
+  const journal = createQueueSaveJournal('owner', backing)
+  const client = {
+    connected: true,
+    async request(command: Command, sessionId?: string) {
+      switch (command.type) {
+        case 'getSettings':
+          return { type: 'settings', settings: { boss_experiment_enabled: true } }
+        case 'boss':
+          if (command.operation.type === 'view')
+            return { type: 'boss', result: { type: 'state', state } }
+          state.sessionId = boss.id
+          return {
+            type: 'boss',
+            result: { type: 'session', session: boss, project: { id: 'boss', path: '/boss' } },
+          }
+        case 'hydrateSession':
+          return { type: 'session', session: structuredClone(boss) }
+        case 'loadTaskState':
+          return { type: 'taskState', projects: [] }
+        case 'attachSession':
+          return { type: 'sessionRuntime', runtimeId: 'runtime' }
+        case 'workspace':
+          return { type: 'ack' }
+        case 'promptWithConfiguration':
+          expect(sessionId).toBe(boss.id)
+          sends.push(command)
+          return { type: 'ack' }
+        case 'saveTaskState':
+          boss.queued_messages = command.sessions[0]!.queued_messages
+          return { type: 'taskStateSaved', sessions: [boss] }
+        case 'employeeComposerPrompt':
+          expect(sessionId).toBe(employee.id)
+          sends.push(command)
+          if (lost) {
+            lost = false
+            throw new Error('lost')
+          }
+          return { type: 'boss', result: { type: 'saved' } }
+        default:
+          throw new Error(command.type)
+      }
+    },
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client, journal)
+  const queue = createFollowUpStore(
+    () => {},
+    async () => {},
+    async () => {},
+    'owner',
+    undefined,
+    journal,
+  )
+  queue.setClient(client)
+  const route: EmployeeRoute = {
+    boss: supervisor,
+    employee: identity,
+    direct: false,
+    choose: (direct) => {
+      route.direct = direct
+    },
+    current: () => active,
+    queue: async () => queue,
+    showBoss: () => {
+      opened++
+    },
+    refresh: () => {},
+  }
+  return {
+    state,
+    boss,
+    employee,
+    route,
+    sends,
+    opened: () => opened,
+    journal,
+    drafts,
+    backing,
+    storage,
+    leave() {
+      active = false
+    },
+    lose() {
+      lost = true
+    },
+    send: (steer = false, text = 'review') =>
+      sendEmployeePrompt(
+        client,
+        route,
+        employee,
+        text,
+        [],
+        steer,
+        undefined,
+        drafts.recordDirectPrompt,
+      ),
+  }
+}
+
+test('employee page sends to the hydrated live Boss by default and journals the destination under the employee draft', async () => {
+  const f = fixture()
+  const id = await f.send()
+  if (!id) throw new Error('Expected a routed receipt')
+  expect(f.sends).toMatchObject([
+    {
+      type: 'promptWithConfiguration',
+      messageId: id,
+      prompt: 'review [session "Rhea" (task_id: worker)]',
+      presentation: { displayContent: 'review' },
+      attachments: [{ session_id: 'worker', name: 'Rhea' }],
+    },
+  ])
+  expect(f.opened()).toBe(1)
+  const reopened = createQueueSaveJournal('owner', f.backing)
+  expect(reopened.read().get('worker')).toEqual({ messageId: id, routedTo: 'live' })
+  expect([...f.storage.values()].join('')).not.toContain('review')
+  expect(() => reopened.begin('worker', { messageId: 'conflict' })).toThrow()
+  reopened.remove('worker', id)
+  expect(reopened.read().size).toBe(0)
+})
+
+test('busy Boss receives the same context chip in its queue without taking ownership of the employee draft', async () => {
+  const f = fixture()
+  f.boss.status = 'working'
+  const id = await f.send()
+  expect(f.boss.queued_messages).toMatchObject([
+    { id, display_content: 'review', content: 'review [session "Rhea" (task_id: worker)]' },
+  ])
+  expect(f.journal.read().get('worker')).toMatchObject({ messageId: id, routedTo: 'live' })
+  expect(f.sends).toHaveLength(0)
+})
+
+test('explicit employee interaction retries a failed submission by ID and keeps fresh sends distinct', async () => {
+  const f = fixture()
+  f.route.choose(true)
+  f.lose()
+  await expect(f.send()).rejects.toThrow('lost')
+  await f.send()
+  await f.send()
+  await f.send(true)
+  const ids = f.sends.map(
+    (command) => command.type === 'employeeComposerPrompt' && command.submissionId,
+  )
+  expect(ids[0]).toBe(ids[1])
+  expect(ids[2]).not.toBe(ids[1])
+  expect(f.sends[3]).toMatchObject({
+    type: 'employeeComposerPrompt',
+    viewedEmployeeId: 'worker',
+    delivery: 'interrupt',
+    prompt: 'review',
+  })
+  expect(f.sends[0]).toMatchObject({ delivery: 'queue' })
+  expect(f.opened()).toBe(0)
+})
+
+test('blocked, stale, and switched employee visits never fall through to another destination', async () => {
+  const f = fixture()
+  f.route.choose(true)
+  f.state.employeePromptControls.worker.reason = 'Waiting for ownership'
+  await expect(f.send()).rejects.toThrow('Waiting for ownership')
+  f.state.employees = []
+  await expect(f.send()).rejects.toThrow('no longer available')
+  f.leave()
+  await expect(f.send()).rejects.toThrow('changed')
+  expect(f.sends).toHaveLength(0)
+})
+
+test('routed recovery checks Boss and clears only the matching employee draft version', async () => {
+  const f = fixture()
+  await f.drafts.load()
+  f.drafts.edit(f.employee, 'review')
+  const version = f.drafts.drafts.worker!.version
+  const id = await f.send()
+  if (!id) throw new Error('Expected a receipt')
+  f.drafts.notePendingQueueSave('worker', version)
+  expect(f.drafts.uncertain.worker).toMatchObject({
+    routedTo: 'live',
+    messageId: id,
+    draftVersion: version,
+  })
+  f.drafts.edit(f.employee, 'newer')
+  await f.drafts.resolveUncertain(f.employee, id)
+  expect(f.drafts.drafts.worker!.draft.text).toBe('newer')
+  expect(f.drafts.uncertain.worker).toBeUndefined()
+  expect(f.journal.read().size).toBe(0)
+})
+
+test('leaving the viewed employee during roster lookup cancels both destinations', async () => {
+  for (const direct of [true, false]) {
+    const f = fixture()
+    f.route.choose(direct)
+    const pending = f.send()
+    f.leave()
+    await expect(pending).rejects.toThrow('conversation changed')
+    expect(f.sends).toHaveLength(0)
+    expect(f.opened()).toBe(0)
+  }
+})

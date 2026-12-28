@@ -85,6 +85,7 @@ export function RemoteTranscript({
   openCounsel,
   clearChat,
   managedHeader,
+  employeeRoute,
   bossLifecycle,
   bossNotices,
   chatIntro,
@@ -120,6 +121,7 @@ export function RemoteTranscript({
   counsel?: boolean
   counselCards?: React.ComponentProps<typeof TranscriptView>['counsel']
   managedHeader?: React.ReactNode
+  employeeRoute?: React.ComponentProps<typeof Composer>['employeeRoute']
   bossLifecycle?: React.ReactNode
   bossNotices?: React.ComponentProps<typeof TranscriptView>['bossNotices']
   chatIntro?: React.ReactNode
@@ -820,6 +822,7 @@ export function RemoteTranscript({
           counsel={counsel}
           openCounsel={openCounsel}
           chatIntro={chatIntro}
+          employeeRoute={employeeRoute}
           clearChat={clearChat}
           landCheckout={landingCheckout ?? undefined}
           landTurn={landCandidate(task as AgentSession, activeLive?.session, data)}

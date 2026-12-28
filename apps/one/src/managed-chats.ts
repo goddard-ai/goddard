@@ -67,6 +67,12 @@ async function readRoster(client: WakuClient, flags: DaemonSettings) {
   return result.state
 }
 
+export async function employeeRoster(client: WakuClient) {
+  const state = await readRoster(client, await settings(client))
+  if (!state || !client.connected) throw new Error('The Boss conversation is unavailable.')
+  return state
+}
+
 export async function checkBossQueue(client: WakuClient, task: AgentSession) {
   if (
     !task.boss_managed ||
@@ -219,7 +225,8 @@ export function bossLinkTarget<T extends ChatTask>(
 }
 
 export function managedChats(client: WakuClient | null) {
-  const state = proxy<{ rows: ChatRow[]; members: Record<string, ManagedMember> }>({
+  const state = proxy<{ direct: string | null; rows: ChatRow[]; members: Record<string, ManagedMember> }>({
+    direct: null,
     rows: [],
     members: {},
   })
@@ -265,6 +272,7 @@ export function managedChats(client: WakuClient | null) {
           if (counsel && counsel.revision > roster.counsel.revision) roster = { ...roster, counsel }
         } else if (accepted) {
           retired.clear()
+          state.direct = null
           advice.apply(null)
         }
         accepted = { id, revision: roster.revision }
@@ -307,6 +315,7 @@ export function managedChats(client: WakuClient | null) {
       if (!enabled(next, 'boss')) {
         accepted = undefined
         retired.clear()
+        state.direct = null
         state.members = {}
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
@@ -321,6 +330,7 @@ export function managedChats(client: WakuClient | null) {
       accepted = undefined
       retired.clear()
       advice.apply(null)
+      state.direct = null
       state.members = {}
       state.rows = []
       flags = undefined
