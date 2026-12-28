@@ -210,6 +210,43 @@ fn catalog_refresh_preserves_a_first_hidden_turn_during_preparation() {
 }
 
 #[test]
+fn catalog_refresh_keeps_first_prompt_connecting_until_preparation_finishes() {
+    let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+    let id = session.id;
+    let mut registered = session.list_projection();
+    registered.status = SessionStatus::Idle;
+    registered.title = "Registered task".into();
+
+    let turn_id = session.begin_turn("First prompt");
+    session.status = SessionStatus::Connecting;
+    let mut sessions = vec![session];
+
+    // Registration can publish an idle row before preparation returns
+    // the driver to the desktop and the first prompt can be dispatched.
+    merge_remote_session_catalog(
+        &mut sessions,
+        vec![registered.clone()],
+        |_| true,
+        |_| false,
+        false,
+        &HashSet::from([id]),
+    );
+    assert_eq!(sessions[0].status, SessionStatus::Connecting);
+    assert_eq!(sessions[0].active_turn_id(), Some(turn_id));
+    assert_eq!(sessions[0].title, registered.title);
+
+    merge_remote_session_catalog(
+        &mut sessions,
+        vec![registered],
+        |_| true,
+        |_| false,
+        false,
+        &HashSet::new(),
+    );
+    assert_eq!(sessions[0].status, SessionStatus::Idle);
+}
+
+#[test]
 fn remote_catalog_claims_include_client_drafts_only_for_its_projects() {
     let project = Project::from_path(std::path::PathBuf::from("/remote/project"));
     let draft = AgentSession::new(project.id, ProviderKind::Codex);

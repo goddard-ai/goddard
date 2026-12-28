@@ -4189,6 +4189,8 @@ session.stopped_before_start:
   en: Stopped before the agent started — the message may not have reached it
 session.prompt_not_delivered:
   en: We couldn't confirm the message reached the agent
+session.prompt_startup_failed:
+  en: Task startup was interrupted before your message could be sent
 session.steer_rejected:
   en: The agent couldn't be steered (%{error}); the message was queued as a follow-up
 session.steer_rejected_plain:

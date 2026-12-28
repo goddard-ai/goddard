@@ -693,9 +693,9 @@ pub(super) fn take_ready_deferred_steers(
 /// Merge the daemon's list-only session projection into the desktop catalog.
 ///
 /// Existing rows may already contain a hydrated transcript, so only list
-/// metadata is copied from the projection. A locally attached runtime remains
-/// authoritative for transient status and timestamps until its own events are
-/// drained.
+/// metadata is copied from the projection. Local submission preparation owns
+/// transient status and timestamps until it finishes. An attached runtime
+/// owns them until its own events are drained.
 /// `owns` scopes deletions to the merging daemon's rows: a remote host's
 /// session must never vanish because the *local* daemon's snapshot lacks it.
 /// `fresh` marks a snapshot loaded over a new connection — a daemon restart
@@ -742,7 +742,9 @@ pub(super) fn merge_remote_session_catalog(
 
     for remote in remote {
         if let Some(local) = local.iter_mut().find(|session| session.id == remote.id) {
-            merge_session_catalog_row(local, remote, has_local_runtime(local.id));
+            let preserve_local_activity =
+                preparing.contains(&local.id) || has_local_runtime(local.id);
+            merge_session_catalog_row(local, remote, preserve_local_activity);
         } else {
             local.push(remote);
         }
@@ -808,7 +810,7 @@ pub(super) fn merge_hydrated_session(
 pub(super) fn merge_session_catalog_row(
     local: &mut AgentSession,
     remote: AgentSession,
-    has_local_runtime: bool,
+    preserve_local_activity: bool,
 ) {
     let mut remote = remote;
     if remote.metadata_revision < local.metadata_revision {
@@ -849,7 +851,7 @@ pub(super) fn merge_session_catalog_row(
     if !local.detail_loaded {
         local.workspace = remote.workspace;
     }
-    if !has_local_runtime {
+    if !preserve_local_activity {
         local.status = remote.status;
         local.updated_at = remote.updated_at;
     }
@@ -4701,7 +4703,14 @@ impl Waku {
         if let Some(runtime) = self.runtimes.get(&session_id) {
             runtime.driver.cancel();
         }
-        self.fail_unstarted_turn(session_id, turn_id, tr!("session.prompt_not_delivered"), cx);
+        eprintln!("task {session_id} turn {turn_id}: prompt delivery confirmation timed out");
+        self.fail_unstarted_turn(
+            session_id,
+            turn_id,
+            tr!("session.prompt_not_delivered"),
+            crate::analytics::TurnOutcome::Failed,
+            cx,
+        );
     }
 
     fn fail_unstarted_turn(
@@ -4709,6 +4718,7 @@ impl Waku {
         session_id: Uuid,
         turn_id: Uuid,
         message: String,
+        outcome: crate::analytics::TurnOutcome,
         cx: &mut Context<Self>,
     ) {
         if !self
@@ -4737,11 +4747,7 @@ impl Waku {
                 },
             );
         }
-        self.finish_active_turn_with_analytics(
-            session_id,
-            TurnStatus::Failed,
-            crate::analytics::TurnOutcome::Failed,
-        );
+        self.finish_active_turn_with_analytics(session_id, TurnStatus::Failed, outcome);
         if let Some(session) = self.state.session_mut(session_id) {
             if session.status.is_busy() {
                 session.status = SessionStatus::Idle;
@@ -10180,7 +10186,7 @@ impl Waku {
                     self.splice_transcript_rows_after_visibility_change(&previous_kinds);
                 }
                 let notice = workspace_preparation_notice(&error);
-                eprintln!("task {session_id}: {notice}");
+                eprintln!("task {session_id}: prompt preparation failed: {notice}");
                 let needs_recovery = error.downcast_ref::<WorkspaceRecoveryRequired>().is_some();
                 if submission.from_durable_queue {
                     self.park_unconfirmed_follow_up(session_id, submission);
@@ -10234,6 +10240,9 @@ impl Waku {
         if !can_start {
             self.submission_preparations.remove(&session_id);
             self.submission_stages.remove(&session_id);
+            if let Some(Ok(prepared)) = prepared_driver {
+                prepared.handle.close();
+            }
             // The turn this preparation belonged to may still read running —
             // a session replaced under it never sends the prompt. Settle the
             // orphaned turn rather than leaving a spinner nobody owns.
@@ -10243,10 +10252,23 @@ impl Waku {
                 .iter()
                 .find(|session| session.id == session_id)
                 .and_then(|session| session.turns.last())
-                .filter(|turn| turn.status == TurnStatus::Running && !turn.provider_turn_started)
+                .filter(|turn| {
+                    Some(turn.id) == expected_turn
+                        && turn.status == TurnStatus::Running
+                        && !turn.provider_turn_started
+                })
                 .map(|turn| turn.id);
             if let Some(turn_id) = unstarted_turn {
-                self.settle_unstarted_turn(session_id, turn_id, cx);
+                eprintln!(
+                    "task {session_id} turn {turn_id}: task startup state changed before prompt dispatch"
+                );
+                self.fail_unstarted_turn(
+                    session_id,
+                    turn_id,
+                    tr!("session.prompt_startup_failed"),
+                    crate::analytics::TurnOutcome::StartFailed,
+                    cx,
+                );
             }
             self.drain_pending_workspace_cleanups(cx);
             cx.notify();
@@ -10600,6 +10622,7 @@ impl Waku {
                                             session_id,
                                             turn_id,
                                             error.to_string(),
+                                            crate::analytics::TurnOutcome::Failed,
                                             cx,
                                         );
                                     }
@@ -10679,6 +10702,7 @@ impl Waku {
                     return;
                 }
                 failed_to_start = true;
+                eprintln!("task {session_id}: agent startup failed before prompt dispatch");
                 let message = tr!("errors.start_agent", error = error);
                 if submission.from_durable_queue {
                     if let Some(session) = self.state.session_mut(session_id) {
