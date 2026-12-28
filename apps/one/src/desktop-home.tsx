@@ -2,6 +2,7 @@ import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type R
 import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
+import { bossAnnotationHistory } from './boss-annotation-history'
 import { bossNotices } from './boss-notices'
 import { BossLifecycle } from './boss-lifecycle'
 import { ManagedHeader } from './managed-header'
@@ -2094,7 +2095,21 @@ function DesktopWorkspace() {
     taskHistory.rotateBoss(host
       ? { kind: 'remote', id: from, hostId: host.hostId, identity: host.identity }
       : { kind: 'task', id: from }, to)
-    store.rotateBossDraft(from, to)
+    if (store.drafts[from]?.draft.annotations?.length || store.drafts[to]?.draft.annotations?.length) {
+      const selection = remoteWorkspace?.catalogs.selection
+      const remote = host && selection?.state.hostId === host.hostId ? selection : null
+      const remoteHost = host && remoteWorkspace?.catalogs.hosts[host.hostId]
+      const catalog = remoteHost?.catalog
+      const retired = !host ? taskState?.sessions.find(task => task.id === from)
+        : catalog && 'type' in catalog ? catalog.sessions.find(task => task.id === from) : null
+      const author = (host?.chats ?? chats).state.members[to]?.identity.name
+      store.rotateBossDraft(from, to, bossAnnotationHistory(
+        from, author, retired,
+        host ? remote?.transcript.data : transcript$.data,
+        host ? remote?.live.live?.session : live$.live?.session,
+        remote?.landingTranscript.data,
+      ))
+    } else store.rotateBossDraft(from, to)
     const selected = host ? remoteSelected === JSON.stringify([host.hostId, from])
       : !remoteSelected && selectedTaskId === from
     if (selected && !selectedTerminalId && !projectFile && !inboxOpen && !draftTask &&

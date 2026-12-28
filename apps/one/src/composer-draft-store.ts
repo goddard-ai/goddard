@@ -11,6 +11,7 @@ import { isEmptyComposerDraft, loadTaskDrafts, saveTaskDraft } from './composer-
 import type { QueueSaveEntry, QueueSaveJournal } from './queue-save-journal'
 
 type Task = Pick<AgentSession, 'id' | 'incognito'> & { draftProjectId?: string }
+type RetargetAnnotations = (draft: ComposerDraft) => ComposerDraft
 type Slot = {
   draft: ComposerDraft
   dirty: boolean
@@ -44,7 +45,7 @@ type DraftState = {
   setAttachments(task: Task, attachments: ComposerDraftAttachment[]): void
   setAnnotations(task: Task, annotations: ComposerDraftAnnotation[]): void
   clearAnnotations(task: Task, version: number): boolean
-  rotateBossDraft(from: string, to: string): boolean
+  rotateBossDraft(from: string, to: string, retarget?: RetargetAnnotations): boolean
   clearSubmitted(task: Task, version: number): void
   save(task: Task): Promise<void>
   beginSend(taskId: string, kind?: 'prompt' | 'rewind'): boolean
@@ -350,26 +351,43 @@ export function createComposerDraftStore(
 
   // The daemon re-keys persisted drafts at rotation. Move our resident copy
   // without writing a clean snapshot over edits from another client.
-  function rotateBossDraft(from: string, to: string) {
+  function rotateBossDraft(from: string, to: string, retarget?: RetargetAnnotations) {
     const source = state$.drafts[from]
     const target = state$.drafts[to]
     if (
-      !source ||
       from === to ||
-      source.incognito ||
-      isEmptyComposerDraft(source.draft) ||
-      source.draft.text?.trim() === '/clear' ||
       state$.queueRecoveryError ||
       state$.sending[from] ||
       state$.sending[to] ||
       state$.uncertain[from] ||
-      state$.uncertain[to] ||
+      state$.uncertain[to]
+    ) return false
+
+    // The daemon may have moved the saved draft before this client sees
+    // the roster swap. Retarget matching quotes in either resident slot.
+    if (retarget && target && !target.incognito) {
+      const draft = retarget(target.draft)
+      if (draft !== target.draft) {
+        target.draft = draft
+        target.version = ++nextVersion
+        target.dirty = true
+        void save({ id: to }).catch(() => {})
+      }
+    }
+    if (
+      !source ||
+      source.incognito ||
+      isEmptyComposerDraft(source.draft) ||
+      source.draft.text?.trim() === '/clear' ||
       (target &&
         (target.incognito || target.saving || target.dirty || !isEmptyComposerDraft(target.draft)))
     )
       return false
+    const draft = retarget ? retarget(source.draft) : source.draft
     const moved = {
       ...source,
+      draft,
+      dirty: source.dirty || draft !== source.draft,
       version: ++nextVersion,
       saving: false,
       error: null,

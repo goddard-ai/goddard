@@ -1,0 +1,1 @@
+- In One, annotated Boss replies keep their original chat and turn when the conversation rotates, so follow-ups can cite the source.
