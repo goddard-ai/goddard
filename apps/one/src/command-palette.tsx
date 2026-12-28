@@ -21,6 +21,15 @@ import {
 } from './compact-context'
 import { GitCommitDialog } from './git-commit-dialog'
 import type { PaletteGit } from './palette-git'
+import {
+  type CommandSection,
+  paletteFiltersOnly,
+  orderPaletteResults,
+  literalPaletteMatch,
+  paletteTaskAllowed,
+  paletteTaskMatch,
+  paletteTaskTitle,
+} from './palette-task-search'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -28,19 +37,22 @@ import type { AgentSession, ComposerDraft, CustomCommand, Project, SlashCommand,
 import { fuzzyScore } from '@waku/client/fuzzy-search'
 import { parseSessionMessageSearch } from '@waku/client/session-search'
 import { Input } from 'one/ui'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { sidebarTaskTimestamp, sidebarTaskVisible } from './sidebar-tasks'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { sidebarTaskTimestamp } from './sidebar-tasks'
 import type { TerminalActions } from './terminal-checkout'
 import { workspaceShortcutHint, type terminalShortcuts } from './terminal-shortcuts'
 import { terminalPaletteCommands } from './terminal-palette-commands'
 import styles from './command-palette.style'
 
 type Entry = {
+  section?: CommandSection
   id: string
   label: string
   detail?: string
   rank: number
   recency: number
+  content?: boolean
+  relevance?: number
   exact?: boolean
   inSidebar?: boolean
   run: () => void
@@ -218,37 +230,32 @@ export function CommandPalette({
   }, [mode, picker?.command, git?.canChange, git?.id, git?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  const [matches, setMatches] = useState<SessionMessageMatch[]>([])
-  const [matchesQuery, setMatchesQuery] = useState('')
+  const [transcript, setTranscript] = useState<{
+    key: string
+    matches: SessionMessageMatch[]
+    anchor?: string
+  }>()
+  const selection = useRef<{ key: string; id?: string } | null>(null)
   const [searchError, setSearchError] = useState<string | null>(null)
   const [searching, setSearching] = useState(false)
   const parsed = useMemo(() => parseSessionMessageSearch(query), [query])
-  const projectIds = paletteProjectIds(parsed.projects, allProjects, remoteTasks, projectName)
-  const taskAllowed = (task: AgentSession) =>
-    sidebarTaskVisible({ ...task, archived_at: null }) &&
-    (parsed.scope === 'any' ||
-      (parsed.scope === 'archived' ? task.archived_at != null : task.archived_at == null)) &&
-    !task.boss_managed &&
-    (!focusedProject || task.project_id === focusedProject) &&
-    (!parsed.projects.length || projectIds.has(task.project_id)) &&
-    (!parsed.statuses.length || parsed.statuses.includes(task.status))
+  const filtersOnly = paletteFiltersOnly(parsed)
   const normalizedNeedle = parsed.text.trim().toLowerCase()
-  const matchesTitle = (task: AgentSession) => {
-    const title = (
-      task.title.trim() && task.title !== 'New task'
-        ? task.title
-        : task.auto_title?.trim() || 'New Task'
-    )
-      .trim()
-      .toLowerCase()
-    return (
-      normalizedNeedle.length > 0 &&
-      (title === normalizedNeedle ||
-        ([...normalizedNeedle].filter((character) => !/\s/.test(character)).length >= 3 &&
-          title.includes(normalizedNeedle)))
-    )
-  }
-  const titleTasks = [...tasks, ...Array.from(remoteTasks.values(), (row) => row.task)]
+  const titleTasks = useMemo(
+    () => [...tasks, ...Array.from(remoteTasks.values(), row => row.task)],
+    [tasks, remoteTasks],
+  )
+  const candidates = useMemo(() => {
+    if (mode !== 'main' || parsed.limit === 0 || (!filtersOnly && !normalizedNeedle)) return []
+    const ids = paletteProjectIds(parsed.projects, allProjects, remoteTasks, projectName)
+    return titleTasks.filter(task => paletteTaskAllowed(task, parsed, ids, focusedProject))
+  }, [mode, parsed, filtersOnly, normalizedNeedle, allProjects, remoteTasks, projectName, titleTasks, focusedProject])
+  const titleMatches = useMemo(
+    () => normalizedNeedle
+      ? candidates.filter(task => literalPaletteMatch(normalizedNeedle, paletteTaskTitle(task)))
+      : [],
+    [normalizedNeedle, candidates],
+  )
   function syncContext() {
     const recent = new Map<string, number>()
     for (const task of titleTasks)
@@ -270,19 +277,19 @@ export function CommandPalette({
   const [syncPicker, setSyncPicker] = useState<SyncPickerContext | null>(() =>
     startSync ? syncContext() : null,
   )
-  const hasTitleMatches = titleTasks.some((task) => taskAllowed(task) && matchesTitle(task))
+  const searchTranscript =
+    !scriptPickerOpen && !browseWorktrees && !syncPicker && !!normalizedNeedle && !titleMatches.length
   const jobs = paletteSearchJobs(
     client,
-    !scriptPickerOpen && !browseWorktrees && !syncPicker && mode === 'main' && normalizedNeedle && !hasTitleMatches && parsed.limit !== 0
-      ? titleTasks.filter(taskAllowed)
-      : [],
+    searchTranscript ? candidates : [],
     remoteTasks,
     sidebarTaskIds,
   )
   const searchKey = JSON.stringify([query.trim(), jobs.key])
+  const currentTranscript = transcript?.key === searchKey ? transcript : undefined
   useEffect(() => {
     let active = true
-    setMatches([])
+    setTranscript(undefined)
     setSearchError(null)
     if (!jobs.groups.size) {
       setSearching(false)
@@ -292,9 +299,13 @@ export function CommandPalette({
     setSearching(true)
     const timer = setTimeout(() => {
       void searchPaletteMessages(jobs, query.trim(), parsed, (batch) => {
-        if (!active) return
-        setMatches((current) => [...current, ...batch])
-        setMatchesQuery(searchKey)
+        if (!active || !batch.length || selection.current?.key !== searchKey) return
+        const anchor = selection.current.id
+        setTranscript(previous => ({
+          key: searchKey,
+          matches: previous?.key === searchKey ? [...previous.matches, ...batch] : batch,
+          anchor,
+        }))
       }).then((failed) => {
         if (!active) return
         if (failed) setSearchError('Could not search all task messages.')
@@ -325,9 +336,12 @@ export function CommandPalette({
       recency: number,
       run: () => void,
       keywords?: string,
+      section?: CommandSection,
     ) => {
-      const rank = fuzzyScore(query, label) ?? (keywords ? fuzzyScore(query, keywords) : null)
-      if (rank != null) entries.push({ id, label, detail, rank, recency, run })
+      if (mode === 'main' && filtersOnly) return
+      const needle = mode === 'main' ? parsed.text : query
+      const rank = fuzzyScore(needle, label) ?? (keywords ? fuzzyScore(needle, keywords) : null)
+      if (rank != null) entries.push({ id, label, detail, rank, recency, run, section })
     }
     if (mode === 'recent-prompts') {
       const needle = query.trim().toLowerCase()
@@ -633,19 +647,19 @@ export function CommandPalette({
         add('save-prompt-template', 'Save as prompt template…', undefined, 0, () => {
           onClose()
           onSavePrompt()
-        }, 'save create reusable prompt template draft')
+        }, 'save create reusable prompt template draft', 'prompts')
       if (recentPrompts?.length && onRestoreRecentPrompt)
         add('recent-prompts', 'Restore recent prompt…', undefined, 0, () => {
           setMode('recent-prompts')
           setQuery('')
           setSelected(0)
           setSelectedId(null)
-        }, 'restore recently sent prompt history composer')
+        }, 'restore recently sent prompt history composer', 'prompts')
       if (onRevealPrompts)
         add('open-prompts-folder', 'Open prompts folder', undefined, 0, () => {
           onClose()
           onRevealPrompts()
-        }, 'open reveal prompts templates folder')
+        }, 'open reveal prompts templates folder', 'prompts')
       if (compact && onInsertPrompt && taskCommands)
         for (const command of taskCommands) {
           if (command.template == null) continue
@@ -663,6 +677,7 @@ export function CommandPalette({
               onInsertPrompt(compact, text)
             },
             command.description + ' saved prompt template',
+            'prompts',
           )
         }
       if (onNewCustomCommand)
@@ -676,6 +691,7 @@ export function CommandPalette({
             onNewCustomCommand()
           },
           'new create custom command terminal shell script settings',
+          'custom',
         )
       if (commands && commands.client === client && onRunCustomCommand)
         for (const command of commands.items) {
@@ -690,6 +706,7 @@ export function CommandPalette({
               onRunCustomCommand(command)
             },
             command.script + ' ' + (command.shell ?? '') + ' custom command terminal shell run script',
+            'custom',
           )
         }
       for (const item of identifiers ?? []) {
@@ -721,6 +738,7 @@ export function CommandPalette({
             onDaemonSettings('hosts')
           },
           'settings preferences daemon server remote web network origin token port',
+          'settings',
         )
       if (onDaemonSettings)
         add(
@@ -733,6 +751,7 @@ export function CommandPalette({
             onDaemonSettings('experiments')
           },
           'settings preferences experiments experimental beta opt in unfinished preview',
+          'settings',
         )
       if (onAddRemoteHost)
         add(
@@ -811,24 +830,22 @@ export function CommandPalette({
           onFocusProject(null)
           onClose()
         })
-      for (const task of titleTasks) {
-        if (!taskAllowed(task) || !matchesTitle(task)) continue
-        const title =
-          task.title.trim() && task.title !== 'New task'
-            ? task.title
-            : task.auto_title?.trim() || 'New Task'
+      const byProject = new Map(allProjects.map(project => [project.id, project]))
+      const matchedTasks = new Set(currentTranscript?.matches.map(hit => hit.session_id))
+      for (const task of titleMatches.length ? titleMatches : candidates) {
+        if (matchedTasks.has(task.id)) continue
         const remote = remoteTasks.get(task.id)
-        const project = projects.find((candidate) => candidate.id === task.project_id)
-        const rank = fuzzyScore(parsed.text, title)
+        const project = byProject.get(task.project_id)
+        const { label, detail, rank } = paletteTaskMatch(
+          parsed.text, task, project, remote, projectName, titleMatches.length > 0,
+        )
         if (rank != null)
           entries.push({
             id: `task:${task.id}`,
-            label: title,
-            detail: [task.archived_at != null ? 'Archived' : null, remote?.detail ?? projectName(task.project_id) ?? project?.name]
-              .filter(Boolean)
-              .join(' · '),
+            label,
+            detail: [task.archived_at != null ? 'Archived' : null, detail].filter(Boolean).join(' · '),
             rank,
-            exact: title.trim().toLowerCase() === normalizedNeedle,
+            exact: label.trim().toLowerCase() === normalizedNeedle,
             inSidebar: sidebarTaskIds.has(task.id),
             recency: sidebarTaskTimestamp(task),
             run: () => {
@@ -839,20 +856,20 @@ export function CommandPalette({
           })
       }
     }
-    if (mode === 'main' && !hasTitleMatches) {
-      for (const match of matchesQuery === searchKey ? matches : []) {
-        const remote = remoteTasks.get(match.session_id)
-        const task = remote?.task ?? tasks.find((candidate) => candidate.id === match.session_id)
-        if (!task || !taskAllowed(task)) continue
-        const title =
-          task.title.trim() && task.title !== 'New task'
-            ? task.title
-            : task.auto_title?.trim() || 'New Task'
+    if (currentTranscript && !titleMatches.length) {
+      const byId = new Map(candidates.map(task => [task.id, task]))
+      for (const match of currentTranscript.matches) {
+        const task = byId.get(match.session_id)
+        if (!task) continue
+        const remote = remoteTasks.get(task.id)
+        const title = paletteTaskTitle(task)
         entries.push({
-          id: `message:${JSON.stringify([task.id, match.message_id])}`,
+          id: `task:${task.id}`,
+          content: true,
           label: title,
           detail: `${remote ? remote.detail + ' · ' : ''}${task.archived_at != null ? 'Archived · ' : ''}${match.source === 'user' ? 'You' : 'Agent'}: ${match.snippet}`,
-          rank: match.relevance ?? 0,
+          relevance: match.relevance ?? 0,
+          rank: fuzzyScore(parsed.text, match.snippet) ?? 0,
           inSidebar: sidebarTaskIds.has(task.id),
           recency: match.session_updated_at ?? sidebarTaskTimestamp(task),
           run: () => {
@@ -863,27 +880,9 @@ export function CommandPalette({
         })
       }
     }
-    const sorted = entries.sort((a, b) => {
-      const aTask = a.id.startsWith('task:') || a.id.startsWith('message:')
-      const bTask = b.id.startsWith('task:') || b.id.startsWith('message:')
-      if (aTask && bTask)
-        return (
-          Number(!!b.exact) - Number(!!a.exact) ||
-          Number(!!b.inSidebar) - Number(!!a.inSidebar) ||
-          (a.exact && b.exact ? 0 : b.rank - a.rank) ||
-          b.recency - a.recency
-        )
-      return b.rank - a.rank || b.recency - a.recency
-    })
-    if (mode !== 'main' || parsed.limit == null) return sorted.slice(0, 60)
-    let taskCount = 0
-    return sorted
-      .filter(
-        (entry) =>
-          (!entry.id.startsWith('task:') && !entry.id.startsWith('message:')) ||
-          taskCount++ < parsed.limit!,
-      )
-      .slice(0, 60)
+    if (mode !== 'main')
+      return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency).slice(0, 60)
+    return orderPaletteResults(entries, normalizedNeedle, parsed.limit, currentTranscript?.anchor)
   }, [
     query,
     compact,
@@ -894,9 +893,10 @@ export function CommandPalette({
     picker,
     mode,
     locale,
-    matches,
-    matchesQuery,
-    searchKey,
+    currentTranscript,
+    candidates,
+    titleTasks,
+    filtersOnly,
     tasks,
     remoteTasks,
     onSelectRemote,
@@ -904,7 +904,7 @@ export function CommandPalette({
     allProjects,
     projectName,
     sidebarTaskIds,
-    hasTitleMatches,
+    titleMatches,
     normalizedNeedle,
     parsed,
     focusedProject,
@@ -963,18 +963,24 @@ export function CommandPalette({
         : mode === 'focus'
           ? 'Select a project to focus'
           : 'Search tasks or run a command'
+  const preferred = selectedId ?? currentTranscript?.anchor
   const matchedIndex =
-    selectedId == null ? -1 : results.findIndex((entry) => entry.id === selectedId)
+    preferred == null ? -1 : results.findIndex((entry) => entry.id === preferred)
   const index =
     matchedIndex >= 0
       ? matchedIndex
-      : selectedId
+      : preferred
         ? 0
         : Math.min(selected, Math.max(0, results.length - 1))
   useEffect(() => {
     input.current?.focus()
   }, [mode, syncPicker, browseWorktrees, scriptPickerOpen])
   const highlighted = results[index]?.id
+  // Snapshot the actual highlight (including the default first result) when
+  // a batch arrives. Arrow keys alone should never reorder existing rows.
+  useLayoutEffect(() => {
+    selection.current = { key: searchKey, id: highlighted }
+  }, [searchKey, highlighted])
   useEffect(() => {
     if (highlighted) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [index, highlighted])

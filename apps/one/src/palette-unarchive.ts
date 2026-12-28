@@ -1,6 +1,6 @@
 import type { ProjectName } from './project-display-names'
 import type { AgentSession, Project } from '@waku/client'
-import { fuzzyScore } from '@waku/client/fuzzy-search'
+import { paletteTaskMatch } from './palette-task-search'
 import type { RemotePaletteTask } from './remote-palette'
 import { sidebarTaskVisible } from './sidebar-tasks'
 
@@ -24,32 +24,7 @@ export function unarchiveResults(
       continue
     const remote = remoteTasks.get(task.id)
     const project = byId.get(task.project_id)
-    const label =
-      task.title.trim() && task.title !== 'New task'
-        ? task.title
-        : task.auto_title?.trim() || 'New Task'
-    const workspace = task.workspace
-    const checkout = workspace?.kind === 'worktree' ? workspace : null
-    const name = workspace?.kind === 'newWorktree' ? workspace.baseBranch : checkout?.name
-    const folder =
-      remote?.projectLabel ?? remote?.project ?? projectName?.(task.project_id) ?? project?.name
-    const detail = [remote?.detail ?? folder, name && '#' + name].filter(Boolean).join(' · ')
-    const rank = fuzzyScore(
-      query,
-      [
-        label,
-        folder,
-        remote?.projectPath ?? project?.path,
-        checkout?.path,
-        name,
-        checkout?.branch,
-        task.provider,
-        task.model,
-        'task session chat conversation',
-      ]
-        .filter(Boolean)
-        .join(' '),
-    )
+    const { label, detail, rank } = paletteTaskMatch(query, task, project, remote, projectName)
     if (rank != null)
       results.push({ id: task.id, label, detail, rank, recency: task.archived_at, remote })
   }

@@ -1,0 +1,1 @@
+- In One, Command-K can list tasks by filter alone and find tasks by branch, checkout, project, or model. Transcript matches keep the selected task in view, and matching custom commands appear first.
