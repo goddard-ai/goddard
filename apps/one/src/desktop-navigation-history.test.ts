@@ -68,3 +68,39 @@ test('imports Rust task history and preserves forward order without storing priv
     back: ['first', 'current', 'next'], forward: [],
   })
 })
+
+test('rotating the current Boss preserves both directions and skips repeated incarnations', () => {
+  const history = createDesktopNavigationHistory()
+  history.visit(task('before'))
+  history.visit(task('old'))
+  history.visit(task('after'))
+  history.begin(-1, available)
+  history.visit(task('old'))
+  history.rotateBoss(task('old'), 'next')
+  history.rotateBoss(task('next'), 'live')
+  history.visit(task('live'))
+  expect(history.snapshot(available)).toEqual({ back: ['before'], forward: ['after'] })
+  const forward = history.begin(1, available)!
+  expect(forward).toEqual(task('after'))
+  history.visit(forward)
+  expect(history.begin(-1, available)).toEqual(task('live'))
+})
+
+test('rotation keeps pending remote hops cancellable and leaves other owners and terminals alone', () => {
+  const history = createDesktopNavigationHistory()
+  const remote = { kind: 'remote', hostId: 'a', identity: {}, id: 'same' } as const
+  const other = { ...remote, identity: {} }
+  const terminal = { kind: 'terminal', id: 'same' } as const
+  for (const entry of [task('same'), terminal, other, remote, task('here')]) history.visit(entry)
+  const pending = history.begin(-1, available)!
+  history.rotateBoss(remote, 'next')
+  history.cancel(pending)
+  expect(history.begin(-1, available)).toEqual({ ...remote, id: 'next' })
+  history.rotateBoss({ ...remote, id: 'next' }, 'live')
+  history.visit({ ...remote, id: 'live' })
+  for (const expected of [other, terminal, task('same')]) {
+    const entry = history.begin(-1, available)!
+    expect(entry).toEqual(expected)
+    history.visit(entry)
+  }
+})

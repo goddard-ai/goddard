@@ -1,0 +1,1 @@
+- In One, Boss rotation preserves Back and Forward history, and task links follow the replacement chat while message links keep their original destination.

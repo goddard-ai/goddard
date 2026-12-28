@@ -1,5 +1,5 @@
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
-import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
+import { bossLinkTarget, managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ChatIntro } from './chat-intro'
 import { chatIntroFor, readChatIntros, saveChatIntro, type ChatIntros } from './chat-intro-state'
 import { bossNotices } from './boss-notices'
@@ -2070,6 +2070,7 @@ function DesktopWorkspace() {
   const inFocusedProject = (task: AgentSession) =>
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
+  const taskHistory = useMemo(() => createDesktopNavigationHistory(), [])
   const chats = useMemo(() => managedChats(connectedClient), [connectedClient])
   const bossRotation = useRef<(client: WakuClient, from: string, to: string, host?: RemoteChatHost) => void>(() => {})
   useEffect(() => chats.observe((from, to) => {
@@ -2090,6 +2091,9 @@ function DesktopWorkspace() {
     if (host ? !remoteWorkspace || !ownsChatHost(remoteWorkspace.remotes, host)
       : connectedClientRef.current !== client) return
     const store = host ? remoteDraftStore(host.identity) : drafts$
+    taskHistory.rotateBoss(host
+      ? { kind: 'remote', id: from, hostId: host.hostId, identity: host.identity }
+      : { kind: 'task', id: from }, to)
     store.rotateBossDraft(from, to)
     const selected = host ? remoteSelected === JSON.stringify([host.hostId, from])
       : !remoteSelected && selectedTaskId === from
@@ -3778,13 +3782,16 @@ function DesktopWorkspace() {
     }
   }
 
-  async function openTaskVisit(id: string, messageId?: string, signal?: AbortSignal, mode: 'visit' | 'inspect' = 'visit') {
+  async function openTaskVisit(requestedId: string, messageId?: string, signal?: AbortSignal, mode: 'visit' | 'inspect' = 'visit') {
     const client = connectedClient
-    const selected = taskState?.sessions.find((task) => task.id === id)
+    const requested = taskState?.sessions.find((task) => task.id === requestedId)
+    const selected = requested && taskState && mode === 'visit' && !messageId
+      ? bossLinkTarget(requested, taskState.sessions, chats) : requested
     if (!client || !selected || signal?.aborted || connectedClientRef.current !== client) return
     const version = ++navigationVersion.current
     const current = () => !signal?.aborted && navigationVersion.current === version &&
       connectedClientRef.current === client
+    const id = selected.id
     if (mode === 'visit' && selected.archived_at != null && !selected.boss_managed && !selected.friend_peer_id && !selected.side_chat_of) {
       try {
         const restored = await undoTaskArchive(
@@ -4086,11 +4093,16 @@ function DesktopWorkspace() {
       const identity = catalogs.identityFor(hostId)
       const catalog = host.catalog
       if (!identity || identity !== owners.get(hostId) || !catalog) return []
-      const task = catalog.sessions.find((row) => row.id === link.taskId)
-      return task ? [{
-        ...remoteTaskVisit(hostId, identity, task),
-        cached: !('type' in catalog),
-      }] : []
+      if (!('type' in catalog)) {
+        const cached = catalog.sessions.find(row => row.id === link.taskId)
+        return cached ? [{ ...remoteTaskVisit(hostId, identity, cached), cached: true }] : []
+      }
+      const task = catalog.sessions.find(row => row.id === link.taskId)
+      if (!task) return []
+      const owner = chatHosts.find(row => row.hostId === hostId && row.identity === identity)
+      const linked = !link.messageId && owner && ownsChatHost(remotes, owner)
+        ? bossLinkTarget(task, catalog.sessions, owner.chats) : task
+      return [{ ...remoteTaskVisit(hostId, identity, linked), cached: false }]
     })
     let matches = remoteMatches()
     if (!matches.length) {
@@ -6569,13 +6581,17 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [desktopPreferences.githubInbox, inboxOpen])
 
-  const taskHistory = useMemo(() => createDesktopNavigationHistory(), [])
   const [, refreshHistory] = useState(0)
   const remoteHistorySelection = remoteWorkspace?.catalogs.selection.state
   const navigationHistoryHost = remoteHistorySelection?.sessionId ? remoteHistorySelection.hostId : null
   const navigationHistoryIdentity = navigationHistoryHost ? remoteWorkspace?.remotes.identityFor(navigationHistoryHost) : null
-  const historyRemoteTask = navigationHistoryHost ? remoteHistorySelection?.sessionId : null
-  const historyLocalTask = selectedTask && sidebarTaskVisible(selectedTask) ? selectedTask.id : null
+  const historyRemoteId = navigationHistoryHost ? remoteHistorySelection?.sessionId : null
+  const historyChatHost = chatHosts.find(host => host.hostId === navigationHistoryHost &&
+    host.identity === navigationHistoryIdentity)
+  const historyRemoteTask = historyRemoteId && historyChatHost
+    ? historyChatHost.chats.bossTarget(historyRemoteId) : historyRemoteId
+  const historyLocalTask = selectedTask && (sidebarTaskVisible(selectedTask) || managedIds.has(selectedTask.id))
+    ? chats.bossTarget(selectedTask.id) : null
   const initializedHistoryScope = useRef<string | null>(null)
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
@@ -6616,7 +6632,7 @@ function DesktopWorkspace() {
     }
     if (entry.kind === 'terminal')
       return terminals.find((item) => item.id === entry.id && (!item.owner || item.detached))
-    return taskState?.sessions.find((task) => task.id === entry.id && sidebarTaskVisible(task))
+    return taskState?.sessions.find((task) => task.id === entry.id && (sidebarTaskVisible(task) || managedIds.has(task.id)))
   }
 
   function moveHistory(direction: -1 | 1) {
@@ -6624,7 +6640,7 @@ function DesktopWorkspace() {
     if (!entry) return
     if (entry.kind === 'remote') {
       const row = remoteWorkspace?.catalogs.remoteSidebarTasks().find((item) =>
-        item.target.identity === entry.identity && item.target.sessionId === entry.id,
+        item.target.hostId === entry.hostId && item.target.identity === entry.identity && item.target.sessionId === entry.id,
       )
       if (row) {
         setFocusedProjectId(null)

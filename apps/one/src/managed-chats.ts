@@ -169,11 +169,44 @@ export function mergeChat(sessions: AgentSession[], chat: AgentSession) {
   })
 }
 
+// A task catalog can arrive before the Boss document. Only infer a swap
+// for an archived chat with a single live sibling in the private project.
+type ChatTask = Pick<
+  AgentSession,
+  'id' | 'project_id' | 'boss_managed' | 'planning' | 'archived_at'
+>
+export function bossLinkTarget<T extends ChatTask>(
+  task: T,
+  sessions: readonly T[],
+  chats: Pick<ReturnType<typeof managedChats>, 'state' | 'bossTarget'>,
+) {
+  if (!task.boss_managed || task.planning) return task
+  const boss = chats.state.rows.find((row) => row.role === 'boss')
+  if (!boss?.identity || task.project_id !== boss.identity.id) return task
+  const target = chats.bossTarget(task.id)
+  if (target === task.id && task.archived_at == null) return task
+  const live = sessions.filter(
+    (row) =>
+      row.project_id === task.project_id &&
+      row.boss_managed &&
+      !row.planning &&
+      row.archived_at == null &&
+      row.id !== task.id,
+  )
+  if (target !== task.id) return live.find((row) => row.id === target) ?? task
+  return live.length === 1 ? live[0]! : task
+}
+
 export function managedChats(client: WakuClient | null) {
   const state = proxy<{ rows: ChatRow[]; members: Record<string, ManagedMember> }>({
     rows: [],
     members: {},
   })
+  const retired = new Set<string>()
+  function bossTarget(id: string) {
+    if (!retired.has(id)) return id
+    return state.rows.find((row) => row.role === 'boss')?.sessionId ?? id
+  }
   let refresh = () => {}
   const advice = createAdvice(client, () => refresh())
   function observe(rotated?: (from: string, to: string) => void) {
@@ -210,6 +243,7 @@ export function managedChats(client: WakuClient | null) {
           const counsel = advice.state.current
           if (counsel && counsel.revision > roster.counsel.revision) roster = { ...roster, counsel }
         } else if (accepted) {
+          retired.clear()
           advice.apply(null)
         }
         accepted = { id, revision: roster.revision }
@@ -219,8 +253,12 @@ export function managedChats(client: WakuClient | null) {
         advice.apply(showCounsel ? roster.counsel : null)
         if (JSON.stringify(state.rows) !== JSON.stringify(rows)) state.rows = rows
         if (JSON.stringify(state.members) !== JSON.stringify(members)) state.members = members
-        if (previous && roster.sessionId && previous !== roster.sessionId)
+        if (!roster.sessionId) retired.clear()
+        else if (previous && previous !== roster.sessionId) {
+          retired.add(previous)
+          retired.delete(roster.sessionId)
           rotated?.(previous, roster.sessionId)
+        }
       } catch {
         // A transient roster failure should not remove an open chat.
       } finally {
@@ -247,6 +285,7 @@ export function managedChats(client: WakuClient | null) {
       if (!enabled(next, 'counsel')) advice.apply(null)
       if (!enabled(next, 'boss')) {
         accepted = undefined
+        retired.clear()
         state.members = {}
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
@@ -259,6 +298,7 @@ export function managedChats(client: WakuClient | null) {
     const connection = owner.subscribeConnectionState((status) => {
       version++
       accepted = undefined
+      retired.clear()
       advice.apply(null)
       state.members = {}
       state.rows = []
@@ -267,6 +307,7 @@ export function managedChats(client: WakuClient | null) {
     })
     return () => {
       stopped = true
+      retired.clear()
       advice.apply(null)
       clearTimeout(timer)
       updates()
@@ -274,5 +315,5 @@ export function managedChats(client: WakuClient | null) {
       connection()
     }
   }
-  return { state, advice, observe, refresh: () => refresh() }
+  return { state, advice, observe, bossTarget, refresh: () => refresh() }
 }

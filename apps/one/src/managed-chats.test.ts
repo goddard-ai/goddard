@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { Command, DaemonSettings, WakuClient } from '@waku/client'
 import {
   managedChats,
+  bossLinkTarget,
   managedProject,
   mergeChat,
   openManagedChat,
@@ -380,4 +381,35 @@ test('a rotated conversation, changed draft, or disabled flag cannot dispatch cl
       (c) => c.type === 'getSettings' || (c.type === 'boss' && c.operation.type === 'view'),
     ),
   ).toBe(true)
+})
+
+test('task links follow only verified Boss successors and handle a catalog ahead of the roster', async () => {
+  const f = fixture()
+  const chats = managedChats(f.client)
+  const stop = chats.observe()
+  await Bun.sleep(0)
+  const old = { ...f.task, project_id: 'host', id: 'boss', archived_at: 12 }
+  const next = { ...old, id: 'next', archived_at: null }
+  const live = { ...next, id: 'live' }
+  const other = { ...next, id: 'elsewhere', project_id: 'other' }
+  const planning = { ...next, id: 'plan', planning: {} as NonNullable<typeof next.planning> }
+  const catalog = [old, next, planning, other]
+  expect(bossLinkTarget(old, catalog, chats)).toBe(next)
+  expect(bossLinkTarget(old, [...catalog, live], chats)).toBe(old)
+  expect(bossLinkTarget(next, catalog, chats)).toBe(next)
+  expect(bossLinkTarget(planning, catalog, chats)).toBe(planning)
+  for (const id of ['next', 'live']) {
+    f.boss.sessionId = id
+    f.boss.revision++
+    chats.refresh()
+    await Bun.sleep(0)
+  }
+  expect(chats.bossTarget('boss')).toBe('live')
+  expect(bossLinkTarget(old, catalog, chats)).toBe(old)
+  expect(bossLinkTarget(old, [...catalog, live], chats)).toBe(live)
+  const unrelated = { ...old, project_id: 'other' }
+  expect(bossLinkTarget(unrelated, catalog, chats)).toBe(unrelated)
+  f.disconnect()
+  expect(chats.bossTarget('boss')).toBe('boss')
+  stop?.()
 })

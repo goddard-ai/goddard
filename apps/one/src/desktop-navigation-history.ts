@@ -49,7 +49,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
   let back: DesktopLocation[] = []
   let forward: DesktopLocation[] = []
   let current: DesktopLocation | null = null
-  let pending: { direction: -1 | 1; index: number; entry: DesktopLocation } | null = null
+  let pending: { direction: -1 | 1; index: number; entry: DesktopLocation; original?: DesktopLocation } | null = null
 
   function target(direction: -1 | 1, exists: (entry: DesktopLocation) => boolean) {
     const stack = direction === -1 ? back : forward
@@ -66,6 +66,20 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
   }
 
   return {
+    // Rotation changes the address of a conversation, not its place in
+    // history. Preserve both stacks, including an outstanding remote hop.
+    rotateBoss(from: DesktopLocation, to: string) {
+      if (from.kind === 'terminal' || from.id === to) return
+      const replace = (entry: DesktopLocation) =>
+        sameDesktopLocation(entry, from) ? { ...entry, id: to } : entry
+      back = back.map(replace)
+      forward = forward.map(replace)
+      if (current) current = replace(current)
+      if (pending && sameDesktopLocation(pending.entry, from)) {
+        pending.original ??= pending.entry
+        pending.entry = replace(pending.entry)
+      }
+    },
     restore(history: PersistedTaskHistory, active: DesktopLocation | null) {
       const fromTaskId = (id: string): DesktopLocation => ({ kind: 'task', id })
       back = history.back.slice(-limit).map(fromTaskId)
@@ -102,7 +116,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
       return pending?.entry ?? null
     },
     cancel(entry: DesktopLocation) {
-      if (pending?.entry === entry) pending = null
+      if (pending?.entry === entry || pending?.original === entry) pending = null
     },
   }
 }
