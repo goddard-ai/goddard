@@ -6323,18 +6323,22 @@ impl Waku {
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
         let aria_label = format!("{} · {title} · {status}", tr!("boss.open_request"));
-        let status_indicator = if request.status == RequestStatus::Completed {
-            icon("icons/check.svg", 14.0, theme.text_secondary)
+        let status_indicator = match request.status {
+            RequestStatus::Active => motion::spin_slow(icon(
+                "icons/loader-circle.svg",
+                12.0,
+                theme.text_secondary,
+            )),
+            RequestStatus::Completed => icon("icons/check.svg", 14.0, theme.text_secondary)
                 .flex_none()
-                .into_any_element()
-        } else {
-            div()
+                .into_any_element(),
+            _ => div()
                 .flex_none()
                 .text_size(sp(12.0))
                 .line_height(sp(16.0))
                 .text_color(theme.text_secondary)
                 .child(status)
-                .into_any_element()
+                .into_any_element(),
         };
         let link = transcript_employee_card(theme)
             .id(SharedString::from(id.clone()))
@@ -6381,13 +6385,6 @@ impl Waku {
                                             .line_height(sp(16.0))
                                             .child(state.identity.name.clone()),
                                     )
-                                    .when(request.status == RequestStatus::Active, |row| {
-                                        row.child(motion::spin_slow(icon(
-                                            "icons/loader-circle.svg",
-                                            12.0,
-                                            theme.text_secondary,
-                                        )))
-                                    })
                                     .child(status_indicator),
                             )
                             .child(
