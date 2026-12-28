@@ -16260,6 +16260,21 @@ mod live_employee_approvals {
         });
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.expanded_cards.contains(&previous));
+
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| !waku.boss_ui.chat_reading.expanded_cards.contains(&previous));
+        update_app(vcx, &view, |waku, _, cx| {
+            let target = waku_protocol::boss_chat::ReplyTarget {
+                event_id: previous,
+                appearance_id: previous,
+            };
+            for _ in 0..2 {
+                waku.jump_to_boss_reply_source(waku_client::DaemonKey::Local, target, cx);
+                let reader = &waku.boss_ui.chat_reading;
+                assert!(reader.expanded_cards.contains(&previous));
+                assert!(!reader.expanded_cards.contains(&current));
+            }
+        });
     }
 
     #[gpui::test]

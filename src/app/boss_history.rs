@@ -37,6 +37,7 @@ impl Waku {
         let row_index = self.boss_chat_row_positions.borrow()
             .appearances.get(&target.appearance_id).copied();
         if let Some(row_index) = row_index {
+            self.expand_settled_boss_event(target.appearance_id, row_index);
             self.boss_ui.chat_reading.opening_landing = None;
             self.transcript_anchor_following.set(false);
             self.transcript_is_scrolled.set(true);

@@ -1,0 +1,1 @@
+- Clicking a reply reference in Boss Chat now expands the original event if it was collapsed.

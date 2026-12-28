@@ -955,13 +955,7 @@ impl Waku {
         };
 
         // Reveal the original question when Find lands inside a resolved blocker.
-        let reader = &mut self.boss_ui.chat_reading;
-        if reader.settled_cards.contains(&target.message_id)
-            && reader.events.contains_key(&target.message_id)
-            && reader.expanded_cards.insert(target.message_id)
-        {
-            let row_count = self.transcript_row_kinds.borrow().len();
-            self.remeasure_transcript_rows(target.row_index..(target.row_index + 2).min(row_count));
+        if self.expand_settled_boss_event(target.message_id, target.row_index) {
             cx.notify();
         }
 

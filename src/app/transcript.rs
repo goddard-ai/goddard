@@ -784,6 +784,20 @@ impl Waku {
         }
     }
 
+    pub(super) fn expand_settled_boss_event(&mut self, appearance_id: Uuid, row_index: usize) -> bool {
+        let reader = &mut self.boss_ui.chat_reading;
+        if !reader.settled_cards.contains(&appearance_id)
+            || !reader.events.contains_key(&appearance_id)
+            || !reader.expanded_cards.insert(appearance_id)
+        {
+            return false;
+        }
+
+        let row_count = self.transcript_row_kinds.borrow().len();
+        self.remeasure_transcript_rows(row_index..(row_index + 2).min(row_count));
+        true
+    }
+
     fn preserve_boss_chat_row_spacing(
         &self,
         key: waku_client::DaemonKey,
