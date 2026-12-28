@@ -764,6 +764,12 @@ export function RemoteTranscript({
         {queue && client && (
           <FollowUpList
             key={key + ':queue'}
+            client={client}
+            taskId={sessionId}
+            live={activeLive?.session}
+            saved={data}
+            boss={!!clearChat && !counsel}
+            busy={['connecting', 'working', 'waiting', 'background'].includes(task.status)}
             {...editOptions}
             messages={messages}
             transcriptMessageIds={visibleIds}
@@ -776,7 +782,7 @@ export function RemoteTranscript({
                 await queue.edit(sessionId, message.id, restore)
               else await restore(() => queue.remove(sessionId, message.id))
             }}
-            steer={(id) => queue.steer(sessionId, id)}
+            steer={(id, sendNow) => queue.steer(sessionId, id, sendNow)}
             steering={queue.steering}
             canSteer={runtime.taskId === sessionId && runtime.supportsSteer}
             retry={() => queue.retry(sessionId)}

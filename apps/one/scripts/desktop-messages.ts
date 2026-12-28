@@ -71,6 +71,13 @@ const keys = [
   'counsel.open_boss',
   'boss.plan_approve_prompt',
   'boss.plan_finalize',
+  'composer.steer',
+  'composer.remove_followup',
+  'composer.remove_followup_failed',
+  'composer.queued_message_actions',
+  'composer.edit_in_composer',
+  'composer.send_queued',
+  'composer.steer_current',
   'composer.continue',
   'composer.continue_queued',
   'commands.cancel',
@@ -828,8 +835,8 @@ export async function desktopMessages() {
     )
       continue
     const en = (app[key] as { en: string }).en
-    // The Rust catalogs currently ship the chat introductions in English only.
-    const fallback = /^(boss|counsel)\.intro_/.test(key) ? en : undefined
+    // The Rust catalogs currently ship some chat introductions and queue hints in English only.
+    const fallback = key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined
     const japanese = ja[key] ?? fallback
     const chinese = zh[key] ?? fallback
     if (typeof en !== 'string' || typeof japanese !== 'string' || typeof chinese !== 'string')

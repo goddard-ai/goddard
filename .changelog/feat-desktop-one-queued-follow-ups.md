@@ -1,0 +1,1 @@
+- In One, remove queued agent messages, cancel a pending Continue request, or send a selected follow-up after stopping a task.

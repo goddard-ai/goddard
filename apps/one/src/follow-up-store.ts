@@ -1,3 +1,4 @@
+import { isQueueContinuation } from './follow-up-card'
 import { checkBossQueue } from './managed-chats'
 import { nextContinuation } from './continue-turn'
 import { pauseNativeGoalForDecision } from './goal-command'
@@ -80,7 +81,7 @@ type State = {
     id: string,
     restore: (remove: () => Promise<void>) => Promise<void>,
   ): Promise<void>
-  steer(taskId: string, id: string): Promise<void>
+  steer(taskId: string, id: string, sendNow?: QueuedMessage): Promise<void>
   retry(taskId: string): void
   allowsComposerSend(taskId: string, owner: WakuClient): boolean
   beginExclusive(taskId: string, operation?: 'rewind' | 'fork'): boolean
@@ -214,7 +215,8 @@ export function createFollowUpStore(
         if (pending.delete(taskId)) void refresh(taskId)
       }
     },
-    steer: (taskId, id) => mutate(taskId, () => steer(taskId, id)),
+    steer: (taskId, id, sendNow) => mutate(taskId, () =>
+      sendNow ? sendQueuedNow(taskId, id, sendNow) : steer(taskId, id)),
     retry,
     allowsComposerSend: (taskId: string, owner: WakuClient) => client === owner && !exclusive.has(taskId),
     beginExclusive,
@@ -647,7 +649,7 @@ export function createFollowUpStore(
     bossDrains.set(task.id, drain)
   }
 
-  async function saveBossQueue(owner: WakuClient, task: AgentSession, edit: QueuedMessage | string) {
+  async function saveClientQueue(owner: WakuClient, task: AgentSession, edit: QueuedMessage | string) {
     // Managed merges treat a missing entry in a detail-loaded save as a
     // deletion. Append with a list projection so concurrent entries survive.
     const session = typeof edit === 'string'
@@ -657,12 +659,12 @@ export function createFollowUpStore(
       type: 'saveTaskState', projects: [], liveSessionIds: [task.id], sessions: [session], sessionTails: [],
     })
     const saved = result.type === 'taskStateSaved' && result.sessions.find(row => row.id === task.id)
-    if (!saved || saved.archived_at != null || !saved.boss_managed || saved.project_id !== task.project_id ||
+    if (!saved || saved.archived_at != null || !!saved.boss_managed !== !!task.boss_managed || saved.project_id !== task.project_id ||
       saved.history_generation !== task.history_generation || saved.detail_loaded === false)
-      throw new Error('Could not confirm the saved Boss queue.')
+      throw new Error('Could not confirm the saved queue.')
     if (typeof edit === 'string') {
       if (saved.queued_messages?.some(item => item.id === edit) || saved.messages.some(item => item.id === edit))
-        throw new Error('Could not confirm removal of the Boss follow-up.')
+        throw new Error('Could not confirm removal of the follow-up.')
     } else {
       const queued = saved.queued_messages?.find(item => item.id === edit.id)
       if (!saved.messages.some(item => item.id === edit.id) &&
@@ -737,7 +739,7 @@ export function createFollowUpStore(
     let response
     try {
       if (task.boss_managed) {
-        const saved = await saveBossQueue(current, task, message)
+        const saved = await saveClientQueue(current, task, message)
         if (generation === requestGeneration) armBossQueue(saved, current)
         response = { type: 'ack' }
       } else {
@@ -915,19 +917,24 @@ export function createFollowUpStore(
       const selected = latest.type === 'session' && latest.session
       if (!selected || selected.id !== taskId || binding !== generation)
         throw new Error('Could not check the queued task.')
-      await checkBossQueue(current, selected)
+      // Parked Continue and Counsel requests predate durable desktop queue
+      // writes. A full session save is how the Rust client cancels them.
+      const continuation = isQueueContinuation(listed)
+      if (!continuation) await checkBossQueue(current, selected)
       // Removal replaces the client-owned queue. Read it after the roster
       // check, immediately before saving, to retain intervening edits.
       const task = await loadComposerTarget(current, selected)
-      if (!task.boss_managed || task.planning || task.quarantined || task.detail_loaded === false)
-        throw new Error('The Boss conversation changed.')
+      if ((!continuation && !task.boss_managed) || task.incognito || task.planning ||
+        task.quarantined || task.detail_loaded === false || task.messages.some(row => row.id === id))
+        throw new Error('The queued conversation changed.')
       const item = task.queued_messages?.find(entry => entry.id === id)
-      if (binding !== generation || !item || item.hidden || item.durable ||
+      if (binding !== generation || !item || !!item.hidden !== continuation || item.durable ||
         (item.source && item.source !== 'user') || fingerprint(item) !== fingerprint(listed))
         throw new Error('The follow-up changed. Review the queue before removing it.')
       checkMutation(taskId)
-      await saveBossQueue(current, task, id)
+      await saveClientQueue(current, task, id)
       if (binding !== generation) return
+      if (continuation) armedContinuations.delete(taskId)
       bossDrains.get(taskId)?.carried?.delete(id)
     } else {
       const response = await current.request(
@@ -945,6 +952,47 @@ export function createFollowUpStore(
     if (client === current) {
       await refresh(taskId)
       onChange()
+    }
+  }
+
+  async function sendQueuedNow(taskId: string, id: string, message: QueuedMessage) {
+    const owner = client
+    const binding = generation
+    if (!owner?.connected || message.id !== id || !message.durable || message.hidden ||
+      (message.source && message.source !== 'user') || state$.steering[id] ||
+      deliveryLedger.has(taskId, id) || running.has(taskId))
+      throw new Error('The follow-up is unavailable. Check the queue before sending.')
+    function check() {
+      if (binding !== generation || client !== owner || !owner?.connected ||
+          mutations.get(taskId) !== 1 || deliveryLedger.has(taskId, id))
+        throw new Error('The queue changed. Check the task before sending.')
+      checkMutation(taskId)
+    }
+    state$.steering[id] = true
+    steeringTasks.set(id, taskId)
+    try {
+      const result = await owner.request({ type: 'hydrateSession', sessionId: taskId })
+      check()
+      if (result.type !== 'session' || result.session?.id !== taskId)
+        throw new Error('The queued task is unavailable.')
+      const task = result.session
+      await beforeDispatch(taskId)
+      check()
+      await sendPrompt(owner, task, message.content, () => observe(task, owner), message,
+        undefined, [], false, undefined, undefined, check, undefined, false, 'manual')
+      if (binding !== generation) return
+      paused.delete(id)
+      state$.errors[taskId] = undefined
+      pending.add(taskId)
+      onChange()
+    } catch (cause) {
+      if (binding === generation) paused.add(id)
+      throw cause
+    } finally {
+      if (binding === generation) {
+        delete state$.steering[id]
+        steeringTasks.delete(id)
+      }
     }
   }
 

@@ -212,7 +212,7 @@ async function submitPrompt(
   assertConnection?: () => void,
   beforePrompt?: BeforePrompt,
   temporaryQueue = false,
-  explicitCleanup = false,
+  explicitDispatch: boolean | 'manual' = false,
   continuing: boolean | 'settled' = false,
   rotatedBoss = false,
 ) {
@@ -254,13 +254,25 @@ async function submitPrompt(
       JSON.stringify(first) !== JSON.stringify(followUp))
       throw new Error('The queued Boss follow-up changed. Check the conversation before retrying.')
   }
-  if (rotatedBoss) checkCarriedPrompt(task)
+  function checkManualSend(latest: AgentSession) {
+    const turn = latest.turns.at(-1)
+    const saved = latest.queued_messages?.find(item => item.id === followUp?.id)
+    if (!followUp?.durable || followUp.hidden || (followUp.source && followUp.source !== 'user') ||
+      latest.boss_managed || latest.incognito || latest.quarantined || latest.planning ||
+      !['idle', 'failed'].includes(latest.status) || turn?.id !== selected.turns.at(-1)?.id ||
+      (turn?.status !== 'completed' && !canResumeCleanup(latest)) ||
+      latest.messages.some(item => item.id === followUp.id) ||
+      JSON.stringify(saved) !== JSON.stringify(followUp))
+      throw new Error('The queued prompt or task changed. Check the queue before sending.')
+  }
+  if (explicitDispatch === 'manual') checkManualSend(task)
+  else if (rotatedBoss) checkCarriedPrompt(task)
   else if (
     followUp &&
     ((temporaryQueue
       ? !task.incognito || followUp.durable
       : !task.queued_messages?.some((item) => item.id === followUp.id && item.durable)) ||
-      (explicitCleanup
+      (explicitDispatch
         ? !canResumeCleanup(task) || task.turns.at(-1)?.id !== selected.turns.at(-1)?.id ||
           task.history_generation !== selected.history_generation || task.quarantined
         : task.turns.at(-1)?.status !== 'completed'))
@@ -363,6 +375,7 @@ async function submitPrompt(
   // The daemon owns the durable prompt projection; the matching IDs let all
   // clients recognize the same message and turn when its event is delivered.
   await observe()
+  if (explicitDispatch === 'manual') checkManualSend(await loadComposerTarget(client, selected))
   if (rotatedBoss) checkCarriedPrompt(await loadComposerTarget(client, task))
   await recheckRewindHistory(false)
   if (review) {

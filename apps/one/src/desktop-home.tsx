@@ -8384,6 +8384,12 @@ function DesktopWorkspace() {
         {selectedTask && draftTask?.id !== selectedTask.id && (
           <FollowUpList
             key={selectedTask.id}
+            client={connectedClient}
+            taskId={selectedTask.id}
+            live={activeLive?.session}
+            saved={savedTranscript}
+            boss={member?.role === 'boss'}
+            busy={needsFollowUpQueue(selectedTask)}
             messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
             transcriptMessageIds={transcriptMessageIds}
             error={followUps.errors[selectedTask.id]}
@@ -8406,7 +8412,7 @@ function DesktopWorkspace() {
                 sequence: (current?.sequence ?? 0) + 1,
               }))
             }}
-            steer={(id) => followUps$.steer(selectedTask.id, id)}
+            steer={(id, sendNow) => followUps$.steer(selectedTask.id, id, sendNow)}
             steering={followUps.steering}
             canSteer={live.taskId === selectedTask.id && live.supportsSteer}
             retry={() => followUps$.retry(selectedTask.id)}

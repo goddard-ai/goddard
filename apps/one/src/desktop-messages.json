@@ -2514,6 +2514,31 @@
     "ja": "一時チャットはタスク作成時に設定します — このタスクは開始済みです",
     "zh-CN": "临时聊天需在任务创建时设置 — 此任务已开始"
   },
+  "composer.edit_in_composer": {
+    "en": "Edit in composer",
+    "ja": "入力欄で編集",
+    "zh-CN": "在输入框中编辑"
+  },
+  "composer.steer": {
+    "en": "Steer",
+    "ja": "指示を追加",
+    "zh-CN": "引导"
+  },
+  "composer.remove_followup": {
+    "en": "Remove from queue",
+    "ja": "キューから削除",
+    "zh-CN": "从队列中移除"
+  },
+  "composer.remove_followup_failed": {
+    "en": "Could not remove the queued prompt: %{error}",
+    "ja": "キュー済みプロンプトを削除できませんでした: %{error}",
+    "zh-CN": "无法移除队列中的提示：%{error}"
+  },
+  "composer.queued_message_actions": {
+    "en": "Follow-up actions",
+    "ja": "フォローアップの操作",
+    "zh-CN": "后续消息操作"
+  },
   "user_input.other_placeholder": {
     "en": "Type another answer",
     "ja": "別の回答を入力",
@@ -2548,6 +2573,16 @@
     "en": "%{current} of %{total}",
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
+  },
+  "composer.steer_current": {
+    "en": "Steer current turn",
+    "ja": "現在のターンに指示を追加",
+    "zh-CN": "引导当前回合"
+  },
+  "composer.send_queued": {
+    "en": "Send queued prompt",
+    "ja": "Send queued prompt",
+    "zh-CN": "Send queued prompt"
   },
   "composer.continue": {
     "en": "Continue",

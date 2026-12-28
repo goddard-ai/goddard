@@ -1,9 +1,26 @@
 import styles from './follow-up-list.style'
-import { atomVisibleText, type QueuedMessage } from '@waku/client'
-import { useState } from 'react'
+import type { AgentSession, QueuedMessage, WakuClient } from '@waku/client'
+import { useContext, useState } from 'react'
 import { canEditQueuedFollowUp } from './queued-follow-up-edit'
 
+import { Menu, Tooltip } from 'one/ui'
+import { createButton } from 'onyxia/pandacss'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import { FollowUpIcon } from './follow-up-icon'
+import { cancelAgentPrompt, queueCardRows, queuePreview } from './follow-up-card'
+import type { SavedTranscript } from './transcript-data'
+import hint from './goal-chip.style'
+
+const Action = createButton(() => styles.action)
+const Edit = createButton(() => styles.edit)
+
 export function FollowUpList({
+  client,
+  taskId,
+  live,
+  saved,
+  boss,
+  busy,
   messages,
   error,
   remove,
@@ -15,12 +32,18 @@ export function FollowUpList({
   retry,
   transcriptMessageIds,
 }: {
+  client: WakuClient | null
+  taskId: string
+  live?: AgentSession
+  saved: SavedTranscript | null
+  busy: boolean
+  boss: boolean
   messages: readonly QueuedMessage[]
   error?: string
   remove: (id: string) => Promise<void>
   edit: (message: QueuedMessage) => Promise<void>
   canEditAnnotations: (message: QueuedMessage) => boolean
-  steer: (id: string) => Promise<void>
+  steer: (id: string, sendNow?: QueuedMessage) => Promise<void>
   steering: Readonly<Record<string, boolean | undefined>>
   canSteer: boolean
   retry: () => void
@@ -28,89 +51,154 @@ export function FollowUpList({
 }) {
   const [pending, setPending] = useState<string | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
-  const visible = messages.filter(
-    (message) => !message.hidden && !transcriptMessageIds.has(message.id),
-  )
+  const locale = useContext(DesktopLanguage)
+  const visible = queueCardRows(taskId, messages, live, saved, boss, transcriptMessageIds)
   if (!visible.length && !error && !localError) return null
+  const removeLabel = desktopText(locale, 'composer.remove_followup')
+  const editLabel = desktopText(locale, 'composer.edit_in_composer')
   return (
     <section aria-label="Queued messages" className={styles.root}>
-      {visible.map((message) => (
-        <div key={message.id} className={styles.item}>
-          <div className={styles.content}>
-            {atomVisibleText(message.display_content ?? message.content) ||
-              message.attachments?.map((attachment) => attachment.name).join(', ')}
-          </div>
-          {(canEditQueuedFollowUp(message) || canEditAnnotations(message)) && (
-            <button
-              className="retry-button"
-              type="button"
-              disabled={pending !== null || !!steering[message.id]}
-              onClick={() => {
-                setPending(message.id)
-                setLocalError(null)
-                void edit(message)
-                  .catch((cause) =>
-                    setLocalError(
-                      cause instanceof Error ? cause.message : 'Could not edit follow-up.',
-                    ),
-                  )
-                  .finally(() => setPending(null))
-              }}
-            >
-              Edit
-            </button>
-          )}
-          {canSteer && (
-            <button
-              className="retry-button"
-              type="button"
-              disabled={pending !== null || !!steering[message.id]}
-              onClick={() => {
-                setPending(message.id)
-                setLocalError(null)
-                void steer(message.id)
-                  .catch((cause) =>
-                    setLocalError(cause instanceof Error ? cause.message : 'Could not steer.'),
-                  )
-                  .finally(() => setPending(null))
-              }}
-            >
-              {steering[message.id] ? 'Steering…' : 'Steer'}
-            </button>
-          )}
-          <button
-            className="retry-button"
-            type="button"
-            disabled={pending !== null || !!steering[message.id]}
-            onClick={() => {
+      {visible.length > 0 && (
+        <div className={styles.card}>
+          {visible.map(({ message, daemon, continuation }, index) => {
+            const disabled = pending !== null || !!steering[message.id]
+            const editable =
+              !daemon &&
+              !continuation &&
+              (canEditQueuedFollowUp(message) || canEditAnnotations(message))
+            const steerable = !daemon && !continuation && (busy ? canSteer : message.durable)
+            const run = (action: () => Promise<void>, removing = false) => {
+              if (disabled) return
               setPending(message.id)
               setLocalError(null)
-              void remove(message.id)
-                .catch((cause) =>
+              void action()
+                .catch((cause) => {
+                  const reason = cause instanceof Error ? cause.message : String(cause)
                   setLocalError(
-                    cause instanceof Error ? cause.message : 'Could not remove follow-up.',
-                  ),
-                )
+                    removing
+                      ? desktopText(locale, 'composer.remove_followup_failed', { error: reason })
+                      : reason,
+                  )
+                })
                 .finally(() => setPending(null))
-            }}
-          >
-            Remove
-          </button>
+            }
+            const cancel = () =>
+              run(
+                () => (daemon ? cancelAgentPrompt(client, taskId, message) : remove(message.id)),
+                true,
+              )
+            const restore = () => run(() => edit(message))
+            const body = (
+              <>
+                <span
+                  className={styles.icon}
+                  aria-label={daemon ? desktopText(locale, 'transcript.sent_by_agent') : undefined}
+                >
+                  <FollowUpIcon name={continuation ? 'play' : daemon ? 'bot' : 'queue'} />
+                </span>
+                <span className={styles.content} data-continue={continuation}>
+                  {continuation
+                    ? desktopText(locale, 'composer.continue')
+                    : queuePreview(message).map((part, i) =>
+                        part.chip ? (
+                          <span className={styles.chip} key={i}>
+                            {part.text}
+                          </span>
+                        ) : (
+                          part.text
+                        ),
+                      )}
+                </span>
+              </>
+            )
+            return (
+              <div key={message.id} className={styles.item} data-first={index === 0}>
+                {editable ? (
+                  <Edit type="button" disabled={disabled} aria-label={editLabel} onClick={restore}>
+                    {body}
+                  </Edit>
+                ) : (
+                  <div className={styles.readOnly}>{body}</div>
+                )}
+                <div className={styles.controls}>
+                  {steerable && (
+                    <Tooltip.Root>
+                      <Tooltip.Trigger
+                        render={
+                          <Action
+                            type="button"
+                            disabled={disabled}
+                            onClick={() => run(() => steer(message.id, busy ? undefined : message))}
+                          />
+                        }
+                      >
+                        <FollowUpIcon name="corner-down-right" size={11} />
+                        {desktopText(locale, 'composer.steer')}
+                      </Tooltip.Trigger>
+                      <Tooltip.Popup className={hint.tooltip}>
+                        {desktopText(
+                          locale,
+                          busy ? 'composer.steer_current' : 'composer.send_queued',
+                        )}
+                      </Tooltip.Popup>
+                    </Tooltip.Root>
+                  )}
+                  <Tooltip.Root>
+                    <Tooltip.Trigger
+                      render={
+                        <Action
+                          type="button"
+                          aria-label={removeLabel}
+                          disabled={disabled}
+                          onClick={cancel}
+                        />
+                      }
+                    >
+                      <FollowUpIcon name="trash" />
+                    </Tooltip.Trigger>
+                    <Tooltip.Popup className={hint.tooltip}>{removeLabel}</Tooltip.Popup>
+                  </Tooltip.Root>
+                  {!continuation && (
+                    <Menu.Root>
+                      <Menu.Trigger
+                        className={styles.action}
+                        disabled={disabled}
+                        aria-label={desktopText(locale, 'composer.queued_message_actions')}
+                      >
+                        <FollowUpIcon name="ellipsis" size={12.5} />
+                      </Menu.Trigger>
+                      <Menu.Popup side="bottom" align="end" className={styles.menu}>
+                        {editable && (
+                          <Menu.Item className={styles.option} label={editLabel} onClick={restore}>
+                            <FollowUpIcon name="pencil" />
+                            {editLabel}
+                          </Menu.Item>
+                        )}
+                        <Menu.Item className={styles.option} label={removeLabel} onClick={cancel}>
+                          <FollowUpIcon name="trash" />
+                          {removeLabel}
+                        </Menu.Item>
+                      </Menu.Popup>
+                    </Menu.Root>
+                  )}
+                </div>
+              </div>
+            )
+          })}
         </div>
-      ))}
+      )}
       {(error || localError) && (
         <div role="alert">
           {localError ?? error}
-          <button
-            className="retry-button"
+          <Action
             type="button"
             onClick={() => {
               setLocalError(null)
               retry()
             }}
           >
-            Retry
-          </button>
+            {desktopText(locale, 'common.retry')}
+          </Action>
         </div>
       )}
     </section>
