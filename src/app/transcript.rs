@@ -2677,78 +2677,135 @@ fn pin_disclosure_rows(rows: &ListState, bottom_padding: Pixels) {
         return;
     }
 
-    // The implicit tail is just past the last row. GPUI's scrollbar maximum
-    // excludes bottom padding, so walk back from the tail by the visible rows' space.
-    if rows.max_offset_for_scrollbar().y > Pixels::ZERO {
-        rows.scroll_by(-visible_height);
-        return;
+    // GPUI reports the implicit tail as one past the last row. Walk back
+    // through the measured rows that fill the viewport, excluding its inset.
+    // The scrollbar maximum can be zero even when this viewport overflows.
+    let mut remaining = visible_height;
+    let mut end = count;
+    while end > 0 {
+        let start = end.saturating_sub(32);
+        for (index, height) in (start..end).zip(rows.measured_heights(start..end)).rev() {
+            let Some(height) = height else {
+                return;
+            };
+            remaining -= height;
+            if remaining <= Pixels::ZERO {
+                rows.scroll_to(ListOffset {
+                    item_ix: index,
+                    offset_in_item: -remaining,
+                });
+                return;
+            }
+        }
+        end = start;
     }
 
-    // Short lists need a negative offset to preserve their leading space.
-    // At the implicit tail every row precedes the anchor, so bounds_for_item
-    // returns None even for measured rows.
-    let height = rows
-        .measured_heights(0..count)
-        .into_iter()
-        .sum::<Option<Pixels>>();
-    if let Some(height) = height {
-        rows.scroll_to(ListOffset {
-            item_ix: 0,
-            offset_in_item: height - visible_height,
-        });
-    }
+    // Bottom-aligned short content has leading space above the first row.
+    rows.scroll_to(ListOffset {
+        item_ix: 0,
+        offset_in_item: -remaining,
+    });
 }
 
 #[cfg(test)]
 #[gpui::test]
 fn disclosure_keeps_the_activity_header_at_the_same_height(cx: &mut gpui::TestAppContext) {
-    struct Transcript(ListState, Pixels);
+    type Coordinates = std::rc::Rc<std::cell::Cell<[Option<Pixels>; 2]>>;
+
+    struct Transcript {
+        rows: ListState,
+        activity_height: Pixels,
+        padding: Pixels,
+        coordinates: Coordinates,
+    }
 
     impl Render for Transcript {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let last = self.0.item_count() - 1;
-            let activity_height = self.1;
-            gpui::list(self.0.clone(), move |index, _, _| {
+            let last = self.rows.item_count() - 1;
+            let activity_height = self.activity_height;
+            let coordinates = self.coordinates.clone();
+            gpui::list(self.rows.clone(), move |index, _, _| {
                 let height = if index == last {
                     activity_height
                 } else {
                     px(30.)
                 };
-                gpui::div().w_full().h(height).into_any_element()
+                let coordinates = coordinates.clone();
+                gpui::div()
+                    .w_full()
+                    .h(height)
+                    .child(
+                        gpui::canvas(
+                            move |bounds, _, _| {
+                                if index >= last - 1 {
+                                    let mut positions = coordinates.get();
+                                    positions[index - (last - 1)] = Some(bounds.top());
+                                    coordinates.set(positions);
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .size_full(),
+                    )
+                    .into_any_element()
             })
             .size_full()
-            .pb(px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE))
+            .pb(self.padding)
         }
     }
 
     let cx = cx.add_empty_window();
-    let padding = px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
-    for count in [2, 6, 20] {
-        let rows = ListState::new(count, ListAlignment::Bottom, px(2048.0));
+    let padding = px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE + 5.);
+    for (scenario, count, overdraw, manually_scrolled) in [
+        ("short", 2, px(2048.), false),
+        ("overflowing", 20, px(2048.), false),
+        (
+            "overflowing with only the visible tail measured",
+            20,
+            Pixels::ZERO,
+            false,
+        ),
+        ("manually scrolled", 20, px(2048.), true),
+    ] {
+        // With no overdraw, the bottom-aligned viewport can overflow even
+        // though the measured tail alone is shorter than the full viewport.
+        let rows = ListState::new(count, ListAlignment::Bottom, overdraw);
+        let coordinates = Coordinates::default();
         let mut draw = |activity_height| {
+            coordinates.set([None; 2]);
             cx.draw(
                 gpui::point(px(0.), px(0.)),
                 gpui::size(px(300.), px(200.)),
                 |_, cx| {
-                    cx.new(|_| Transcript(rows.clone(), activity_height))
-                        .into_any_element()
+                    cx.new(|_| Transcript {
+                        rows: rows.clone(),
+                        activity_height,
+                        padding,
+                        coordinates: coordinates.clone(),
+                    })
+                    .into_any_element()
                 },
             );
+            coordinates
+                .get()
+                .map(|position| position.expect("prompt and header laid out"))
         };
-        draw(px(30.));
-        if count == 2 {
-            rows.remeasure_items(0..count);
-            pin_disclosure_rows(&rows, padding);
-            assert_eq!(rows.logical_scroll_top().item_ix, count);
-            draw(px(30.));
+        let mut before = draw(px(30.));
+        if manually_scrolled {
+            rows.scroll_to(ListOffset {
+                item_ix: count - 6,
+                offset_in_item: Pixels::ZERO,
+            });
+            before = draw(px(30.));
         }
+        assert_eq!(before[1] - before[0], px(30.), "{scenario} prompt gap");
         pin_disclosure_rows(&rows, padding);
         rows.remeasure_items(count - 1..count);
-        draw(px(400.));
-        assert_eq!(
-            rows.bounds_for_item(count - 1).unwrap().top(),
-            px(200.) - padding - px(30.)
-        );
+        assert_eq!(draw(px(400.)), before, "{scenario} expansion");
+
+        pin_disclosure_rows(&rows, padding);
+        rows.remeasure_items(count - 1..count);
+        assert_eq!(draw(px(30.)), before, "{scenario} collapse");
     }
 }
 
