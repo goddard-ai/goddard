@@ -5998,6 +5998,7 @@ impl Waku {
         let Some(excerpt) = excerpt else {
             return Some(reference.child(tr!("boss.reply_original_unavailable")).into_any_element());
         };
+        let excerpt = md::parser::reply_quote_text(excerpt);
         let label = tr!("boss.reply_original");
         let id = format!("boss-reply-reference-{message_id}");
         let focus = self.transcript_control_focus(id.clone(), cx);
@@ -6012,8 +6013,14 @@ impl Waku {
             .on_activation(cx, move |this, _, cx| {
                 this.jump_to_boss_reply_source(key, target, cx);
             })
-            .child(div().truncate().child(label))
-            .child(div().truncate().child(excerpt.clone()))
+            .child(
+                div()
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+                    .overflow_hidden()
+                    .child(excerpt),
+            )
             .into_any_element())
     }
 
