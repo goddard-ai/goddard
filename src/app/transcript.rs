@@ -740,7 +740,20 @@ impl Waku {
         let row = kinds.iter().position(|candidate| *candidate == kind);
         let previous = row.and_then(|row| row.checked_sub(1)).map(|row| kinds[row]);
         let key = self.transcript_boss_chat_key();
-        let old_top = key.map(|key| self.boss_chat_top_padding(key, previous, kind));
+        let rows = self.active_transcript_rows();
+        let top = rows.logical_scroll_top();
+        let spacing_row = row.and_then(|row| {
+            if top.item_ix == row + 1 {
+                kinds.get(row + 1).copied().map(|next| (Some(kind), next))
+            } else if top.item_ix <= row {
+                Some((previous, kind))
+            } else {
+                None
+            }
+        });
+        let spacing = key.zip(spacing_row).map(|(key, (previous, kind))| {
+            (key, previous, kind, self.boss_chat_top_padding(key, previous, kind))
+        });
         let reader = &mut self.boss_ui.chat_reading;
         let expanded = if quote { &mut reader.expanded_quotes } else { &mut reader.expanded_cards };
         if !expanded.remove(&id) {
@@ -748,18 +761,26 @@ impl Waku {
         }
 
         if let Some(row) = row {
-            if let Some((key, old_top)) = key.zip(old_top) {
-                let delta = px(self.boss_chat_top_padding(key, previous, kind) - old_top);
-                let rows = self.active_transcript_rows();
-                let mut top = rows.logical_scroll_top();
-                // The disclosure header starts after this row's leading gap.
-                // Compensate for that gap before invalidating the old heights.
-                if delta != Pixels::ZERO && top.item_ix <= row {
-                    top.offset_in_item += delta;
-                    rows.scroll_to(top);
-                }
+            if let Some((key, previous, kind, old_top)) = spacing {
+                self.preserve_boss_chat_row_spacing(key, previous, kind, old_top);
             }
             self.remeasure_transcript_rows(row..(row + 2).min(kinds.len()));
+        }
+    }
+
+    fn preserve_boss_chat_row_spacing(
+        &self,
+        key: waku_client::DaemonKey,
+        previous: Option<TranscriptRowKind>,
+        kind: TranscriptRowKind,
+        old_padding: f32,
+    ) {
+        let delta = px(self.boss_chat_top_padding(key, previous, kind) - old_padding);
+        if delta != Pixels::ZERO {
+            let rows = self.active_transcript_rows();
+            let mut top = rows.logical_scroll_top();
+            top.offset_in_item += delta;
+            rows.scroll_to(top);
         }
     }
 
@@ -808,11 +829,25 @@ impl Waku {
         let Some(state) = self.boss_ui.states.get(&key) else {
             return;
         };
-        let reader = &mut self.boss_ui.chat_reading;
         let indexed_state = Some((key, state.revision, state.chat_appearances.len()));
-        if reader.indexed_state == indexed_state {
+        if self.boss_ui.chat_reading.indexed_state == indexed_state {
             return;
         }
+
+        // An offscreen disclosure can change the leading gap of the first
+        // visible row. The list preserves the row offset, including that gap.
+        let top = self.active_transcript_rows().logical_scroll_top().item_ix;
+        let spacing = {
+            let kinds = self.transcript_row_kinds.borrow();
+            top.checked_sub(1)
+                .and_then(|index| kinds.get(index))
+                .zip(kinds.get(top))
+                .map(|(&previous, &kind)| {
+                    (previous, kind, self.boss_chat_top_padding(key, Some(previous), kind))
+                })
+        };
+
+        let reader = &mut self.boss_ui.chat_reading;
         reader.indexed_state = indexed_state;
         reader.appearances = state.chat_appearances
             .iter().enumerate().map(|(index, row)| (row.id, index)).collect();
@@ -933,6 +968,11 @@ impl Waku {
         // Status can change the height without changing the row sequence.
         let settled = &self.boss_ui.chat_reading.settled_cards;
         if &previous != settled {
+            if let Some((before @ TranscriptRowKind::BossChatContext(id), kind, padding)) = spacing
+                && previous.contains(&id) != settled.contains(&id)
+            {
+                self.preserve_boss_chat_row_spacing(key, Some(before), kind, padding);
+            }
             let rows = self.transcript_row_kinds.borrow();
             for (index, kind) in rows.iter().enumerate() {
                 if let TranscriptRowKind::BossChatContext(id) = kind

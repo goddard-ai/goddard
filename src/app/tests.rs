@@ -15767,7 +15767,81 @@ mod live_employee_approvals {
                 item_ix,
                 offset_in_item: px(2.),
             });
+
+            // Preserve the next event's content when the preceding card changes
+            // its height and the space between the two events.
+            waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix: item_ix + 1,
+                offset_in_item: px(48.),
+            });
+            waku.toggle_boss_chat_disclosure(blocker_row, blocker, false);
+            assert_eq!(waku.active_transcript_rows().logical_scroll_top(), ListOffset {
+                item_ix: item_ix + 1,
+                offset_in_item: px(12.),
+            });
         });
+    }
+
+    #[gpui::test]
+    fn boss_chat_keeps_visible_event_position_when_an_earlier_blocker_resolves(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events: Vec<_> = (0..30).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Blocker {
+                text: format!("Decision {index}"),
+                urgent: false,
+            },
+        }).collect();
+        let blocker = events[0].id;
+        let visible = events[1].id;
+        {
+            let mut state = daemon.boss.lock();
+            let employee = state.employees.iter_mut().find(|e| e.session_id == ids.second).unwrap();
+            employee.blocker = Some("Decision 0".into());
+            employee.blocker_event_id = Some(blocker);
+        }
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(!waku.boss_ui.chat_reading.settled_cards.contains(&blocker));
+            waku.pin_transcript_for_disclosure();
+            let kinds = waku.transcript_row_kinds.borrow();
+            let item_ix = kinds.iter()
+                .position(|row| *row == TranscriptRowKind::BossChatContext(visible)).unwrap();
+            assert_eq!(kinds[item_ix - 1], TranscriptRowKind::BossChatContext(blocker));
+            waku.active_transcript_rows().scroll_to(ListOffset {
+                item_ix,
+                offset_in_item: px(40.),
+            });
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let control = format!("boss-disclosure-{visible}");
+        let before = vcx.debug_bounds(selector(control.clone())).unwrap().top();
+
+        {
+            let mut state = daemon.boss.lock();
+            let employee = state.employees.iter_mut().find(|e| e.session_id == ids.second).unwrap();
+            employee.blocker = None;
+            employee.blocker_event_id = None;
+            state.revision += 1;
+        }
+        update_app(vcx, &view, |waku, _, cx| waku.refresh_boss_states(cx));
+        wait_for(vcx, &view, |waku| waku.boss_ui.chat_reading.settled_cards.contains(&blocker));
+        vcx.run_until_parked();
+        assert_eq!(vcx.debug_bounds(selector(control)).unwrap().top(), before);
     }
 
     #[gpui::test]

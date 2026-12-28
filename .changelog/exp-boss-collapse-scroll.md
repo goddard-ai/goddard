@@ -1,0 +1,1 @@
+- Keep the same content in view when a Boss Chat event above it collapses.
