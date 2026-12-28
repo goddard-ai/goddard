@@ -145,7 +145,8 @@ test('does not retry an authentication failure', async () => {
 
 test('stops after bounded transient attempts', async () => {
   let calls = 0
-  const statuses: string[] = []
+  const failed = Promise.withResolvers<void>()
+  const retries: number[] = []
   const client = {
     subscribeConnectionState: () => () => {},
     connect: async () => {
@@ -155,14 +156,22 @@ test('stops after bounded transient attempts', async () => {
     disconnect: () => {},
   } as unknown as WakuClient
   const connection = createDaemonConnection(client, {
-    onStatus: (status) => statuses.push(status),
+    onStatus: (status) => {
+      if (status === 'error') failed.resolve()
+    },
     onConnected: () => {},
     onDisconnected: () => {},
-    retryDelay: () => 0,
+    retryDelay: (attempt) => {
+      retries.push(attempt)
+      return 0
+    },
   })
   connection.start()
-  await new Promise((resolve) => setTimeout(resolve, 30))
-  expect(calls).toBe(6)
-  expect(statuses.at(-1)).toBe('error')
-  connection.stop()
+  try {
+    await failed.promise
+    expect(calls).toBe(6)
+    expect(retries).toEqual([0, 1, 2, 3, 4])
+  } finally {
+    connection.stop()
+  }
 })
