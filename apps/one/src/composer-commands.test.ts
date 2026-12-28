@@ -6,6 +6,7 @@ import {
   commandTrigger,
   insertCommand,
   mergeCommands,
+  managedCommands,
 } from './composer-commands'
 import { hasCompactPath } from './compact-context'
 
@@ -72,4 +73,22 @@ test('wrap both directions and only intercept Escape while loading', () => {
     expect(commandKey(key, 0, 0)).toBeNull()
     expect(commandKey(key, 0, 1)).toBe('accept')
   }
+})
+
+test('managed commands replace provider names and need no project discovery', () => {
+  const reported = [builtin('clear'), builtin('counsel'), builtin('help')]
+  expect(
+    managedCommands(reported, 'Reset', 'Discuss').map(({ name, scope, description }) => [
+      name,
+      scope,
+      description,
+    ]),
+  ).toEqual([
+    ['clear', 'Waku', 'Reset'],
+    ['counsel', 'Waku', 'Discuss'],
+    ['help', 'Builtin', ''],
+  ])
+  expect(managedCommands([], 'Reset').map((c) => c.name)).toEqual(['clear'])
+  expect(reported[0]!.scope).toBe('Builtin')
+  expect(insertCommand('/cl', { start: 0, end: 3, query: 'cl' }, 'clear').text).toBe('/clear ')
 })

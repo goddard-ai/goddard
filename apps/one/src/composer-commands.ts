@@ -25,6 +25,23 @@ export function mergeCommands(
   )
 }
 
+export function managedCommands(
+  commands: readonly SlashCommand[],
+  clear: string,
+  counsel?: string,
+) {
+  const local = (name: string, description: string): SlashCommand => ({
+    name,
+    description,
+    scope: 'Waku',
+    argument_hint: null,
+    template: null,
+  })
+  const additions = [local('clear', clear)]
+  if (counsel) additions.push(local('counsel', counsel))
+  return mergeCommands([...commands, ...additions], [])
+}
+
 export function commandTrigger(text: string, cursor: number) {
   const end = Math.min(cursor, text.length)
   const start = text.lastIndexOf('\n', end - 1) + 1

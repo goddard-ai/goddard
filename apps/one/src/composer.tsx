@@ -120,6 +120,7 @@ function EditableComposer({
   savedTranscript,
   counsel = false,
   openCounsel,
+  clearChat,
   landTurn,
   landCheckout,
   goalState,
@@ -156,6 +157,7 @@ function EditableComposer({
   usageLive?: LiveTranscript | null
   savedTranscript?: SavedTranscript | null
   counsel?: boolean
+  clearChat?: import('./managed-chats').ClearChat
   openCounsel?: () => Promise<boolean | undefined>
   landTurn?: LandCandidate | null
   landCheckout?: string
@@ -329,6 +331,8 @@ function EditableComposer({
     task.status === 'background'
   )
   const [goalEditor, setGoalEditor] = useState<GoalEditor | null>(null)
+  const chatRole = clearChat && task.boss_managed && editable && !uncertain && !sending &&
+    !picking && client?.connected ? (counsel ? 'counsel' : 'boss') : undefined
   const picker = useCommandPicker(
     editable &&
       !uncertain &&
@@ -342,8 +346,12 @@ function EditableComposer({
     input,
     slot?.draft.text ?? '',
     (command, replacement) => {
-      if (!slot || store.drafts[draftTarget.id]?.version !== slot.version || !client || !compact)
+      if (!slot || store.drafts[draftTarget.id]?.version !== slot.version || !client) return
+      if (chatRole && (command.name === 'clear' || command.name === 'counsel')) {
+        acceptCompletion(replacement, attachmentVisit.capture())
         return
+      }
+      if (!compact) return
       const land = replacement.text.trim() === '/land'
       const shrink = replacement.text.trim() === '/compact' && hasCompactPath([command])
       const goal =
@@ -386,6 +394,8 @@ function EditableComposer({
         })
       }
     },
+    chatRole,
+    !!openCounsel,
   )
   const fileContext = fileTarget === undefined ? compact : fileTarget
   const mentionContext =
@@ -561,6 +571,24 @@ function EditableComposer({
       return
     const version = slot.version
     const text = slot.draft.text ?? ''
+    if (!canned && clearChat && chatRole && text.trim() === '/clear') {
+      if (slot.draft.attachments?.length || slot.draft.annotations?.length) {
+        setSendError('Remove attachments and annotations before clearing the chat.')
+        return
+      }
+      if (!store.beginSend(task.id)) return
+      const visiting = attachmentVisit.capture()
+      try {
+        setSendError(null)
+        if (await clearChat(chatRole, {
+          sessionId: task.id,
+          current: () => visiting() && store.drafts[draftTarget.id]?.version === version,
+        })) store.clearSubmitted(draftTarget, version)
+      } finally {
+        store.endSend(task.id)
+      }
+      return
+    }
     if (!canned && openCounsel && text.trim() === '/counsel' &&
         !slot.draft.attachments?.length && !slot.draft.annotations?.length) {
       if (await openCounsel()) store.clearSubmitted(draftTarget, version)

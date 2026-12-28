@@ -1,0 +1,1 @@
+- Start a fresh Boss or Counsel conversation with `/clear` in One. Both managed chats now offer their slash commands without needing a project folder.

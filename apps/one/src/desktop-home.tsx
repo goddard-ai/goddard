@@ -1,5 +1,5 @@
 import { observeRemoteChats, openRemoteChat, ownsChatHost, remoteChatIds, type RemoteChatHost } from './remote-managed-chats'
-import { managedChats, managedProject, mergeChat, openManagedChat, type ChatRole } from './managed-chats'
+import { managedChats, managedProject, mergeChat, openManagedChat, type ChatReset, type ChatRole } from './managed-chats'
 import { ManagedChatRows } from './managed-chat-rows'
 import { recordPrompt } from './next-action'
 import { suggestions } from './suggestion-settings'
@@ -2074,7 +2074,7 @@ function DesktopWorkspace() {
   }, [remoteWorkspace])
   const managedRemoteIds = useMemo(() => remoteChatIds(chatHosts), [chatHosts])
   const openingChat = useRef<WakuClient | null>(null)
-  async function visitManagedChat(role: ChatRole, host?: RemoteChatHost) {
+  async function visitManagedChat(role: ChatRole, host?: RemoteChatHost, reset?: ChatReset) {
     const client = host?.client ?? connectedClient
     if (!client || !taskState || openingChat.current === client) return
     const visit = ++navigationVersion.current
@@ -2082,6 +2082,11 @@ function DesktopWorkspace() {
       ? !!remoteWorkspace && workspaceCatalogs.current === remoteWorkspace.catalogs &&
         ownsChatHost(remoteWorkspace.remotes, host)
       : connectedClientRef.current === client && chats.state.rows.some(row => row.role === role))
+    const cleared = () => {
+      if (reset && role === 'boss') setTaskToast(({ version }) => ({
+        message: desktopText(desktopPreferences.locale, 'boss.cleared'), version: version + 1, archive: false,
+      }))
+    }
     openingChat.current = client
     try {
       const source = remoteRow?.task ?? selectedTaskRef.current ?? {
@@ -2089,11 +2094,13 @@ function DesktopWorkspace() {
       }
       if (host) {
         if (!remoteWorkspace || !current()) return
-        const target = await openRemoteChat(remoteWorkspace.remotes, host, role, source, current)
+        const target = await openRemoteChat(remoteWorkspace.remotes, host, role, source, current, reset)
         if (!target || !current()) return
-        return openRemoteTask(target)
+        const opened = await openRemoteTask(target)
+        if (opened) cleared()
+        return opened
       }
-      const result = await openManagedChat(client, role, source, current)
+      const result = await openManagedChat(client, role, source, current, reset)
       if (!result || !current()) return
       const { session } = result
       setTaskState(state => state && ({
@@ -2103,6 +2110,7 @@ function DesktopWorkspace() {
       setFocusedProjectId(null)
       setSearchLanding(null)
       setSelectedTaskId(session.id)
+      cleared()
       chats.refresh()
       refreshWorkspace.current?.()
       return true as const
@@ -7247,6 +7255,8 @@ function DesktopWorkspace() {
               ? { advice: selectedChatHost.chats.advice, prompt: remotePrompt,
                   openBoss: () => void visitManagedChat('boss', selectedChatHost) } : undefined}
             counsel={!!remoteCounsel && remoteCounsel.sessionId === remoteRow?.task.id}
+            clearChat={selectedChatHost && managedRemoteIds.has(remoteSelected)
+              ? (role, reset) => visitManagedChat(role, selectedChatHost, reset) : undefined}
             openCounsel={selectedChatHost && remoteCounsel && managedRemoteIds.has(remoteSelected)
               ? () => visitManagedChat('counsel', selectedChatHost) : undefined}
             workspacePreferences={desktopPreferences.workspace}
@@ -8270,6 +8280,8 @@ function DesktopWorkspace() {
             usageLive={activeLive}
             savedTranscript={savedTranscript}
             counsel={chatRows.some(row => row.role === 'counsel' && row.sessionId === selectedTask.id)}
+            clearChat={managedIds.has(selectedTask.id)
+              ? (role, reset) => visitManagedChat(role, undefined, reset) : undefined}
             openCounsel={managedIds.has(selectedTask.id) && chatRows.some(row => row.role === 'counsel')
               ? () => visitManagedChat('counsel') : undefined}
             landCheckout={gitCwd ? JSON.stringify([daemonIdentity, gitCwd]) : undefined}

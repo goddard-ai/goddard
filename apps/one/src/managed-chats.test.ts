@@ -264,3 +264,54 @@ test('restored chat resolves its private workspace only for an active managed vi
     }),
   )
 })
+
+test('clear checks the live role and routes each reset through the owning daemon', async () => {
+  for (const role of ['boss', 'counsel'] as const) {
+    const f = fixture()
+    const sessionId = role === 'boss' ? 'boss' : f.task.id
+    const previous = { ...f.task }
+    f.onView(async () => {
+      f.task.id = 'replacement'
+    })
+    const result = await openManagedChat(f.client, role, previous, () => true, {
+      sessionId,
+      current: () => true,
+    })
+    expect(result?.session.id).toBe('replacement')
+    expect(f.calls).toEqual([
+      { type: 'getSettings' },
+      { type: 'boss', operation: { type: 'view' } },
+      {
+        type: 'boss',
+        operation:
+          role === 'boss'
+            ? { type: 'clear' }
+            : { type: 'counsel', action: { type: 'clear', sessionId } },
+      },
+    ])
+  }
+})
+test('a rotated conversation, changed draft, or disabled flag cannot dispatch clear', async () => {
+  const f = fixture()
+  const reset = { sessionId: 'boss', current: () => true }
+  await expect(
+    openManagedChat(f.client, 'boss', f.task, () => true, { ...reset, sessionId: 'old' }),
+  ).rejects.toThrow('changed')
+  let unchanged = true
+  f.onView(async () => {
+    unchanged = false
+  })
+  expect(
+    await openManagedChat(f.client, 'boss', f.task, () => true, {
+      ...reset,
+      current: () => unchanged,
+    }),
+  ).toBeUndefined()
+  f.flags.boss_experiment_enabled = false
+  expect(await openManagedChat(f.client, 'boss', f.task, () => true, reset)).toBeUndefined()
+  expect(
+    f.calls.every(
+      (c) => c.type === 'getSettings' || (c.type === 'boss' && c.operation.type === 'view'),
+    ),
+  ).toBe(true)
+})

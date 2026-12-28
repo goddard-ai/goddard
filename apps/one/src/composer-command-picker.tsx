@@ -2,7 +2,13 @@ import { DesktopLanguage, desktopText } from './desktop-language'
 import { useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type { SlashCommand, WakuClient } from '@waku/client'
 import { discoverTaskCommands } from './command-submission'
-import { commandKey, commandMatches, commandTrigger, insertCommand } from './composer-commands'
+import {
+  commandKey,
+  commandMatches,
+  commandTrigger,
+  insertCommand,
+  managedCommands,
+} from './composer-commands'
 import type { CompactTarget } from './compact-context'
 import styles from './composer-command-picker.style'
 
@@ -38,6 +44,8 @@ export function useCommandPicker(
   input: RefObject<HTMLElement | null>,
   text: string,
   accept: (command: SlashCommand, replacement: { text: string; cursor: number }) => void,
+  role?: import('./managed-chats').ChatRole,
+  offerCounsel = false,
 ) {
   const locale = useContext(DesktopLanguage)
   const [focused, setFocused] = useState(false)
@@ -51,7 +59,7 @@ export function useCommandPicker(
     setSelection({ text: field.value, cursor: field.selectionStart ?? field.value.length })
   }
   const trigger =
-    focused && target
+    focused && (target || role)
       ? commandTrigger(text, selection?.text === text ? selection.cursor : text.length)
       : null
   const scope =
@@ -77,11 +85,26 @@ export function useCommandPicker(
       active = false
     }
   }, [scope, target?.client])
-  const commands =
+  const discovered =
     catalog && catalog.scope === scope && catalog.client === target?.client
       ? catalog.commands
       : null
 
+  // Private managed chats can lack a public project path for command discovery.
+  const commands = useMemo(
+    () =>
+      role
+        ? managedCommands(
+            discovered ?? [],
+            desktopText(
+              locale,
+              role === 'boss' ? 'commands.clear_description' : 'commands.clear_counsel_description',
+            ),
+            offerCounsel ? desktopText(locale, 'counsel.command_description') : undefined,
+          )
+        : discovered,
+    [role, discovered, locale, offerCounsel],
+  )
   const matches = useMemo(
     () => (trigger ? commandMatches(commands ?? [], trigger.query, !!target?.draft) : []),
     [commands, trigger?.query, target?.draft],
@@ -92,7 +115,7 @@ export function useCommandPicker(
     if (visible) rows.current[index]?.scrollIntoView({ block: 'nearest' })
   }, [visible, index, matches])
   function choose(command: SlashCommand) {
-    if (!trigger || !target?.current()) return
+    if (!trigger || (target ? !target.current() : !role)) return
     setDismissed(true)
     accept(command, insertCommand(text, trigger, command.name))
   }

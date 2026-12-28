@@ -2484,6 +2484,16 @@
     "ja": "常に許可",
     "zh-CN": "始终允许"
   },
+  "commands.clear_description": {
+    "en": "Start a fresh Boss chat and remove its retired sessions",
+    "ja": "新しい Boss チャットを開始し、終了済みのセッションを削除します",
+    "zh-CN": "开始新的 Boss 聊天并移除已退役的会话"
+  },
+  "commands.clear_counsel_description": {
+    "en": "Start a fresh Counsel chat and remove the previous conversation",
+    "ja": "新しい Counsel チャットを開始し、以前の会話を削除します",
+    "zh-CN": "开始新的 Counsel 聊天并移除之前的对话"
+  },
   "commands.incognito_description": {
     "en": "Start a temporary chat — in memory only, outside project memory",
     "ja": "一時チャットを開始 — メモリ上のみで、プロジェクトメモリの対象外",
@@ -4654,6 +4664,11 @@
     "ja": "従業員のトランスクリプトは利用できません",
     "zh-CN": "员工聊天记录不可用"
   },
+  "boss.cleared": {
+    "en": "Boss chat cleared",
+    "ja": "Boss チャットをクリアしました",
+    "zh-CN": "Boss 聊天已清空"
+  },
   "boss.plan_finalize": {
     "en": "Finalize plan",
     "ja": "計画を確定",
@@ -4813,6 +4828,11 @@
     "en": "Counsel",
     "ja": "Counsel",
     "zh-CN": "Counsel"
+  },
+  "counsel.command_description": {
+    "en": "Open Counsel to discuss what to do next",
+    "ja": "Counsel を開いて次に何をするか相談する",
+    "zh-CN": "打开 Counsel，讨论下一步该做什么"
   },
   "counsel.recommendation": {
     "en": "Recommendation",

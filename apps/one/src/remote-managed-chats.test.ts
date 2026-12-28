@@ -212,3 +212,23 @@ test('remote review uses the opening host private workspace and never posts to t
     f.stop()
   }
 })
+
+test('a remote reset reopens only the originating host and does not replay after replacement', async () => {
+  const f = await fixture()
+  try {
+    const [a, b] = f.rows()
+    const reset = { sessionId: 'boss', current: () => true }
+    const target = await openRemoteChat(f.remotes, a!, 'boss', task, () => true, reset)
+    expect(target?.hostId).toBe('a')
+    expect(target?.sessionId).toBe(task.id)
+    expect(f.refreshes).toEqual(['a'])
+    const clear: Command = { type: 'boss', operation: { type: 'clear' } }
+    expect(f.daemons.a!.calls).toContainEqual(clear)
+    expect(f.daemons.b!.calls).not.toContainEqual(clear)
+    f.daemons.b = daemon('replacement')
+    expect(await openRemoteChat(f.remotes, b!, 'boss', task, () => true, reset)).toBeUndefined()
+    expect(f.daemons.b.calls).toEqual([])
+  } finally {
+    f.stop()
+  }
+})

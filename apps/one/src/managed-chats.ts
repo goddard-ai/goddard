@@ -92,25 +92,48 @@ export async function managedProject(
   if (result?.session.id === task.id && result.project.id === task.project_id) return result.project
 }
 
+export type ClearChat = (role: ChatRole, reset: ChatReset) => Promise<boolean | undefined>
+export type ChatReset = { sessionId: string; current: () => boolean }
+
 export async function openManagedChat(
   client: WakuClient,
   role: ChatRole,
   source: Pick<AgentSession, 'provider' | 'model' | 'runtime_mode'>,
   current: () => boolean,
+  reset?: ChatReset,
 ) {
   if (!current() || !client.connected) return
   const flags = await settings(client)
   if (!current() || !client.connected || !enabled(flags, role)) return
+  if (reset) {
+    // Boss Clear has no session argument. Re-read the active pointer immediately
+    // before dispatch, including for a chat that rotated while typing.
+    const { rows } = await chatRows(client, flags)
+    if (!current() || !client.connected || !reset.current()) return
+    if (!rows.some((row) => row.role === role && row.sessionId === reset.sessionId))
+      throw new Error('The managed conversation changed before it could be cleared.')
+  }
   const action = {
     type: 'open' as const,
     provider: source.provider,
     model: source.model ?? null,
     mode: source.runtime_mode,
   }
-  const result = await bossRequest(client, role === 'boss' ? action : { type: 'counsel', action })
+  const result = await bossRequest(
+    client,
+    reset
+      ? role === 'boss'
+        ? { type: 'clear' }
+        : { type: 'counsel', action: { type: 'clear', sessionId: reset.sessionId } }
+      : role === 'boss'
+        ? action
+        : { type: 'counsel', action },
+  )
+
   if (!current() || !client.connected) return
   if (
     result.type !== 'session' ||
+    result.session.id === reset?.sessionId ||
     !result.session.boss_managed ||
     result.session.planning ||
     result.session.archived_at != null ||

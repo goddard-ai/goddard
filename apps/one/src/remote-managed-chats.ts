@@ -1,6 +1,12 @@
 import type { AgentSession, WakuClient } from '@waku/client'
 import { subscribe } from 'onyxia/valtio'
-import { managedChats, openManagedChat, type ChatRole, type ChatRow } from './managed-chats'
+import {
+  managedChats,
+  openManagedChat,
+  type ChatReset,
+  type ChatRole,
+  type ChatRow,
+} from './managed-chats'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import { remoteTaskVisit } from './remote-palette'
 
@@ -95,12 +101,13 @@ export async function openRemoteChat(
   role: ChatRole,
   source: Pick<AgentSession, 'provider' | 'model' | 'runtime_mode'>,
   active: () => boolean,
+  reset?: ChatReset,
 ) {
   const current = () =>
     active() &&
     ownsChatHost(remotes, host) &&
     host.chats.state.rows.some((row) => row.role === role)
-  const result = await openManagedChat(host.client, role, source, current)
+  const result = await openManagedChat(host.client, role, source, current, reset)
   if (!result || !current()) return
   // Open returns the private project even when it isn't in LoadTaskState.
   // Selection still needs the new session's catalog row.
