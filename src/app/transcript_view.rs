@@ -6915,7 +6915,9 @@ impl Waku {
             .track_focus(&focus)
             .tab_index(0)
             .cursor_pointer()
-            .underline()
+            .flex()
+            .items_center()
+            .gap(px(4.0))
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .hover(|style| style.text_color(theme.text))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
@@ -6923,7 +6925,8 @@ impl Waku {
                 this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
                 cx.notify();
             })
-            .child(title)
+            .child(div().min_w_0().child(title))
+            .child(icon("icons/chevron-right.svg", 10.0, theme.text_secondary).flex_none())
             .into_any_element()
     }
 
