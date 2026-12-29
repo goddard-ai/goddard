@@ -1,0 +1,1 @@
+- In the One desktop preview, search installed fonts and change the interface and code faces, including in open terminals.

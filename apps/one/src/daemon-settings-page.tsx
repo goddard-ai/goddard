@@ -20,6 +20,8 @@ import { AccessIcon } from './workspace-keyboard-picker'
 import { useSnapshot } from 'onyxia/valtio'
 import { sidebarSettings, type DisplayPreferences } from './display-preferences'
 import { commandIcons } from './command-icons'
+import { fontFamilies, saveFamily } from './font-families'
+import { FontPicker } from './font-picker.macos'
 import { AppearanceMenu } from './appearance-menu'
 import { appearanceIcons } from './appearance-icons'
 import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
@@ -439,6 +441,7 @@ export function DaemonSettingsPage({
   const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
   const terminal = useSnapshot(terminalPreferences)
   const fonts = useSnapshot(desktopFonts)
+  const families = useSnapshot(fontFamilies)
   const { terminalFontSize } = fonts
   const { saved: theme } = useSnapshot(desktopTheme)
   const sidebarRows = sidebarSettings(locale, query)
@@ -451,7 +454,9 @@ export function DaemonSettingsPage({
         saveTheme(preferencesOwner, field, value, localStorage)
       else if (field === 'accent') {
         if (!changeWorkspacePreference({ accent: value === 'true' })) throw new Error()
-      } else if (field === 'uiFontSize' || field === 'codeFontSize' || field === 'terminalFontSize')
+      } else if (field === 'uiFontFamily' || field === 'codeFontFamily')
+        saveFamily(preferencesOwner, field, value, localStorage)
+      else if (field === 'uiFontSize' || field === 'codeFontSize' || field === 'terminalFontSize')
         setDesktopFontSize(field, Number(value))
       else {
         changeDisplayPreference(field, value)
@@ -720,7 +725,10 @@ export function DaemonSettingsPage({
               error={desktopText(locale, 'common.retry')}
               enabled={workspacePreferences.accent}
               toggle={() => changeAppearance('accent', String(!workspacePreferences.accent))}
-              control={field === 'accent' ? undefined : (
+              control={field === 'accent' ? undefined : field === 'uiFontFamily' || field === 'codeFontFamily' ? (
+                <FontPicker field={field} label={label} value={families[field]}
+                  change={value => changeAppearance(field, value)} />
+              ) : (
                 <AppearanceMenu
                   row={row}
                   value={field === 'mode' || field === 'light' || field === 'dark'

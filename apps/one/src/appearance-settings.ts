@@ -82,6 +82,8 @@ export const appearanceTitles = {
   accent: 'settings.local_workspace_accent',
   sidebarDraftPreviewColor: 'settings.sidebar_draft_preview_color',
   language: 'language.title',
+  uiFontFamily: 'settings.ui_font',
+  codeFontFamily: 'settings.code_font',
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
@@ -99,7 +101,7 @@ export function appearanceRows(
   function row(
     field: AppearanceField,
     description: Parameters<typeof desktopText>[1],
-    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages',
+    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type',
     options: { value: string; label: string }[] = [],
   ) {
     return { field, label: t(appearanceTitles[field]), description: t(description), icon, options }
@@ -138,6 +140,8 @@ export function appearanceRows(
         ]
       : []),
     row('language', 'language.description', 'languages', languageChoices(locale)),
+    row('uiFontFamily', 'settings.ui_font_description', 'type'),
+    row('codeFontFamily', 'settings.code_font_description', 'type'),
     row('uiFontSize', 'settings.ui_font_size_description', 'size', sizes(fonts.uiFontSize)),
     row('codeFontSize', 'settings.code_font_size_description', 'size', sizes(fonts.codeFontSize)),
     row(

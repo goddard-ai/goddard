@@ -1,3 +1,4 @@
+import { fontStack, defaultFamilies } from '../src/font-stack'
 import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
 import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
@@ -39,7 +40,7 @@ declare global {
     terminalConfigureEscape?: (docked: boolean, running: boolean, deadline: number, taskOwned: boolean) => void
     terminalReset?: () => void
     terminalWasm: string
-    terminalSetFontSize?: (size: number) => void
+    terminalSetFont?: (size: number, family: string) => void
     terminalFont?: { family: string | null; size: number }
     terminalShortcuts?: ReturnType<typeof terminalGridBindings> | null
     terminalTheme?: TerminalTheme | null
@@ -260,13 +261,17 @@ void (async () => {
       },
       onTitle: (title) => send({ type: 'title', title }),
     })
-    if (window.terminalFont) {
-      const { family, size } = window.terminalFont
-      container.style.setProperty('--term-font-size', `${size}px`)
-      container.style.setProperty('--term-row-height', `${(size * 18) / 12.5}px`)
-      if (family)
-        container.style.setProperty('--term-font-family', `${JSON.stringify(family)}, monospace`)
+    function applyFont(size: number, family: string) {
+      container.style.setProperty('--term-font-size', size + 'px')
+      container.style.setProperty('--term-row-height', (size * 18) / 12.5 + 'px')
+      container.style.setProperty('--term-font-family', fontStack(family, true))
     }
+    // WebKit runs outside the app's font registry. Load the embedded face before
+    // the first cell measurement, including when switching back from another face.
+    await document.fonts.load('13px "JetBrains Mono"').catch(() => undefined)
+    let family = window.terminalFont?.family ?? defaultFamilies.codeFontFamily
+    let size = window.terminalFont?.size ?? 12.5
+    applyFont(size, family)
     let theme = window.terminalTheme ?? { mode: 'system', light: 'light', dark: 'dark' }
     const systemAppearance = window.matchMedia('(prefers-color-scheme: dark)')
     const applyPalette = () => {
@@ -300,10 +305,11 @@ void (async () => {
     }
     let cellWidth = measureCell().width
     // WTerm observes container resizes, but a font change leaves its box unchanged.
-    window.terminalSetFontSize = (size) => {
-      if (container.style.getPropertyValue('--term-font-size') === size + 'px') return
-      container.style.setProperty('--term-font-size', size + 'px')
-      container.style.setProperty('--term-row-height', (size * 18) / 12.5 + 'px')
+    window.terminalSetFont = (nextSize, nextFamily) => {
+      if (size === nextSize && family === nextFamily) return
+      size = nextSize
+      family = nextFamily
+      applyFont(size, family)
       const { width, height } = measureCell()
       cellWidth = width
       const style = getComputedStyle(container)

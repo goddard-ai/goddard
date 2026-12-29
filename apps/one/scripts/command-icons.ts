@@ -19,6 +19,7 @@ export function appearanceIcons() {
     {
       appearance: 'appearance',
       hourglass: 'hourglass',
+      type: 'type',
       sun: 'sun',
       moon: 'moon',
       size: 'case-sensitive',

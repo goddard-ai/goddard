@@ -1,3 +1,4 @@
+import { fontResources } from './bundled-fonts'
 import { checkDistributionSignature, distributionOptions } from './preview-distribution'
 import { previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
 import { publishPreview } from './preview-archive'
@@ -76,10 +77,15 @@ async function verifyPreview(archive: string) {
   const repository = fileURLToPath(new URL('../../../', import.meta.url))
   const version = await cargoPackageVersion(repository, 'waku')
   const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
-  for (const [key, value] of Object.entries(fields)) {
+  for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts' })) {
     const field = Bun.spawnSync(['/usr/bin/plutil', '-extract', key, 'raw', '-o', '-', plist])
     if (field.exitCode !== 0 || field.stdout.toString().trim() !== value)
       throw new Error(`The relocated preview must have ${key} = ${value}.`)
+  }
+  for (const file of fontResources) {
+    const bundled = await readFile(join(app, 'Contents/Resources/fonts', file))
+    if (!bundled.equals(await readFile(join(repository, 'assets/fonts', file))))
+      throw new Error(`The relocated preview contains a different ${file}.`)
   }
   const schemes = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,

@@ -118,6 +118,8 @@ import { syncProjects, type PickerConflict, type SyncResolution } from './palett
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { readTerminalPreferences, terminalPreferences } from './terminal-settings'
 import { restoreTheme, useDesktopTheme } from './appearance-settings'
+import { fontStack } from './font-stack'
+import { fontFamilies, restoreFamilies } from './font-families'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
@@ -1218,6 +1220,7 @@ function DesktopWorkspace() {
   } = services
   const theme = useDesktopTheme()
   const fonts = useSnapshot(desktopFonts)
+  const families = useSnapshot(fontFamilies)
   const transcript = useSnapshot(transcript$)
   const live = useSnapshot(live$)
   const unseen = useSnapshot(unseen$)
@@ -1230,6 +1233,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     restoreActionJournal()
     const preferences = readMacDesktopPreferences()
+    restoreFamilies(desktopPreferencesOwner, preferences, localStorage)
     Object.assign(preferences, restoreDisplayPreferences(
       desktopPreferencesOwner, preferences, NSLocale.preferredLanguages[0] ?? '', localStorage,
     ))
@@ -1325,19 +1329,9 @@ function DesktopWorkspace() {
   useEffect(() => {
     const style = document.documentElement?.style
     if (!style) return
-    if (desktopPreferences.uiFontFamily)
-      style.setProperty(
-        '--ui-font-family',
-        `${JSON.stringify(desktopPreferences.uiFontFamily)}, -apple-system, sans-serif`,
-      )
-    else style.removeProperty('--ui-font-family')
-    if (desktopPreferences.codeFontFamily)
-      style.setProperty(
-        '--code-font-family',
-        `${JSON.stringify(desktopPreferences.codeFontFamily)}, monospace`,
-      )
-    else style.removeProperty('--code-font-family')
-  }, [desktopPreferences.uiFontFamily, desktopPreferences.codeFontFamily])
+    style.setProperty('--ui-font-family', fontStack(families.uiFontFamily, false))
+    style.setProperty('--code-font-family', fontStack(families.codeFontFamily, true))
+  }, [families.uiFontFamily, families.codeFontFamily])
 
   useEffect(() => {
     const style = document.documentElement?.style

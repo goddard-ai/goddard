@@ -1,3 +1,4 @@
+import { fontResources } from './bundled-fonts'
 import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
 import { execFileSync, spawnSync } from 'node:child_process'
@@ -74,8 +75,13 @@ writeFileSync(join(bundle, 'Contents/Resources/goddard-daemon-profile'), profile
 writeWireframeResource(repository, join(bundle, 'Contents/Resources/wireframe'))
 const version = writeSshResource(repository, join(bundle, 'Contents/Resources/ssh'))
 const fields = previewVersion(version, process.env.GODDARD_BUILD_NUMBER)
-for (const [key, value] of Object.entries(fields)) {
+for (const [key, value] of Object.entries({ ...fields, ATSApplicationFontsPath: 'fonts' })) {
   run('/usr/bin/plutil', ['-replace', key, '-string', value, join(bundle, 'Contents/Info.plist')])
+}
+const fonts = join(bundle, 'Contents/Resources/fonts')
+mkdirSync(fonts, { recursive: true })
+for (const file of fontResources) {
+  copyFileSync(join(repository, 'assets/fonts', file), join(fonts, file))
 }
 const terminalResources = join(bundle, 'Contents/Resources/terminal')
 mkdirSync(terminalResources, { recursive: true })

@@ -1814,6 +1814,41 @@
     "ja": "ダークの外観で使うテーマ",
     "zh-CN": "深色外观下使用的主题"
   },
+  "settings.ui_font": {
+    "en": "UI font",
+    "ja": "UI のフォント",
+    "zh-CN": "界面字体"
+  },
+  "settings.ui_font_description": {
+    "en": "Font used across the interface and messages",
+    "ja": "インターフェース全体とメッセージで使うフォント",
+    "zh-CN": "整个界面与消息使用的字体"
+  },
+  "settings.code_font": {
+    "en": "Code font",
+    "ja": "コードのフォント",
+    "zh-CN": "代码字体"
+  },
+  "settings.code_font_description": {
+    "en": "Font in the file editor, diffs, code blocks, tool output, and terminal",
+    "ja": "ファイルエディタ、差分表示、コードブロック、ツール出力、ターミナルで使うフォント",
+    "zh-CN": "文件编辑器、差分视图、代码块、工具输出与终端使用的字体"
+  },
+  "settings.system_font": {
+    "en": "System font",
+    "ja": "システムフォント",
+    "zh-CN": "系统字体"
+  },
+  "settings.default_font": {
+    "en": "Default",
+    "ja": "デフォルト",
+    "zh-CN": "默认"
+  },
+  "settings.no_fonts": {
+    "en": "No matching fonts",
+    "ja": "一致するフォントはありません",
+    "zh-CN": "没有匹配的字体"
+  },
   "settings.ui_font_size": {
     "en": "UI font size",
     "ja": "UI のフォントサイズ",
@@ -2168,6 +2203,11 @@
     "en": "Search branches",
     "ja": "ブランチを検索",
     "zh-CN": "搜索分支"
+  },
+  "input.search_fonts": {
+    "en": "Search fonts…",
+    "ja": "フォントを検索…",
+    "zh-CN": "搜索字体…"
   },
   "input.new_branch_name": {
     "en": "New branch name",

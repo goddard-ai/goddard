@@ -29,7 +29,7 @@ import { createTerminalHistoryBinding } from './terminal-history-binding'
 import { DesktopLanguage, type FindResult } from './desktop-language'
 import { TerminalFind } from './terminal-find'
 import { TerminalBridge, type TerminalBridgeShortcut } from './terminal-bridge'
-import { readMacDesktopPreferences } from './composer-preferences.macos'
+import { fontFamilies } from './font-families'
 import { terminalHtmlWithFont } from './terminal-font'
 import type { TerminalShellEvent, TerminalShellState } from './terminal-shell-state'
 
@@ -132,13 +132,14 @@ export function TerminalView({
     void view.evaluateJavaScript('window.terminalSetTheme?.(' + JSON.stringify(theme) + ')')
       .catch(() => callbacks.current.onError('Could not update terminal colors.'))
   }, [view, rendererReady, theme])
+  const { codeFontFamily } = useSnapshot(fontFamilies)
   const { terminalFontSize } = useSnapshot(desktopFonts)
   useEffect(() => {
     if (!view || !rendererReady) return
     void view
-      .evaluateJavaScript('window.terminalSetFontSize?.(' + terminalFontSize + ')')
+      .evaluateJavaScript(`window.terminalSetFont?.(${terminalFontSize}, ${JSON.stringify(codeFontFamily)})`)
       .catch(() => callbacks.current.onError('Could not resize terminal text.'))
-  }, [view, rendererReady, terminalFontSize])
+  }, [view, rendererReady, terminalFontSize, codeFontFamily])
   const [find, setFind] = useState<{ query: string; result?: FindResult } | null>(null)
   const [findFocus, setFindFocus] = useState(0)
   const locale = useContext(DesktopLanguage)
@@ -394,7 +395,6 @@ export function TerminalView({
         syncCommand ? 'sync-base' : commandTerminal ? 'terminal-command' : undefined,
       )
       currentBridge.current = bridge
-      const preferences = readMacDesktopPreferences()
       await controller.addName(
         {
           userContentControllerDidReceive: (_controller, message) => {
@@ -568,7 +568,7 @@ export function TerminalView({
       setView(webview)
       const html = terminalHtmlWithFont(
         new TextDecoder().decode(data),
-        { family: preferences.codeFontFamily, size: desktopFonts.terminalFontSize },
+        { family: fontFamilies.codeFontFamily, size: desktopFonts.terminalFontSize },
         desktopTheme.preview ?? desktopTheme.saved,
         terminalGridBindings(desktopShortcutProfile(), desktopTerminalShortcuts()),
       )
