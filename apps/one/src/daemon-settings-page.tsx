@@ -29,7 +29,7 @@ import { generalGitCards } from './general-git-settings'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { BuildCard } from './build-card'
 import { buildLabel, debugBuildRows, type ListenerMode } from './daemon-settings'
-import { ListenerSettings } from './listener-settings'
+import { ListenerSettings, useListenerDraft } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
 import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
@@ -43,7 +43,7 @@ import { friendRows, friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage } from './friend-settings-page'
-import { matchesExperiment, daemonSections, daemonSwitch, experimentsAcknowledged, listenerRows, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
+import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
@@ -367,17 +367,14 @@ export function DaemonSettingsPage({
       // Show the warning again on the next visit.
     }
   }
-  const sections = daemonSections(query, external)
+  const draft = useListenerDraft(listener)
   const builds = debugBuildRows(
     query,
     appBuild,
     buildLabel(client?.version ?? null, client?.commit),
   )
-  const rows = listenerRows(query, exposure === 'active' || exposure === 'unconfirmed', exposure === 'active')
-  const visible =
-    builds.length > 0 ||
-    Object.values(sections).some(Boolean) ||
-    (!!listener && Object.values(rows).some(Boolean))
+  const daemon = daemonResults(query, external, listener ? exposure ?? 'off' : null, builds)
+  const visible = daemon.some(group => group.visible)
   const switches = useDaemonSwitches(client, onDisabled)
   const staged = useMemo(() => inferenceDraft(), [client])
   useEffect(() => () => staged.clear(), [staged])
@@ -803,52 +800,55 @@ export function DaemonSettingsPage({
         )}
       </div>,
     )
-  add(
-    'daemon',
-    panelSource('daemon'),
-    <div hidden={!shows('daemon')} className={styles.daemonCards}>
-      {listener && (
-        <ListenerSettings rows={rows} listener={listener} client={client} searching={!!query.trim()} />
-      )}
-      <div hidden={!sections.hosts}>
-        <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
-      </div>
-      {sections.external && (
-        <section className={styles.card}>
-          <svg
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            stroke="currentColor"
-            strokeWidth="2"
-            fill="none"
-            aria-hidden="true"
-          >
-            <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
-          </svg>
-          <div className={styles.info}>
-            <h2 className={styles.label}>External daemon</h2>
-            <div className={styles.description}>
-              This desktop is connected to a daemon managed outside Goddard. Configure its listener, browser
-              origins, and token on that host.
+  for (const { source, key, rows, sections, builds, hostEditor } of daemon) {
+    const body = (
+      <div hidden={!shows('daemon')} className={styles.daemonCards}>
+        {listener && (
+          <ListenerSettings draft={draft} rows={rows} listener={listener} client={client} searching={searching} />
+        )}
+        {hostEditor && (
+          <div hidden={!sections.hosts}>
+            <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
+          </div>
+        )}
+        {sections.external && (
+          <section className={styles.card}>
+            <svg
+              width="16"
+              height="16"
+              viewBox="0 0 24 24"
+              stroke="currentColor"
+              strokeWidth="2"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
+            </svg>
+            <div className={styles.info}>
+              <h2 className={styles.label}>External daemon</h2>
+              <div className={styles.description}>
+                This desktop is connected to a daemon managed outside Goddard. Configure its listener, browser
+                origins, and token on that host.
+              </div>
             </div>
-          </div>
-        </section>
-      )}
-      {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
-      {sections.commands && (
-        <section className={styles.card}>
-          <div className={styles.info}>
-            <h2 className={styles.label}>Custom commands</h2>
-          </div>
-          <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
-            Manage commands
-          </button>
-        </section>
-      )}
-      {builds.length > 0 && <BuildCard rows={builds} />}
-    </div>,
-  )
+          </section>
+        )}
+        {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
+        {sections.commands && (
+          <section className={styles.card}>
+            <div className={styles.info}>
+              <h2 className={styles.label}>Custom commands</h2>
+            </div>
+            <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
+              Manage commands
+            </button>
+          </section>
+        )}
+        {builds.length > 0 && <BuildCard rows={builds} />}
+      </div>
+    )
+    results.push({ page: 'daemon', source, key, body })
+  }
   if (shows('friends'))
     add(
       'friends',

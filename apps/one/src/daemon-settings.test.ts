@@ -6,6 +6,7 @@ import {
   buildLabel,
   debugBuildRows,
   daemonSections,
+  daemonResults,
   daemonSwitch,
   experimentsAcknowledged,
   sessionExperiments,
@@ -176,4 +177,44 @@ test('General Git controls preserve GPUI choice order and save only explicit per
   saveGitOverride('desktop','syncWithMerge',true,storage)
   expect(readGitOverrides('desktop',storage)).toEqual({autoFetchRemotes:false,syncWithMerge:true})
   expect(readGitOverrides('other',storage)).toEqual({})
+})
+
+test('daemon results rank each available control once, including mixed page and direct terms', () => {
+  const [direct, inherited] = daemonResults('remote port', false, 'active', [])
+  expect(direct?.source).toBe('setting')
+  expect(direct?.rows.port).toBe(true)
+  expect(direct?.sections.hosts).toBe(true)
+  expect(inherited?.source).toBe('page')
+  expect(inherited?.rows.origins).toBe(true)
+  for (const field of Object.keys(direct!.rows) as Array<keyof typeof direct.rows>) {
+    expect(direct!.rows[field]).not.toBe(inherited!.rows[field])
+  }
+  expect(daemonResults('daemon QR', false, 'active', [])).toHaveLength(1)
+  expect(daemonResults('daemon QR', false, 'unconfirmed', []).some((group) => group.visible)).toBe(
+    false,
+  )
+})
+
+test('daemon keeps one stable host editor while its search rank and visibility change', () => {
+  for (const query of ['', 'remote', 'token', 'SSH', 'QR', 'no matches']) {
+    const groups = daemonResults(query, false, 'active', [])
+    expect(groups.filter((group) => group.hostEditor).map((group) => group.key)).toEqual(['daemon'])
+    expect(new Set(groups.map((group) => group.key)).size).toBe(groups.length)
+    expect(groups.every((group) => !group.sections.hosts || group.hostEditor)).toBe(true)
+    expect(groups.some((group) => group.visible)).toBe(query !== 'no matches')
+  }
+})
+
+test('daemon search respects listener ownership, confirmation and debug build availability', () => {
+  const active = daemonResults('token', false, 'active', [])
+  expect(active.map((group) => group.rows.token)).toEqual([true, false])
+  expect(active.map((group) => group.rows.qr)).toEqual([false, true])
+  for (const mode of ['off', 'unconfirmed', null] as const) {
+    const groups = daemonResults('token', mode === null, mode, [])
+    expect(groups.some((group) => group.rows.token || group.rows.qr)).toBe(false)
+    expect(groups[0]?.sections.external).toBe(mode === null)
+  }
+  const builds = debugBuildRows('daemon', 'v1', 'v2')
+  const groups = daemonResults('daemon', true, null, builds)
+  expect(groups.flatMap((group) => group.builds)).toEqual([{ name: 'Daemon', value: 'v2' }])
 })

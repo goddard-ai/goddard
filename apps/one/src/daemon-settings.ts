@@ -1,3 +1,4 @@
+import { settingSource, type MatchSource } from './settings-search'
 import { monitorIcon } from './computer-settings'
 import { gitCardsByField, gitFields } from './git-experiments'
 import type { WakuClient } from '@waku/client'
@@ -82,10 +83,12 @@ export function experimentsAcknowledged(saved: string | null, legacy: unknown) {
     'experiments_warning_acknowledged' in legacy && legacy.experiments_warning_acknowledged === true)
 }
 
-function settingsMatcher(query: string) {
+function settingsMatcher(query: string, source?: MatchSource) {
   const terms = query.trim().toLowerCase().split(/\s+/)
   const page = 'daemon server remote web network expose origin token port websocket'
-  return (text: string) => terms.every((term) => text.includes(term) || page.includes(term))
+  return (text: string) =>
+    terms.every((term) => text.includes(term) || page.includes(term)) &&
+    (!source || settingSource(terms, { label: text }) === source)
 }
 
 export type ListenerMode = 'off' | 'unconfirmed' | 'active'
@@ -98,8 +101,8 @@ export function listenerMode(
   return connected && !state.pending && !state.uncertain ? 'active' : 'unconfirmed'
 }
 
-export function listenerRows(query: string, enabled: boolean, confirmed: boolean) {
-  const matches = settingsMatcher(query)
+export function listenerRows(query: string, enabled: boolean, confirmed: boolean, source?: MatchSource) {
+  const matches = settingsMatcher(query, source)
   return {
     expose: matches(
       'expose managed daemon listen beyond this machine so another goddard client can connect. applies without restarting the daemon.',
@@ -132,8 +135,8 @@ export function listenerRows(query: string, enabled: boolean, confirmed: boolean
 }
 export type ListenerRows = ReturnType<typeof listenerRows>
 
-export function daemonSections(query: string, external: boolean) {
-  const matches = settingsMatcher(query)
+export function daemonSections(query: string, external: boolean, source?: MatchSource) {
+  const matches = settingsMatcher(query, source)
   return {
     hosts: matches(
       'remote hosts projects tasks connect ssh server websocket running on other machines alongside local ones routes to the daemon that owns it',
@@ -160,4 +163,40 @@ export function debugBuildRows(query: string, app: string | null, daemon: string
   return rows.filter((row) =>
     terms.every((term) => ('build commits settings ' + row.name.toLowerCase()).includes(term)),
   )
+}
+
+// Keep one host editor mounted even when no rows match. Its React key follows
+// the hosts card between direct and inherited results, preserving edits.
+export function daemonResults(
+  query: string,
+  external: boolean,
+  exposure: ListenerMode | null,
+  builds: ReturnType<typeof debugBuildRows>,
+) {
+  const groups = (['setting', 'page'] as const).map((source) => {
+    const sections = daemonSections(query, external, source)
+    const rows = listenerRows(
+      query,
+      exposure === 'active' || exposure === 'unconfirmed',
+      exposure === 'active',
+      source,
+    )
+    const buildRows = source === 'setting' ? builds : []
+    const visible =
+      buildRows.length > 0 ||
+      Object.values(sections).some(Boolean) ||
+      (exposure !== null && Object.values(rows).some(Boolean))
+    return { source, sections, rows, builds: buildRows, visible }
+  })
+  const editor =
+    groups.find((group) => group.sections.hosts) ??
+    groups.find((group) => group.visible) ??
+    groups[0]!
+  return groups
+    .filter((group) => group.visible || group === editor)
+    .map((group) => ({
+      ...group,
+      hostEditor: group === editor,
+      key: group === editor ? 'daemon' : 'daemon-' + group.source,
+    }))
 }

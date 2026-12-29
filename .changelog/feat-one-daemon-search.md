@@ -1,0 +1,1 @@
+- In One, Settings search puts direct Daemon matches such as Port and Token first and keeps unsaved edits as you change the search.

@@ -2,24 +2,18 @@ import type { ListenerRows } from './daemon-settings'
 import { ListenerDetails } from './listener-details'
 import type { WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
-import { useSnapshot } from 'onyxia/valtio'
+import { proxy, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState } from 'react'
-import type { ManagedListener } from './managed-listener-core'
+import type { ManagedListener, ListenerSettings as SavedListener } from './managed-listener-core'
 import shared from './daemon-settings-page.style'
 import styles from './listener-settings.style'
 
-export function ListenerSettings({
-  listener,
-  client,
-  rows,
-  searching,
-}: {
-  listener: ManagedListener
-  client: WakuClient | null
-  rows: ListenerRows
-  searching: boolean
-}) {
-  const { settings, pending, error, uncertain } = useSnapshot(listener.state)
+const noListener = proxy<{ settings: SavedListener | null }>({ settings: null })
+
+// Search may split the two fields across headings. Apply and regenerate must
+// always see the same pair of edits, even when one field is filtered out.
+export function useListenerDraft(listener: ManagedListener | null) {
+  const { settings } = useSnapshot(listener?.state ?? noListener)
   const enabled = !!settings?.enabled
   const savedPort = String(settings?.port ?? 34123)
   const savedOrigins = settings?.allowedOrigins.join(', ') ?? ''
@@ -29,6 +23,24 @@ export function ListenerSettings({
     setPort(savedPort)
     setOrigins(savedOrigins)
   }, [savedPort, savedOrigins, enabled])
+  return { port, setPort, origins, setOrigins, savedPort, savedOrigins, enabled }
+}
+
+export function ListenerSettings({
+  listener,
+  draft,
+  client,
+  rows,
+  searching,
+}: {
+  draft: ReturnType<typeof useListenerDraft>
+  listener: ManagedListener
+  client: WakuClient | null
+  rows: ListenerRows
+  searching: boolean
+}) {
+  const { settings, pending, error, uncertain } = useSnapshot(listener.state)
+  const { port, setPort, origins, setOrigins, savedPort, savedOrigins, enabled } = draft
   const disabled = !client || !settings || pending
   function apply(value: boolean) {
     if (client && !disabled) void listener.apply(client, value, port, origins)
