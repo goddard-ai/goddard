@@ -48,3 +48,36 @@ export function rankedSettings<T extends { page: SettingsPage; source: MatchSour
       settingsPageOrder.indexOf(a.page) - settingsPageOrder.indexOf(b.page),
   )
 }
+
+// Titles can move between ranked sections when search clears. Match the
+// destination on its full page, independent of result order or section key.
+export function settingJump(page: SettingsPage, title: string) {
+  let anchor: Pick<HTMLElement, 'scrollIntoView'> | null = null
+  return {
+    bind(item: SettingsPage, label: string, element: typeof anchor) {
+      if (item === page && title === label) anchor = element
+    },
+    reveal(active: SettingsPage | undefined) {
+      if (active === page) anchor?.scrollIntoView({ block: 'start' })
+      anchor = null
+    },
+  }
+}
+
+export function settingJumpKey(event: {
+  key: string
+  metaKey: boolean
+  altKey: boolean
+  ctrlKey: boolean
+  shiftKey: boolean
+  isComposing?: boolean
+}) {
+  return (
+    !event.metaKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !event.shiftKey &&
+    !event.isComposing &&
+    (event.key === 'Enter' || event.key === ' ')
+  )
+}

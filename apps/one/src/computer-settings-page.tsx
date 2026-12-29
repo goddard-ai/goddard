@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import type { ComputerAppGrant, ComputerPermissions, WakuClient } from '@waku/client'
 import { AlertDialog } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -39,7 +40,7 @@ function Label({ name }: { name: keyof typeof computerRows }) {
             name === 'accessibility' || name === 'screenRecording' ? styles.name : page.label
           }
         >
-          {row.title}
+          <SettingTitle>{row.title}</SettingTitle>
         </h2>
         <div className={page.description}>{row.description}</div>
       </div>

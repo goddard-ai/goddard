@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import { Fragment, useContext, useEffect, useState } from 'react'
 import { Menu } from 'one/ui'
 import { Slider } from 'onyxia/controls'
@@ -205,7 +206,9 @@ export function NotificationSettingsGroup({
                         <path d={icon} />
                       </svg>
                       <div className={page.info}>
-                        <h2 className={page.label}>{label}</h2>
+                        <h2 className={page.label}>
+                          <SettingTitle>{label}</SettingTitle>
+                        </h2>
                         {description && <div className={page.description}>{description}</div>}
                         {retry && (
                           <Retry type="button" onClick={() => apply(retry)}>

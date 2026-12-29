@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import type { ListenerRows } from './daemon-settings'
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
@@ -134,7 +135,9 @@ export function ListenerDetails({
     <section className={styles.card}>
       {rows.details && (
         <>
-          <h2 className={shared.label}>Connection details</h2>
+          <h2 className={shared.label}>
+            <SettingTitle>Connection details</SettingTitle>
+          </h2>
           <div className={shared.description}>
             Enter these in Goddard Web. The URL uses this machine’s local network hostname.
           </div>
@@ -144,7 +147,9 @@ export function ListenerDetails({
         {rows.url && (
           <div className={styles.row}>
             <Icon name="link" />
-            <span className={styles.label}>WebSocket URL</span>
+            <span className={styles.label}>
+              <SettingTitle>WebSocket URL</SettingTitle>
+            </span>
             <span className={styles.value}>{url}</span>
             {copyButton('url')}
           </div>
@@ -152,7 +157,9 @@ export function ListenerDetails({
         {rows.token && (
           <div className={styles.row}>
             <Icon name="key" />
-            <span className={styles.label}>Token</span>
+            <span className={styles.label}>
+              <SettingTitle>Token</SettingTitle>
+            </span>
             <span className={styles.value}>
               {revealed ? listener.credential(client) : '•'.repeat(32)}
             </span>
@@ -191,7 +198,9 @@ export function ListenerDetails({
             >
               <path d="M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h3v3h3M15 20v2M21 13v2" />
             </svg>
-            <span className={styles.label}>QR code</span>
+            <span className={styles.label}>
+              <SettingTitle>QR code</SettingTitle>
+            </span>
             <div className={styles.qrColumn}>
               {code && (
                 <div className={styles.qr}>

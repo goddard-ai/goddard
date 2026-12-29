@@ -1,4 +1,5 @@
-import { cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
+import { SettingNavigation, SettingTitle } from './setting-title'
+import { settingJump, cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
 import { HistoryButtons } from './history-buttons'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import { taskNavigationMatcher } from './task-navigation-shortcuts'
@@ -226,7 +227,9 @@ function SwitchCard({
         <path d={icon} />
       </svg>
       <div className={styles.info}>
-        <h2 className={styles.label}>{label}</h2>
+        <h2 className={styles.label}>
+          <SettingTitle>{label}</SettingTitle>
+        </h2>
         <div className={styles.description}>{description}</div>
         {children}
         {retry && (
@@ -334,7 +337,9 @@ export function DaemonSettingsPage({
   useEffect(() => {
     keys.current = taskNavigationMatcher(desktopTaskNavigation())
   }, [])
-  function visit(next: SettingsPage) {
+  const jump = useRef<ReturnType<typeof settingJump> | null>(null)
+  function visit(next: SettingsPage, title?: string) {
+    jump.current = title ? settingJump(next, title) : null
     const offset = query.trim() ? beforeSearch.current : content.current?.scrollTop ?? 0
     setHistory(previous => visitSettings(previous, next, offset))
     setQuery('')
@@ -454,6 +459,11 @@ export function DaemonSettingsPage({
     target.current = undefined
     if (content.current) content.current.scrollTop = 0
   }, [query])
+  useLayoutEffect(() => {
+    if (searching || !jump.current) return
+    jump.current.reveal(active)
+    jump.current = null
+  }, [searching, active])
   const [visitedProviders, setVisitedProviders] = useState(false)
   useEffect(() => {
     if (showProviders) setVisitedProviders(true)
@@ -826,7 +836,9 @@ export function DaemonSettingsPage({
               <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
             </svg>
             <div className={styles.info}>
-              <h2 className={styles.label}>External daemon</h2>
+              <h2 className={styles.label}>
+                <SettingTitle>External daemon</SettingTitle>
+              </h2>
               <div className={styles.description}>
                 This desktop is connected to a daemon managed outside Goddard. Configure its listener, browser
                 origins, and token on that host.
@@ -838,7 +850,9 @@ export function DaemonSettingsPage({
         {sections.commands && (
           <section className={styles.card}>
             <div className={styles.info}>
-              <h2 className={styles.label}>Custom commands</h2>
+              <h2 className={styles.label}>
+                <SettingTitle>Custom commands</SettingTitle>
+              </h2>
             </div>
             <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
               Manage commands
@@ -1105,7 +1119,9 @@ export function DaemonSettingsPage({
                         {labels[item]}
                       </button>
                     )}
-                    {body}
+                    <SettingNavigation.Provider value={{ page: item, searching, visit, jump }}>
+                      {body}
+                    </SettingNavigation.Provider>
                   </Fragment>
               ))}
               {!navigation.length && <div role="status">No settings match your search.</div>}

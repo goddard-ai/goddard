@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import { One } from 'one'
 import { useEffect, useState } from 'react'
 import styles from './build-card.style'
@@ -38,7 +39,9 @@ function BuildRow({ name, value }: { name: string; value: string }) {
           </>
         )}
       </svg>
-      <span className={styles.label}>{name}</span>
+      <span className={styles.label}>
+        <SettingTitle>{name}</SettingTitle>
+      </span>
       <span className={styles.value}>{value}</span>
       <button
         type="button"
@@ -88,7 +91,9 @@ export function BuildCard({ rows }: { rows: { name: string; value: string }[] })
           <path d="m12 10-10 10 2 2 10-10M7 5l3-3 5 2 7 7-4 4-7-7z" />
         </svg>
         <div>
-          <h2 className={shared.label}>Build</h2>
+          <h2 className={shared.label}>
+            <SettingTitle>Build</SettingTitle>
+          </h2>
           <div className={shared.description}>
             The commits this app and the connected daemon were built from.
           </div>

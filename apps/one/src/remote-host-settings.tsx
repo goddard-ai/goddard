@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import { Input } from 'one/ui'
 import { useSnapshot } from 'onyxia/valtio'
 import { useEffect, useRef, useState } from 'react'
@@ -188,7 +189,9 @@ export function RemoteHostSettings({
       <div className={styles.header}>
         <Icon name="server" />
         <div className={styles.info}>
-          <h2 className={styles.title}>Remote hosts</h2>
+          <h2 className={styles.title}>
+            <SettingTitle>Remote hosts</SettingTitle>
+          </h2>
           <div className={styles.description}>
             Connect to daemons running on other machines. Their projects and tasks appear alongside
             local ones, and work on them routes to the daemon that owns it.

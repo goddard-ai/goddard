@@ -1,0 +1,1 @@
+- In One, select a matching General, Terminal, Experiments, Daemon, or Computer Use setting title to jump to its full page. Clicking the title also copies it.

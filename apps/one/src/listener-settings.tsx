@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import type { ListenerRows } from './daemon-settings'
 import { ListenerDetails } from './listener-details'
 import type { WakuClient } from '@waku/client'
@@ -63,7 +64,7 @@ export function ListenerSettings({
           </svg>
           <div className={shared.info}>
             <h2 className={shared.label}>
-              Expose managed daemon{' '}
+              <SettingTitle>Expose managed daemon</SettingTitle>{' '}
               <span className={styles.status}>
                 {pending
                   ? 'Applying'
@@ -103,7 +104,9 @@ export function ListenerSettings({
         <section className={styles.access}>
           {rows.access && (
             <>
-              <h2 className={shared.label}>Listener access</h2>
+              <h2 className={shared.label}>
+                <SettingTitle>Listener access</SettingTitle>
+              </h2>
               <div className={shared.description}>
                 Browser origins must match exactly. Separate multiple origins with commas.
               </div>
@@ -125,7 +128,9 @@ export function ListenerSettings({
                 <path d="M6 6h1M6 18h1" />
               </svg>
               <div className={shared.info}>
-                <div className={styles.label}>Port</div>
+                <div className={styles.label}>
+                  <SettingTitle>Port</SettingTitle>
+                </div>
                 <div className={styles.hint}>
                   Goddard listens on all network interfaces at this port while exposure is enabled.
                 </div>
@@ -158,7 +163,9 @@ export function ListenerSettings({
                 <path d="M2 12h20" />
               </svg>
               <div className={shared.info}>
-                <div className={styles.label}>Allowed browser origins</div>
+                <div className={styles.label}>
+                  <SettingTitle>Allowed browser origins</SettingTitle>
+                </div>
                 <div className={styles.hint}>
                   Exact http:// or https:// origins allowed to open the WebSocket.
                 </div>
