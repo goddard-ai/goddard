@@ -414,6 +414,7 @@ export type { SyncAlertKind } from "./SyncAlertKind";
 export type { SyncInProgress } from "./SyncInProgress";
 export type { SyncLinkInfo } from "./SyncLinkInfo";
 export type { TaskClass } from "./TaskClass";
+export type { TaskCompletion } from "./TaskCompletion";
 export type { TaskMetadataEdit } from "./TaskMetadataEdit";
 export type { TaskMetadataUpdate } from "./TaskMetadataUpdate";
 export type { TaskViewPayloadInterest } from "./TaskViewPayloadInterest";

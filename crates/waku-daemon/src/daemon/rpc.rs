@@ -1593,6 +1593,7 @@ impl Backend for WakuBackend {
                             .any(|plan| plan.session_id == session_id)
                 };
                 let state = self.task_state.lock();
+                let seen = self.task_store.seen_task_completions()?;
                 Ok(ResponsePayload::TaskState {
                     projects: state
                         .projects
@@ -1608,6 +1609,7 @@ impl Backend for WakuBackend {
                         })
                         .map(|session| {
                             let mut projection = session.list_projection();
+                            projection.seen_task_completion = seen.get(&session.id).copied();
                             project_employee_selection(
                                 &mut projection,
                                 boss.employees
@@ -1621,6 +1623,39 @@ impl Backend for WakuBackend {
                     default_cwd: self.default_cwd.clone(),
                     projectless_root: crate::projectless::workspace_root(),
                 })
+            }
+            Command::SetTaskCompletionRead { turn_id, read } => {
+                anyhow::ensure!(agent.is_none(), "task read state requires user authority");
+                let mut state = self.task_state.lock();
+                if let Some(session) = state.sessions.iter_mut().find(|session| {
+                    session.id == session_id && !session.incognito && !session.boss_managed
+                }) {
+                    // Install a summary lazily when someone reads a chat that
+                    // completed before the upgrade. Existing chats keep their
+                    // local dots until someone explicitly changes one.
+                    let completion = if session.task_completion.is_some() {
+                        session.task_completion
+                    } else if session.detail_loaded {
+                        session.latest_readable_completion()
+                    } else {
+                        self.task_store
+                            .load_session_detail(session_id)?
+                            .filter(|detail| {
+                                detail.history_generation == session.history_generation
+                            })
+                            .and_then(|detail| detail.latest_readable_completion())
+                    };
+                    if let Some(completion) =
+                        completion.filter(|completion| completion.turn_id == turn_id)
+                    {
+                        self.task_store
+                            .set_task_completion_read(session_id, completion, read)?;
+                        session.task_completion = Some(completion);
+                        drop(state);
+                        self.notify_task_state();
+                    }
+                }
+                Ok(ResponsePayload::Ack)
             }
             Command::ApplySidebarIntent { intent } => {
                 anyhow::ensure!(agent.is_none(), "sidebar edits require user authority");
@@ -2006,6 +2041,15 @@ impl Backend for WakuBackend {
                             // provider activation mark merges independently.
                             session.config_activation =
                                 existing.config_activation.max(session.config_activation);
+                            if session.history_generation == existing.history_generation
+                                && existing.task_completion.is_some_and(|completion| {
+                                    session.task_completion.is_none_or(|incoming| {
+                                        incoming.turn_count < completion.turn_count
+                                    })
+                                })
+                            {
+                                session.task_completion = existing.task_completion;
+                            }
                             session.spawn_group_root = existing.spawn_group_root;
                             session.agent_created = existing.agent_created;
                             *existing = session;

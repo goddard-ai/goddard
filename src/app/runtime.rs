@@ -854,6 +854,17 @@ pub(super) fn merge_session_catalog_row(
     local.config_activation = local.config_activation.max(remote.config_activation);
     local.created_at = remote.created_at;
     local.last_reply_at = remote.last_reply_at;
+    // A catalog request can overtake a locally applied completion event.
+    if remote.history_generation > local.history_generation
+        || (remote.history_generation == local.history_generation
+            && remote.task_completion.is_some_and(|completion| {
+                local
+                    .task_completion
+                    .is_none_or(|local| local.turn_count <= completion.turn_count)
+            }))
+    {
+        local.task_completion = remote.task_completion;
+    }
     local.work_activity = local.work_activity.max(remote.work_activity);
     local.archived_at = remote.archived_at;
     local.pinned_at = remote.pinned_at;
@@ -3187,6 +3198,17 @@ impl Waku {
             .iter()
             .map(|session| session.id)
             .collect::<HashSet<_>>();
+        let completion_reads: HashMap<_, _> = snapshot
+            .sessions
+            .iter()
+            .filter_map(|session| {
+                let completion = session.task_completion?;
+                Some((
+                    session.id,
+                    (completion.turn_id, session.seen_task_completion),
+                ))
+            })
+            .collect();
         // Only this daemon's rows may be removed or replaced — the merged
         // list also carries every other host's sessions and projects.
         let removed = merge_remote_session_catalog(
@@ -3282,6 +3304,69 @@ impl Waku {
             }
             self.remote_catalogs.insert(host, snapshot);
             self.save_remote_catalogs();
+        }
+
+        let mut dots_changed = false;
+        for session in &mut self.state.sessions {
+            let Some(&(turn_id, seen)) = completion_reads.get(&session.id) else {
+                continue;
+            };
+            let Some(completion) = session
+                .task_completion
+                .filter(|completion| completion.turn_id == turn_id)
+            else {
+                continue;
+            };
+            if session.boss_managed
+                || session.incognito
+                || self.friend_sessions.contains_key(&session.id)
+            {
+                continue;
+            }
+            session.seen_task_completion = seen;
+            let pending = self
+                .state
+                .pending_task_completion_reads
+                .get(&session.id)
+                .filter(|change| change.turn_id == completion.turn_id);
+            let read = pending.map_or(
+                session.seen_task_completion == Some(completion.turn_id),
+                |change| change.read,
+            );
+            if read {
+                dots_changed |= self.state.unseen_completions.remove(&session.id).is_some();
+            } else {
+                let stamp = self.state.unseen_completions.entry(session.id).or_default();
+                if *stamp < completion.at {
+                    *stamp = completion.at;
+                    self.unread_sweep_visited.remove(&session.id);
+                    dots_changed = true;
+                }
+            }
+        }
+        for id in &removed {
+            dots_changed |= self
+                .state
+                .pending_task_completion_reads
+                .remove(id)
+                .is_some();
+            dots_changed |= self.state.unseen_completions.remove(id).is_some();
+        }
+        let pending: Vec<_> = self
+            .state
+            .pending_task_completion_reads
+            .keys()
+            .copied()
+            .filter(|id| self.daemons.session_owner(*id) == key && remote_ids.contains(id))
+            .collect();
+        for id in pending {
+            self.send_task_completion_read(id, cx);
+        }
+        if dots_changed {
+            if let Err(error) = self.store.defer_app_state(&self.state) {
+                eprintln!("could not save unread task dots: {error}");
+            }
+            cx.notify();
         }
 
         let attach = self
@@ -4994,7 +5079,7 @@ impl Waku {
                     .task_read_visits
                     .iter()
                     .flatten()
-                    .any(|(id, _, _)| *id == session_id);
+                    .any(|(id, _, _, _)| *id == session_id);
                 self.weekly.finish(
                     session_id,
                     turn.started_at,

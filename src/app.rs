@@ -2742,7 +2742,8 @@ pub struct Waku {
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
     /// Each visible transcript owns one countdown for its current visit.
-    task_read_visits: [Option<(Uuid, TaskReadDelay, gpui::Task<()>)>; 2],
+    task_read_visits: [Option<sessions::TaskReadVisit>; 2],
+    task_completion_read_writes: HashSet<Uuid>,
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is
@@ -4686,8 +4687,8 @@ mod close_dialog;
 mod command_palette;
 mod commit_dialog;
 mod components;
-mod composer;
 mod chat_intro;
+mod composer;
 mod counsel;
 mod daemon_degraded;
 mod deep_link;
@@ -4799,8 +4800,8 @@ pub use file_finder::init as init_file_finder;
 pub use full_access_dialog::init as init_full_access_dialog_keys;
 pub use git_panel::init as init_git_panel_keys;
 pub use goal_dialog::init as init_goal_dialog_keys;
-pub use image_preview::init as init_image_preview_keys;
 pub use chat_intro::init as init_chat_intro_keys;
+pub use image_preview::init as init_image_preview_keys;
 pub use incognito_dialog::init as init_incognito_dialog_keys;
 pub use issue_dialog::init as init_issue_dialog_keys;
 pub use provider_switch_dialog::init as init_provider_switch_dialog_keys;
@@ -7694,6 +7695,7 @@ impl Waku {
                 attention_when_selected: None,
                 weekly: weekly::Weekly::load(&store),
                 task_read_visits: [None, None],
+                task_completion_read_writes: HashSet::new(),
                 turn_settled_while_visible: None,
                 analytics,
                 state,

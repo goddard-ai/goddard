@@ -129,7 +129,7 @@ impl Waku {
                 .task_read_visits
                 .iter()
                 .flatten()
-                .any(|(id, _, _)| *id == chat);
+                .any(|(id, _, _, _)| *id == chat);
         if !results.is_empty() && !reading {
             self.unread_sweep_visited.remove(&chat);
             self.state.unseen_completions.insert(chat, unix_time());

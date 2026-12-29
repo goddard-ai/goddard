@@ -1,0 +1,1 @@
+- Reading a task reply or marking it unread updates the sidebar dot across Goddard desktops connected to the same daemon over SSH or WebSocket.

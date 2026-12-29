@@ -344,6 +344,13 @@
       "when": 1798575279066,
       "tag": "0048_submission_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 49,
+      "version": "6",
+      "when": 1798584562178,
+      "tag": "0049_task_completion_reads",
+      "breakpoints": true
     }
   ]
 }

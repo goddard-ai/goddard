@@ -2705,6 +2705,52 @@ impl StateStore {
         Ok(())
     }
 
+    /// Read receipts are written independently of task snapshots.
+    pub fn seen_task_completions(&self) -> io::Result<HashMap<Uuid, Uuid>> {
+        self.with_reader(|connection| {
+            let mut query = connection.prepare(
+                "SELECT id, seen_task_completion FROM sessions WHERE seen_task_completion IS NOT NULL",
+            ).map_err(to_io_error)?;
+            let rows = query.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(to_io_error)?;
+            let mut seen = HashMap::new();
+            for row in rows {
+                let (session, turn) = row.map_err(to_io_error)?;
+                if let (Ok(session), Ok(turn)) = (Uuid::parse_str(&session), Uuid::parse_str(&turn)) {
+                    seen.insert(session, turn);
+                }
+            }
+            Ok(seen)
+        })
+    }
+
+    pub fn set_task_completion_read(
+        &self,
+        session: Uuid,
+        completion: waku_protocol::model::TaskCompletion,
+        read: bool,
+    ) -> io::Result<()> {
+        let summary = serde_json::to_string(&completion).map_err(to_io_error)?;
+        let changed = self
+            .open()?
+            .execute(
+                "UPDATE sessions SET seen_task_completion = ?2, task_completion = ?3 WHERE id = ?1",
+                params![
+                    session.to_string(),
+                    read.then(|| completion.turn_id.to_string()),
+                    summary
+                ],
+            )
+            .map_err(to_io_error)?;
+        if changed == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "task is not persisted yet",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn submission_accepted(&self, session_id: Uuid, submission_id: Uuid) -> io::Result<bool> {
         self.with_reader(|connection| {
             connection.query_row(
@@ -3430,6 +3476,7 @@ type SessionColumns = (
     Option<String>,
     Option<String>,
     bool,
+    Option<String>,
 );
 
 const SESSION_COLUMNS_QUERY: &str =
@@ -3437,7 +3484,7 @@ const SESSION_COLUMNS_QUERY: &str =
                         created_at, updated_at, last_reply_at, archived_at, pinned_at,
                         dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
                         agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created
+                        friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created, task_completion
                  FROM sessions";
 
 fn session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionColumns> {
@@ -3473,6 +3520,7 @@ fn session_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionColumns> 
         row.get::<_, Option<String>>(28)?,
         row.get::<_, Option<String>>(29)?,
         row.get::<_, bool>(30)?,
+        row.get::<_, Option<String>>(31)?,
     ))
 }
 
@@ -3529,6 +3577,7 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         work_activity,
         spawn_group_root,
         agent_created,
+        task_completion,
     ) = row;
     // The column duplicates the detail blob's workspace so list rows can show
     // it. Rows migrated before the column existed or whose JSON fails to parse
@@ -3586,6 +3635,8 @@ fn session_skeleton(row: SessionColumns) -> Option<AgentSession> {
         created_at: created_at as u64,
         updated_at: updated_at as u64,
         last_reply_at: last_reply_at.map(|at| at as u64),
+        task_completion: task_completion.and_then(|value| serde_json::from_str(&value).ok()),
+        seen_task_completion: None,
         archived_at: archived_at.map(|at| at as u64),
         pinned_at: pinned_at.map(|at| at as u64),
         dormant_at: dormant_at.map(|at| at as u64),
@@ -4633,8 +4684,8 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          created_at, updated_at, last_reply_at, archived_at, pinned_at,
          dormant_at, dormant_exempt_until, landed_at, workspace, side_chat_of,
          agent_rename_allowed, boss_managed, planning, runtime_event_cursor,
-         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created
-     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)
+         friend_peer_id, friend_peer_name, reasoning_effort, config_activation, metadata_revision, history_generation, task_configuration, work_activity, spawn_group_root, agent_created, task_completion
+     ) VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)
      ON CONFLICT(id) DO UPDATE SET
          project_id    = excluded.project_id,
          title         = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.title ELSE sessions.title END,
@@ -4645,6 +4696,12 @@ const UPSERT_SESSION: &str = "INSERT INTO sessions(
          created_at    = excluded.created_at,
          updated_at    = excluded.updated_at,
          last_reply_at = excluded.last_reply_at,
+         task_completion = CASE
+             WHEN excluded.history_generation > sessions.history_generation THEN excluded.task_completion
+             WHEN excluded.history_generation < sessions.history_generation THEN sessions.task_completion
+             WHEN COALESCE(json_extract(excluded.task_completion, '$.turn_count'), 0) >=
+                  COALESCE(json_extract(sessions.task_completion, '$.turn_count'), 0)
+             THEN excluded.task_completion ELSE sessions.task_completion END,
          archived_at   = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.archived_at ELSE sessions.archived_at END,
          pinned_at     = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.pinned_at ELSE sessions.pinned_at END,
          dormant_at    = CASE WHEN excluded.metadata_revision >= sessions.metadata_revision THEN excluded.dormant_at ELSE sessions.dormant_at END,
@@ -4812,6 +4869,10 @@ fn session_params(session: &AgentSession) -> Vec<rusqlite::types::Value> {
             .spawn_group_root
             .map_or(Value::Null, |id| Value::Text(id.to_string())),
         Value::Integer(i64::from(session.agent_created)),
+        session
+            .task_completion
+            .and_then(|completion| serde_json::to_string(&completion).ok())
+            .map_or(Value::Null, Value::Text),
     ]
 }
 
