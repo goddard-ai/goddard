@@ -478,7 +478,7 @@ impl BossChatReading {
                 }
                 EventContent::Answer { text, .. } | EventContent::Planning { text, .. }
                 | EventContent::Blocker { text, .. } | EventContent::Decision { text }
-                | EventContent::Outcome { text } if text.trim().is_empty() => continue,
+                | EventContent::Outcome { text, .. } if text.trim().is_empty() => continue,
                 _ => {}
             }
             // Employee events link to the original request even for a follow-up.

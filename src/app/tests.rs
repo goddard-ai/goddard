@@ -17490,7 +17490,7 @@ mod live_employee_approvals {
             task_id: Some(ids.first),
             parent_id: None,
             outcome_id: None,
-            content: EventContent::Outcome { text: format!("Result {index}") },
+            content: EventContent::Outcome { completion: None, text: format!("Result {index}") },
         }).collect();
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
         update_app(vcx, &view, |waku, window, cx| {
