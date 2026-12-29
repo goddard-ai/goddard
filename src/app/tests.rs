@@ -12520,6 +12520,79 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn new_task_shortcut_uses_the_active_task_project_and_can_open_boss_chat(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (_env, dir) = isolated_env();
+        let project = Project::from_path(dir.join("task-project"));
+        let focused_project = Project::from_path(dir.join("focused-project"));
+        let mut task = AgentSession::new(project.id, ProviderKind::Codex);
+        task.begin_turn("A regular task");
+        task.finish_active_turn(TurnStatus::Completed);
+        task.detail_loaded = true;
+        let task_id = task.id;
+        let boss_project = Project::from_path(dir.join("boss-project"));
+        let mut boss_chat = AgentSession::new(boss_project.id, ProviderKind::Codex);
+        boss_chat.boss_managed = true;
+        boss_chat.detail_loaded = true;
+        let boss_id = boss_chat.id;
+        let mut boss = boss_state(None, Vec::new());
+        boss.identity.id = boss_project.id;
+        let daemon = FakeDaemon::start(dir, project.clone(), vec![task.clone()], boss.clone());
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::Boss {
+                operation: waku_client::boss::BossOperation::Open { .. },
+            } => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Boss {
+                    result: waku_client::boss::BossResult::Session {
+                        session: Box::new(boss_chat.clone()),
+                        project: Box::new(boss_project.clone()),
+                    },
+                },
+            }),
+            _ => None,
+        }));
+        let supervisor = DaemonSupervisor::connect(&daemon.address, "test-token".into()).unwrap();
+        let (view, vcx) = test_app(cx, supervisor);
+        let project_id = project.id;
+        update_app(vcx, &view, |waku, window, cx| {
+            crate::bind_keys(cx);
+            waku.state.boss_experiment_enabled = true;
+            waku.boss_ui
+                .states
+                .insert(waku_client::DaemonKey::Local, boss);
+            waku.state.sessions = vec![task];
+            waku.state.projects = vec![project, focused_project.clone()];
+            waku.state.selected_session = Some(task_id);
+            waku.state.selected_project = Some(project_id);
+            waku.focus_project(focused_project.id, cx);
+            window.focus(&waku.composer_focus(cx), cx);
+            cx.notify();
+        });
+
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        vcx.simulate_keystrokes("secondary-n");
+        read_app(vcx, &view, |waku| {
+            let draft = waku.selected_session().unwrap();
+            assert_eq!(draft.project_id, project_id);
+            assert_ne!(draft.id, task_id);
+            assert!(!draft.has_started());
+        });
+
+        vcx.simulate_keystrokes("secondary-n");
+        wait_for(vcx, &view, |waku| waku.project_switcher.is_open());
+        for _ in 0..2 {
+            vcx.update(|window, cx| window.simulate_next_frame(cx));
+            vcx.run_until_parked();
+        }
+        vcx.simulate_input("Boss");
+        vcx.simulate_keystrokes("enter");
+        wait_for(vcx, &view, |waku| {
+            waku.state.selected_session == Some(boss_id)
+        });
+    }
+
+    #[gpui::test]
     fn boss_project_switcher_attaches_context_to_one_submission(cx: &mut gpui::TestAppContext) {
         cx.skip_drawing();
         let (_env, dir) = isolated_env();

@@ -489,17 +489,20 @@ impl Waku {
             self.chat_with_boss(key, cx);
             return;
         }
-        // ⌘N lands wherever the user worked most recently: a boss chat
-        // messaged since the last New Task start wins over the page. On
-        // the Boss chat itself the chord opens the project switcher.
-        if self.boss_chat_key().is_some() && self.session_surface_active() {
-            if self.open_boss_chat_project_switcher(window, cx) {
+        if self.session_surface_active() {
+            if self.boss_chat_key().is_some() {
+                if self.open_boss_chat_project_switcher(window, cx) {
+                    return;
+                }
+            } else if self.main_screen(self.live_deliverable_page().is_some())
+                == render::MainScreen::Session
+                && let Some(session) = self.selected_session()
+                && (session.has_started() || session.is_busy())
+                && !self.session_is_boss_managed(session)
+            {
+                self.open_new_task_for_project(Some(session.project_id), window, cx);
                 return;
             }
-        } else if let Some(key) = self.boss_message_outranks_new_task() {
-            self.settings_page = None;
-            self.chat_with_boss(key, cx);
-            return;
         }
         // The chord shares ⌘N with New Session; when no draft can take
         // the switcher, let the keystroke fall through to it.
@@ -773,10 +776,55 @@ impl Waku {
         )
     }
 
+    fn draft_boss_picker_ids(&self, query: &str) -> Vec<Uuid> {
+        if !self.state.boss_experiment_enabled {
+            return Vec::new();
+        }
+        let search = ProjectSearch::new(query);
+        let mut matcher = Matcher::new(nucleo_matcher::Config::DEFAULT);
+        let mut utf32 = Vec::new();
+        let mut bosses = self.boss_ui.states.values().collect::<Vec<_>>();
+        bosses.sort_by(|left, right| {
+            (&left.identity.name, left.identity.id).cmp(&(&right.identity.name, right.identity.id))
+        });
+        bosses
+            .into_iter()
+            .filter(|state| {
+                query.trim().is_empty()
+                    || search
+                        .score(
+                            &format!("{} {}", state.identity.name, tr!("boss.history_kind_boss")),
+                            &mut matcher,
+                            &mut utf32,
+                        )
+                        .is_some()
+            })
+            .map(|state| state.identity.id)
+            .collect()
+    }
+
+    fn project_switcher_boss_key(
+        &self,
+        target: ProjectSwitcherTarget,
+        project_id: Uuid,
+    ) -> Option<waku_client::DaemonKey> {
+        if target == ProjectSwitcherTarget::Draft {
+            if !self.state.boss_experiment_enabled {
+                return None;
+            }
+            return self
+                .boss_ui
+                .states
+                .iter()
+                .find_map(|(key, state)| (state.identity.id == project_id).then_some(*key));
+        }
+        self.boss_key_for_project(project_id)
+    }
+
     /// The project pool a switcher target lists. The ⌘T terminal picker's
     /// rows are the registered durable projects — the same source the
-    /// composer's `@` project mentions draw from — while the task-flavored
-    /// targets also row in each live boss chat as a destination.
+    /// composer's `@` project mentions draw from — while the Boss Chat target
+    /// also includes live Boss conversations.
     fn project_switcher_pool(
         &self,
         target: ProjectSwitcherTarget,
@@ -803,12 +851,9 @@ impl Waku {
             .filter(|project| !exclude_projectless || !project.is_projectless())
             .cloned()
             .collect();
-        // A New Task destination can also be the boss's own page: each live
-        // boss chat rows in like a project, ranked by its chat's recency.
-        if matches!(
-            target,
-            ProjectSwitcherTarget::Draft | ProjectSwitcherTarget::BossChat
-        ) {
+        // Boss Chat keeps its recent destinations. New Task lists Boss
+        // separately so it is available before its workspace is opened.
+        if target == ProjectSwitcherTarget::BossChat {
             projects.extend(self.boss_switcher_projects());
         }
         projects
@@ -826,14 +871,17 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> bool {
         let projects = self.project_switcher_pool(target, exclude_projectless);
-        let project_ids = if target.is_new_task_picker() {
+        let mut project_ids = if target.is_new_task_picker() {
             ordered_project_ids(None, &self.state.recent_projects, &projects)
         } else {
             let recent = self.task_switcher.recent_project_ids(&self.state.sessions);
             ordered_project_ids(current_project, &recent, &projects)
         };
-        let ordered = picker_ids(&project_ids, target);
         let highlighted = initial_picker_highlight(&project_ids, target);
+        if target == ProjectSwitcherTarget::Draft {
+            project_ids.splice(..0, self.draft_boss_picker_ids(""));
+        }
+        let ordered = picker_ids(&project_ids, target);
         if highlighted.is_none() && (projects.is_empty() || !target.is_new_task_picker()) {
             return false;
         }
@@ -927,8 +975,16 @@ impl Waku {
             self.home_directory.as_deref(),
             query,
         );
+        let boss_ids = if self.project_switcher.target == ProjectSwitcherTarget::Draft
+            && !query.trim().is_empty()
+        {
+            self.draft_boss_picker_ids(query)
+        } else {
+            Vec::new()
+        };
         let ordered = matching_action_ids(query, self.project_switcher.target)
             .into_iter()
+            .chain(boss_ids)
             .chain(project_ids)
             .collect();
         self.project_switcher.ordered_project_ids = ordered;
@@ -1143,7 +1199,7 @@ impl Waku {
         // A boss row is a destination, not a project pick — committing it
         // opens that boss's chat from either New Task flavored target.
         if let Some(project_id) = selected
-            && let Some(key) = self.boss_key_for_project(project_id)
+            && let Some(key) = self.project_switcher_boss_key(target, project_id)
         {
             self.chat_with_boss(key, cx);
             if let Some(previous_focus) = previous_focus {
@@ -1265,6 +1321,11 @@ impl Waku {
             return div().into_any_element();
         };
         let theme = Theme::current(cx);
+        let kind = if self.project_switcher.target == ProjectSwitcherTarget::Draft {
+            tr!("boss.history_kind_boss")
+        } else {
+            tr!("boss.group")
+        };
         let highlighted = self.project_switcher.highlighted_project_id == Some(project_id);
         div()
             .id(SharedString::from(format!("project-switcher-boss-{key:?}")))
@@ -1313,7 +1374,7 @@ impl Waku {
                     .flex_none()
                     .ui_text(TextRole::Detail)
                     .text_color(theme.text_tertiary)
-                    .child(tr!("boss.group")),
+                    .child(kind),
             )
             .into_any_element()
     }
@@ -1534,7 +1595,7 @@ impl Waku {
                 if *project_id == TEMPORARY_CHAT_PICKER_ID {
                     return Some(self.render_temporary_chat_entry(cx));
                 }
-                self.boss_key_for_project(*project_id)
+                self.project_switcher_boss_key(self.project_switcher.target, *project_id)
                     .map(|key| self.render_project_switcher_boss_entry(key, *project_id, cx))
             })
             .collect::<Vec<_>>();

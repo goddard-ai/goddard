@@ -4393,10 +4393,20 @@ impl Waku {
         // On the Projects page the destination is the project on screen,
         // not the session the page covers — the page keeps it selected
         // underneath like every other page does.
-        let current_project = self
+        let project_id = self
             .projects_page
             .or(self.focused_project_id())
-            .or(self.state.selected_project)
+            .or(self.state.selected_project);
+        self.open_new_task_for_project(project_id, window, cx);
+    }
+
+    pub(super) fn open_new_task_for_project(
+        &mut self,
+        project_id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_project = project_id
             .and_then(|id| self.state.projects.iter().find(|project| project.id == id))
             .map(|project| (project.id, project.is_projectless()));
         match current_project {

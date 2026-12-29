@@ -1,0 +1,1 @@
+- Pressing ⌘N in a task opens New Task in that project. Pressing it again opens the project picker, where you can also choose Boss Chat.

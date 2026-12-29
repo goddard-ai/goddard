@@ -3134,10 +3134,7 @@ impl Waku {
         self.boss_key_for_project(session.project_id)
     }
 
-    /// ⌘N's recency stamps: a user send to a boss chat marks that boss the
-    /// fresher destination; one that starts a New Task draft marks the page
-    /// instead. Callers gate on `!submission.hidden`, so system nudges and
-    /// continuations never count as either.
+    /// Keep the project picker ordered by access after a visible user send.
     pub(super) fn note_user_message_target(&mut self, session_id: Uuid) {
         if let Some(project_id) = self
             .state
@@ -3148,33 +3145,6 @@ impl Waku {
         {
             self.state.record_project_access(project_id);
         }
-
-        let boss_key = self
-            .boss_ui
-            .states
-            .iter()
-            .find_map(|(key, state)| (state.session_id == Some(session_id)).then_some(*key));
-        if let Some(key) = boss_key {
-            self.boss_last_message = Some((key, unix_time()));
-            return;
-        }
-        let draft_started = self.state.sessions.iter().any(|session| {
-            session.id == session_id
-                && !session.has_started()
-                && !session.is_side_chat()
-                && !self.session_is_boss_managed(session)
-        });
-        if draft_started {
-            self.new_task_last_started_at = Some(unix_time());
-        }
-    }
-
-    /// The daemon whose boss chat a user message last landed on, when it is
-    /// fresher than the last task the user started from the New Task page —
-    /// ⌘N's tie-break between the two destinations.
-    pub(super) fn boss_message_outranks_new_task(&self) -> Option<DaemonKey> {
-        let (key, at) = self.boss_last_message?;
-        (at > self.new_task_last_started_at.unwrap_or(0)).then_some(key)
     }
 
     /// The boss a project-list row stands for: boss workspaces live outside
