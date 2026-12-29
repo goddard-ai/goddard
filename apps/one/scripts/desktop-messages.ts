@@ -259,6 +259,8 @@ const keys = [
   'github.state_all',
   'github.back_to_list',
   'github.refresh',
+  'github.loading_media',
+  'speed_reader.image',
   'github.commits',
   'github.no_commits',
   'github.more_commits',

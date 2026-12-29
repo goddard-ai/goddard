@@ -1,0 +1,1 @@
+- One displays GitHub uploads in issue and pull request threads, with image previews, video links and readable details sections.

@@ -3114,6 +3114,11 @@
     "ja": "コメントを送信",
     "zh-CN": "发表评论"
   },
+  "github.loading_media": {
+    "en": "Loading media…",
+    "ja": "メディアを読み込み中…",
+    "zh-CN": "正在加载媒体…"
+  },
   "project.new_project": {
     "en": "New project…",
     "ja": "新規プロジェクト…",
@@ -6318,6 +6323,11 @@
     "en": "Friends",
     "ja": "フレンド",
     "zh-CN": "好友"
+  },
+  "speed_reader.image": {
+    "en": "Image",
+    "ja": "画像",
+    "zh-CN": "图片"
   },
   "keyboard_options.choose_model": {
     "en": "Choose a model",
