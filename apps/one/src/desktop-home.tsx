@@ -555,6 +555,7 @@ function DesktopWorkspace() {
     friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
+    githubBrowser: false,
     dormantAfterDays: 7 as number | null,
   })
   const [defaults] = useState(() => routingDefaults(desktopPreferencesOwner))
@@ -9839,6 +9840,7 @@ function DesktopWorkspace() {
           previewTaskId={remoteSelected ? undefined : viewedTask?.id}
           projects={projects}
           gitContext={{
+            githubBrowser: desktopPreferences.githubBrowser,
             selected: focusedProjectId ?? (remoteSelected ? undefined : viewedTask?.project_id),
             projects: allOrdinaryProjects,
             tasks: taskState?.sessions ?? [],

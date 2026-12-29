@@ -2934,6 +2934,11 @@
     "ja": "%{count} 件選択中",
     "zh-CN": "已选择 %{count} 项"
   },
+  "projects.open_pull_request": {
+    "en": "Open pull request",
+    "ja": "プルリクエストを開く",
+    "zh-CN": "打开拉取请求"
+  },
   "projects.not_a_repo": {
     "en": "This project is not a git repository",
     "ja": "このプロジェクトは Git リポジトリではありません",

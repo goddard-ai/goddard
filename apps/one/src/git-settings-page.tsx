@@ -5,7 +5,11 @@ import { useSnapshot } from 'onyxia/valtio'
 import { repositoryRemotes } from './git-settings-remotes'
 import { useState, useMemo, useEffect, useContext, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { One } from 'one'
-import { VirtualList } from 'one/ui'
+import { Tooltip, VirtualList } from 'one/ui'
+import { NSWorkspace } from 'one/macos/AppKit'
+import { branchPullRequests } from './git-branch-pulls'
+import { requestClass } from './sidebar-pull-request'
+import rowStyles from './task-row.style'
 import { createButton } from 'onyxia/pandacss'
 import type { AgentSession, WakuClient } from '@waku/client'
 import type { ShareProject } from './friend-sharing'
@@ -25,9 +29,17 @@ import styles from './git-settings-page.style'
 
 const Action = createButton(() => styles.action)
 const Remote = createButton(() => styles.remote)
-const Row = createButton(() => styles.line)
+const Row = createButton(() => styles.selectRow)
+const PullLink = createButton(() => styles.pullLink)
+const pullColors = {
+  open: rowStyles.pullOpen,
+  draft: rowStyles.pullDraft,
+  closed: rowStyles.pullClosed,
+  merged: rowStyles.pullMerged,
+}
 const tabs = ['worktrees', 'branches'] as const
 export type GitContext = {
+  githubBrowser: boolean
   projects: readonly ShareProject[]
   selected?: string | null
   tasks: readonly AgentSession[]
@@ -88,6 +100,7 @@ export function GitSettingsPage({
     <RepositoryRows
       key={scope}
       header={header}
+      githubBrowser={context.githubBrowser}
       widths={gitColumnWidths(tab, sizes[scope])}
       resize={(column, width) =>
         setSizes((previous) => ({ ...previous, [scope]: { ...previous[scope], [column]: width } }))
@@ -105,6 +118,7 @@ export function GitSettingsPage({
 }
 
 function RepositoryRows({
+  githubBrowser,
   header,
   widths,
   resize,
@@ -117,6 +131,7 @@ function RepositoryRows({
   tab,
   tasks,
 }: {
+  githubBrowser: boolean
   header: ReactNode
   widths: ColumnWidths
   resize(column: GitColumn, width: number): void
@@ -150,6 +165,23 @@ function RepositoryRows({
   }>()
   const [copyError, setCopyError] = useState(false)
   const connected = !!client?.connected
+  const [pulls, setPulls] = useState<{
+    client: WakuClient
+    byHead: Awaited<ReturnType<typeof branchPullRequests>>
+  }>()
+  useEffect(() => {
+    if (!client || !connected || tab !== 'branches' || !githubBrowser) {
+      setPulls(undefined)
+      return
+    }
+    let current = true
+    void branchPullRequests(client, cwd, githubBrowser).then((byHead) => {
+      if (current) setPulls({ client, byHead })
+    })
+    return () => {
+      current = false
+    }
+  }, [client, connected, cwd, tab, githubBrowser, revision, remoteRevision])
   useEffect(() => {
     if (!client || !connected) {
       update(undefined)
@@ -306,11 +338,25 @@ function RepositoryRows({
                   </Remote>
                 )
               const updated = row.entry.lastCommitAt
+              const pull =
+                row.kind === 'branch' && githubBrowser && pulls?.client === client
+                  ? pulls?.byHead.get(row.entry.name)
+                  : undefined
+              const selected = selection.keys.has(row.key)
               return (
-                <Row
-                  aria-pressed={selection.keys.has(row.key)}
-                  onClick={(event) => select(selectGitRow(selection, keys, row.key, event))}
-                >
+                <div className={styles.line} data-selected={selected}>
+                  <Row
+                    aria-pressed={selected}
+                    aria-label={
+                      row.kind === 'worktree'
+                        ? [row.entry.path, row.entry.branch ?? row.entry.head].join(' ')
+                        : [
+                            (row.entry.remote ? row.entry.remote + '/' : '') + row.entry.name,
+                            row.entry.lastCommitSubject,
+                          ].join(' ')
+                    }
+                    onClick={(event) => select(selectGitRow(selection, keys, row.key, event))}
+                  />
                   <div className={styles.icon}>
                     {row.kind === 'worktree' ? commandIcons.folder(13) : commandIcons.git_branch(13)}
                   </div>
@@ -354,7 +400,35 @@ function RepositoryRows({
                           </span>
                         )}
                       </span>
-                      <span style={{ width: widths.pull_request }} />
+                      <span style={{ width: widths.pull_request }}>
+                        {pull && (
+                          <Tooltip.Root>
+                            <Tooltip.Trigger
+                              render={
+                                <PullLink
+                                  aria-label={
+                                    t('projects.open_pull_request') +
+                                    ' #' +
+                                    pull.number +
+                                    ' ' +
+                                    pull.title
+                                  }
+                                  onClick={() => NSWorkspace.shared.open(pull.url)}
+                                />
+                              }
+                            >
+                              <span className={pullColors[requestClass(pull)]}>#{pull.number}</span>
+                            </Tooltip.Trigger>
+                            <Tooltip.Popup
+                              className={rowStyles.pullTooltip}
+                              side="bottom"
+                              sideOffset={6}
+                            >
+                              {t('projects.open_pull_request')}
+                            </Tooltip.Popup>
+                          </Tooltip.Root>
+                        )}
+                      </span>
                       <span style={{ width: widths.divergence }} className={styles.divergence}>
                         {!!(row.entry.ahead || row.entry.behind) && (
                           <>
@@ -371,7 +445,7 @@ function RepositoryRows({
                   <span style={{ width: widths.updated }}>
                     {updated != null && sidebarAge(updated * 1000, Date.now(), locale)}
                   </span>
-                </Row>
+                </div>
               )
             }}
           />

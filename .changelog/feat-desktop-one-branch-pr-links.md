@@ -1,0 +1,1 @@
+- In the One desktop preview, open a branch’s pull request directly from Settings → Git when GitHub browsing is enabled.

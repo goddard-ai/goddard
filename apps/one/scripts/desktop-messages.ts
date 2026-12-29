@@ -265,6 +265,7 @@ const keys = [
   'projects.col_changes',
   'projects.col_tasks',
   'projects.col_pull_request',
+  'projects.open_pull_request',
   'projects.col_divergence',
   'projects.col_last_commit',
   'projects.col_updated',
