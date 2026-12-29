@@ -336,3 +336,15 @@ test('copy working directory follows the workspace profile in the composer and d
     expect(custom.match({ ...cmd('g'), metaKey: false, ctrlKey: true }, terminal)).toBe('copy-directory')
   }
 })
+
+test('Open Settings uses the same configured binding in the workspace and terminal', () => {
+  const defaults = terminalShortcutMatcher(profile())
+  const disabled = terminalShortcutMatcher(profile({ command_id: 'app.open_settings', operation: 'unbind' }))
+  expect(workspaceShortcutHint(defaults.bindings, 'settings')).toBe('⌘,')
+  expect(workspaceShortcutHint(disabled.bindings, 'settings')).toBeUndefined()
+  for (const terminal of [true, false]) {
+    expect(defaults.match(cmd(','), terminal)).toBe('settings')
+    expect(defaults.match(cmd(','), terminal, 'palette')).toBeNull()
+    expect(disabled.match(cmd(','), terminal)).toBeNull()
+  }
+})

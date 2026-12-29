@@ -1,0 +1,1 @@
+- In One, open General settings with ⌘, or use Command-K to find settings pages and individual controls.

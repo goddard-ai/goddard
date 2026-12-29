@@ -291,6 +291,8 @@ import { readRecentPrompts, recordRecentPrompt } from './recent-prompts'
 import { PromptTemplateDialog } from './prompt-template-dialog'
 import { revealPromptTemplates } from './prompt-template-files.macos'
 import { CustomCommandsPage } from './custom-commands-page'
+import type { SettingsVisit } from './palette-settings'
+import { useDesktopExperiments } from './desktop-experiments'
 import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
@@ -523,7 +525,7 @@ function DesktopWorkspace() {
   const favorites = useMemo(
     () => ({
       routing: desktopPreferences.routing,
-      openJev: () => setDaemonSettings('jev'),
+      openJev: () => setDaemonSettings({ page: 'jev' }),
       defaults,
       slots: desktopPreferences.favorites,
       saveSlots(slots: FavoriteSlot[]) {
@@ -1004,7 +1006,7 @@ function DesktopWorkspace() {
   )
   const listener = useMemo(createMacManagedListener, [])
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
-  const [daemonSettings, setDaemonSettings] = useState<'hosts' | 'add' | 'experiments' | 'friends' | 'jev' | null>(null)
+  const [daemonSettings, setDaemonSettings] = useState<SettingsVisit | null>(null)
   const [watch, setWatch] = useState<WatchList>()
   const watching = watch && watch.client === connectedClient && desktopPreferences.friendsEnabled
     ? watch : undefined
@@ -6164,8 +6166,9 @@ function DesktopWorkspace() {
     openGithubDraft(item, remote, { prompt: prompt + note, fixBranch: fetched.branch })
   }
   const wireframeCwd = remoteSelected ? remoteTaskFileScope?.cwd : gitCwd
+  const experiments = useDesktopExperiments(connectedClient)
   const { enabled: wireframesEnabled, requests: wireframes, revision: wireframeRevision } =
-    useWireframeRequests(connectedClient, remoteWorkspace)
+    useWireframeRequests(connectedClient, remoteWorkspace, experiments.wireframes)
   const [requestedPlan, setRequestedPlan] = useState<{
     client: WakuClient; session: string; path: string; reveal: () => boolean
   } | null>(null)
@@ -6414,6 +6417,10 @@ function DesktopWorkspace() {
     if (fileFinderOpen || remoteFinderOpen) return
     if (action === 'run-script') return openProjectScripts(terminalId)
     if (daemonSettings && !(action === 'save' && projectFile && previewOwner)) return
+    if (action === 'settings') {
+      if (workspaceCatalogs.current) setDaemonSettings({ page: 'general' })
+      return
+    }
     if (action === 'copy-directory') {
       runTaskShortcut(action)
       return
@@ -7450,7 +7457,7 @@ function DesktopWorkspace() {
             <div className="error-message">No projects are available in this daemon.</div>
           )}
         </div>
-        <TransferIndicator open={() => setDaemonSettings('friends')} />
+        <TransferIndicator open={() => setDaemonSettings({ page: 'friends' })} />
         </aside>
       </SidebarOptionProvider>}
 
@@ -9408,7 +9415,7 @@ function DesktopWorkspace() {
           listener={daemonConfig.kind === 'unconfigured' ? listener : null}
           external={daemonConfig.kind === 'external'}
           resolveAlert={resolveFriendAlert}
-          initialJev={daemonSettings === 'jev'}
+          initial={daemonSettings}
           routingMode={desktopPreferences.routing}
           changeRoutingMode={(mode) => {
             if (!defaults.setMode(browserComposerPreferenceStorage(), mode)) return false
@@ -9420,7 +9427,6 @@ function DesktopWorkspace() {
             }
             return true
           }}
-          initialFriends={daemonSettings === 'friends'}
           localFiles={daemonConfig.kind === 'unconfigured'}
           openFriendChat={async (id) => {
             if (connectedClientRef.current !== connectedClient) return false
@@ -9428,8 +9434,6 @@ function DesktopWorkspace() {
             setDaemonSettings(null)
             return true
           }}
-          initialExperiments={daemonSettings === 'experiments'}
-          add={daemonSettings === 'add'}
           catalogs={workspaceCatalogs.current}
           onCustomCommands={() => {
             setDaemonSettings(null)
@@ -9572,8 +9576,16 @@ function DesktopWorkspace() {
             open: browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
-          onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings('add') : undefined}
-          onDaemonSettings={remoteWorkspace ? setDaemonSettings : undefined}
+          onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings({ page: 'daemon', add: true }) : undefined}
+          settings={remoteWorkspace ? {
+            open: setDaemonSettings,
+            friends: desktopPreferences.friendsEnabled,
+            computerUse: experiments.computerUse,
+            sound: desktopPreferences.completionSoundEnabled,
+            external: daemonConfig.kind === 'external',
+            listener: daemonConfig.kind === 'unconfigured' && !!listener,
+            commands: connectedClient?.connected ? () => setCustomCommandsPage('list') : undefined,
+          } : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}
           terminalBindings={terminalKeys.current?.bindings}

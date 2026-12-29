@@ -107,6 +107,7 @@ export function jevSections(
       query,
       desktopText(locale, 'jev.tab_automation'),
       desktopText(locale, 'jev.group_prompts'),
+      desktopText(locale, 'auto_prompts.title'),
       name,
       prompt,
     )

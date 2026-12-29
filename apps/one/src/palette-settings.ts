@@ -1,0 +1,158 @@
+import { computerRows, matchingComputerRows } from './computer-settings'
+import { gitExperiments, sessionExperiments, switchCards } from './daemon-settings'
+import { desktopText, type DesktopLocale } from './desktop-language'
+import { friendsExperiment } from './friend-settings'
+import { gitCardsByField } from './git-experiments'
+
+export type SettingsPage =
+  'general' | 'providers' | 'terminal' | 'jev' | 'computer' | 'friends' | 'daemon' | 'experiments'
+
+export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
+
+export type PaletteSettings = {
+  computerUse: boolean
+  friends: boolean
+  sound: boolean
+  external: boolean
+  listener: boolean
+  open(visit: SettingsVisit): void
+  commands?: () => void
+}
+
+type Page = SettingsPage | 'commands'
+type Setting = {
+  id: string
+  page: Page
+  label: string
+  keywords: string
+  group?: string
+  query?: string
+}
+
+const pages = [
+  ['general', 'settings.general', 'settings preferences general local privacy updates'],
+  ['providers', 'settings.providers', 'settings preferences providers agents models cli'],
+  [
+    'commands',
+    'settings.commands',
+    'settings preferences custom commands terminal shell run script palette',
+  ],
+  [
+    'terminal',
+    'settings.terminal',
+    'settings preferences terminal shell font size link modifier click copy select',
+  ],
+  [
+    'daemon',
+    'settings.daemon',
+    'settings preferences daemon server remote web network origin token port',
+  ],
+  [
+    'computer',
+    'settings.computer_use',
+    'settings preferences computer use accessibility screen recording',
+  ],
+  [
+    'jev',
+    'settings.jev',
+    'settings preferences jev typesafe eval evaluation model auto routing router backend',
+  ],
+  [
+    'experiments',
+    'settings.experiments',
+    'settings preferences experiments experimental beta opt in unfinished preview',
+  ],
+  [
+    'friends',
+    'command_palette.manage_friends',
+    'friends requests transfers sharing sync manage settings',
+  ],
+] as const
+
+// Use the same title as the destination's search field. Only include settings
+// backed by a rendered control in One.
+const titles = {
+  general: [
+    'settings.default_workspace',
+    'settings.new_worktree_base',
+    'settings.sync_strategy',
+    'settings.auto_fetch_remotes',
+    'settings.sync_conflict_handling',
+    'settings.land_conflict_handling',
+    'settings.land_commit_reminder',
+    'settings.finished_turn_notification',
+    'settings.waiting_input_notification',
+    'settings.completion_sound',
+    'settings.new_worktree_sync_default_branch',
+  ],
+  terminal: [
+    'settings.terminal_font_size',
+    'settings.terminal_mouse_mode_click',
+    'settings.terminal_link_modifier',
+    'settings.terminal_copy_on_select',
+  ],
+  providers: ['providers.coding_agents', 'inference.providers'],
+  jev: [
+    'routing.backend',
+    'routing.credential',
+    'suggestions.move_fast_title',
+    'auto_prompts.title',
+  ],
+} as const
+
+export function paletteSettings(
+  locale: DesktopLocale,
+  access: PaletteSettings,
+  searching: boolean,
+) {
+  const rows: Setting[] = []
+  for (const [page, key, keywords] of pages) {
+    if (
+      (page === 'friends' && !access.friends) ||
+      (page === 'computer' && !access.computerUse) ||
+      (page === 'commands' && !access.commands)
+    )
+      continue
+    const group = desktopText(locale, key)
+    rows.push({ id: page + '-settings', page, label: group, keywords })
+    if (!searching) continue
+    function setting(field: string, label: string) {
+      rows.push({
+        id: 'setting:' + page + ':' + field,
+        page,
+        label,
+        group,
+        query: label,
+        keywords: label + ' settings preferences ' + group,
+      })
+    }
+    if (page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
+      for (const field of titles[page])
+        setting(field, desktopText(locale, field, { modifier: '⌘' }))
+      if (page === 'general' && access.sound) {
+        for (const field of [
+          'settings.completion_sound_starred',
+          'settings.completion_sound_name',
+          'settings.completion_sound_volume',
+        ] as const)
+          setting(field, desktopText(locale, field))
+      }
+    } else if (page === 'daemon') {
+      if (access.external) setting('external', 'External daemon')
+      else if (access.listener) setting('expose', 'Expose managed daemon')
+      setting('hosts', 'Remote hosts')
+      setting('awake', switchCards.keep_awake.label)
+    } else if (page === 'computer') {
+      const available = matchingComputerRows('', !access.external)
+      for (const field of Object.keys(available) as (keyof typeof available)[])
+        if (available[field]) setting(field, computerRows[field].title)
+    } else if (page === 'experiments') {
+      // The destination checks the saved warning acknowledgement before
+      // applying any filter. This list never changes the experiment itself.
+      for (const field of sessionExperiments('', true)) setting(field, switchCards[field].label)
+      for (const field of gitExperiments('', true)) setting(field, gitCardsByField[field].label)
+      setting('friends', friendsExperiment.label)
+    }
+  }
+  return rows
+}

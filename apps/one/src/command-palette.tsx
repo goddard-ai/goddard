@@ -30,6 +30,7 @@ import {
   paletteTaskMatch,
   paletteTaskTitle,
 } from './palette-task-search'
+import { paletteSettings, type PaletteSettings } from './palette-settings'
 import { unarchiveResults } from './palette-unarchive'
 import { paletteProjectIds, paletteSearchJobs, searchPaletteMessages } from './palette-message-search'
 import type { RemotePaletteTask } from './remote-palette'
@@ -109,7 +110,7 @@ export function CommandPalette({
   recentPrompts,
   onRestoreRecentPrompt,
   onAddRemoteHost,
-  onDaemonSettings,
+  settings,
   onGoToInbox,
   identifiers,
   onCopyIdentifier,
@@ -163,7 +164,7 @@ export function CommandPalette({
   recentPrompts?: readonly ComposerDraft[]
   onRestoreRecentPrompt?: (draft: ComposerDraft) => void
   onAddRemoteHost?: () => void
-  onDaemonSettings?: (page: 'hosts' | 'experiments') => void
+  settings?: PaletteSettings
   onGoToInbox?: () => void
   identifiers?: readonly TaskIdentifier[]
   onCopyIdentifier(item: TaskIdentifier): void
@@ -727,32 +728,26 @@ export function CommandPalette({
           },
           'go to inbox notifications github review queue',
         )
-      if (onDaemonSettings)
-        add(
-          'daemon-settings',
-          'Daemon',
-          'Settings',
-          0,
-          () => {
-            onClose()
-            onDaemonSettings('hosts')
-          },
-          'settings preferences daemon server remote web network origin token port',
-          'settings',
-        )
-      if (onDaemonSettings)
-        add(
-          'experiments-settings',
-          'Experiments',
-          'Settings',
-          0,
-          () => {
-            onClose()
-            onDaemonSettings('experiments')
-          },
-          'settings preferences experiments experimental beta opt in unfinished preview',
-          'settings',
-        )
+      if (settings && !filtersOnly) {
+        for (const row of paletteSettings(locale, settings, !!normalizedNeedle)) {
+          const hint = row.page === 'general' && !row.query
+            ? workspaceShortcutHint(terminalBindings, 'settings')
+            : undefined
+          add(
+            row.id,
+            row.label,
+            row.group ?? hint,
+            0,
+            () => {
+              onClose()
+              if (row.page === 'commands') settings.commands?.()
+              else settings.open({ page: row.page, query: row.query })
+            },
+            row.keywords,
+            row.page === 'friends' ? undefined : 'settings',
+          )
+        }
+      }
       if (onAddRemoteHost)
         add(
           'add-remote-host',
@@ -944,7 +939,7 @@ export function CommandPalette({
     onRestoreRecentPrompt,
     commands,
     onAddRemoteHost,
-    onDaemonSettings,
+    settings,
     onGoToInbox,
     identifiers,
     onCopyIdentifier,

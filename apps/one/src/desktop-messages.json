@@ -94,6 +94,11 @@
     "ja": "新規タスク",
     "zh-CN": "新建任务"
   },
+  "command_palette.manage_friends": {
+    "en": "Manage friends",
+    "ja": "フレンドを管理",
+    "zh-CN": "管理好友"
+  },
   "command_palette.new_task_in": {
     "en": "New task in…",
     "ja": "フォルダを指定して新しいタスク…",
@@ -319,6 +324,21 @@
     "ja": "プロバイダー",
     "zh-CN": "服务商"
   },
+  "settings.daemon": {
+    "en": "Daemon",
+    "ja": "デーモン",
+    "zh-CN": "守护进程"
+  },
+  "settings.computer_use": {
+    "en": "Computer Use",
+    "ja": "コンピュータ操作",
+    "zh-CN": "电脑操作"
+  },
+  "settings.commands": {
+    "en": "Commands",
+    "ja": "コマンド",
+    "zh-CN": "命令"
+  },
   "settings.terminal": {
     "en": "Terminal",
     "ja": "ターミナル",
@@ -338,6 +358,11 @@
     "en": "jev typesafe eval evaluation model auto routing router backend api key credential vercel gateway cloudflare policy prompts questions triggers status markers suggested actions",
     "ja": "jev typesafe 評価 モデル 自動 ルーティング ルーター バックエンド APIキー 認証情報 vercel cloudflare ポリシー eval routing ステータスマーカー 提案アクション status markers suggested actions",
     "zh-CN": "jev typesafe 评估 模型 自动 路由 后端 API密钥 凭据 vercel cloudflare 策略 eval routing 状态标记 建议操作 status markers suggested actions"
+  },
+  "settings.experiments": {
+    "en": "Experiments",
+    "ja": "実験的機能",
+    "zh-CN": "实验"
   },
   "settings.group_sessions": {
     "en": "Sessions",

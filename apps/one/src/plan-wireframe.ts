@@ -1,4 +1,5 @@
 import { bossListFiles, bossReadFile, type WakuClient } from '@waku/client'
+import { desktopExperiments } from './desktop-experiments'
 import { watchBossDocument } from './plan-document'
 import { parseHtmlWireframe, type HtmlWireframe } from './html-wireframe'
 import { parseWireframe, type Wireframe } from './wireframe'
@@ -79,42 +80,17 @@ export function watchDesktopWireframes(
 }
 
 export function watchWireframeSetting(desktop: WakuClient, publish: (enabled: boolean) => void) {
-  let generation = 0
-  let stopped = false
-  let online = false
+  const store = desktopExperiments(desktop)
   let active = false
-  function apply(enabled: boolean) {
-    if (stopped || active === enabled) return
-    active = enabled
-    publish(enabled)
+  const check = () => {
+    const { wireframes } = store.getSnapshot()
+    if (active === wireframes) return
+    active = wireframes
+    publish(active)
   }
-  const settings = desktop.subscribeSettings((value) => {
-    if (!online) return
-    generation++
-    apply(value.wireframes_experiment_enabled === true)
-  })
-  const connection = desktop.subscribeConnectionState((status) => {
-    online = status === 'connected'
-    const request = ++generation
-    if (!online) return apply(false)
-    void desktop.request({ type: 'getSettings' }).then(
-      (result) => {
-        if (request === generation)
-          apply(
-            result.type === 'settings' && result.settings.wireframes_experiment_enabled === true,
-          )
-      },
-      () => {
-        if (request === generation) apply(false)
-      },
-    )
-  })
-  return () => {
-    stopped = true
-    generation++
-    settings()
-    connection()
-  }
+  const stop = store.subscribe(check)
+  check()
+  return stop
 }
 
 export function revisedScreen(

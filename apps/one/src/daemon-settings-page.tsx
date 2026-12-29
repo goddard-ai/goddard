@@ -1,3 +1,4 @@
+import type { SettingsVisit, SettingsPage } from './palette-settings'
 import { InferenceSettingsCard } from './inference-settings-card'
 import type { CodingTerminals } from './coding-terminal'
 import { CodingProvidersCard } from './coding-providers-card'
@@ -278,18 +279,15 @@ export function DaemonSettingsPage({
   changeWorkspacePreference,
   gitPreferences,
   changeGitPreference,
-  initialJev,
+  initial,
   routingMode,
   changeRoutingMode,
-  initialFriends,
   localFiles,
   openFriendChat,
-  initialExperiments,
   catalogs,
   client,
   external,
   listener,
-  add,
   onCustomCommands,
   close,
 }: {
@@ -306,31 +304,28 @@ export function DaemonSettingsPage({
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
-  initialJev: boolean
+  initial: SettingsVisit
   routingMode: RoutingMode
   changeRoutingMode(mode: RoutingMode): boolean
-  initialFriends: boolean
   localFiles: boolean
   openFriendChat(id: string): Promise<boolean>
-  initialExperiments: boolean
   catalogs: WorkspaceCatalogs
   previewTaskId?: string
   client: WakuClient | null
   external: boolean
   listener: ManagedListener | null
-  add: boolean
   onCustomCommands: () => void
   close(): void
 }) {
-  const [query, setQuery] = useState('')
-  const [page, setPage] = useState<'providers' | 'jev' | 'general' | 'terminal' | 'experiments' | 'daemon' | 'computer' | 'friends'>(
-    initialJev ? 'jev' : initialFriends ? 'friends' : initialExperiments ? 'experiments' : 'daemon',
-  )
+  const [query, setQuery] = useState(initial.page === 'experiments' ? '' : initial.query ?? '')
+  const [page, setPage] = useState<SettingsPage>(initial.page)
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(warningKey)
-      setAcknowledged(experimentsAcknowledged(saved, saved === '1' ? null : readMacDesktopState()))
+      const accepted = experimentsAcknowledged(saved, saved === '1' ? null : readMacDesktopState())
+      setAcknowledged(accepted)
+      if (accepted && initial.page === 'experiments' && initial.query) setQuery(initial.query)
     } catch {
       // Unreadable preferences must leave the warning in place.
     }
@@ -430,8 +425,13 @@ export function DaemonSettingsPage({
   const showComputerPage = active === 'computer'
   const showExperimentsPage = active === 'experiments'
   useEffect(() => {
-    if ((page === 'computer' && !computer) || (page === 'friends' && !friendsEnabled)) setPage('daemon')
-  }, [page, computer, friendsEnabled])
+    // A palette link may arrive before this dialog's own settings read.
+    const confirmed = switches.values || switches.failed === 'load' || !client
+    if ((page === 'computer' && confirmed && !computer) || (page === 'friends' && !friendsEnabled)) {
+      setPage('daemon')
+      setQuery('')
+    }
+  }, [page, computer, friendsEnabled, switches.values, switches.failed, client])
   return (
     <AlertDialog.Root
       open
@@ -830,7 +830,7 @@ export function DaemonSettingsPage({
                   />
                 )}
                 <div hidden={!sections.hosts}>
-                  <RemoteHostSettings catalogs={catalogs} add={add} />
+                  <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
                 </div>
                 {sections.external && (
                   <section className={styles.card}>
