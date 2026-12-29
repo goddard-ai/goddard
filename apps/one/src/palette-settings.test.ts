@@ -1,11 +1,13 @@
 import { expect, test } from 'bun:test'
+import { listenerMode, listenerRows } from './daemon-settings'
 import { desktopText } from './desktop-language'
 import { paletteSettings, type PaletteSettings } from './palette-settings'
 import { terminalSettingsRows } from './terminal-settings'
 
 const access: PaletteSettings = {
   external: false,
-  listener: true,
+  listener: 'off',
+  debugBuild: false,
   friends: false,
   computerUse: false,
   sound: false,
@@ -53,4 +55,31 @@ test('localized setting links prefill a query the destination can match', () => 
         terminalSettingsRows(locale, row.query!, 13).some((setting) => setting.label === row.label),
       ).toBe(true)
   }
+})
+
+test('daemon palette links follow listener confirmation and open matching settings controls', () => {
+  const state = { settings: { enabled: true }, pending: false, uncertain: false }
+  const links = (listener: PaletteSettings['listener']) =>
+    paletteSettings('en', { ...access, listener }, true).filter(
+      (row) => row.page === 'daemon' && row.query,
+    )
+  const active = listenerMode(state, true)
+  const rows = links(active)
+  for (const field of ['access', 'port', 'origins', 'details', 'url', 'token', 'qr'] as const) {
+    const target = rows.find((row) => row.id === 'setting:daemon:' + field)
+    expect(target).toBeDefined()
+    expect(listenerRows(target!.query!, true, true)[field]).toBe(true)
+  }
+  for (const mode of [
+    listenerMode(state, false),
+    listenerMode({ ...state, pending: true }, true),
+    listenerMode({ ...state, uncertain: true }, true),
+  ]) {
+    const labels = links(mode).map((row) => row.label)
+    expect(labels).toContain('Port')
+    for (const label of ['Connection details', 'WebSocket URL', 'Token', 'QR code'])
+      expect(labels).not.toContain(label)
+  }
+  expect(links('off').some((row) => row.label === 'Port')).toBe(false)
+  expect(links(null).some((row) => row.label === 'Expose managed daemon')).toBe(false)
 })

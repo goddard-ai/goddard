@@ -88,6 +88,16 @@ function settingsMatcher(query: string) {
   return (text: string) => terms.every((term) => text.includes(term) || page.includes(term))
 }
 
+export type ListenerMode = 'off' | 'unconfirmed' | 'active'
+
+export function listenerMode(
+  state: { settings: { enabled: boolean } | null; pending: boolean; uncertain: boolean },
+  connected: boolean,
+): ListenerMode {
+  if (!state.settings?.enabled) return 'off'
+  return connected && !state.pending && !state.uncertain ? 'active' : 'unconfirmed'
+}
+
 export function listenerRows(query: string, enabled: boolean, confirmed: boolean) {
   const matches = settingsMatcher(query)
   return {

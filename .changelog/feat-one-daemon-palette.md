@@ -1,0 +1,1 @@
+- In One, use Command-K to find the managed daemon’s port, allowed browser origins, and available connection details.

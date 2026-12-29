@@ -158,7 +158,7 @@ import { One, useCommand } from 'one'
 import { ContextMenu } from 'one/ui'
 import { AppCloseDialog } from './app-close-dialog.macos'
 import { TerminalCloseDialog } from './terminal-close-dialog'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { ComputerOverlay } from './computer-overlay'
 import { proxy, subscribe, useSnapshot } from 'onyxia/valtio'
 import { applyTerminalShellEvent, initialTerminalShell, successfulTerminalCompletion, terminalCancelFocus, terminalCloseReason } from './terminal-shell-state'
@@ -293,6 +293,7 @@ import { revealPromptTemplates } from './prompt-template-files.macos'
 import { CustomCommandsPage } from './custom-commands-page'
 import type { SettingsVisit } from './palette-settings'
 import { useDesktopExperiments } from './desktop-experiments'
+import { listenerMode } from './daemon-settings'
 import { DaemonSettingsPage } from './daemon-settings-page'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 import { SshPrompt } from './ssh-prompt'
@@ -1005,6 +1006,12 @@ function DesktopWorkspace() {
     [],
   )
   const listener = useMemo(createMacManagedListener, [])
+  const managedListener = daemonConfig.kind === 'unconfigured' ? listener : null
+  const exposure = useSyncExternalStore(
+    useCallback((notify: () => void) =>
+      managedListener ? subscribe(managedListener.state, notify) : () => {}, [managedListener]),
+    () => managedListener ? listenerMode(managedListener.state, !!connectedClient) : null,
+  )
   const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<SettingsVisit | null>(null)
   const [watch, setWatch] = useState<WatchList>()
@@ -9412,7 +9419,8 @@ function DesktopWorkspace() {
           gitPreferences={desktopPreferences}
           changeGitPreference={changeGitPreference}
           client={connectedClient}
-          listener={daemonConfig.kind === 'unconfigured' ? listener : null}
+          listener={managedListener}
+          exposure={exposure}
           external={daemonConfig.kind === 'external'}
           resolveAlert={resolveFriendAlert}
           initial={daemonSettings}
@@ -9583,7 +9591,8 @@ function DesktopWorkspace() {
             computerUse: experiments.computerUse,
             sound: desktopPreferences.completionSoundEnabled,
             external: daemonConfig.kind === 'external',
-            listener: daemonConfig.kind === 'unconfigured' && !!listener,
+            listener: exposure,
+            debugBuild: !!ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION,
             commands: connectedClient?.connected ? () => setCustomCommandsPage('list') : undefined,
           } : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}

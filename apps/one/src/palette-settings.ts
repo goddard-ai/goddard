@@ -1,5 +1,10 @@
 import { computerRows, matchingComputerRows } from './computer-settings'
-import { gitExperiments, sessionExperiments, switchCards } from './daemon-settings'
+import {
+  gitExperiments,
+  sessionExperiments,
+  switchCards,
+  type ListenerMode,
+} from './daemon-settings'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
@@ -14,7 +19,8 @@ export type PaletteSettings = {
   friends: boolean
   sound: boolean
   external: boolean
-  listener: boolean
+  listener: ListenerMode | null
+  debugBuild: boolean
   open(visit: SettingsVisit): void
   commands?: () => void
 }
@@ -139,7 +145,21 @@ export function paletteSettings(
       }
     } else if (page === 'daemon') {
       if (access.external) setting('external', 'External daemon')
-      else if (access.listener) setting('expose', 'Expose managed daemon')
+      else if (access.listener) {
+        setting('expose', 'Expose managed daemon')
+        if (access.listener !== 'off') {
+          setting('access', 'Listener access')
+          setting('port', 'Port')
+          setting('origins', 'Allowed browser origins')
+        }
+        if (access.listener === 'active') {
+          setting('details', 'Connection details')
+          setting('url', 'WebSocket URL')
+          setting('token', 'Token')
+          setting('qr', 'QR code')
+        }
+      }
+      if (access.debugBuild) setting('build', 'Build')
       setting('hosts', 'Remote hosts')
       setting('awake', switchCards.keep_awake.label)
     } else if (page === 'computer') {

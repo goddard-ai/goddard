@@ -21,17 +21,16 @@ import { workspaceSettings, workspaceModes, syncBranchNames, type WorkspaceEdit 
 import type { WorkspacePreferences } from './workspace-picker'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { generalGitCards } from './general-git-settings'
-import { subscribe } from 'onyxia/valtio'
 import { ProcessInfo } from 'one/macos/Foundation'
 import { BuildCard } from './build-card'
-import { buildLabel, debugBuildRows } from './daemon-settings'
+import { buildLabel, debugBuildRows, type ListenerMode } from './daemon-settings'
 import { ListenerSettings } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
 import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
@@ -288,6 +287,7 @@ export function DaemonSettingsPage({
   client,
   external,
   listener,
+  exposure,
   onCustomCommands,
   close,
 }: {
@@ -314,6 +314,7 @@ export function DaemonSettingsPage({
   client: WakuClient | null
   external: boolean
   listener: ManagedListener | null
+  exposure: ListenerMode | null
   onCustomCommands: () => void
   close(): void
 }) {
@@ -344,16 +345,7 @@ export function DaemonSettingsPage({
     appBuild,
     buildLabel(client?.version ?? null, client?.commit),
   )
-  const listenerMode = useSyncExternalStore(
-    (notify) => (listener ? subscribe(listener.state, notify) : () => {}),
-    () =>
-      !listener?.state.settings?.enabled
-        ? 'off'
-        : !client || listener.state.pending || listener.state.uncertain
-          ? 'unconfirmed'
-          : 'active',
-  )
-  const rows = listenerRows(query, listenerMode !== 'off', listenerMode === 'active')
+  const rows = listenerRows(query, exposure === 'active' || exposure === 'unconfirmed', exposure === 'active')
   const visible =
     builds.length > 0 ||
     Object.values(sections).some(Boolean) ||
