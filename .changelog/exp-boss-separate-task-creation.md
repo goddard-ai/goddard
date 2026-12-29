@@ -1,1 +1,1 @@
-- Boss Chat now starts separate tasks directly when you ask it to create one.
+- Boss Chat delegates work to employees even when you ask for a normal task.

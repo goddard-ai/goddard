@@ -20,8 +20,10 @@ impl WakuBackend {
             sender != Some(self.duo_session_id()),
             "Duo delegates work through Boss, not agent create"
         );
-        if sender.is_some_and(|id| self.boss.is_managed(id) && !self.boss.is_boss(id)) {
-            bail!("Boss roles summon employees through `goddard-agent boss`, not `create`");
+        if sender.is_some_and(|id| self.boss.is_managed(id)) {
+            bail!(
+                "Boss-managed sessions cannot use `goddard-agent create`. Boss must delegate to employees even if the user seems to want a normal task. Use `goddard-agent boss act` for work or `goddard-agent boss assist` for read-only answers."
+            );
         }
         let session_id = self.create_agent_task(
             sender,

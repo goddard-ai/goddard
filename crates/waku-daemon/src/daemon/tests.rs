@@ -8665,17 +8665,52 @@ fn retained_unstarted_employee_task_stays_in_catalog_after_retirement() {
 }
 
 #[test]
+fn boss_create_redirects_normal_task_requests_to_employees() {
+    let root = std::env::temp_dir().join(format!("boss-create-{}", Uuid::new_v4()));
+    let (backend, boss) = surface_test_backend(&root);
+    backend.boss.set_session_id(boss).unwrap();
+    let mut settings = backend.settings.get();
+    settings.agent_tools_enabled = true;
+    backend.settings.replace(settings).unwrap();
+
+    let error = backend
+        .agent_create_session(
+            Some(boss),
+            AgentCreateSelection {
+                provider: None,
+                model: None,
+                title: None,
+                reasoning_effort: None,
+                service_tier: None,
+                context_window: None,
+            },
+            root.join("repo"),
+            AgentWorkspace::Local,
+            None,
+            "Start a normal task".into(),
+            EventSink::detached(),
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("delegate to employees"), "{error}");
+    assert!(
+        error.contains("even if the user seems to want a normal task"),
+        "{error}"
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 #[ignore = "set GODDARD_TEST_AGENT_CLI to the built goddard-agent executable"]
-fn boss_creates_a_normal_worktree_task_through_the_cli() {
+fn sender_creates_a_normal_worktree_task_through_the_cli() {
     struct FixtureRoot(PathBuf);
     impl Drop for FixtureRoot {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
-    let root = FixtureRoot(std::env::temp_dir().join(format!("boss-create-{}", Uuid::new_v4())));
-    let (mut backend, boss) = surface_test_backend(&root.0);
-    backend.boss.set_session_id(boss).unwrap();
+    let root = FixtureRoot(std::env::temp_dir().join(format!("sender-create-{}", Uuid::new_v4())));
+    let (mut backend, sender) = surface_test_backend(&root.0);
     runtime_generation_configure_launch(&mut backend, &root.0);
     let mut settings = backend.settings.get();
     settings.agent_tools_enabled = true;
@@ -8729,7 +8764,7 @@ fn boss_creates_a_normal_worktree_task_through_the_cli() {
         ],
     );
 
-    let token = backend.agent.mint(boss);
+    let token = backend.agent.mint(sender);
     let backend = Arc::new(backend);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
@@ -8751,7 +8786,7 @@ fn boss_creates_a_normal_worktree_task_through_the_cli() {
         .env_remove(waku_protocol::RUNTIME_INGRESS_ENV)
         .env("GODDARD_DAEMON_ADDRESS", address.to_string())
         .env("GODDARD_AGENT_TOKEN", token)
-        .env("GODDARD_TASK_ID", boss.to_string())
+        .env("GODDARD_TASK_ID", sender.to_string())
         .args([
             "create",
             "--output",

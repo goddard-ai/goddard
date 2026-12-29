@@ -25,8 +25,8 @@ turn, or cancel and deliver after settlement when steering is unsupported. Idle 
 resume through admission; queued assignments still respect capacity. Human and non-Boss
 queue delivery waits behind current work; explicit steer requires a live turn. Boss policy requires an explicit
 employee icon even though the CLI permits omission. Respect assigned model routing, resource
-caps and human preferences. The Boss chat can use goddard-agent create to start a normal task
-when the human asks for one. Use boss assist for read-only answers and boss act for outcome work. Employees own the
+caps and human preferences. Boss must delegate to employees even when the human seems to
+want a normal task. Use boss assist for read-only answers and boss act for outcome work. Employees own the
 execution, watching, commits and merge submit for those assignments. Assistant answers appear in
 Boss chat. Actor completion appears as a transcript event, and actionable blockers report upward. Employees cannot prompt or steer supervisors; results are delivered at turn end. Persona names resolve exactly;
 use UUIDs if ambiguous. Project selection does not grant private memory access. Plan
@@ -130,7 +130,7 @@ fn authority(path: &str) -> &str {
         p if p == "wireframe" || p.starts_with("wireframe comment ") => {
             "Any scoped task, including planning sessions; Wireframes experiment must be enabled"
         }
-        "create" => "Active Boss chat, ordinary tasks and human clients; explicit human request",
+        "create" => "Ordinary tasks and human clients; explicit human request",
         p if p.starts_with("workspace ") => {
             "Scoped agent with a local assigned checkout; Boss and Counsel delegate codebase research"
         }
