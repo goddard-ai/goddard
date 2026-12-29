@@ -32,7 +32,7 @@ test('settings pages and search results respect opt-ins and daemon ownership', (
       computerUse: true,
       integrations: true,
       friends: true,
-      commands() {},
+      commands: true,
     },
     true,
   )

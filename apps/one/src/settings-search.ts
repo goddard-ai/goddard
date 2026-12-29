@@ -5,6 +5,7 @@ import type { SettingsPage } from './palette-settings'
 export const settingsPageOrder: readonly SettingsPage[] = [
   'general',
   'providers',
+  'commands',
   'terminal',
   'archived',
   'daemon',

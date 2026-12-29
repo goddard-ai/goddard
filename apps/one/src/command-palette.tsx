@@ -9,7 +9,7 @@ import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
 import { recentPromptLabel } from './recent-prompts'
 import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
-import { loadCustomCommands } from './custom-commands'
+import { commandLabel, loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
 import { paletteKey } from './palette-navigation'
@@ -700,7 +700,7 @@ export function CommandPalette({
       if (onNewCustomCommand)
         add(
           'new-custom-command',
-          'New custom command',
+          desktopText(locale, 'command_palette.new_custom_command'),
           undefined,
           0,
           () => {
@@ -715,7 +715,7 @@ export function CommandPalette({
           const [first, ...rest] = command.script.split('\n')
           add(
             'custom-command-' + command.id,
-            command.name?.trim() || command.script,
+            commandLabel(command),
             first?.trim() + (rest.length ? '…' : ''),
             0,
             () => {
@@ -756,8 +756,7 @@ export function CommandPalette({
             0,
             () => {
               onClose()
-              if (row.page === 'commands') settings.commands?.()
-              else settings.open({ page: row.page, query: row.query })
+              settings.open({ page: row.page, query: row.query })
             },
             row.keywords,
             row.page === 'friends' ? undefined : 'settings',

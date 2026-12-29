@@ -1,0 +1,1 @@
+- In the One desktop preview, find and edit custom terminal commands in Settings, including commands added by agents.

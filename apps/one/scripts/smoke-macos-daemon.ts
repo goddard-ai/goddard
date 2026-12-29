@@ -2899,13 +2899,14 @@ async function runSmoke() {
     const daemon = makeDaemon()
     const client = await connect(daemon)
     await checkTerminal(client)
+    await checkCommandTerminal(client, crypto.randomUUID())
     await checkInterruptedTerminalReplay(client, data)
     await checkTerminalExit(client)
     await checkProjectScriptTerminal(client, repository)
     await checkProjectRemoval(client, repository)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, project scripts and catalog removal checks.')
+    console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, custom command editing and execution, project scripts and catalog removal checks.')
     return
   }
   if (gitOnly) {

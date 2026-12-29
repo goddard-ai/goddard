@@ -11,7 +11,7 @@ import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
 
 export type SettingsPage =
-  'general' | 'providers' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'providers' | 'commands' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
@@ -24,13 +24,12 @@ export type PaletteSettings = {
   listener: ListenerMode | null
   debugBuild: boolean
   open(visit: SettingsVisit): void
-  commands?: () => void
+  commands?: boolean
 }
 
-type Page = SettingsPage | 'commands'
 type Setting = {
   id: string
-  page: Page
+  page: SettingsPage
   label: string
   keywords: string
   group?: string
@@ -125,7 +124,8 @@ export function paletteSettings(
     )
       continue
     const group = desktopText(locale, key)
-    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
+    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
+      : page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
       : page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
     if (!searching) continue
     function setting(field: string, label: string) {

@@ -306,7 +306,6 @@ import { createMacManagedListener } from './managed-listener.macos'
 import { readRecentPrompts, recordRecentPrompt } from './recent-prompts'
 import { PromptTemplateDialog } from './prompt-template-dialog'
 import { revealPromptTemplates } from './prompt-template-files.macos'
-import { CustomCommandsPage } from './custom-commands-page'
 import type { SettingsVisit } from './palette-settings'
 import { useDesktopExperiments } from './desktop-experiments'
 import { listenerMode } from './daemon-settings'
@@ -1022,7 +1021,6 @@ function DesktopWorkspace() {
       managedListener ? subscribe(managedListener.state, notify) : () => {}, [managedListener]),
     () => managedListener ? listenerMode(managedListener.state, !!connectedClient) : null,
   )
-  const [customCommandsPage, setCustomCommandsPage] = useState<'list' | 'create' | null>(null)
   const [daemonSettings, setDaemonSettings] = useState<(SettingsVisit & { history?: SettingsHistory }) | null>(null)
   const [settingsReturn, setSettingsReturn] = useState<SettingsHistory | null>(null)
   const [watch, setWatch] = useState<WatchList>()
@@ -4044,7 +4042,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!transcriptFindOwner || commandPaletteOpen || fileFinderOpen || remoteFinderOpen ||
         finderProjectPickerOpen || projectPickerOpen || imageViewerOpen || daemonSettings ||
-        customCommandsPage || inboxOpen || focusedTerminalId) return
+        inboxOpen || focusedTerminalId) return
     const keys = transcriptFindShortcuts(desktopShortcutProfile())
     const onKeyDown = (raw: Event) => {
       const event = raw as KeyboardEvent
@@ -4090,7 +4088,6 @@ function DesktopWorkspace() {
     }
   }, [
     daemonSettings,
-    customCommandsPage,
     inboxOpen,
     focusedTerminalId,
     transcriptFindOwner,
@@ -4585,7 +4582,7 @@ function DesktopWorkspace() {
       const binding = turnHandle.current
       if (!binding || binding.owner !== pageScope || selectedTerminalId || focusedTerminalId ||
           remoteTerminalFocused.current || daemonSettings || inboxOpen || projectFile ||
-          customCommandsPage || showWatch) return false
+          showWatch) return false
       binding.move(action)
       return true
     }
@@ -6680,7 +6677,7 @@ function DesktopWorkspace() {
     }))
   }
   function workspaceShortcut(action: WorkspaceShortcut, terminalId?: string) {
-    if (commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+    if (commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
     if (action === 'sidebar') return toggleSidebar()
@@ -6755,7 +6752,7 @@ function DesktopWorkspace() {
   const rushVisit = useMemo(() => new AbortController(), [rushPage])
   const rushAttention = useMemo(() => createRushAttention(setRushPage), [])
   useEffect(() => () => rushAttention.clear(), [rushAttention])
-  const rushBlocked = !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+  const rushBlocked = !!(commandPaletteOpen || scriptPicker || projectPickerOpen ||
     promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
     fileFinderOpen || remoteFinderOpen || daemonSettings || archive.working)
   const rushTargets = useMemo(() => {
@@ -6960,7 +6957,7 @@ function DesktopWorkspace() {
     const floating = remote ? remoteDockVisible && !sideTerminalScopes.has(pageScope)
       : !selectedTerminalId && !!surface && terminalIsVisible(surface) && !showSideTerminal
     const target = workspaceCloseTarget({
-      blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+      blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
         fileFinderOpen || remoteFinderOpen || inboxOpen || (daemonSettings && !projectFile) ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')),
@@ -7016,7 +7013,6 @@ function DesktopWorkspace() {
         event.isComposing ||
         scriptPicker ||
         projectPickerOpen ||
-        customCommandsPage ||
         promptTemplateBody !== null ||
         imageViewerOpen ||
         terminalToClose
@@ -9534,13 +9530,11 @@ function DesktopWorkspace() {
             if (!target) return
             setFocusedProjectId(null)
             setDaemonSettings(null)
-            setCustomCommandsPage(null)
             selectRemoteTask(target)
             return
           }
           navigationVersion.current++
           setDaemonSettings(null)
-          setCustomCommandsPage(null)
           if (focusedProject && !taskState?.sessions.some(task => task.id === id && inFocusedProject(task)))
             setFocusedProjectId(null)
           setSelectedTaskId(id)
@@ -9844,10 +9838,6 @@ function DesktopWorkspace() {
             return true
           }}
           catalogs={workspaceCatalogs.current}
-          onCustomCommands={() => {
-            setDaemonSettings(null)
-            setCustomCommandsPage('list')
-          }}
           close={() => setDaemonSettings(null)}
         />
         </WatchActions.Provider>
@@ -9915,14 +9905,6 @@ function DesktopWorkspace() {
               version: version + 1, message: `Saved /${name}`, archive: false,
             }))
           }}
-        />
-      )}
-      {customCommandsPage && connectedClient && (
-        <CustomCommandsPage
-          key={daemonIdentity}
-          client={connectedClient}
-          create={customCommandsPage === 'create'}
-          close={() => setCustomCommandsPage(null)}
         />
       )}
       {pushRecovery && (
@@ -10000,7 +9982,7 @@ function DesktopWorkspace() {
             external: daemonConfig.kind === 'external',
             listener: exposure,
             debugBuild: !!ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION,
-            commands: connectedClient?.connected ? () => setCustomCommandsPage('list') : undefined,
+            commands: !!connectedClient?.connected,
           } : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}
@@ -10123,7 +10105,7 @@ function DesktopWorkspace() {
               setWorkspaceError(cause instanceof Error ? cause.message : 'Could not open the prompts folder.')
             }
           } : undefined}
-          onNewCustomCommand={connectedClient?.connected ? () => setCustomCommandsPage('create') : undefined}
+          onNewCustomCommand={connectedClient?.connected ? () => setDaemonSettings({ page: 'commands', add: true }) : undefined}
           onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}

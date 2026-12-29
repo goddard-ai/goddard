@@ -254,6 +254,11 @@
     "ja": "コードブロックを実行するプロジェクトを開いてください",
     "zh-CN": "打开项目以运行代码块"
   },
+  "command_palette.new_custom_command": {
+    "en": "New custom command…",
+    "ja": "新規カスタムコマンド…",
+    "zh-CN": "新建自定义命令…"
+  },
   "command_palette.choose_model": {
     "en": "Choose model…",
     "ja": "モデルを選択…",
@@ -358,6 +363,11 @@
     "en": "terminal shell console font size text monospace link modifier command option alt ctrl click open mouse mode program vim htop copy select selection clipboard paste",
     "ja": "ターミナル 端末 シェル コンソール フォント サイズ 文字 等幅 リンク 修飾キー クリック 開く マウス プログラム vim htop コピー 選択 クリップボード 貼り付け terminal shell font size link modifier click open mouse copy select clipboard paste",
     "zh-CN": "终端 终端机 控制台 shell 字体 字号 等宽 链接 修饰键 点击 打开 鼠标 程序 vim htop 复制 选择 剪贴板 粘贴 terminal shell font size link modifier click open mouse copy select clipboard paste"
+  },
+  "settings.commands_keywords": {
+    "en": "commands custom command terminal shell script shortcut palette run",
+    "ja": "コマンド カスタムコマンド ターミナル シェル スクリプト ショートカット パレット 実行",
+    "zh-CN": "命令 自定义命令 终端 shell 脚本 快捷键 命令面板 运行"
   },
   "settings.jev": {
     "en": "Jev",
@@ -679,6 +689,106 @@
     "ja": "取り込み済み",
     "zh-CN": "已合入"
   },
+  "commands.title": {
+    "en": "Custom commands",
+    "ja": "カスタムコマンド",
+    "zh-CN": "自定义命令"
+  },
+  "commands.description": {
+    "en": "Commands you can run from the command palette. Each opens a terminal in the current task’s directory and runs its script as if you typed it.",
+    "ja": "コマンドパレットから実行できるコマンドです。現在のタスクのディレクトリでターミナルを開き、入力したのと同じようにスクリプトを実行します。",
+    "zh-CN": "可从命令面板运行的命令。每条命令会在当前任务目录中打开一个终端，并像手动输入一样运行其脚本。"
+  },
+  "commands.new_command": {
+    "en": "New command",
+    "ja": "新規コマンド",
+    "zh-CN": "新建命令"
+  },
+  "commands.edit_command": {
+    "en": "Edit command",
+    "ja": "コマンドを編集",
+    "zh-CN": "编辑命令"
+  },
+  "commands.empty": {
+    "en": "No custom commands",
+    "ja": "カスタムコマンドはありません",
+    "zh-CN": "没有自定义命令"
+  },
+  "commands.empty_description": {
+    "en": "Add one and it shows up in the command palette.",
+    "ja": "追加するとコマンドパレットに表示されます。",
+    "zh-CN": "添加后便会显示在命令面板中。"
+  },
+  "commands.name": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-CN": "名称"
+  },
+  "commands.name_description": {
+    "en": "Shown in the command palette. Leave blank to use the script itself.",
+    "ja": "コマンドパレットに表示されます。空欄の場合はスクリプトが使われます。",
+    "zh-CN": "显示在命令面板中。留空则使用脚本本身。"
+  },
+  "commands.name_placeholder": {
+    "en": "e.g. Deploy staging",
+    "ja": "例：ステージングへデプロイ",
+    "zh-CN": "例如：部署预发环境"
+  },
+  "commands.icon": {
+    "en": "Icon",
+    "ja": "アイコン",
+    "zh-CN": "图标"
+  },
+  "commands.icon_description": {
+    "en": "Shown in the command palette and on the command’s terminal tab.",
+    "ja": "コマンドパレットとコマンドのターミナルタブに表示されます。",
+    "zh-CN": "显示在命令面板和命令的终端标签页上。"
+  },
+  "commands.shell": {
+    "en": "Shell",
+    "ja": "シェル",
+    "zh-CN": "Shell"
+  },
+  "commands.shell_description": {
+    "en": "The shell the command runs in. Leave blank for your account’s default ($SHELL).",
+    "ja": "コマンドを実行するシェルです。空欄の場合はアカウントのデフォルト（$SHELL）を使います。",
+    "zh-CN": "运行命令所用的 shell。留空则使用账户默认 shell（$SHELL）。"
+  },
+  "commands.shell_placeholder": {
+    "en": "e.g. /bin/zsh",
+    "ja": "例：/bin/zsh",
+    "zh-CN": "例如：/bin/zsh"
+  },
+  "commands.script": {
+    "en": "Script",
+    "ja": "スクリプト",
+    "zh-CN": "脚本"
+  },
+  "commands.script_description": {
+    "en": "Runs inside an interactive shell, so pipes, aliases, and interactive programs all work.",
+    "ja": "インタラクティブシェル内で実行されるため、パイプ、エイリアス、対話型プログラムがすべて使えます。",
+    "zh-CN": "在交互式 shell 中运行，管道、别名和交互式程序均可正常使用。"
+  },
+  "commands.script_placeholder": {
+    "en": "git status",
+    "ja": "git status",
+    "zh-CN": "git status"
+  },
+  "commands.script_required": {
+    "en": "A script is required.",
+    "ja": "スクリプトは必須です。",
+    "zh-CN": "脚本不能为空。"
+  },
+  "commands.close_on_success": {
+    "en": "Close tab on success",
+    "ja": "成功時にタブを閉じる",
+    "zh-CN": "成功后关闭标签页"
+  },
+  "commands.close_on_success_description": {
+    "en": "Automatically close the terminal tab once the script exits successfully. A failure keeps it open.",
+    "ja": "スクリプトが正常に終了したらターミナルタブを自動で閉じます。失敗時は開いたままにします。",
+    "zh-CN": "脚本成功退出后自动关闭终端标签页；失败则保持打开。"
+  },
   "commands.save": {
     "en": "Save",
     "ja": "保存",
@@ -688,6 +798,16 @@
     "en": "Cancel",
     "ja": "キャンセル",
     "zh-CN": "取消"
+  },
+  "commands.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "commands.delete": {
+    "en": "Delete",
+    "ja": "削除",
+    "zh-CN": "删除"
   },
   "commands.running": {
     "en": "Running %{name}…",
@@ -708,6 +828,11 @@
     "en": "%{name} failed",
     "ja": "%{name} が失敗しました",
     "zh-CN": "%{name} 失败"
+  },
+  "commands.agent_badge": {
+    "en": "Agent",
+    "ja": "エージェント",
+    "zh-CN": "智能体"
   },
   "daemon.apply": {
     "en": "Apply",

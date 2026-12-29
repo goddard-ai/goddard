@@ -34,6 +34,7 @@ import { ListenerSettings, useListenerDraft } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
 import { ComputerSettingsPage, useComputerPermissions } from './computer-settings-page'
 import { computerValues, editComputerSettings, computerResults, type ComputerEdit } from './computer-settings'
+import { CommandIcon, CommandSettingsPage, useCommandSettings } from './custom-commands-page'
 import { ArchivedSettingsPage, type ArchivedSettings } from './archived-settings-page'
 import { GitActionIcon } from './git-action-icon'
 import { IntegrationSettingsPage } from './integration-settings-page'
@@ -303,7 +304,6 @@ export function DaemonSettingsPage({
   external,
   listener,
   exposure,
-  onCustomCommands,
   close,
 }: {
   resolveAlert: ResolveSyncAlert
@@ -333,7 +333,6 @@ export function DaemonSettingsPage({
   external: boolean
   listener: ManagedListener | null
   exposure: ListenerMode | null
-  onCustomCommands: () => void
   close(): void
 }) {
   const [query, setQuery] = useState(initial.page === 'experiments' ? '' : initial.query ?? '')
@@ -458,7 +457,9 @@ export function DaemonSettingsPage({
   const archiveTerms = [archived, desktopText(locale, 'settings.archived_keywords'),
     desktopText(locale, 'settings.archived_description')].join(' ').toLowerCase()
   const archiveVisible = query.trim().toLowerCase().split(/\s+/).every(term => archiveTerms.includes(term))
-  const pages = { archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const commands = useCommandSettings(client?.connected && (page === 'commands' || !!query.trim()) ? client : null, locale, query,
+    initial.page === 'commands' && initial.add ? close : undefined)
+  const pages = { commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -466,7 +467,7 @@ export function DaemonSettingsPage({
   const headings = useRef<Record<string, HTMLButtonElement | null>>({})
   const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
-    general, terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
+    general, commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
     archived, integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
   }
@@ -847,7 +848,7 @@ export function DaemonSettingsPage({
         )}
         {hostEditor && (
           <div hidden={!sections.hosts}>
-            <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
+            <RemoteHostSettings catalogs={catalogs} add={initial.page === 'daemon' && !!initial.add} />
           </div>
         )}
         {sections.external && (
@@ -875,23 +876,13 @@ export function DaemonSettingsPage({
           </section>
         )}
         {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
-        {sections.commands && (
-          <section className={styles.card}>
-            <div className={styles.info}>
-              <h2 className={styles.label}>
-                <SettingTitle>Custom commands</SettingTitle>
-              </h2>
-            </div>
-            <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
-              Manage commands
-            </button>
-          </section>
-        )}
         {builds.length > 0 && <BuildCard rows={builds} />}
       </div>
     )
     results.push({ page: 'daemon', source, key, body })
   }
+  if (shows('commands'))
+    add('commands', panelSource('commands'), <CommandSettingsPage {...commands} locale={locale} />)
   if (shows('archived'))
     add('archived', panelSource('archived'), <ArchivedSettingsPage archive={archive} locale={locale} />)
   if (shows('integrations') && client && switches.values)
@@ -979,6 +970,7 @@ export function DaemonSettingsPage({
         <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
       </svg>
     ),
+    commands: <CommandIcon name="terminal" size={16} />,
     archived: <GitActionIcon name="archive" size={16} />,
     providers: <AccessIcon icon="server" size={16} />,
     terminal: (
