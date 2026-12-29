@@ -1,0 +1,1 @@
+- In One, returning to Review restores the unchanged line you were reading inside expanded diff context when space permits.

@@ -1,5 +1,6 @@
 import type { DiffLine } from './diff-presentation'
-import type { DiffFile, diffStack } from './git-diff-stack'
+import { reopenContext } from './git-review-context'
+import { gapCapacity, type DiffFile, type diffStack } from './git-diff-stack'
 import type { ReviewFile } from './workspace-review-data'
 
 /** A content-based position, kept in memory within a review owner and source. */
@@ -9,6 +10,7 @@ export type ReviewScrollAnchor = {
   line: Pick<DiffLine, 'kind' | 'text' | 'oldLine' | 'newLine'> | null
   viewOffset?: number
   pageHeader?: boolean
+  visibleContext?: boolean
   lineIndex?: number
   raw?: { index: number; text: string }
 }
@@ -82,6 +84,30 @@ export function anchorRowIndex(file: DiffFile, anchor: ReviewScrollAnchor): numb
   return null
 }
 
+function landingFile(files: DiffFile[], anchor: ReviewScrollAnchor, fileIndex?: number) {
+  if (fileIndex === undefined) return anchorFileIndex(files, anchor)
+  return anchor.index === fileIndex && anchor.label === files[0]?.label ? 0 : -1
+}
+
+export function restoreReviewContext(
+  files: DiffFile[],
+  anchor?: ReviewScrollAnchor | null,
+  fileIndex?: number,
+) {
+  if (!anchor?.visibleContext || anchor.line?.kind !== 'context' || anchor.lineIndex === undefined)
+    return files
+  const index = landingFile(files, anchor, fileIndex)
+  const file = files[index]
+  if (!file) return files
+  const row = anchorRowIndex(file, anchor)
+  if (row === null || file.rows[row]?.kind !== 'gap') return files
+  const rows = reopenContext(file.rows, file.lines, row, anchor.lineIndex, gapCapacity(files))
+  if (!rows) return files
+  const restored = files.slice()
+  restored[index] = { ...file, rows }
+  return restored
+}
+
 export function reviewLanding(
   files: DiffFile[],
   headers: readonly number[],
@@ -92,9 +118,7 @@ export function reviewLanding(
 ) {
   const fallback = { index: headers[selected], viewOffset: 0 }
   if (!anchor) return fallback
-  const index = fileIndex === undefined
-    ? anchorFileIndex(files, anchor)
-    : anchor.index === fileIndex && anchor.label === files[0]?.label ? 0 : -1
+  const index = landingFile(files, anchor, fileIndex)
   const header = headers[index]
   const file = files[index]
   if (header === undefined || !file) return fallback
@@ -131,12 +155,17 @@ export function reviewAnchor(
     const row = Number(item.key.slice(item.key.lastIndexOf(':') + 1))
     return { ...anchor, raw: { index: pageOffset + row, text: item.raw! } }
   }
-  const lineIndex = item.row.kind === 'line' ? Number(item.row.key.slice(5))
-    : item.row.start < item.row.end ? item.row.start : -1
+  const lineIndex =
+    item.row.kind === 'line'
+      ? Number(item.row.key.slice(5))
+      : item.row.start < item.row.end
+        ? item.row.start
+        : -1
   const line = file.lines[lineIndex]
   if (!line) return { ...anchor, viewOffset: 0 }
   return {
     ...anchor,
+    visibleContext: item.row.kind === 'line' && line.kind === 'context',
     lineIndex,
     line: { kind: line.kind, text: line.text, oldLine: line.oldLine, newLine: line.newLine },
   }

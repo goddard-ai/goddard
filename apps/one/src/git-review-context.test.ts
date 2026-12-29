@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { DiffLine } from './diff-presentation'
 import {
   gapAction,
+  reopenContext,
   collapseReviewContext,
   expandReviewGap,
   type ReviewGap,
@@ -82,5 +83,27 @@ test('the gap label reveals 100 lines per edge and Shift requests all remaining 
     const all = expandReviewGap(expanded, lines, gap.key, gapAction(direction, true))
     expect(all.some((row) => row.kind === 'gap')).toBe(false)
     expect(all.flatMap((row) => (row.kind === 'line' ? [row.line] : []))).toEqual(lines.slice(1))
+  }
+})
+
+test('restored context fits its row budget and covers the original gap exactly once', async () => {
+  const lines = fixture(20, [18])
+  const rows = (await collapseReviewContext(lines, true, () => true))!
+  const gap = rows[0] as ReviewGap
+  for (let capacity = 1; capacity <= gap.end - gap.start; capacity++) {
+    for (let target = gap.start; target < gap.end; target++) {
+      const restored = reopenContext(rows, lines, 0, target, capacity)
+      if (!restored) {
+        expect(capacity).toBeLessThan(3)
+        continue
+      }
+      expect(restored.length).toBeLessThanOrEqual(rows.length - 1 + capacity)
+      expect(restored.some((row) => row.kind === 'line' && row.key === 'line:' + target)).toBe(true)
+      expect(new Set(restored.map((row) => row.key)).size).toBe(restored.length)
+      let all = restored
+      for (const row of restored)
+        if (row.kind === 'gap') all = expandReviewGap(all, lines, row.key, 'all')
+      expect(all).toEqual(expandReviewGap(rows, lines, gap.key, 'all'))
+    }
   }
 })

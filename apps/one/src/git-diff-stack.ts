@@ -103,6 +103,15 @@ export async function prepareDiffFiles(
   return active() ? result : null
 }
 
+// The existing gap occupies one slot that its replacement can reuse.
+export function gapCapacity(files: readonly DiffFile[]) {
+  const used = files.reduce(
+    (sum, item) => (item.omitted ? sum : sum + 1 + (item.rawLines?.length ?? item.rows.length)),
+    0,
+  )
+  return REVIEW_LINE_LIMIT - used + 1
+}
+
 export function expandDiffFile(
   files: DiffFile[],
   index: number,
@@ -112,11 +121,7 @@ export function expandDiffFile(
   const file = files[index]
   const gap = file?.rows.find((row) => row.key === key)
   if (!file || gap?.kind !== 'gap' || gap.missing) return files
-  const used = files.reduce(
-    (sum, item) => (item.omitted ? sum : sum + 1 + (item.rawLines?.length ?? item.rows.length)),
-    0,
-  )
-  const capacity = REVIEW_LINE_LIMIT - used + 1
+  const capacity = gapCapacity(files)
   const rows = expandReviewGap(file.rows, file.lines, key, direction, capacity)
   const next = files.slice()
   next[index] = {

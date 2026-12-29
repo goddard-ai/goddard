@@ -138,3 +138,50 @@ export function expandReviewGap(
   for (let at = gap.end - fromEnd; at < gap.end; at++) replacement.push(lineRow(lines, at))
   return [...rows.slice(0, index), ...replacement, ...rows.slice(index + 1)]
 }
+
+// Reopen at most one normal chunk on each side of a remembered line. A
+// Shift-expanded file can contain far more context than fits in a new stack.
+export function reopenContext(
+  rows: readonly ReviewRow[],
+  lines: readonly DiffLine[],
+  index: number,
+  target: number,
+  capacity: number,
+): ReviewRow[] | null {
+  const gap = rows[index]
+  if (!gap || gap.kind !== 'gap' || gap.missing || target < gap.start || target >= gap.end)
+    return null
+  const count = gap.end - gap.start
+  const limit = Math.min(200, capacity)
+  let start = gap.start
+  let end = gap.end
+  if (count > limit) {
+    // Reserve room for each remaining gap. At an edge only one is needed.
+    if (limit < 2) return null
+    if (target - gap.start < Math.floor(limit / 2)) {
+      end = start + limit - 1
+    } else if (gap.end - 1 - target < Math.ceil(limit / 2)) {
+      start = end - limit + 1
+    } else {
+      if (limit < 3) return null
+      start = target - Math.floor((limit - 2) / 2)
+      end = start + limit - 2
+    }
+  }
+  const replacement: ReviewRow[] = []
+  if (start > gap.start)
+    replacement.push({
+      ...gap,
+      end: start,
+      position: gap.position === 'leading' ? 'leading' : 'between',
+    })
+  for (let at = start; at < end; at++) replacement.push(lineRow(lines, at))
+  if (end < gap.end)
+    replacement.push({
+      ...gap,
+      key: 'gap:' + end,
+      start: end,
+      position: gap.position === 'trailing' ? 'trailing' : 'between',
+    })
+  return [...rows.slice(0, index), ...replacement, ...rows.slice(index + 1)]
+}

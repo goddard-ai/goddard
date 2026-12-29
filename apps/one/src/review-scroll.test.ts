@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
-import { anchorFileIndex, anchorRowIndex, pageStartAnchor, reviewAnchor, reviewLanding } from './review-scroll'
+import { restoreReviewContext, anchorFileIndex, anchorRowIndex, pageStartAnchor, reviewAnchor, reviewLanding } from './review-scroll'
 import {
+  expandDiffFile,
   diffFilePage,
   diffStack,
   prepareDiffFiles,
@@ -95,15 +96,87 @@ test('review restores the measured offset only for a surviving line or header', 
 })
 
 test('raw review offsets are scoped to their original file, page and text', async () => {
-  const files = (await prepareDiffFiles([{ label: 'raw', patch: 'first\nsecond' }], true, () => true))!
+  const files = (await prepareDiffFiles(
+    [{ label: 'raw', patch: 'first\nsecond' }],
+    true,
+    () => true,
+  ))!
   const stack = diffStack(files)
   const anchor = reviewAnchor(files[0]!, stack.items[2]!, -13.25, 7, 500)
   const header = reviewAnchor(files[0]!, stack.items[0]!, -2, 7, 500)
   expect(header.raw).toEqual({ index: 500, text: 'first' })
-  expect(reviewLanding(files, stack.headers, 0, header, 7, 500)).toEqual({ index: 0, viewOffset: -2 })
+  expect(reviewLanding(files, stack.headers, 0, header, 7, 500)).toEqual({
+    index: 0,
+    viewOffset: -2,
+  })
   expect(reviewLanding(files, stack.headers, 0, header, 7, 0)).toEqual({ index: 0, viewOffset: 0 })
   expect(anchor.raw).toEqual({ index: 501, text: 'second' })
-  expect(reviewLanding(files, stack.headers, 0, anchor, 7, 500)).toEqual({ index: 2, viewOffset: -13.25 })
-  for (const [index, page] of [[6, 500], [7, 0], [7, 501]] as const)
-    expect(reviewLanding(files, stack.headers, 0, anchor, index, page)).toEqual({ index: 0, viewOffset: 0 })
+  expect(reviewLanding(files, stack.headers, 0, anchor, 7, 500)).toEqual({
+    index: 2,
+    viewOffset: -13.25,
+  })
+  for (const [index, page] of [
+    [6, 500],
+    [7, 0],
+    [7, 501],
+  ] as const)
+    expect(reviewLanding(files, stack.headers, 0, anchor, index, page)).toEqual({
+      index: 0,
+      viewOffset: 0,
+    })
+})
+
+test('reopening a review reveals the actual expanded line, following its file and measured offset', async () => {
+  const patch = '@@ -1,601 +1,601 @@\n' + ' same\n'.repeat(600) + '-old\n+new\n'
+  const files = (await prepareDiffFiles(
+    [
+      { label: 'first', patch },
+      { label: 'other', patch: '' },
+    ],
+    true,
+    () => true,
+  ))!
+  const original = diffStack(files)
+  const expanded = expandDiffFile(files, 0, files[0]!.rows[0]!.key, 'all')
+  const anchor = reviewAnchor(expanded[0]!, diffStack(expanded).items[300]!, -4.5)
+  const restored = restoreReviewContext([files[1]!, files[0]!], anchor)
+  const stack = diffStack(restored)
+  const landing = reviewLanding(restored, stack.headers, 0, anchor)
+  expect(landing.viewOffset).toBe(-4.5)
+  expect(stack.items[landing.index!]).toMatchObject({
+    index: 1,
+    row: { kind: 'line', key: 'line:300' },
+  })
+  expect(stack.items.length).toBeLessThanOrEqual(original.items.length + 199)
+  expect(files[0]!.rows[0]!.kind).toBe('gap')
+  const gaps = restored[1]!.rows.filter((row) => row.kind === 'gap')
+  expect(gaps.map((gap) => gap.position)).toEqual(['leading', 'between'])
+  let reopened = restored
+  for (const gap of gaps) reopened = expandDiffFile(reopened, 1, gap.key, 'all')
+  expect(reopened[1]!.rows).toEqual(expanded[0]!.rows)
+})
+
+test('restoration ignores gap markers, stale text, other pages and exhausted stacks', async () => {
+  const patch = '@@ -1,31 +1,31 @@\n' + ' same\n'.repeat(30) + '-old\n+new\n'
+  const files = (await prepareDiffFiles([{ label: 'a', patch }], true, () => true))!
+  const file = files[0]!
+  const marker = reviewAnchor(file, diffStack(files).items[1]!, -2)
+  expect(restoreReviewContext(files, marker)).toBe(files)
+  const expanded = expandDiffFile(files, 0, file.rows[0]!.key, 'all')
+  const anchor = reviewAnchor(expanded[0]!, diffStack(expanded).items[10]!, -4, 3)
+  expect(restoreReviewContext(files, anchor, 2)).toBe(files)
+  expect(restoreReviewContext(files, anchor, 3)[0]!.rows).toEqual(expanded[0]!.rows)
+  expect(
+    restoreReviewContext(files, { ...anchor, line: { ...anchor.line!, text: 'changed' } }, 3),
+  ).toBe(files)
+  const full = [
+    file,
+    {
+      ...file,
+      label: 'other',
+      rows: [],
+      rawLines: Array<string>(REVIEW_LINE_LIMIT - file.rows.length - 2).fill('raw'),
+    },
+  ]
+  expect(restoreReviewContext(full, { ...anchor, index: 0 })).toBe(full)
 })

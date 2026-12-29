@@ -23,6 +23,7 @@ import {
   type DiffFile,
 } from './git-diff-stack'
 import {
+  restoreReviewContext,
   reviewAnchor,
   reviewLanding,
   anchorRowIndex,
@@ -248,7 +249,7 @@ function WorkspaceRows({
   onAnchorChange?: (anchor: ReviewScrollAnchor | null) => void
 }) {
   const locale = useContext(DesktopLanguage)
-  const [files, setFiles] = useState(initial)
+  const [files, setFiles] = useState(() => restoreReviewContext(initial, initialAnchor, fileIndex))
   const stack = useMemo(() => diffStack(files), [files])
   useEffect(() => {
     if (files.some((file) => file.truncated)) onTruncated?.()
