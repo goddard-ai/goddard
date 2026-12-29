@@ -484,6 +484,11 @@
     "ja": "通知",
     "zh-CN": "通知"
   },
+  "settings.group_transcript": {
+    "en": "Transcript",
+    "ja": "トランスクリプト",
+    "zh-CN": "转录"
+  },
   "integrations.description": {
     "en": "Connect a service once and Goddard gives it to your agents through its local MCP proxy. Credentials stay in the keychain — agents see only the local endpoint.",
     "ja": "サービスを一度接続すれば、Goddard がローカルの MCP プロキシ経由でエージェントに提供します。認証情報はキーチェーンに保存され、エージェントが見るのはローカルエンドポイントだけです。",
@@ -1878,6 +1883,26 @@
     "en": "Text size in the integrated terminal. Follows the code font size while they match",
     "ja": "内蔵ターミナルの文字サイズ。コードのフォントサイズと同じ間は連動します",
     "zh-CN": "内置终端的文字大小。与代码字号相同时随之变化"
+  },
+  "settings.markdown_files": {
+    "en": "Markdown files",
+    "ja": "Markdown ファイル",
+    "zh-CN": "Markdown 文件"
+  },
+  "settings.markdown_files_description": {
+    "en": "Open Markdown files rendered or as source",
+    "ja": "Markdown ファイルをレンダリング済みまたはソースで開きます",
+    "zh-CN": "以渲染预览或源码形式打开 Markdown 文件"
+  },
+  "settings.markdown_files_preview": {
+    "en": "Rendered preview",
+    "ja": "レンダリング済みプレビュー",
+    "zh-CN": "渲染预览"
+  },
+  "settings.markdown_files_source": {
+    "en": "Source",
+    "ja": "ソース",
+    "zh-CN": "源码"
   },
   "settings.sidebar_day_start": {
     "en": "Day starts at",

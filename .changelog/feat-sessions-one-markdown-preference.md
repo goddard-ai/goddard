@@ -1,0 +1,1 @@
+- Choose rendered Markdown or source in the One desktop preview’s Appearance settings. The file viewer and Settings now share the same preference.

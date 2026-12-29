@@ -25,7 +25,8 @@ import {
 } from './file-editor-view'
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { markdownPreviewWorkspaceFile } from './file-finder-links'
-import { initialMarkdownPreviewPreference } from './markdown-preview-preference.macos'
+import { useSnapshot } from 'onyxia/valtio'
+import { isMarkdownFile, markdownPreview, setMarkdownPreview, showMarkdownPreview } from './markdown-preview-preference'
 import { FileFind, type FileFindHandle } from './file-find'
 import { fileFindShortcuts } from './file-find-shortcut'
 import { desktopShortcutProfile } from './desktop-shortcuts.macos'
@@ -82,9 +83,7 @@ export function GitFilePreview({
   const key = editorKey(editorScope, target)
   const editor = useMemo(() => fileEditors.acquire(client, editorScope, target), [key])
   const state = useSyncExternalStore(editor.subscribe, editor.getSnapshot, editor.getSnapshot)
-  const [markdownPreference, setMarkdownPreference] = useState({
-    key: null as string | null, enabled: false,
-  })
+  const markdownPreference = useSnapshot(markdownPreview)
   const [previewPosition, setPreviewPosition] = useState<string | undefined>()
   const wireframes = useContext(FileWireframes)
   const wireframeFile = wireframes?.client === client && wireframes.session === taskId &&
@@ -112,13 +111,11 @@ export function GitFilePreview({
   const image = useFileImage(client, cwd, target, key, showImage, workspaceRevision, state.base)
   const linkRoot = showImage ? image?.root : state.root
   const showWireframe = !!wireframeFile && sourceKey !== key && (!target.position || target.position.id === previewPosition)
-  const markdownFile = /\.(?:md|markdown|mdx|mdown)$/i.test(target.path)
-  useEffect(() => {
-    if (markdownFile) setMarkdownPreference(initialMarkdownPreviewPreference())
-  }, [markdownFile])
+  const markdownFile = isMarkdownFile(target.path)
   const [previewError, setPreviewError] = useState<string | null>(null)
-  const showMarkdown = markdownFile && markdownPreference.enabled &&
-    (!target.position || target.position.id === previewPosition)
+  const showMarkdown = showMarkdownPreview(
+    markdownPreference.enabled, target.path, target.position?.id, previewPosition,
+  )
   const previewing = showMarkdown || showWireframe || showImage
   const owner = treeOwner ?? treeScope ?? daemon
   const tree = useMemo(() => workspaceTreeState(owner, taskId, cwd), [owner, taskId, cwd])
@@ -183,6 +180,12 @@ export function GitFilePreview({
     if (restore) restoreEditorView(field, activeJump.origin)
   }
   const [findOpen, setFindOpen] = useState(false)
+  useLayoutEffect(() => {
+    if (!markdownFile) return
+    setPreviewError(null)
+    setFindOpen(false)
+    setLineJump(null)
+  }, [markdownFile, showMarkdown])
   const [findSeed, setFindSeed] = useState('')
   const [findFocus, setFindFocus] = useState(0)
   const [replaceRequest, setReplaceRequest] = useState(0)
@@ -443,15 +446,8 @@ export function GitFilePreview({
                     setLineJump(null)
                     return
                   }
-                  const next = !showMarkdown
-                  setMarkdownPreference({ ...markdownPreference, enabled: next })
+                  setMarkdownPreview(!showMarkdown, localStorage)
                   setPreviewPosition(target.position?.id)
-                  setPreviewError(null)
-                  setFindOpen(false)
-                  setLineJump(null)
-                  if (markdownPreference.key) {
-                    try { localStorage.setItem(markdownPreference.key, String(next)) } catch {}
-                  }
                 }}
               >
                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor"

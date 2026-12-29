@@ -22,6 +22,7 @@ import { sidebarSettings, type DisplayPreferences } from './display-preferences'
 import { commandIcons } from './command-icons'
 import { fontFamilies, saveFamily } from './font-families'
 import { FontPicker } from './font-picker.macos'
+import { markdownPreview, setMarkdownPreview } from './markdown-preview-preference'
 import { AppearanceMenu } from './appearance-menu'
 import { appearanceIcons } from './appearance-icons'
 import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
@@ -442,6 +443,7 @@ export function DaemonSettingsPage({
   const terminal = useSnapshot(terminalPreferences)
   const fonts = useSnapshot(desktopFonts)
   const families = useSnapshot(fontFamilies)
+  const markdown = useSnapshot(markdownPreview)
   const { terminalFontSize } = fonts
   const { saved: theme } = useSnapshot(desktopTheme)
   const sidebarRows = sidebarSettings(locale, query)
@@ -456,6 +458,7 @@ export function DaemonSettingsPage({
         if (!changeWorkspacePreference({ accent: value === 'true' })) throw new Error()
       } else if (field === 'uiFontFamily' || field === 'codeFontFamily')
         saveFamily(preferencesOwner, field, value, localStorage)
+      else if (field === 'markdown') setMarkdownPreview(value === 'true', localStorage)
       else if (field === 'uiFontSize' || field === 'codeFontSize' || field === 'terminalFontSize')
         setDesktopFontSize(field, Number(value))
       else {
@@ -709,37 +712,51 @@ export function DaemonSettingsPage({
           )}
         </>,
       )
-    const appearanceCards = appearance.filter(row => belongs(row))
-    if (shows('appearance') && appearanceCards.length)
-      add('appearance', source,
-        <div className={styles.cards}>
-          {appearanceCards.map(row => {
-            const { field, label, description, icon } = row
-            const failed = appearanceError?.field === field ? appearanceError : null
-            return <SwitchCard
-              key={field}
-              label={label}
-              description={description}
-              icon={icon === 'languages' ? commandIcons.languages(16) : appearanceIcons[icon](16)}
-              retry={failed ? () => changeAppearance(field, failed.value) : undefined}
-              error={desktopText(locale, 'common.retry')}
-              enabled={workspacePreferences.accent}
-              toggle={() => changeAppearance('accent', String(!workspacePreferences.accent))}
-              control={field === 'accent' ? undefined : field === 'uiFontFamily' || field === 'codeFontFamily' ? (
-                <FontPicker field={field} label={label} value={families[field]}
-                  change={value => changeAppearance(field, value)} />
-              ) : (
-                <AppearanceMenu
-                  row={row}
-                  value={field === 'mode' || field === 'light' || field === 'dark'
-                    ? theme[field] : field === 'language' || field === 'sidebarDraftPreviewColor'
-                      ? displayPreferences[field] : String(fonts[field])}
-                  change={value => changeAppearance(field, value)}
-                />
-              )}
+    const transcriptGroup = desktopText(locale, 'settings.group_transcript')
+    const appearanceCards = appearance.filter(row => row.field !== 'markdown' && belongs(row))
+    const transcriptCards = appearance.filter(row => row.field === 'markdown' && belongs(row, transcriptGroup))
+    function appearanceCard(row: typeof appearance[number]) {
+      const { field, label, description, icon } = row
+      const failed = appearanceError?.field === field ? appearanceError : null
+      const change = (value: string) => changeAppearance(field, value)
+      const retry = field === 'markdown' && markdown.unsaved
+        ? () => change(String(markdown.enabled))
+        : failed ? () => change(failed.value) : undefined
+      return (
+        <SwitchCard
+          key={field}
+          label={label}
+          description={description}
+          icon={icon === 'languages' ? commandIcons.languages(16) : appearanceIcons[icon](16)}
+          retry={retry}
+          error={desktopText(locale, 'common.retry')}
+          enabled={workspacePreferences.accent}
+          toggle={() => change(String(!workspacePreferences.accent))}
+          control={field === 'accent' ? undefined : field === 'uiFontFamily' || field === 'codeFontFamily' ? (
+            <FontPicker field={field} label={label} value={families[field]} change={change} />
+          ) : (
+            <AppearanceMenu
+              row={row}
+              value={field === 'mode' || field === 'light' || field === 'dark'
+                ? theme[field] : field === 'language' || field === 'sidebarDraftPreviewColor'
+                  ? displayPreferences[field] : field === 'markdown' ? String(markdown.enabled) : String(fonts[field])}
+              change={change}
             />
-          })}
-        </div>,
+          )}
+        />
+      )
+    }
+    if (shows('appearance') && (appearanceCards.length || transcriptCards.length))
+      add('appearance', source,
+        <>
+          {!!appearanceCards.length && <div className={styles.cards}>{appearanceCards.map(appearanceCard)}</div>}
+          {!!transcriptCards.length && (
+            <section className={styles.group}>
+              <h2 className={styles.groupTitle}>{transcriptGroup}</h2>
+              <div className={styles.cards}>{transcriptCards.map(appearanceCard)}</div>
+            </section>
+          )}
+        </>,
       )
     const terminalCards = terminalRows.filter((row) => belongs(row))
     if (shows('terminal') && terminalCards.length)

@@ -203,7 +203,8 @@ import {
   sidebarDisclosureKey, type SidebarHistory,
 } from './sidebar-history'
 import { sidebarProjectGroups } from './sidebar-project-order'
-import { readMacSidebarPreferences } from './sidebar-preferences.macos'
+import { readMacAppStatePreferences } from './app-state-preferences.macos'
+import { restoreMarkdownPreview } from './markdown-preview-preference'
 import type { InputDraft } from './input-draft'
 import { useImageViewerOpen } from './image-viewer'
 import { bindAttention } from './live-runtime-store'
@@ -1261,7 +1262,8 @@ function DesktopWorkspace() {
     setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
     const disposeFonts = installFontShortcuts(preferences)
-    const { collapsedGroups, ...history } = readMacSidebarPreferences()
+    const { collapsedGroups, directory, markdown, ...history } = readMacAppStatePreferences()
+    restoreMarkdownPreview(desktopPreferencesOwner, directory, markdown, localStorage)
     setSidebarHistory(readSidebarHistory(desktopPreferencesOwner, history))
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
     return disposeFonts

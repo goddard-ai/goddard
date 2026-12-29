@@ -3,10 +3,14 @@ import { defaultHistory, type SidebarHistory } from './sidebar-history'
 import { desktopDirectory } from './desktop-directory.macos'
 import { FileManager } from 'one/macos/Foundation'
 
-/** Read the existing desktop's app-state ordering without modifying it. */
-export function readMacSidebarPreferences(): SidebarHistory & { collapsedGroups: string[] } {
-  const defaults = { ...defaultHistory, collapsedGroups: ['dormant'] }
+/** Read the existing desktop's sidebar and Markdown state without modifying it. */
+export function readMacAppStatePreferences(): SidebarHistory & {
+  collapsedGroups: string[]
+  directory: string | null
+  markdown: boolean
+} {
   const directory = desktopDirectory()
+  const defaults = { ...defaultHistory, directory, markdown: false, collapsedGroups: ['dormant'] }
   if (!directory) return defaults
   try {
     const bytes = FileManager.default.contents(`${directory}/state.json`)
@@ -14,6 +18,7 @@ export function readMacSidebarPreferences(): SidebarHistory & { collapsedGroups:
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!value || typeof value !== 'object') return defaults
     const state = value as {
+      markdown_preview?: unknown
       sidebar_project_ordering?: unknown
       sidebar_project_order?: unknown
       sidebar_ordering?: unknown
@@ -22,6 +27,8 @@ export function readMacSidebarPreferences(): SidebarHistory & { collapsedGroups:
     }
     return {
       ...savedProjectOrder(state),
+      directory,
+      markdown: state.markdown_preview === true,
       ordering:
         state.sidebar_ordering === 'last_created' || state.sidebar_ordering === 'oldest'
           ? 'last_created'

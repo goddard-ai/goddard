@@ -38,7 +38,12 @@ export function AppearanceMenu({
       <Menu.Trigger
         aria-label={label + ' ' + selected}
         className={styles.trigger}
-        data-wide={slot === 'light' || slot === 'dark' || field === 'sidebarDraftPreviewColor'}
+        data-wide={
+          slot === 'light' ||
+          slot === 'dark' ||
+          field === 'sidebarDraftPreviewColor' ||
+          field === 'markdown'
+        }
         data-day={field === 'sidebarDayStartHour'}
       >
         {selected}

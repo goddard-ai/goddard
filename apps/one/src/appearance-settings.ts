@@ -87,6 +87,7 @@ export const appearanceTitles = {
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
+  markdown: 'settings.markdown_files',
 } as const
 
 export type AppearanceField = keyof typeof appearanceTitles
@@ -101,7 +102,7 @@ export function appearanceRows(
   function row(
     field: AppearanceField,
     description: Parameters<typeof desktopText>[1],
-    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type',
+    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type' | 'file',
     options: { value: string; label: string }[] = [],
   ) {
     return { field, label: t(appearanceTitles[field]), description: t(description), icon, options }
@@ -150,11 +151,24 @@ export function appearanceRows(
       'terminal',
       sizes(fonts.terminalFontSize),
     ),
+    row('markdown', 'settings.markdown_files_description', 'file', [
+      option('true', t('settings.markdown_files_preview')),
+      option('false', t('settings.markdown_files_source')),
+    ]),
   ]
   const terms = query.trim().toLowerCase().split(/\s+/)
   const page = t('settings.appearance').toLowerCase()
-  return rows.filter(({ label, description, options }) => {
-    const text = [page, label, description, ...options.map((o) => o.label)].join(' ').toLowerCase()
+  const transcript = t('settings.group_transcript')
+  return rows.filter(({ field, label, description, options }) => {
+    const text = [
+      page,
+      field === 'markdown' ? transcript : '',
+      label,
+      description,
+      ...options.map((o) => o.label),
+    ]
+      .join(' ')
+      .toLowerCase()
     return terms.every((term) => text.includes(term))
   })
 }
