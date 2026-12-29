@@ -8386,3 +8386,15 @@ boss.chat_revised_plan:
   en: Revised plan
 boss.chat_superseded:
   en: Superseded · Open latest plan
+boss.unread_modal:
+  en: Show unread Boss events in a modal
+boss.unread_modal_description:
+  en: Review new Boss events when you’re outside Boss Chat. Use the Next Unread Completion shortcut to advance.
+boss.unread_modal_title:
+  en: Unread Boss event
+boss.unread_modal_next:
+  en: Next unread
+boss.unread_modal_done:
+  en: Done
+boss.unread_modal_dismiss:
+  en: Dismiss

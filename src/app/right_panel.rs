@@ -8827,6 +8827,7 @@ impl Waku {
                 })
             })
             || self.big_picture.is_open()
+            || self.boss_unread_modal_is_open()
             || self.command_palette.is_open()
             || self.task_switcher.is_open()
             || self.project_switcher.is_open()

@@ -16664,6 +16664,48 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_unread_modal_advances_newest_first_and_returns_focus(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::boss_chat::EventContent;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let mut older = assignment_result_event(&ids);
+        older.content = EventContent::Decision { text: "An earlier decision".into() };
+        let mut newest = older.clone();
+        newest.id = Uuid::new_v4();
+        newest.created_at += 1;
+        newest.content = EventContent::Decision { text: "The newest decision".into() };
+        let (older_id, newest_id) = (older.id, newest.id);
+        update_app(vcx, &view, |waku, _, cx| {
+            crate::bind_keys(cx);
+            cx.set_reduce_motion(true);
+            waku.select_session(ids.second, cx);
+        });
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![older, newest]);
+
+        let previous_focus = update_app(vcx, &view, |waku, window, cx| {
+            assert!(!waku.state.boss_unread_modal);
+            window.activate_window();
+            let focus = waku.composer_focus(cx);
+            window.focus(&focus, cx);
+            waku.set_boss_unread_modal(true, cx);
+            focus
+        });
+        vcx.update(|window, app| window.simulate_next_frame(app));
+        vcx.simulate_keystrokes("secondary-d");
+        assert!(read_app(vcx, &view, |waku| {
+            waku.state.boss_chat_seen_events.contains(&newest_id)
+                && !waku.state.boss_chat_seen_events.contains(&older_id)
+        }));
+        vcx.update(|window, app| window.simulate_next_frame(app));
+        vcx.simulate_keystrokes("secondary-d");
+        update_app(vcx, &view, |waku, window, cx| {
+            assert!(waku.state.boss_chat_seen_events.contains(&older_id));
+            assert_eq!(waku.state.selected_session, Some(ids.second));
+            assert_eq!(window.focused(cx), Some(previous_focus));
+        });
+    }
+
+    #[gpui::test]
     fn boss_chat_assignment_result_alerts_once_while_selected_but_inactive(cx: &mut gpui::TestAppContext) {
         use waku_client::DaemonKey;
 

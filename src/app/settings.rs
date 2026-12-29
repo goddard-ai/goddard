@@ -8223,6 +8223,17 @@ impl Waku {
                     .collect()
             },
         );
+        let unread_modal = self.state.boss_unread_modal;
+        cards.extend(setting_card(
+            "icons/bell.svg",
+            tr!("boss.unread_modal"),
+            tr!("boss.unread_modal_description"),
+            toggle_switch("boss-unread-modal", unread_modal, false, theme, cx, move |this, _, cx| {
+                this.set_boss_unread_modal(!unread_modal, cx);
+            }),
+            theme,
+            search,
+        ));
         let project_context_shortcut = self.state.boss_project_context_shortcut;
         cards.extend(setting_card(
             "icons/folder.svg",

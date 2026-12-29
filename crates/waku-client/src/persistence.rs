@@ -1564,6 +1564,8 @@ pub struct AppSettings {
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
+    #[serde(default)]
+    pub boss_unread_modal: bool,
     /// Swap the composer's Enter chords: Enter steers into the running turn
     /// and ⌘⏎ submits the draft instead of the other way around.
     pub composer_enter_steers: bool,
@@ -1862,6 +1864,7 @@ impl Default for AppSettings {
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
             boss_project_context_shortcut: false,
+            boss_unread_modal: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
@@ -2539,6 +2542,8 @@ pub struct PersistedState {
     /// Attach a project reference to the Boss draft with the New Task shortcut.
     #[serde(default)]
     pub boss_project_context_shortcut: bool,
+    #[serde(default)]
+    pub boss_unread_modal: bool,
     /// Whether the composer's Enter chords are swapped: Enter steers into
     /// the running turn and ⌘⏎ submits the draft.
     #[serde(default)]
@@ -3174,6 +3179,7 @@ impl PersistedState {
             sidebar_composer_drafts: false,
             sidebar_employee_groups: true,
             boss_project_context_shortcut: false,
+            boss_unread_modal: false,
             composer_enter_steers: false,
             composer_paste_submit_enabled: false,
             composer_paste_submit_word: default_composer_paste_submit_word(),
@@ -3793,6 +3799,7 @@ impl PersistedState {
             sidebar_composer_drafts: self.sidebar_composer_drafts,
             sidebar_employee_groups: self.sidebar_employee_groups,
             boss_project_context_shortcut: self.boss_project_context_shortcut,
+            boss_unread_modal: self.boss_unread_modal,
             composer_enter_steers: self.composer_enter_steers,
             composer_paste_submit_enabled: self.composer_paste_submit_enabled,
             composer_paste_submit_word: self.composer_paste_submit_word.clone(),
@@ -4011,6 +4018,7 @@ impl PersistedState {
         self.sidebar_composer_drafts = settings.sidebar_composer_drafts;
         self.sidebar_employee_groups = settings.sidebar_employee_groups;
         self.boss_project_context_shortcut = settings.boss_project_context_shortcut;
+        self.boss_unread_modal = settings.boss_unread_modal;
         self.composer_enter_steers = settings.composer_enter_steers;
         self.composer_paste_submit_enabled = settings.composer_paste_submit_enabled;
         self.composer_paste_submit_word = settings.composer_paste_submit_word;

@@ -1072,7 +1072,7 @@ impl Waku {
         }
     }
 
-    fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
+    pub(super) fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
         let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
         state.chat_events.iter().filter_map(|event| {
             if state.chat_timeline.live.contains(&event.id) { return None; }
@@ -1386,6 +1386,9 @@ impl Waku {
         self.boss_ui.chat_reading.scrollbar_input_revision = scrollbar_input_revision;
         self.boss_ui.chat_reading.desired = desired;
         let mut changed = false;
+        if !crossed.is_empty() {
+            self.prune_boss_unread_modal(key, &crossed);
+        }
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
             self.state.boss_chat_received_results.remove(&event);

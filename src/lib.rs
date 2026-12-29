@@ -1186,6 +1186,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // number are known, falls back to the external URL.
         KeyBinding::new("secondary-alt-i", OpenCreatedIssueInGitHub, None),
         KeyBinding::new("escape", crate::ui::menu::DismissMenu, Some("SshPrompt")),
+        KeyBinding::new("escape", crate::ui::menu::DismissMenu, Some("BossUnreadModal")),
         // With focus outside the composer, ⌘↩ still activates the visible
         // suggestion in the workspace. TextInput's deeper binding keeps its
         // normal submit behavior when an editable field owns focus.

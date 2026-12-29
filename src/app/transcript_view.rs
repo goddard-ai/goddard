@@ -8282,7 +8282,7 @@ fn transcript_employee_card(theme: &Theme) -> Div {
         .hover(|style| style.bg(theme.surface.blend(theme.overlay)))
 }
 
-fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&str> {
+pub(super) fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&str> {
     use waku_protocol::boss_chat::EventContent;
     match &event.content {
         EventContent::Answer { text, .. }

@@ -28,6 +28,7 @@ mod instruction_pins;
 mod presentation;
 mod sidebar_rows;
 mod submission;
+mod unread_modal;
 
 use avatars::{AvatarFaces, GazeFaces, gaze_eye_frame};
 use deliverables::boss_deliverable_rows;
@@ -549,6 +550,7 @@ pub(super) struct BossChatViewportDelivery {
 }
 
 pub(super) struct BossUi {
+    unread_modal: unread_modal::UnreadModal,
     pub states: HashMap<DaemonKey, BossState>,
     pub(super) chat_reading: BossChatReading,
     pub(super) transcript_task_count: Cell<usize>,
@@ -805,6 +807,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            unread_modal: Default::default(),
             chat_reading: BossChatReading::default(),
             transcript_task_count: Cell::new(0),
             chat_workers: HashMap::new(),
@@ -1554,6 +1557,9 @@ impl Waku {
             }
             // A text update can change height without advancing the saved revision.
             let mut streaming = state.chat_timeline.live.clone();
+            if self.state.boss_unread_modal {
+                self.boss_ui.unread_modal.index(key, &state, &self.state.boss_chat_seen_events);
+            }
             if let Some(previous) = self.boss_ui.states.insert(key, state) {
                 streaming.extend(previous.chat_timeline.live);
             }

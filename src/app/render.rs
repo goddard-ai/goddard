@@ -731,6 +731,7 @@ impl Render for Waku {
         let keyboard_options = self.render_keyboard_options(window, cx);
         let big_picture = self.render_big_picture(window, cx);
         if self.settings_page.is_some() {
+            self.close_boss_unread_modal(window, cx);
             self.chat_intro_focus = None;
             let speed_reader = self.render_speed_reader_overlay(cx);
             let command_palette = self.render_command_palette(window, cx);
@@ -932,6 +933,23 @@ impl Render for Waku {
         let ssh_prompt = self.render_ssh_prompt(window, cx);
         let sync_branch_modal = self.render_sync_branch(window, cx);
         let git_panel_overlays = self.render_git_panel_overlays(window, cx);
+        let boss_unread_modal = if approval_visible
+            || [
+                &image_preview, &task_switcher, &project_switcher, &keyboard_options,
+                &big_picture, &computer_use, &command_palette, &qa_setup, &file_finder,
+                &commit_dialog, &issue_dialog, &archive_dialog, &full_access_dialog,
+                &incognito_dialog, &terminal_close_dialog, &close_dialog,
+                &daemon_restart_dialog, &provider_switch_dialog, &push_base_dialog,
+                &reset_credit_dialog, &shortcuts_dialog, &weekly_dialog, &goal_dialog,
+                &send_file_dialog, &ssh_prompt, &sync_branch_modal,
+            ].iter().any(|layer| layer.is_some())
+            || !git_panel_overlays.is_empty()
+        {
+            self.close_boss_unread_modal(window, cx);
+            None
+        } else {
+            self.render_boss_unread_modal(window, cx)
+        };
         let notifications = self.render_notifications(window, cx);
         let workspace_context = match (
             composer_mounted,
@@ -1470,6 +1488,7 @@ impl Render for Waku {
             .children(ssh_prompt)
             .children(sync_branch_modal)
             .children(git_panel_overlays)
+            .children(boss_unread_modal)
             .children(chat_intro)
             .children(image_preview)
             .children(task_switcher)
