@@ -4824,7 +4824,7 @@ impl Waku {
             || !self.session_detail_is_ready(session)
             || session.archived_at.is_some()
             || session.quarantined
-            || !self.qa_accepts_submission(session_id)
+            || self.qa_window.is_some()
             || self.pending_session_cancels.contains(&session_id)
             || self.provider_switch_in_flight.contains(&session_id)
             || self.runtime_submission_checks.contains_key(&session_id)
@@ -5567,8 +5567,7 @@ impl Waku {
                 .find(|session| session.id == session_id)
                 .filter(|session| session.provider_locked())
                 .map(|session| session.provider),
-            model_picker::ModelPickerTarget::AutomationEditor
-            | model_picker::ModelPickerTarget::QaSetup => None,
+            model_picker::ModelPickerTarget::AutomationEditor => None,
         };
         let key = self.model_picker_daemon_key();
         super::model_picker::picker_has_no_providers(
@@ -7569,13 +7568,12 @@ impl Waku {
         submission: ComposerSubmission,
         cx: &mut Context<Self>,
     ) {
-        if !submission.hidden
-            && self
-                .qa_window
-                .as_ref()
-                .is_some_and(|q| q.record.checkout.batch)
-        {
-            return self.qa_boss_message(submission, cx);
+        // QA uses the session for its terminal and draft only. Never launch a provider here.
+        if let Some(qa) = &self.qa_window {
+            if !submission.hidden && self.qa_accepts_submission(qa.record.session_id) {
+                self.qa_boss_message(submission, cx);
+            }
+            return;
         }
         // Visible employee prompts use the employee control channel.
         // Hidden reminders stay on the selected session's normal path.
@@ -7721,7 +7719,7 @@ impl Waku {
         queue_background: bool,
         cx: &mut Context<Self>,
     ) {
-        if !self.qa_accepts_submission(session_id) {
+        if self.qa_window.is_some() {
             self.restore_composer_submission(session_id, submission, cx);
             return;
         }

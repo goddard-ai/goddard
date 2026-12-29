@@ -2415,7 +2415,7 @@ impl Waku {
                     session.provider_locked() && !self.session_detail_is_ready(session)
                 })
                 .map(|session| session.provider),
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
+            ModelPickerTarget::AutomationEditor => None,
         }
     }
 
@@ -2431,13 +2431,6 @@ impl Waku {
                     self.session_model_combo(session)
                         .map(|(model, effort, fast)| (session.provider, model, effort, fast))
                 })
-            }
-            ModelPickerTarget::QaSetup => {
-                let setup = self.qa_setup.as_ref()?;
-                setup
-                    .model
-                    .clone()
-                    .map(|model| (setup.provider, model, None, false))
             }
             ModelPickerTarget::AutomationEditor => {
                 let editor = self.automations_editor.as_ref()?;
@@ -2462,7 +2455,7 @@ impl Waku {
             ModelPickerTarget::Composer | ModelPickerTarget::SideChat(_) => {
                 PickerGranularity::Combos
             }
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => {
+            ModelPickerTarget::AutomationEditor => {
                 PickerGranularity::Models
             }
         }
@@ -6491,7 +6484,7 @@ impl Waku {
                 .sessions
                 .iter()
                 .find(|session| session.id == session_id),
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => None,
+            ModelPickerTarget::AutomationEditor => None,
         }
     }
 
@@ -6500,7 +6493,7 @@ impl Waku {
         let session_id = match self.model_picker_target {
             ModelPickerTarget::Composer => return self.composer_session_mut(),
             ModelPickerTarget::SideChat(session_id) => session_id,
-            ModelPickerTarget::AutomationEditor | ModelPickerTarget::QaSetup => return None,
+            ModelPickerTarget::AutomationEditor => return None,
         };
         self.state.session_mut(session_id)
     }

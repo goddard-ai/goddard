@@ -1,1 +1,1 @@
-- Review pending changes together in the QA Sessions experiment. Refresh to test new fixes, send feedback to Boss Chat from individual checks, and promote the reviewed snapshot to a ready branch.
+- QA Sessions now reviews pending changes together in an isolated worktree. Refresh to test new fixes, send feedback to Boss Chat from individual checks, and promote the reviewed snapshot to a ready branch.

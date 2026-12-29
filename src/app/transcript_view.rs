@@ -5897,9 +5897,10 @@ impl Waku {
                 Some(match self.qa_progress.get(&record.session_id) {
                     Some((passed, total)) if passed == total => "Review & promote".to_string(),
                     Some((passed, total)) => format!("Resume QA ({passed}/{total})"),
+                    None if record.config.ready_branch.trim().is_empty() => "Close previous QA session".to_string(),
                     None => "Resume QA".to_string(),
                 })
-            } else if !self.state.qa_configs.contains_key(&project) {
+            } else if self.state.qa_configs.get(&project).is_none_or(|c| c.ready_branch.trim().is_empty()) {
                 Some("Set up QA".to_string())
             } else {
                 match self.qa_counts.get(&project) {

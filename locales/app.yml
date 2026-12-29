@@ -7787,9 +7787,9 @@ qa.install_command:
 qa.install_optional:
   en: Install command (optional)
 qa.branch:
-  en: QA branch
+  en: Pending branch
 qa.required:
-  en: Enter a dev server command and a QA branch.
+  en: Enter both the pending and ready branches.
 qa.preparing:
   en: Preparing QA…
 qa.window_title:
@@ -7800,23 +7800,10 @@ qa.setup:
   en: QA setup
 qa.start:
   en: Start QA
-qa.wait_agent:
-  en: Wait for the agent to finish before discarding this QA checkout.
 qa.discarded:
-  en: QA review ended. The conversation is retained.
-qa.next:
-  en: Review next commit
-qa.pushing:
-  en: Working…
-qa.approve:
-  en: Approve & push to %{branch}
-qa.restart_server:
-  en: Restart server
-qa.discard:
-  en: Discard
-
+  en: QA session ended.
 qa.promoted:
-  en: "Approved and pushed to %{branch}."
+  en: Approved the snapshot on %{branch}.
 
 qa.command_running:
   en: "Install / server command running"
@@ -7824,9 +7811,6 @@ qa.command_exited:
   en: "Exited (%{code})"
 qa.command_stopped:
   en: Server stopped
-
-qa.actions:
-  en: More
 
 command_palette.transcript_search_failed:
   en: Transcript search failed. Edit the query to retry.

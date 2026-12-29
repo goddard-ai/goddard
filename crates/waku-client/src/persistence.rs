@@ -6614,21 +6614,24 @@ mod tests {
             git::{CommitEntry, CreatedWorktree},
             workspace::{QaCheckout, QaConfig},
         };
-        let legacy: QaConfig =
-            serde_json::from_str(r#"{"devCommand":"bun dev","installCommand":"","branch":"dev"}"#)
-                .unwrap();
-        assert_eq!(legacy.provider, None);
-        assert_eq!(legacy.model, None);
+        let legacy: QaConfig = serde_json::from_value(serde_json::json!({
+            "devCommand": "bun dev", "installCommand": "", "branch": "dev",
+            "primaryCheckout": true, "dependenciesReady": true,
+            "provider": "claude", "model": "legacy-model"
+        })).unwrap();
+        assert!(legacy.ready_branch.is_empty());
+        assert_eq!(legacy.dev_command, "bun dev");
+        let saved = serde_json::to_value(legacy).unwrap();
+        for key in ["primaryCheckout", "dependenciesReady", "provider", "model"] {
+            assert!(saved.get(key).is_none());
+        }
         let project_id = Uuid::new_v4();
         let session_id = Uuid::new_v4();
         let config = QaConfig {
             dev_command: "pnpm dev".into(),
             install_command: "pnpm install --frozen-lockfile".into(),
             branch: "dev".into(),
-            provider: Some(ProviderKind::Claude),
-            model: Some("qa-test-model".into()),
-            primary_checkout: true,
-            dependencies_ready: true,
+            ready_branch: "next".into(),
             server_url: "http://localhost:3000".into(),
             ..Default::default()
         };
@@ -6637,7 +6640,6 @@ mod tests {
             session_id,
             config: config.clone(),
             checkout: QaCheckout {
-                batch: false,
                 session_id: Some(session_id),
                 original_head: Some("original".into()),
                 original_branch: Some("refs/heads/dev".into()),

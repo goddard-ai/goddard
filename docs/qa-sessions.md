@@ -18,8 +18,13 @@ notes refs.
 4. Enter Open targets in the order you want them offered. For example,
    `Open in browser=http://localhost:5173 | Open on iOS=pnpm dev ios`.
    The first target is the default. A configured external server takes priority.
-5. Save the settings. Existing single-commit projects opt into batch review by
-   configuring a ready branch.
+5. Save the settings. Both branches are required. Every session tests an
+   isolated worktree.
+
+If you used single-commit QA, start QA to confirm the branches. Goddard suggests
+`next` for the ready branch and keeps your saved commands. If an earlier session
+is still open, starting QA first closes that session and restores any borrowed
+checkout. Save any local changes before retrying if Git refuses cleanup.
 
 ## Submit checks
 

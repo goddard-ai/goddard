@@ -8561,7 +8561,7 @@ impl Waku {
             // positions, open panels.
             this.restore_ui_state(window, cx);
             if this.qa_window.is_some() {
-                this.initialize_qa_window(window, cx);
+                this.initialize_qa_window(cx);
             } else {
                 this.watch_qa_counts(cx);
                 this.init_duo(cx);

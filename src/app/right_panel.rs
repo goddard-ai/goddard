@@ -9260,8 +9260,7 @@ impl Waku {
                 && self.right_panel_files_selected_path.is_some();
             // A plan tab is the session's own document — it stays mounted
             // for the session's life, so the strip draws no close control.
-            let closable = right_panel_surface_is_closable(&surface, self.right_panel_live_owner)
-                && !(self.qa_window.is_some() && surface == RightPanelSurface::Diff);
+            let closable = right_panel_surface_is_closable(&surface, self.right_panel_live_owner);
             let boss_tab = matches!(
                 surface,
                 RightPanelSurface::Goals
@@ -15334,7 +15333,7 @@ impl Waku {
         source: ReviewDiffSource,
         cx: &mut Context<Self>,
     ) {
-        if self.qa_window.is_some() && source != ReviewDiffSource::Commit {
+        if self.qa_window.is_some() {
             return;
         }
 

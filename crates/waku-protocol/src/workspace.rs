@@ -34,19 +34,10 @@ pub struct QaConfig {
     #[serde(default)]
     pub local_only: bool,
     #[serde(default)]
-    pub primary_checkout: bool,
-    #[serde(default)]
-    pub dependencies_ready: bool,
-    #[serde(default)]
     pub server_url: String,
     pub dev_command: String,
     pub install_command: String,
     pub branch: String,
-    /// None inherits the main window's last-used provider and model at start.
-    #[serde(default)]
-    pub provider: Option<crate::model::ProviderKind>,
-    #[serde(default)]
-    pub model: Option<String>,
 }
 
 /// Immutable identity of the checkout the human is testing.
@@ -54,9 +45,8 @@ pub struct QaConfig {
 #[serde(rename_all = "camelCase")]
 pub struct QaCheckout {
     #[serde(default)]
-    pub batch: bool,
-    #[serde(default)]
     pub session_id: Option<Uuid>,
+    /// Recovery only for an interrupted session that borrowed the primary checkout.
     #[serde(default)]
     pub original_head: Option<String>,
     #[serde(default)]
@@ -729,8 +719,6 @@ pub enum WorkspaceOperation {
         preferred_branch: String,
     },
     QaStart {
-        #[serde(default)]
-        primary_checkout: bool,
         #[ts(type = "string")]
         cwd: PathBuf,
         branch: String,

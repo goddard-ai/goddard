@@ -3740,25 +3740,18 @@ qa.choose_project: 选择一个用于 QA 的项目…
 qa.dev_command: 开发服务器命令
 qa.install_command: 安装命令
 qa.install_optional: 安装命令（可选）
-qa.branch: QA 分支
-qa.required: 请输入开发服务器命令和 QA 分支。
+qa.branch: 待测试分支
+qa.required: 请输入待测试分支和已通过测试的分支。
 qa.preparing: 正在准备 QA…
 qa.window_title: Goddard — QA
 qa.server: QA 开发服务器
 qa.setup: QA 设置
 qa.start: 开始 QA
-qa.wait_agent: 丢弃此 QA 检出前，请等待代理完成工作。
-qa.discarded: QA 审查已结束。对话已保留。
-qa.next: 审查下一个提交
-qa.pushing: 正在处理…
-qa.approve: 批准并推送到 %{branch}
-qa.restart_server: 重启服务器
-qa.discard: 丢弃
-qa.promoted: 已批准并推送到 %{branch}。
+qa.discarded: QA 会话已结束。
+qa.promoted: 已批准快照并更新 %{branch}。
 qa.command_running: 安装/服务器命令正在运行
 qa.command_exited: 已退出（%{code}）
 qa.command_stopped: 服务器已停止
-qa.actions: 更多
 command_palette.transcript_search_failed: 对话记录搜索失败。编辑查询后重试。
 command_palette.transcript_search_incomplete: 部分主机无法搜索。编辑查询后重试。
 settings.sidebar_day_start: "一天开始于"

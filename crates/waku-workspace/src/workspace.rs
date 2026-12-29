@@ -90,12 +90,8 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
         } => WorkspaceResult::QaDefaults {
             config: waku_vcs::qa::defaults(&cwd, &preferred_branch)?,
         },
-        WorkspaceOperation::QaStart {
-            cwd,
-            branch,
-            primary_checkout,
-        } => WorkspaceResult::QaStarted {
-            checkout: waku_vcs::qa::start_in(&cwd, &branch, primary_checkout)?,
+        WorkspaceOperation::QaStart { cwd, branch } => WorkspaceResult::QaStarted {
+            checkout: waku_vcs::qa::start(&cwd, &branch)?,
         },
         WorkspaceOperation::QaFinish { cwd, checkout } => {
             waku_vcs::qa::finish(&cwd, &checkout)?;

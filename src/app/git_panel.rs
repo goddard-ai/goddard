@@ -4077,9 +4077,7 @@ impl Waku {
         daemon: Option<waku_client::DaemonKey>,
         cx: &mut Context<Self>,
     ) {
-        if self.qa_window.as_ref().is_some_and(|qa| {
-            qa.record.checkout.commit.sha != sha || qa.record.checkout.worktree.path != workspace
-        }) {
+        if self.qa_window.is_some() {
             return;
         }
         self.transcript_commit_hover = None;

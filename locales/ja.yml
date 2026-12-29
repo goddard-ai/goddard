@@ -3789,25 +3789,18 @@ qa.choose_project: QA 用のプロジェクトを選択…
 qa.dev_command: 開発サーバーのコマンド
 qa.install_command: インストールコマンド
 qa.install_optional: インストールコマンド（任意）
-qa.branch: QA ブランチ
-qa.required: 開発サーバーのコマンドと QA ブランチを入力してください。
+qa.branch: 保留中のブランチ
+qa.required: 保留中のブランチと承認済みのブランチを両方入力してください。
 qa.preparing: QA を準備中…
 qa.window_title: Goddard — QA
 qa.server: QA 開発サーバー
 qa.setup: QA 設定
 qa.start: QA を開始
-qa.wait_agent: この QA チェックアウトを破棄する前に、エージェントの作業完了を待ってください。
-qa.discarded: QA レビューは終了しました。会話は保持されています。
-qa.next: 次のコミットをレビュー
-qa.pushing: 処理中…
-qa.approve: 承認して %{branch} にプッシュ
-qa.restart_server: サーバーを再起動
-qa.discard: 破棄
-qa.promoted: 承認して %{branch} にプッシュしました。
+qa.discarded: QA セッションが終了しました。
+qa.promoted: スナップショットを承認し、%{branch} に反映しました。
 qa.command_running: インストール／サーバーコマンドを実行中
 qa.command_exited: 終了しました（%{code}）
 qa.command_stopped: サーバーを停止しました
-qa.actions: その他
 command_palette.transcript_search_failed: 会話ログの検索に失敗しました。クエリを編集して再試行してください。
 command_palette.transcript_search_incomplete: 一部のホストを検索できませんでした。クエリを編集して再試行してください。
 settings.sidebar_day_start: "1日の開始時刻"
