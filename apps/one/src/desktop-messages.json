@@ -2899,6 +2899,26 @@
     "ja": "失敗",
     "zh-CN": "失败"
   },
+  "sidebar.pull_request_open": {
+    "en": "Open",
+    "ja": "オープン",
+    "zh-CN": "开放"
+  },
+  "sidebar.pull_request_draft": {
+    "en": "Draft",
+    "ja": "下書き",
+    "zh-CN": "草稿"
+  },
+  "sidebar.pull_request_merged": {
+    "en": "Merged",
+    "ja": "マージ済み",
+    "zh-CN": "已合并"
+  },
+  "sidebar.pull_request_closed": {
+    "en": "Closed",
+    "ja": "クローズ",
+    "zh-CN": "已关闭"
+  },
   "sidebar.pull_request_checks_passing": {
     "en": "checks passing",
     "ja": "チェック成功",
@@ -2964,6 +2984,26 @@
     "ja": "タスクを開始",
     "zh-CN": "开始任务"
   },
+  "github.fix_checks": {
+    "en": "Fix failing checks",
+    "ja": "失敗したチェックを修正",
+    "zh-CN": "修复失败的检查"
+  },
+  "github.fix": {
+    "en": "Fix",
+    "ja": "修正",
+    "zh-CN": "修复"
+  },
+  "github.fix_tooltip": {
+    "en": "Fix review findings in a new task",
+    "ja": "新しいタスクでレビューの指摘を修正",
+    "zh-CN": "在新任务中修复审查发现的问题"
+  },
+  "github.fix_preparing": {
+    "en": "Preparing…",
+    "ja": "準備中…",
+    "zh-CN": "正在准备…"
+  },
   "github.more_pull_requests": {
     "en": "More pull requests",
     "ja": "その他のプルリクエスト",
@@ -3009,6 +3049,36 @@
     "ja": "Issue はありません",
     "zh-CN": "没有问题"
   },
+  "github.issue_open": {
+    "en": "Open",
+    "ja": "オープン",
+    "zh-CN": "开放"
+  },
+  "github.issue_closed": {
+    "en": "Closed",
+    "ja": "クローズ済み",
+    "zh-CN": "已关闭"
+  },
+  "github.issue_not_planned": {
+    "en": "Not planned",
+    "ja": "計画外",
+    "zh-CN": "未计划"
+  },
+  "github.no_description": {
+    "en": "No description.",
+    "ja": "説明はありません。",
+    "zh-CN": "无描述。"
+  },
+  "github.unknown_author": {
+    "en": "someone",
+    "ja": "不明",
+    "zh-CN": "未知用户"
+  },
+  "github.comments": {
+    "en": "Comments",
+    "ja": "コメント",
+    "zh-CN": "评论"
+  },
   "github.checks": {
     "en": "Checks",
     "ja": "チェック",
@@ -3018,6 +3088,31 @@
     "en": "No checks reported",
     "ja": "チェックは報告されていません",
     "zh-CN": "未报告任何检查"
+  },
+  "github.commits": {
+    "en": "Commits",
+    "ja": "コミット",
+    "zh-CN": "提交"
+  },
+  "github.no_commits": {
+    "en": "No commits",
+    "ja": "コミットはありません",
+    "zh-CN": "没有提交"
+  },
+  "github.more_commits": {
+    "en": "… and {count} more",
+    "ja": "… ほか {count} 件",
+    "zh-CN": "… 还有 {count} 个"
+  },
+  "github.comment_placeholder": {
+    "en": "Write a comment",
+    "ja": "コメントを書く",
+    "zh-CN": "撰写评论"
+  },
+  "github.post_comment": {
+    "en": "Post comment",
+    "ja": "コメントを送信",
+    "zh-CN": "发表评论"
   },
   "project.new_project": {
     "en": "New project…",

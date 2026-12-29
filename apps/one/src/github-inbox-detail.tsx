@@ -1,18 +1,26 @@
 import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { GuidedMarkdown } from './guided-markdown'
-import { TextArea } from 'one/ui'
+import { TextArea, Tooltip } from 'one/ui'
 import { useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import type { InboxDetail } from './github-inbox-detail-data'
 import styles from './github-inbox-detail.style'
 import { createButton } from 'onyxia/pandacss'
+import {
+  detailAge,
+  detailMeta,
+  githubCommentKey,
+  githubCommitRows,
+  githubItemState,
+} from './github-detail-rows'
 import { checkDestination, checkDuration } from './github-checks'
 import { appearanceIcons } from './appearance-icons'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import colors from './task-row.style'
 import { githubCommentStore } from './github-comment-store'
 
+const Action = createButton(() => styles.action)
 const Check = createButton(() => styles.check)
 const statusIcons = {
   passing: [appearanceIcons.passing, colors.checkPassing],
@@ -23,6 +31,15 @@ const statusIcons = {
 const empty = { draft: '', posting: false, error: null } as const
 const emptySnapshot = () => empty
 const emptySubscribe = () => () => {}
+
+function SectionTitle({ label, count }: { label: string; count: number }) {
+  return (
+    <div className={styles.sectionTitle}>
+      {label}
+      <span className={styles.count}>{count}</span>
+    </div>
+  )
+}
 
 export function GithubInboxDetail({
   openRun,
@@ -76,12 +93,28 @@ export function GithubInboxDetail({
   }
   const detail = result?.detail
   const summary = detail?.summary
+  const state = summary && githubItemState(summary, locale)
+  const now = Math.floor(Date.now() / 1000) * 1000
+  const commits = useMemo(
+    () =>
+      result?.kind === 'pullRequest'
+        ? githubCommitRows(
+            result.detail,
+            thread.repoUrl,
+            thread.repo,
+            result.detail.summary.number,
+            now,
+            locale,
+          )
+        : null,
+    [result, thread.repoUrl, thread.repo, now, locale],
+  )
   return (
     <section
       className={styles.page}
       aria-label="GitHub detail"
       onKeyDown={(event) => {
-        if (back && event.key === 'Escape') {
+        if (back && event.key === 'Escape' && !event.nativeEvent.isComposing && !event.repeat) {
           event.stopPropagation()
           back()
         }
@@ -94,11 +127,10 @@ export function GithubInboxDetail({
               {backLabel ?? 'Back to Inbox'}
             </button>
           )}
-          {summary && (
-            <>
-              <Icon name={result?.kind === 'issue' ? 'issue' : 'pull'} /> {summary.state} · #
-              {summary.number}
-            </>
+          {summary && state && (
+            <span className={[styles.state, colors[state.color]].join(' ')}>
+              {appearanceIcons[state.icon](13)} {state.label} · #{summary.number}
+            </span>
           )}
           <span className={styles.spacer} />
           {result && (
@@ -114,34 +146,42 @@ export function GithubInboxDetail({
                 }
               }}
             >
-              <Icon name="plus" /> Start task
+              <Icon name="plus" /> {desktopText(locale, 'github.start_task')}
             </button>
           )}
           {result?.kind === 'pullRequest' && result.detail.summary.state === 'open' && (
-            <button
-              type="button"
-              className={styles.action}
-              disabled={fixing}
-              onClick={() => {
-                if (fixingRef.current) return
-                fixingRef.current = true
-                setFixing(true)
-                setActionError(null)
-                void fixTask(result)
-                  .catch((cause) => {
-                    if (current())
-                      setActionError(
-                        cause instanceof Error ? cause.message : 'Could not prepare the task.',
-                      )
-                  })
-                  .finally(() => {
-                    fixingRef.current = false
-                    setFixing(false)
-                  })
-              }}
-            >
-              <Icon name="wrench" /> {fixing ? 'Preparing…' : 'Fix'}
-            </button>
+            <Tooltip.Root>
+              <Tooltip.Trigger
+                render={
+                  <Action
+                    type="button"
+                    disabled={fixing}
+                    aria-label={desktopText(locale, 'github.fix_tooltip')}
+                    onClick={() => {
+                      if (fixingRef.current) return
+                      fixingRef.current = true
+                      setFixing(true)
+                      setActionError(null)
+                      void fixTask(result)
+                        .catch((cause) => {
+                          if (current())
+                            setActionError(
+                              cause instanceof Error ? cause.message : 'Could not prepare the task.',
+                            )
+                        })
+                        .finally(() => {
+                          fixingRef.current = false
+                          setFixing(false)
+                        })
+                    }}
+                  />
+                }
+              >
+                <Icon name="wrench" />{' '}
+                {desktopText(locale, fixing ? 'github.fix_preparing' : 'github.fix')}
+              </Tooltip.Trigger>
+              <Tooltip.Popup>{desktopText(locale, 'github.fix_tooltip')}</Tooltip.Popup>
+            </Tooltip.Root>
           )}
           {result?.kind === 'pullRequest' && result.detail.summary.checkStatus === 'failing' && (
             <button
@@ -156,7 +196,7 @@ export function GithubInboxDetail({
                 }
               }}
             >
-              <Icon name="hammer" /> Fix checks
+              <Icon name="hammer" /> {desktopText(locale, 'github.fix_checks')}
             </button>
           )}
           <button
@@ -164,7 +204,7 @@ export function GithubInboxDetail({
             className={styles.action}
             onClick={() => NSWorkspace.shared.open(summary?.url ?? thread.url ?? thread.repoUrl)}
           >
-            <Icon name="external" /> Open in GitHub
+            <Icon name="external" /> {desktopText(locale, 'github.open_external')}
           </button>
         </div>
         {actionError && (
@@ -177,80 +217,135 @@ export function GithubInboxDetail({
             {error}
           </div>
         ) : !detail ? (
-          <div className={styles.empty}>Loading GitHub detail…</div>
+          <div className={styles.empty}>{desktopText(locale, 'github.loading')}</div>
         ) : (
           <>
             <div className={styles.title}>{detail.summary.title}</div>
-            <div className={styles.meta}>
-              {[thread.repo, detail.summary.author].filter(Boolean).join(' · ')}
-            </div>
+            <div className={styles.meta}>{detailMeta(detail.summary, now, locale)}</div>
             <div className={styles.separator} />
             {detail.body?.trim() ? (
               <div className={styles.body}>
                 <GuidedMarkdown source={detail.body} />
               </div>
             ) : (
-              <div className={styles.empty}>No description.</div>
+              <div className={styles.empty}>{desktopText(locale, 'github.no_description')}</div>
             )}
             {result?.kind === 'pullRequest' && (
               <div className={styles.checks}>
-                <div className={styles.sectionTitle}>{desktopText(locale, 'github.checks')} ({result.detail.checks.length})</div>
-                {!result.detail.checks.length && <div>{desktopText(locale, 'github.no_checks')}</div>}
+                <SectionTitle
+                  label={desktopText(locale, 'github.checks')}
+                  count={result.detail.checks.length}
+                />
+                {!result.detail.checks.length && (
+                  <div className={styles.noRows}>{desktopText(locale, 'github.no_checks')}</div>
+                )}
                 {result.detail.checks.map((check, index) => {
                   const destination = checkDestination(check, !!openRun)
                   const [icon, color] = statusIcons[check.status]
                   const status = desktopText(locale, `sidebar.pull_request_checks_${check.status}`)
-                  const label = <>
-                    <span role="img" aria-label={status} className={color}>{icon(13)}</span>
-                    <span className={styles.checkName}>{check.name}</span>
-                    <span>{check.durationSeconds == null ? status : checkDuration(check.durationSeconds)}</span>
-                  </>
+                  const label = (
+                    <>
+                      <span role="img" aria-label={status} className={color}>
+                        {icon(13)}
+                      </span>
+                      <span className={styles.checkName}>{check.name}</span>
+                      <span>
+                        {check.durationSeconds == null ? status : checkDuration(check.durationSeconds)}
+                      </span>
+                    </>
+                  )
                   return destination ? (
-                    <Check key={index} data-link="true" onClick={() => {
-                      if (!current()) return
-                      if (destination.run != null) openRun?.(result, destination.run)
-                      else NSWorkspace.shared.open(destination.url)
-                    }}>{label}</Check>
-                  ) : <div key={index} className={styles.check}>{label}</div>
+                    <Check
+                      key={index}
+                      data-link="true"
+                      onClick={() => {
+                        if (!current()) return
+                        if (destination.run != null) openRun?.(result, destination.run)
+                        else NSWorkspace.shared.open(destination.url)
+                      }}
+                    >
+                      {label}
+                    </Check>
+                  ) : (
+                    <div key={index} className={styles.check}>
+                      {label}
+                    </div>
+                  )
                 })}
               </div>
             )}
-            {result?.kind === 'pullRequest' && result.detail.commits.length > 0 && (
-              <div className={styles.section}>
-                <div className={styles.sectionTitle}>Commits ({result.detail.commits.length})</div>
-                {result.detail.commits.map((commit) => (
-                  <div key={commit.sha}>
-                    {commit.sha.slice(0, 7)} · {commit.message}
+            {commits && (
+              <div className={styles.checks}>
+                <SectionTitle
+                  label={desktopText(locale, 'github.commits')}
+                  count={commits.rows.length + commits.more}
+                />
+                {!commits.rows.length && (
+                  <div className={styles.noRows}>{desktopText(locale, 'github.no_commits')}</div>
+                )}
+                {commits.rows.map(({ short, headline, meta, url }, index) => {
+                  const label = (
+                    <>
+                      <span className={styles.sha}>{short}</span>
+                      <span className={styles.checkName}>{headline}</span>
+                      {meta && <span className={styles.commitMeta}>{meta}</span>}
+                    </>
+                  )
+                  return url ? (
+                    <Check
+                      key={index}
+                      data-link="true"
+                      onClick={() => {
+                        if (current()) NSWorkspace.shared.open(url)
+                      }}
+                    >
+                      {label}
+                    </Check>
+                  ) : (
+                    <div key={index} className={styles.check}>
+                      {label}
+                    </div>
+                  )
+                })}
+                {commits.more > 0 && (
+                  <div className={styles.more}>
+                    {desktopText(locale, 'github.more_commits', { count: commits.more })}
                   </div>
-                ))}
+                )}
               </div>
             )}
             {detail.comments.length > 0 && (
-              <div className={styles.section}>
-                <div className={styles.sectionTitle}>Comments ({detail.comments.length})</div>
-                {detail.comments.map((comment, index) => (
-                  <div key={`${comment.url ?? ''}-${index}`} className={styles.card}>
-                    <div className={styles.meta}>{comment.author ?? 'Unknown'}</div>
-                    <div className={styles.body}>
-                      <GuidedMarkdown source={comment.body} />
-                    </div>
-                  </div>
-                ))}
-              </div>
+              <SectionTitle
+                label={desktopText(locale, 'github.comments')}
+                count={detail.comments.length}
+              />
             )}
+            {detail.comments.map((comment, index) => (
+              <div key={`${comment.url ?? ''}-${index}`} className={styles.card}>
+                <div className={styles.commentHeader}>
+                  <span className={styles.author}>
+                    {comment.author ?? desktopText(locale, 'github.unknown_author')}
+                  </span>
+                  {detailAge(comment.createdAt, now, locale)}
+                </div>
+                <div className={styles.commentBody}>
+                  <GuidedMarkdown source={comment.body} />
+                </div>
+              </div>
+            ))}
             <div className={styles.composer}>
               <TextArea
                 className={styles.input}
-                aria-label="Comment"
-                placeholder="Write a comment…"
+                aria-label={desktopText(locale, 'github.comment_placeholder')}
+                placeholder={desktopText(locale, 'github.comment_placeholder')}
                 value={commentState.draft}
                 onValueChange={(value) => comment?.edit(value)}
                 readOnly={!comment}
                 onKeyDown={(event) => {
-                  if (!panelComment || event.nativeEvent.isComposing) return
-                  if (event.key === 'Escape') panelComment.edit('')
-                  else if (event.key === 'Enter' && !event.shiftKey) sendComment()
-                  else return
+                  const action = githubCommentKey(event.nativeEvent, commentState.draft)
+                  if (!action) return
+                  if (action === 'clear') comment?.edit('')
+                  if (action === 'submit') sendComment()
                   event.preventDefault()
                   event.stopPropagation()
                 }}
@@ -258,7 +353,7 @@ export function GithubInboxDetail({
               <button
                 type="button"
                 className={styles.send}
-                aria-label="Post comment"
+                aria-label={desktopText(locale, 'github.post_comment')}
                 disabled={!comment || !client || commentState.posting || !commentState.draft.trim()}
                 onClick={sendComment}
               >

@@ -32,7 +32,7 @@ import { GithubInboxDetail } from './github-inbox-detail'
 import { readInboxDetail, type InboxDetail } from './github-inbox-detail-data'
 import { useGitShortcuts } from './use-git-shortcuts'
 import { sidebarAge } from './sidebar-age'
-import { requestClass } from './sidebar-pull-request'
+import { githubItemState } from './github-detail-rows'
 import common from './github-inbox-page.style'
 import colors from './task-row.style'
 import styles from './github-projects.style'
@@ -63,12 +63,6 @@ type Props = {
   startTask(item: InboxDetail, checks: boolean): void
   fixTask(item: InboxDetail, repo: string, current: () => boolean): Promise<void>
 }
-const pullColors = {
-  open: colors.pullOpen,
-  closed: colors.pullClosed,
-  merged: colors.pullMerged,
-  draft: colors.pullDraft,
-}
 const indicators = {
   passing: [icons.passing, colors.checkPassing],
   pending: [icons.hourglass, colors.checkPending],
@@ -87,27 +81,7 @@ function ProjectRow({
 }: Pick<Props, 'startFromRow' | 'notify'> & { entry: Entry; webUrl: string; open(): void }) {
   const locale = useContext(DesktopLanguage)
   const pull = 'isDraft' in entry ? entry : undefined
-  const state = pull
-    ? requestClass(pull)
-    : 'stateReason' in entry && entry.stateReason === 'notPlanned'
-      ? 'notPlanned'
-      : entry.state
-  const symbol = pull
-    ? { open: icons.pull, closed: icons.closed, merged: icons.merged, draft: icons.draft }[
-        requestClass(pull)
-      ]
-    : state === 'open'
-      ? icons.dirty
-      : state === 'notPlanned'
-        ? icons.notPlanned
-        : icons.closedIssue
-  const color = pull
-    ? pullColors[requestClass(pull)]
-    : state === 'open'
-      ? colors.pullOpen
-      : state === 'notPlanned'
-        ? colors.pullDraft
-        : colors.pullMerged
+  const state = githubItemState(entry, locale)
   const meta = [
     entry.author,
     pull?.headBranch && pull.headBranch + ' → ' + pull.baseBranch,
@@ -123,8 +97,8 @@ function ProjectRow({
   })
   const row = (
     <Row onClick={open}>
-      <span className={color} role="img" aria-label={state}>
-        {symbol(13)}
+      <span className={colors[state.color]} role="img" aria-label={state.label}>
+        {icons[state.icon](13)}
       </span>
       <span>#{entry.number}</span>
       <span className={styles.title}>{entry.title}</span>

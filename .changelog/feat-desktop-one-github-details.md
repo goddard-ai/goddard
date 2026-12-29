@@ -1,0 +1,1 @@
+- One shows pull request commit links and author details in Projects, Inbox and task panels. Enter posts a comment and Shift-Enter adds a line.
