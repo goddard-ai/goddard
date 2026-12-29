@@ -8,6 +8,8 @@ import { GitActionIcon } from './git-action-icon'
 import { paletteKey } from './palette-navigation'
 import {
   includeStoppedTargets,
+  reviewBaseSync,
+  type BaseSyncReview,
   loadSyncTargets,
   probeProject,
   pickerConflict,
@@ -31,6 +33,16 @@ export type SyncPickerContext = {
   recover: (conflict: PickerConflict, source: 'new' | 'saved') => void
   refresh: () => void
 }
+const syncReviewLabels = {
+  en: { review: 'Review sync', confirm: 'I checked the sync', dismissed: 'Sync notice dismissed.' },
+  ja: {
+    review: '同期を確認',
+    confirm: '同期を確認しました',
+    dismissed: '同期の通知を閉じました。',
+  },
+  'zh-CN': { review: '检查同步', confirm: '我已检查同步', dismissed: '已关闭同步提醒。' },
+}
+
 const Row = createButton(() => styles.row)
 type Choice = {
   id: string
@@ -49,14 +61,25 @@ export function SyncPicker({
   back: () => void
 }) {
   const locale = useContext(DesktopLanguage)
+  const labels = syncReviewLabels[locale]
   const [scope, setScope] = useState(context.scope)
   const [targets, setTargets] = useState<SyncTarget[] | null>(null)
   const [projects, setProjects] = useState(context.projects)
+  const [review, setReview] = useState<{ target: SyncTarget; snapshot: BaseSyncReview } | null>(
+    null,
+  )
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState<string | null>(null)
   const [revision, setRevision] = useState(0)
   const busy = useRef(false)
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
   const input = useRef<HTMLInputElement>(null)
   const buttons = useRef<Array<HTMLButtonElement | null>>([])
   useEffect(() => {
@@ -91,32 +114,50 @@ export function SyncPicker({
     }
   }, [scope, revision, context, locale])
   const needle = query.trim().toLowerCase()
-  const rows: Choice[] = scope
-    ? (targets ?? [])
-        .filter(
-          (t) =>
-            t.branch.toLowerCase().includes(needle) || t.upstream.toLowerCase().includes(needle),
-        )
-        .map((target) => ({
-          id: target.cwd,
-          label: target.current ? desktopText(locale, 'sync_branch.current') : target.branch,
-          detail: target.current ? target.branch : target.upstream,
-          target,
+  const rows: Choice[] = review
+    ? [
+        { id: 'cancel', label: desktopText(locale, 'common.cancel'), detail: review.target.cwd },
+        {
+          id: 'acknowledge',
+          label: labels.confirm,
+          detail: review.target.branch + ' · ' + review.snapshot.head.slice(0, 12),
+          target: review.target,
+        },
+      ]
+    : scope
+      ? (targets ?? [])
+          .filter(
+            (t) =>
+              t.branch.toLowerCase().includes(needle) || t.upstream.toLowerCase().includes(needle),
+          )
+          .map((target) => ({
+            id: target.cwd,
+            label: target.review
+              ? labels.review + ' · ' + target.branch
+              : target.current
+                ? desktopText(locale, 'sync_branch.current')
+                : target.branch,
+            detail: target.review
+              ? target.upstream
+              : target.current
+                ? target.branch
+                : target.upstream,
+            target,
+          }))
+      : syncProjectOrder(projects, needle).map((project) => ({
+          id: project.id,
+          label: project.name,
+          detail: [
+            project.remoteOwner === undefined
+              ? abbreviateHomePath(project.cwd, context.home)
+              : project.cwd,
+            project.host,
+            project.selected && desktopText(locale, 'command_palette.current'),
+          ]
+            .filter(Boolean)
+            .join(' · '),
+          project,
         }))
-    : syncProjectOrder(projects, needle).map((project) => ({
-        id: project.id,
-        label: project.name,
-        detail: [
-          project.remoteOwner === undefined
-            ? abbreviateHomePath(project.cwd, context.home)
-            : project.cwd,
-          project.host,
-          project.selected && desktopText(locale, 'command_palette.current'),
-        ]
-          .filter(Boolean)
-          .join(' · '),
-        project,
-      }))
   const index = syncChoiceIndex(rows, cursor)
   const selected = rows[index]?.id
   useEffect(() => {
@@ -127,6 +168,11 @@ export function SyncPicker({
   }, [selected, index])
   async function activate(row: Choice, keepOpen = false) {
     if (busy.current) return
+    if (review && !row.target) {
+      setReview(null)
+      setCursor(null)
+      return
+    }
     let owner = row.project ?? scope
     if (!owner || !owner.current()) return context.notify('The selected checkout changed.')
     busy.current = true
@@ -136,6 +182,25 @@ export function SyncPicker({
         const remoteOwner = await row.project.resolveOwner()
         if (!remoteOwner || !owner.current()) throw new Error('The remote checkout changed.')
         owner = { ...owner, remoteOwner }
+      }
+      if (row.target?.review) {
+        const selectedOwner = owner
+        const snapshot = await reviewBaseSync(
+          { ...owner, current: () => mounted.current && selectedOwner.current() },
+          row.target,
+          localStorage,
+          review?.snapshot,
+        )
+        if (review) {
+          close()
+          context.refresh()
+          context.notify(labels.dismissed)
+        } else {
+          setReview({ target: row.target, snapshot })
+          setCursor('cancel')
+          setQuery('')
+        }
+        return
       }
       const stopped = pickerConflict(owner, row.target?.cwd ?? owner.cwd, localStorage)
       if (row.target?.recovery && row.target.recovery !== stopped?.record)
@@ -179,6 +244,11 @@ export function SyncPicker({
         context.recover(conflict, 'new')
       }
     } catch (cause) {
+      if (!mounted.current && row.target?.review) return
+      if (row.target?.review) {
+        setReview(null)
+        setRevision((n) => n + 1)
+      }
       context.notify(cause instanceof Error ? cause.message : 'Could not sync branch.')
     } finally {
       busy.current = false
@@ -186,10 +256,12 @@ export function SyncPicker({
       if (started && keepOpen) setRevision((n) => n + 1)
     }
   }
-  const placeholder = desktopText(
-    locale,
-    scope ? 'input.search_branches' : 'command_palette.sync_branch_project_placeholder',
-  )
+  const placeholder = review
+    ? labels.review + ' · ' + review.target.upstream
+    : desktopText(
+        locale,
+        scope ? 'input.search_branches' : 'command_palette.sync_branch_project_placeholder',
+      )
   return (
     <div className={styles.overlay} onClick={close}>
       <section
@@ -227,6 +299,7 @@ export function SyncPicker({
           className={styles.input}
           aria-label={placeholder}
           placeholder={placeholder}
+          readOnly={!!review}
           value={query}
           onValueChange={(value) => {
             setQuery(value)

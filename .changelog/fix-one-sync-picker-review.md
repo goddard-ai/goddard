@@ -1,0 +1,1 @@
+- Review an interrupted base sync from the Sync Branch picker without opening a separate task in the base checkout.

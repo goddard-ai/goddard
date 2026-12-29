@@ -77,6 +77,12 @@ export function requireReviewedBaseSync(storage: Storage, origin: string, base: 
   }
 }
 
+export function unconfirmedPickerTarget(raw: string) {
+  const record = decode(raw)
+  if (!record?.picker || record.conflict || 'destination' in record.target) return null
+  return { ...record.target, picker: record.picker }
+}
+
 export function pickerConflictTarget(raw: string) {
   const record = decode(raw)
   if (!record?.picker || !record.conflict || 'destination' in record.target) return null

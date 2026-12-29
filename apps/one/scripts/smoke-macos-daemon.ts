@@ -46,14 +46,14 @@ import { loadCommitRecovery, loadCommitReview, resumeCommitReview, resumePanelCo
 import { beginGitOperation, requireClearGitJournal } from '../src/git-operation'
 import { discardGitFile, prepareDiscard } from '../src/git-discard'
 import { verifyReviewedPatch } from '../src/git-reviewed-patch'
-import { pickerConflict, preparePickerResolution, syncCheckout } from '../src/palette-sync'
+import { includeStoppedTargets, pickerConflict, preparePickerResolution, reviewBaseSync, syncCheckout } from '../src/palette-sync'
 import {
   checkLandingQueue, landingResolutionPrompt, mergeLandingInstead, pendingLandingConflict, verifyLandingCheckout,
 } from '../src/git-landing-recovery'
 import { pushReviewedBranch } from '../src/git-push'
 import { retryBasePush } from '../src/base-push-recovery'
 import { BasePushFailure, pushLandedBase } from '../src/landed-push-action'
-import { replaceSyncRecord, resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
+import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
@@ -1238,7 +1238,15 @@ async function checkLostBaseSync(daemon: ReturnType<typeof makeDaemon>, client: 
   )
   if (git(remote, 'rev-parse', 'main') !== upstream)
     throw new Error('Reopening an unconfirmed sync published the base before review.')
-  replaceSyncRecord(storage, key, receipt, null)
+  const reopened = { ...scope, client }
+  const [target] = includeStoppedTargets(reopened, [], storage)
+  if (!target || target.review !== receipt) throw new Error('The sync picker lost the base review.')
+  const review = await reviewBaseSync(reopened, target, storage)
+  if (review.head !== rebased.trim() || storage.getItem(key) !== receipt)
+    throw new Error('The picker did not retain the attempt while displaying the rebased commit.')
+  await reviewBaseSync(reopened, target, storage, review)
+  if (git(remote, 'rev-parse', 'main') !== upstream)
+    throw new Error('Acknowledging the base sync pushed without a separate request.')
   await retry()
   if (storage.getItem(key) !== null || git(remote, 'rev-parse', 'main') !== rebased ||
       git(repo, 'rev-parse', 'HEAD') !== rebased || git(task, 'rev-parse', 'HEAD') !== taskHead)

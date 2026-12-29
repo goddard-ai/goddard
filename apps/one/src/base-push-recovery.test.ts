@@ -5,13 +5,16 @@ import { WakuRpcError, type WakuClient, type PullOutcome } from '@waku/client'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { retryBasePush } from './base-push-recovery'
 import { pendingGitOperation } from './git-operation'
-import { includeStoppedTargets } from './palette-sync'
+import { includeStoppedTargets, reviewBaseSync, syncCheckout } from './palette-sync'
 import { gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
 
 function fixture() {
   const calls: { type: string; cwd: string; strategy?: string }[] = []
   const state = {
     active: true,
+    head: 'reviewed',
+    dirty: false,
+    afterInspect: () => {},
     upstream: 'origin/main',
     outcome: 'clean' as PullOutcome,
     failSync: false,
@@ -49,6 +52,19 @@ function fixture() {
           state.afterSync()
           if (state.failSync) throw new WakuRpcError('sync stopped')
           return reply({ type: 'syncBase', checkout: '/base', outcome: state.outcome })
+        case 'inspectGitPanel':
+          state.afterInspect()
+          return reply({
+            type: 'gitPanel',
+            snapshot: {
+              head: state.head,
+              branch: 'main',
+              upstream: { name: upstream },
+              origin_url: null,
+              staged: [],
+              unstaged: state.dirty ? [{ path: 'file' }] : [],
+            },
+          })
         case 'inspectBranchMetadata':
           return reply({
             type: 'branchMetadata',
@@ -195,7 +211,11 @@ test('a lost base sync reply leaves the owning checkout pending before any retry
   })
   expect(f.storage.getItem(key)).toBe(dispatched)
   expect(syncDetails(dispatched)?.picker).toBe('/task')
-  expect(includeStoppedTargets(f.scope, [], f.storage)).toEqual([])
+  const [target] = includeStoppedTargets(f.scope, [], f.storage)
+  expect(target?.review).toBe(dispatched)
+  expect(target?.recovery).toBeUndefined()
+  expect(includeStoppedTargets({ ...f.scope, cwd: '/other' }, [], f.storage)).toEqual([])
+  await expect(syncCheckout(f.scope, target!, false, f.storage)).rejects.toThrow('Review')
   await expect(
     runGitSync(
       f.scope.client,
@@ -261,4 +281,46 @@ test('bare retry checks sibling recovery for the same daemon, task checkout and 
   pending('local', '/task', 'main')
   await expect(f.retry('push')).rejects.toThrow('base sync needs attention')
   expect(f.types().filter((op) => op === 'pushBase')).toHaveLength(2)
+})
+
+test('reviewing a sibling sync only clears the inspected attempt on a clean unchanged checkout', async () => {
+  for (const change of [
+    'head',
+    'dirty',
+    'upstream',
+    'disconnect',
+    'receipt',
+    'navigation',
+    'none',
+  ]) {
+    const f = fixture()
+    const key = 'goddard.one.pending-sync:' + JSON.stringify(['local', '/base'])
+    const raw = JSON.stringify({
+      attempt: 'lost',
+      picker: '/task',
+      target: { branch: 'main', upstream: 'origin/main' },
+    })
+    f.storage.setItem(key, raw)
+    const [target] = includeStoppedTargets(f.scope, [], f.storage)
+    const review = await reviewBaseSync(f.scope, target!, f.storage)
+    expect(review.head).toBe('reviewed')
+    expect(f.storage.getItem(key)).toBe(raw)
+    if (change === 'head') f.state.head = 'newer'
+    if (change === 'dirty') f.state.dirty = true
+    if (change === 'upstream') f.state.upstream = 'other/main'
+    f.state.afterInspect = () => {
+      if (change === 'disconnect') f.state.disconnect()
+      if (change === 'receipt') f.storage.setItem(key, 'replacement')
+      if (change === 'navigation') f.state.active = false
+    }
+    const confirmation = reviewBaseSync(f.scope, target!, f.storage, review)
+    if (change === 'none') {
+      await confirmation
+      expect(f.storage.getItem(key)).toBeNull()
+    } else {
+      await expect(confirmation).rejects.toThrow()
+      expect(f.storage.getItem(key)).toBe(change === 'receipt' ? 'replacement' : raw)
+    }
+    expect(f.types()).toEqual(['inspectGitPanel', 'inspectGitPanel'])
+  }
 })

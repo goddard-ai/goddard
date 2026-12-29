@@ -16,6 +16,7 @@ import {
   runGitSync,
   syncDetails,
   syncResolutionPrompt,
+  unconfirmedPickerTarget,
 } from './git-sync'
 
 export type SyncScope = {
@@ -37,7 +38,7 @@ export type SyncProject = SyncScope & {
   host?: string
   status?: BranchUpstreamSnapshot
 }
-export type SyncTarget = { branch: string; upstream: string; cwd: string; current: boolean; recovery?: string }
+export type SyncTarget = { branch: string; upstream: string; cwd: string; current: boolean; recovery?: string; review?: string }
 
 export function syncProjects(
   projects: readonly Project[],
@@ -207,11 +208,72 @@ export function includeStoppedTargets(scope: SyncScope, entries: SyncTarget[], s
     }
     if (!Array.isArray(pair) || pair[0] !== scope.daemon || typeof pair[1] !== 'string') continue
     const cwd = pair[1]
+    const raw = storage.getItem(key)
+    const review = raw && unconfirmedPickerTarget(raw)
+    if (raw && review && (cwd === scope.cwd || review.picker === scope.cwd) &&
+        scope.client.connected && scope.current() && ownsCheckout(scope, key.slice(prefix.length), storage)) {
+      stopped.push({
+        branch: review.branch, upstream: review.upstream, cwd, current: scope.cwd === cwd, review: raw,
+      })
+      continue
+    }
     const pending = pickerConflict(scope, cwd, storage)
     if (pending && (cwd === scope.cwd || syncDetails(pending.record)?.picker === scope.cwd))
       stopped.push({ ...pending.target, recovery: pending.record })
   }
   return [...stopped, ...entries.filter((entry) => !stopped.some((row) => row.cwd === entry.cwd))]
+}
+
+export type BaseSyncReview = { record: string; cwd: string; head: string; origin: string | null }
+
+// A lost reply is not proof of a conflict. Inspect twice, once to show the
+// user what landed and again before dismissing exactly that attempt.
+export async function reviewBaseSync(
+  scope: SyncScope,
+  target: SyncTarget,
+  storage: Storage,
+  confirmed?: BaseSyncReview,
+): Promise<BaseSyncReview> {
+  const { client } = scope
+  const { review: record, cwd } = target
+  const pending = record && unconfirmedPickerTarget(record)
+  const checkout = JSON.stringify([scope.daemon, cwd])
+  const key = 'goddard.one.pending-sync:' + checkout
+  const changed = 'The base checkout or pending sync changed. Review it again.'
+  if (!record || !pending || (pending.picker !== scope.cwd && cwd !== scope.cwd) ||
+      pending.branch !== target.branch || pending.upstream !== target.upstream ||
+      (confirmed && (record !== confirmed.record || cwd !== confirmed.cwd))) throw new Error(changed)
+  const current = () => client.connected && scope.current() && ownsCheckout(scope, checkout, storage) &&
+    storage.getItem(key) === record &&
+    storage.getItem('goddard.one.pending-commit:' + checkout) === null &&
+    storage.getItem('goddard.one.legacy-landing:' + checkout) === null
+  if (!current()) throw new Error(changed)
+  const finish = beginGitOperation(checkout)
+  if (!finish) throw new Error('Another Git operation is still running.')
+  const visit = watchGitCheckout(client, current)
+  const panel = gitPanelFor(checkout)
+  try {
+    panel?.changing(true)
+    const reply = await client.request({
+      type: 'workspace', operation: { type: 'inspectGitPanel', cwd, base: null },
+    })
+    const snapshot = reply.type === 'workspace' && reply.result.type === 'gitPanel'
+      ? reply.result.snapshot : null
+    if (!visit.current()) throw new Error(changed)
+    if (!snapshot?.head || snapshot.branch !== pending.branch ||
+        snapshot.upstream?.name !== pending.upstream || snapshot.staged.length || snapshot.unstaged.length)
+      throw new Error('Check the branch and resolve any pending changes in ' + cwd + ' first.')
+    const { head, origin_url: origin } = snapshot
+    if (confirmed) {
+      if (confirmed.head !== head || confirmed.origin !== origin) throw new Error(changed)
+      replaceSyncRecord(storage, key, record, null)
+    }
+    return { record, cwd, head, origin }
+  } finally {
+    visit.stop()
+    finish()
+    panel?.changing(false)
+  }
 }
 
 export async function syncCheckout(
@@ -222,6 +284,7 @@ export async function syncCheckout(
   recovery?: { kind: 'abort' | 'merge'; record: string },
 ) {
   const { client, daemon } = scope
+  if (target.review) throw new Error('Review the pending sync before continuing.')
   const { cwd, branch, upstream } = target
   const checkout = JSON.stringify([daemon, cwd])
   const key = 'goddard.one.pending-sync:' + checkout
