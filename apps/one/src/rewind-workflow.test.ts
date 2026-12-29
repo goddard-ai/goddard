@@ -1,3 +1,4 @@
+import { watchRewindReplacement } from './use-rewind-replacement'
 import { actionJournal } from './action-journal'
 import { suggestions } from './suggestion-settings'
 import { beginGitOperation, pendingGitOperation } from './git-operation'
@@ -246,6 +247,68 @@ test('an uncertain replacement send retains its journal instead of repeating the
   expect(await inspectRewindReplacement(attached([attachment]), withAttachment)).toBe('recorded')
   expect(await inspectRewindReplacement(attached([]), withAttachment)).toBe('not-observed')
   expect(item.calls.filter((call) => call === 'rewindSessionToMessageChecked')).toHaveLength(1)
+})
+
+test('an uncertain replacement is checked immediately and only the current connection can confirm it', async () => {
+  const item = fixture()
+  const flow = createRewindWorkflow(item.storage, 'daemon')
+  await flow.execute(item.client, item.target, 'edited', item.version, async () => {
+    throw new Error('lost reply')
+  })
+  const pending = flow.pending('task')!
+  const { messageId, turnId } = pending.replacement!
+  const recorded = {
+    type: 'session',
+    session: {
+      id: 'task',
+      history_generation: 4,
+      messages: [{ id: messageId, turn_id: turnId, role: 'user', content: 'edited' }],
+    },
+  }
+  let connection!: (state: 'connected' | 'disconnected') => void
+  const reads: Array<ReturnType<typeof Promise.withResolvers<unknown>>> = []
+  const commands: unknown[] = []
+  let stopped = false
+  const observer = {
+    subscribeConnectionState(listener: typeof connection) {
+      connection = listener
+      listener('connected')
+      return () => { stopped = true }
+    },
+    request(command: unknown) {
+      commands.push(command)
+      const read = Promise.withResolvers<unknown>()
+      reads.push(read)
+      return read.promise
+    },
+  } as unknown as WakuClient
+  const observed: Array<{ recorded: boolean; error?: string }> = []
+  const stop = watchRewindReplacement(observer, flow, pending, value => observed.push(value))
+  const reconnect = () => {
+    connection('disconnected')
+    connection('connected')
+  }
+  expect(commands).toEqual([{ type: 'hydrateSession', sessionId: 'task' }])
+  reconnect()
+  reads[0]!.resolve(recorded)
+  await Bun.sleep(0)
+  expect(observed.some(value => value.recorded)).toBe(false)
+  reads[1]!.reject(new Error('unavailable'))
+  await Bun.sleep(0)
+  expect(observed.at(-1)?.error).toBe('unavailable')
+  reconnect()
+  reads[2]!.resolve(recorded)
+  await Bun.sleep(0)
+  expect(observed.at(-1)).toEqual({ recorded: true })
+  expect(flow.pending('task')).toEqual(pending)
+  reconnect()
+  flow.clearAfterInspection('task', pending)
+  reads[3]!.resolve(recorded)
+  await Bun.sleep(0)
+  expect(observed.at(-1)).toEqual({ recorded: false })
+  stop()
+  expect(stopped).toBe(true)
+  expect(commands).toEqual(Array(4).fill({ type: 'hydrateSession', sessionId: 'task' }))
 })
 
 test('rewind refuses a message changed while the editor was open', async () => {

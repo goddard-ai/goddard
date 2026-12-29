@@ -217,7 +217,8 @@ import {
   sendLocalComposerPrompt,
   sendPrompt,
 } from './send-prompt'
-import { restoreRewindDraft } from './restore-rewind-draft'
+import { useRewindReplacement } from './use-rewind-replacement'
+import { restoreRewindDraft, rewindDraftNotice } from './restore-rewind-draft'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { TaskFollowUps } from './task-follow-ups'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
@@ -362,7 +363,6 @@ import { findRecordedFork, forkResponse, foundForkNotice } from './response-fork
 import { inspectMessageRewind, type RewindTarget } from './rewind-preflight'
 import {
   createRewindWorkflow,
-  inspectRewindReplacement,
   rewindMessageVersion,
   type PendingRewind,
 } from './rewind-workflow'
@@ -674,7 +674,7 @@ function DesktopWorkspace() {
     >
   >({})
   const [rewindPending, setRewindPending] = useState<PendingRewind | null>(null)
-  const [rewindReplacementRecorded, setRewindReplacementRecorded] = useState<string | null>(null)
+  const replacement = useRewindReplacement(connectedClient, rewindFlow, selectedTaskId, rewindPending)
   const rewindPreparing = useRef(new Set<string>())
   const rewindRunning = useRef(new Set<string>())
   useEffect(() => {
@@ -698,22 +698,6 @@ function DesktopWorkspace() {
       setWorkspaceError('The saved rewind state is invalid; inspect the task before continuing.')
     }
   }, [rewindFlow, selectedTaskId])
-  useEffect(() => {
-    let active = true
-    setRewindReplacementRecorded(null)
-    if (connectedClient && rewindPending?.target.taskId === selectedTaskId) {
-      void inspectRewindReplacement(connectedClient, rewindPending).then(
-        (result) => {
-          if (active && result === 'recorded')
-            setRewindReplacementRecorded(rewindPending.replacement?.messageId ?? null)
-        },
-        () => {},
-      )
-    }
-    return () => {
-      active = false
-    }
-  }, [connectedClient, rewindPending, selectedTaskId])
   const [terminals, setTerminals] = useState<DesktopTerminal[]>([])
   const retainedTerminals = useRef(new Set<string>())
   const terminalLayoutReadOnly = useRef(false)
@@ -8584,7 +8568,7 @@ function DesktopWorkspace() {
               : undefined}
             task={selectedTask}
             forking={forkingTaskIds.has(selectedTask.id) || !forkRecovery.ready || !!forkRecovery.pending}
-            forkNotice={forkNotices[selectedTask.id]}
+            forkNotice={[forkNotices[selectedTask.id], replacement.error].filter(Boolean).join(' ') || undefined}
             forkRecoveryPending={!!forkRecovery.pending}
             forkRecoveryError={forkRecovery.error}
             forkRecoveryBusy={forkingTaskIds.has(selectedTask.id)}
@@ -8609,11 +8593,7 @@ function DesktopWorkspace() {
             }
             rewindEdit={rewindEdits[selectedTask.id]}
             rewindPending={rewindPending?.target.taskId === selectedTask.id ? rewindPending : null}
-            rewindReplacementRecorded={
-              Boolean(rewindReplacementRecorded) &&
-              rewindReplacementRecorded === rewindPending?.replacement?.messageId &&
-              rewindPending?.target.taskId === selectedTask.id
-            }
+            rewindReplacementRecorded={replacement.recorded}
             onComposeMessage={(text) => {
               if (connectedClientRef.current !== connectedClient ||
                 selectedTaskRef.current?.id !== selectedTask.id ||
@@ -8654,9 +8634,7 @@ function DesktopWorkspace() {
                   )
                   setForkNotices((current) => ({
                     ...current,
-                    [selectedTask.id]: saved
-                      ? 'The edited message and attachments were restored to the composer.'
-                      : 'The edit is in the composer for this session; keep the recovery record until it can be saved.',
+                    [selectedTask.id]: rewindDraftNotice(saved),
                   }))
                   setComposerFocus((current) => ({
                     taskId: selectedTask.id,

@@ -1,0 +1,1 @@
+- Fixed Rush and remote tasks missing the transcript confirmation after a rewind lost its replacement message reply.

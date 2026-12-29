@@ -52,6 +52,7 @@ export function createTaskRewind(
     if (!active()) throw new Error('The selected task changed.')
   }
   return {
+    client,
     flow,
     fence,
     unfence,

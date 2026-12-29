@@ -2,6 +2,12 @@ import type { AgentSession } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 import type { PendingRewind } from './rewind-workflow'
 
+export function rewindDraftNotice(saved: boolean) {
+  return saved
+    ? 'The edited message and attachments were restored to the composer.'
+    : 'The edit is in the composer for this session. Keep the recovery record until it can be saved.'
+}
+
 /** Restore an edit without replacing another composer draft or clearing its recovery journal. */
 export async function restoreRewindDraft(
   drafts: ReturnType<typeof createComposerDraftStore>,

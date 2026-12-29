@@ -7,8 +7,9 @@ import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { useRemoteGit } from './remote-git-panel'
 import { TranscriptView } from './transcript-view'
 import { createRemoteRewind, createTaskRewind } from './remote-rewind'
-import { inspectRewindReplacement, type PendingRewind } from './rewind-workflow'
-import { restoreRewindDraft } from './restore-rewind-draft'
+import type { PendingRewind } from './rewind-workflow'
+import { useRewindReplacement } from './use-rewind-replacement'
+import { restoreRewindDraft, rewindDraftNotice } from './restore-rewind-draft'
 import type { RewindTarget } from './rewind-preflight'
 
 type TranscriptProps = Omit<
@@ -55,18 +56,22 @@ export function RemoteRewindTranscript({
   const [coordinator, setCoordinator] = useState<ReturnType<typeof createRemoteRewind> | null>(null)
   const [edit, setEdit] = useState<Edit>()
   const [pending, setPending] = useState<PendingRewind | null>(null)
-  const [recorded, setRecorded] = useState(false)
   const [notice, setNotice] = useState('')
   const flow = 'flow' in recovery ? recovery.flow : undefined
   const remote = 'workspace' in recovery ? recovery : undefined
   const task = props.task
   const client = props.client as WakuClient
+  const replacement = useRewindReplacement(
+    client,
+    coordinator && coordinator.client === client ? coordinator.flow : null,
+    task.id,
+    pending,
+  )
   useEffect(() => {
     let cancelled = false
     let retry: ReturnType<typeof setTimeout> | undefined
     setCoordinator(null)
     setPending(null)
-    setRecorded(false)
     setNotice('')
     setEdit(undefined)
     if (!git || !queue || !client) return
@@ -118,14 +123,6 @@ export function RemoteRewindTranscript({
           scheduleRetry()
           return
         }
-        if (saved) {
-          const found = await inspectRewindReplacement(client, saved)
-          if (cancelled || !current()) return
-          // A recovery action may have removed or replaced this record while
-          // the daemon was checking the transcript.
-          if (JSON.stringify(next.flow.pending(task.id)) !== JSON.stringify(saved)) return
-          setRecorded(found === 'recorded')
-        }
         setNotice('')
       } catch (error) {
         if (!cancelled && current()) {
@@ -163,10 +160,10 @@ export function RemoteRewindTranscript({
     <TranscriptView
       {...props}
       workspacePath={coordinator ? git?.target.cwd : null}
-      forkNotice={[props.forkNotice, notice].filter(Boolean).join(' ') || undefined}
+      forkNotice={[props.forkNotice, notice, replacement.error].filter(Boolean).join(' ') || undefined}
       rewindEdit={edit}
       rewindPending={pending}
-      rewindReplacementRecorded={recorded}
+      rewindReplacementRecorded={replacement.recorded}
       onBeginRewind={(target) => {
         if (!coordinator || edit || pending || props.forking) return
         void coordinator
@@ -216,9 +213,9 @@ export function RemoteRewindTranscript({
         }
         void coordinator.flow
           .restore(task.id, pending, (saved) => restoreRewindDraft(drafts, task, saved))
-          .then(() => {
+          .then((saved) => {
             if (!git.current()) return
-            setNotice('The edited message and attachments were restored to the composer.')
+            setNotice(rewindDraftNotice(saved))
             focusComposer()
           })
           .catch(report)
@@ -232,7 +229,6 @@ export function RemoteRewindTranscript({
           coordinator.unfence(task.id)
           setPending(null)
           setEdit(undefined)
-          setRecorded(false)
           onRewound(null)
         } catch (error) {
           report(error)

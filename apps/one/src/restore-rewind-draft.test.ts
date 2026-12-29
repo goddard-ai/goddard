@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from './composer-draft-store'
-import { restoreRewindDraft } from './restore-rewind-draft'
+import { restoreRewindDraft, rewindDraftNotice } from './restore-rewind-draft'
 import type { PendingRewind } from './rewind-workflow'
 
 test('recovery preserves attachments, refuses to overwrite a draft, and can retry a failed save', async () => {
@@ -48,6 +48,31 @@ test('recovery preserves attachments, refuses to overwrite a draft, and can retr
   expect(JSON.parse(JSON.stringify(saved))).toMatchObject([
     { draft: { text: pending.prompt, attachments: pending.attachments } },
   ])
+})
+
+test('session-only rewind restoration keeps the prompt and warns against clearing recovery', async () => {
+  const client = {
+    request: async (command: { type: string }) => {
+      if (command.type !== 'getSettings') throw new Error('Unexpected draft persistence')
+      return { type: 'settings', settings: { composer_drafts_experiment_enabled: false } }
+    },
+  } as unknown as WakuClient
+  const drafts = createComposerDraftStore(client)
+  await drafts.load()
+  const task = { id: 'task' } as AgentSession
+  const saved = await restoreRewindDraft(drafts, task, {
+    version: 1,
+    target: {
+      taskId: task.id, messageId: 'message', turnId: 'turn',
+      turnCount: 1, historyGeneration: 0, cwd: '/work',
+    },
+    prompt: 'unsent edit',
+    attachments: [],
+    phase: 'rewound',
+  })
+  expect(drafts.drafts.task?.draft.text).toBe('unsent edit')
+  expect(saved).toBe(false)
+  expect(rewindDraftNotice(saved)).toContain('Keep the recovery record')
 })
 
 test('recovery reports a concurrent composer edit instead of claiming the restored draft is still present', async () => {
