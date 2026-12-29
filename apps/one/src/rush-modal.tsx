@@ -18,6 +18,8 @@ import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-sear
 import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
+import { useTranscriptCheckpoint } from './checkpoint-alert'
+import type { TurnReviewRequest } from './workspace-review-data'
 import { rushLanding } from './rush-landing'
 import { dispatchComposerLand } from './landing-submission'
 import { landCandidate } from './land-suggestion'
@@ -53,6 +55,8 @@ export function RushModal({
   covered,
   recovery,
   checkout,
+  reviewTurn,
+  checkpoints,
   reviewLanding,
   resolveLanding,
   followUp,
@@ -75,6 +79,8 @@ export function RushModal({
 }: {
   recovery: RewindOwner
   checkout: ReturnType<typeof rushCheckout>
+  reviewTurn: (request: TurnReviewRequest) => void
+  checkpoints: Parameters<typeof useTranscriptCheckpoint>[0]
   reviewLanding: () => void
   resolveLanding?: (conflict: AutomaticConflict) => void
   followUp: (offer: LandingFollowUp, commands: () => PaletteGit | null | undefined) => void
@@ -209,6 +215,12 @@ export function RushModal({
         },
       }
     : null
+  const followUps = useSnapshot(queue)
+  const checkpoint = useTranscriptCheckpoint(
+    checkpoints,
+    task.id,
+    followUps.queues[task.id] as Parameters<typeof useTranscriptCheckpoint>[2],
+  )
   const host = 'workspace' in recovery ? recovery : null
   const scope = useRemoteTreeScope(
     host?.workspace.remotes ?? null,
@@ -321,6 +333,16 @@ export function RushModal({
           )}
           {data ? (
             <RemoteRewindTranscript
+              referencePath={checkout?.target.cwd}
+              pendingCheckpointTurn={checkpoint.pendingTurn}
+              capturedCheckpoint={checkpoint.captured}
+              onReviewTurn={
+                checkout
+                  ? (request) => {
+                      if (valid()) reviewTurn(request)
+                    }
+                  : undefined
+              }
               landingDaemon={landing?.daemon}
               landingCheckout={landing?.key}
               landingPath={landing ? checkout?.target.cwd : undefined}

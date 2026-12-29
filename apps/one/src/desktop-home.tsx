@@ -334,6 +334,7 @@ import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
+import { prepareRushReview } from './rush-review'
 import { rushCheckout } from './rush-checkout'
 import { fenceRemoteRewind, unfenceRemoteRewind } from './remote-rewind-fence'
 import { remoteGitTarget } from './remote-git'
@@ -6717,6 +6718,17 @@ function DesktopWorkspace() {
     if (queue) setRushQueue({ page: rushPage, queue })
     return () => setRushQueue(null)
   }, [rushPage, rushRemote?.target.identity, remoteWorkspace])
+  const [rushReview, setRushReview] = useState<{
+    review: NonNullable<ReturnType<typeof prepareRushReview>>
+    navigation: number
+  } | null>(null)
+  useEffect(() => {
+    if (!rushReview) return
+    setRushReview(null)
+    if (rushReview.navigation !== navigationVersion.current || !taskPanelAvailable) return
+    const request = rushReview.review.resolve(rushSelection, panelClient, panelTask, panelCwd)
+    if (request) openTaskReview(request)
+  }, [rushReview, rushSelection, panelClient, panelTask, panelCwd, taskPanelAvailable])
   function renderRushPage() {
     if (!rushPage || !rushTarget || rushSelection === rushTarget.key) return null
     const { task, client } = rushTarget
@@ -6735,10 +6747,17 @@ function DesktopWorkspace() {
       ? !!catalogs && workspaceCatalogs.current === catalogs &&
         catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
       : connectedClientRef.current === client
+    const checkout = rushCheckout(task, host ?? { daemon: daemonIdentity }, () => {
+      if (!current()) return null
+      if (!host) return localCatalog.current.taskState
+      const live = remoteWorkspace?.remotes.state.hosts[host.hostId]
+      return live?.phase === 'connected' && live.catalog && 'type' in live.catalog ? live.catalog : null
+    })
+    const visitTask = () => host ? openRemoteTask(host) : openTaskVisit(task.id, undefined, undefined, 'inspect')
     function reviewLanding() {
       if (!current()) return
       const scope = host ? `remote:${remoteFinderEditorOwner(host.identity)}:${remoteRushKey(host)}` : `task:${task.id}`
-      const opened = host ? openRemoteTask(host) : openTaskVisit(task.id, undefined, undefined, 'inspect')
+      const opened = visitTask()
       void opened.then(success => {
         if (!success || !current()) return
         setPanelModes(modes => ({ ...modes, [scope]: desktopPreferences.gitPanel ? 'git' : 'landing' }))
@@ -6749,12 +6768,18 @@ function DesktopWorkspace() {
       resolveLanding={autoResolveWorktree ? conflict => void recoverSyncConflict(conflict, 'new', reviewLanding) : undefined}
       followUp={(offer, commands) => acceptLandingFollowUp(client, offer, { task, commands, host })}
       recovery={host ? { workspace: remoteWorkspace!, identity: host.identity, hostId: host.hostId } : { flow: rewindFlow }}
-      checkout={rushCheckout(task, host ?? { daemon: daemonIdentity }, () => {
-        if (!current()) return null
-        if (!host) return localCatalog.current.taskState
-        const live = remoteWorkspace?.remotes.state.hosts[host.hostId]
-        return live?.phase === 'connected' && live.catalog && 'type' in live.catalog ? live.catalog : null
-      })}
+      checkout={checkout}
+      checkpoints={host ? catalogs!.followUps.checkpointsFor(host.hostId, host.identity) : checkpoints}
+      reviewTurn={request => {
+        const review = prepareRushReview(rushTarget, checkout, request)
+        if (!review) return
+        const opened = visitTask()
+        const navigation = navigationVersion.current
+        void opened.then(success => {
+          if (success && current() && navigation === navigationVersion.current)
+            setRushReview({ review, navigation })
+        })
+      }}
       covered={host ? catalogs!.selection.live : live$}
       width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
       owner={host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity}

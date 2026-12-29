@@ -1,0 +1,1 @@
+- In Rush, you can open a turn’s changes or select a changed file to review it in the task’s workspace.
