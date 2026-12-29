@@ -7584,10 +7584,30 @@ impl Waku {
                 } else {
                     preview
                 };
+                let enabled = !self.state.disabled_suggested_actions.contains(id);
+                let description = if enabled {
+                    description
+                } else {
+                    tr!("suggestions.action_disabled", description = description)
+                };
                 let controls = div()
                     .flex()
                     .items_center()
                     .gap(px(7.0))
+                    .child(settings_button(
+                        format!("toggle-suggested-prompt-{id}"),
+                        if enabled {
+                            tr!("auto_prompts.disable")
+                        } else {
+                            tr!("auto_prompts.enable")
+                        },
+                        true,
+                        false,
+                        true,
+                        theme,
+                        cx,
+                        move |this, _, cx| this.set_suggested_action_enabled(id, !enabled, cx),
+                    ))
                     .child(settings_button(
                         format!("edit-suggested-prompt-{id}"),
                         tr!("suggestions.edit_prompt"),

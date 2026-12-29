@@ -1299,7 +1299,9 @@ impl Waku {
         // if the field were focused (the binding lives on the TextInput
         // context). A pending plan approval owns the chord instead, so the
         // row stays silent while the Finalize chip is up.
-        let shortcut_label = if self.composer_is_empty(cx) && !self.plan_approval_pending(session) {
+        let shortcut_label = if self.composer_is_empty(cx)
+            && !self.plan_approval_suggestion_available(session)
+        {
             ShortcutHint::action_in(&crate::input::SubmitSteer, &self.composer_focus(cx))
                 .resolve(window, cx)
         } else {

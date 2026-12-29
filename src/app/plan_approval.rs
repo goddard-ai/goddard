@@ -73,6 +73,11 @@ impl Waku {
             && !self.plan_approval_sent(session)
     }
 
+    pub(super) fn plan_approval_suggestion_available(&self, session: &AgentSession) -> bool {
+        !self.state.disabled_suggested_actions.contains(PLAN_APPROVAL_ACTION)
+            && self.plan_approval_pending(session)
+    }
+
     fn plan_is_approved(&self, key: waku_client::DaemonKey, session_id: Uuid) -> bool {
         self.boss_ui.states.get(&key).is_some_and(|state| {
             state.planning.iter().any(|plan| {
@@ -120,7 +125,7 @@ impl Waku {
         else {
             return;
         };
-        if !self.plan_approval_pending(session) {
+        if !self.plan_approval_suggestion_available(session) {
             return;
         }
         let Some(plan_file) = session
@@ -231,7 +236,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
         let session = self.composer_session()?;
-        if !self.plan_approval_pending(session) {
+        if !self.plan_approval_suggestion_available(session) {
             return None;
         }
         let session_id = session.id;

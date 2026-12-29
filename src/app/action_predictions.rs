@@ -1860,7 +1860,9 @@ impl Waku {
         // ⌘⏎ fires the chip while the composer is empty — advertise the
         // chord exactly when it is bound, resolved as if the field were
         // focused (the binding lives on the TextInput context).
-        let shortcut_label = if self.composer_is_empty(cx) && !self.plan_approval_pending(session) {
+        let shortcut_label = if self.composer_is_empty(cx)
+            && !self.plan_approval_suggestion_available(session)
+        {
             ShortcutHint::action_in(&crate::input::SubmitSteer, &self.composer_focus(cx))
                 .resolve(window, cx)
         } else {
@@ -2072,7 +2074,7 @@ impl Waku {
         }
         let approval_session = self
             .composer_session()
-            .filter(|session| self.plan_approval_pending(session))
+            .filter(|session| self.plan_approval_suggestion_available(session))
             .map(|session| (session.id, self.planning_session_reviewed(session)));
         let displayed = self.displayed_suggestion();
         if approval_session.is_none() && displayed.is_none() {

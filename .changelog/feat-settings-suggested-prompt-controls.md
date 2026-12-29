@@ -1,0 +1,1 @@
+- Disable or re-enable individual suggested prompts in Settings → Suggestions. Your choices are saved across restarts.
