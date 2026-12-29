@@ -1,0 +1,1 @@
+- Open the full text of a pasted attachment from the Rush composer in its task’s side panel.

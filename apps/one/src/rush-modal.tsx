@@ -597,6 +597,13 @@ export function RushModal({
               >
                 <TaskComposer
                   {...actions}
+                  openPastedText={
+                    checkout
+                      ? (attachment) => {
+                          if (currentTask()) transcriptAction({ kind: 'paste', attachment })
+                        }
+                      : undefined
+                  }
                   focusRequest={focusRequest}
                   current={valid}
                   task={task}

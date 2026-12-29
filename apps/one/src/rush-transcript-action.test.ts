@@ -118,3 +118,33 @@ test('Rush background details keep the original task and runtime across a remote
   expect(pending().take('covered', client, task, '/work')).toBeNull()
   expect(pending().take(key, { connected: true } as WakuClient, task, '/work')).toBeNull()
 })
+
+test('Rush opens pasted text once on the original daemon and invalidates it on a privacy change', () => {
+  for (const remote of [false, true]) {
+    const { target, checkout, client, task, key } = fixture(remote)
+    const attachment = {
+      name: 'paste.txt',
+      path: '/paste',
+      mention: 'paste',
+      is_dir: false,
+      is_image: false,
+      blob_reference: 'blob',
+      pasted_text_preview: 'preview',
+    }
+    const action = { kind: 'paste' as const, attachment }
+    const prepare = () => prepareRushAction(target, checkout, action)!
+    expect(
+      prepareRushAction(target, checkout, {
+        kind: 'paste',
+        attachment: { ...attachment, blob_reference: '' },
+      }),
+    ).toBeNull()
+    expect(prepare().take('covered', client, task, '/work')).toBeNull()
+    expect(prepare().take(key, { connected: true } as WakuClient, task, '/work')).toBeNull()
+    const pending = prepare()
+    expect(pending.take(key, client, task, '/work')).toBe(action)
+    expect(pending.take(key, client, task, '/work')).toBeNull()
+    task.incognito = true
+    expect(pending.current()).toBe(false)
+  }
+})

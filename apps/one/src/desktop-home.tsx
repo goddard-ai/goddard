@@ -6755,6 +6755,8 @@ function DesktopWorkspace() {
     if (rushAction.navigation !== navigationVersion.current || !taskPanelAvailable) return
     const action = rushAction.pending.take(rushSelection, panelClient, panelTask, panelCwd)
     if (!action || !panelTask || !panelClient || !panelCwd) return
+    if (action.kind === 'paste')
+      return openPastedTextPanel(panelClient, action.attachment, rushAction.pending.current, focusPanelTask)
     if (action.kind === 'review') return openTaskReview(action.request)
     if (action.kind === 'file') return openTranscriptFile(action)
     if (action.kind === 'work') return activateTab(backgroundTab(pageScope, action.runtimeId, action.item))
