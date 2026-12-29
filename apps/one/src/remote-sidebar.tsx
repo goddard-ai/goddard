@@ -32,6 +32,7 @@ export function RemoteProjectSidebar({
   onSweep,
   onMoveToWorktree,
   onReclaim,
+  rushFor,
   showDraft,
   draftColor,
   showPullRequests,
@@ -49,6 +50,7 @@ export function RemoteProjectSidebar({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   onReclaim?: () => void
+  rushFor: RushFor
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -107,6 +109,7 @@ export function RemoteProjectSidebar({
                       <RemoteTaskRow
                         key={catalogs.forks.key(target.identity, task.id)}
                         catalogs={catalogs}
+                        rushFor={rushFor}
                         branch={branch}
                         now={now}
                         days={days}
@@ -139,6 +142,12 @@ export function RemoteProjectSidebar({
   )
 }
 
+type RushFor = (
+  task: AgentSession,
+  target: Row['target'],
+  status: Row['status'],
+) => { label: string; enabled: boolean; toggle: () => void } | undefined
+
 type Row = ReturnType<WorkspaceCatalogs['remoteSidebarTasks']>[number]
 
 export function useRemoteRows(catalogs?: WorkspaceCatalogs) {
@@ -166,6 +175,7 @@ export function RemoteDateRow({
   onSweep,
   onMoveToWorktree,
   onReclaim,
+  rushFor,
   showDraft,
   draftColor,
   showPullRequests,
@@ -179,6 +189,7 @@ export function RemoteDateRow({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   onReclaim?: () => void
+  rushFor: RushFor
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -191,6 +202,7 @@ export function RemoteDateRow({
       catalogs={catalogs}
       now={now}
       days={days}
+      rushFor={rushFor}
       {...row}
       projectLabel={projectLabel}
       name={row.hostName}
@@ -223,6 +235,7 @@ function RemoteTaskRow({
   onSweep,
   onMoveToWorktree,
   onReclaim,
+  rushFor,
   showDraft,
   draftColor,
   showPullRequests,
@@ -239,6 +252,7 @@ function RemoteTaskRow({
   onSweep?: (task: AgentSession, target: Row['target']) => void
   onMoveToWorktree?: (task: AgentSession, target: Row['target']) => void
   onReclaim?: () => void
+  rushFor: RushFor
   showDraft: boolean
   draftColor: 'subtle' | 'accent' | 'loud'
   showPullRequests: boolean
@@ -297,6 +311,7 @@ function RemoteTaskRow({
     <>
       <TaskRow
         task={task as AgentSession}
+        rush={rushFor(task as AgentSession, target, status)}
         detail={detail}
         modelClient={
           catalogs.identityFor(target.hostId) === target.identity

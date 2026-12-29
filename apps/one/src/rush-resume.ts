@@ -6,6 +6,7 @@ export type RushRuntime = {
   runtimeId: string
   turnId: string
   current: () => boolean
+  ownsConnection?: () => boolean
   resume: (session: AgentSession, check: () => void) => Promise<void>
 }
 
@@ -39,6 +40,7 @@ export async function resumeRush(
     if (state !== 'connected') stopped = true
   })
   const check = () => {
+    if (runtime.ownsConnection && !runtime.ownsConnection()) stopped = true
     if (stopped || !client.connected) throw new Error('Rush resume cancelled.')
   }
   const read = async () => {

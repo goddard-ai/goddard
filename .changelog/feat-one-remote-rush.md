@@ -1,0 +1,1 @@
+- One now lets you rush remote tasks from the sidebar or command palette. Rushed tasks stay tied to their original hosts.

@@ -17,6 +17,7 @@ export function remoteDateGroups(
   dormantDays: number | null,
   related: boolean,
   managed?: ReadonlySet<string>,
+  rushed?: ReadonlySet<string>,
 ) {
   const targets = new Map<string, Row>()
   const groups = new Map<string, AgentSession[]>()
@@ -37,7 +38,8 @@ export function remoteDateGroups(
     } as AgentSession
     targets.set(task.id, row)
     if (managed?.has(task.id)) continue
-    if (task.pinned_at != null) add('pinned', task)
+    if (rushed?.has(task.id)) add('rushed', task)
+    else if (task.pinned_at != null) add('pinned', task)
     else if (sidebarTaskDormant(task, Math.floor(now / 1000), dormantDays)) add('dormant', task)
     else {
       const root = related ? (task.spawn_group_root ?? task.id) : task.id

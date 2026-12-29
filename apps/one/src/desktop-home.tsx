@@ -319,6 +319,7 @@ import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
 import { sidebarProjectWindow, revealNextProjectPage, type ProjectReveals } from './sidebar-project-window'
+import { promoteRemoteRush, remoteRushIds, remoteRushKey, type RemoteRushTarget } from './remote-rush'
 import { remoteProjectGroups, remoteProjectWindows, visibleRemoteProjects } from './remote-sidebar-groups'
 import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 import { remoteAttention } from './remote-attention'
@@ -2366,14 +2367,49 @@ function DesktopWorkspace() {
     ...(taskState?.sessions ?? []), ...switchRemotes.tasks,
   ], [taskState?.sessions, switchRemotes.tasks])
   const switchTargets = useRef<typeof switchRemotes.targets>(new Map())
+  const [remoteRushOwners, setRemoteRushOwners] = useState(() => new Map<string, object>())
+  const remoteRushRequests = useRef(new Map<string, object>())
+  const remoteRushed = useMemo(() => remoteRushIds(remoteRows, remoteRushOwners), [remoteRows, remoteRushOwners])
+  function remoteRushFor(task: AgentSession, target: RemoteRushTarget, status: string | null) {
+    const key = remoteRushKey(target)
+    const enabled = remoteRushed.has(key)
+    if (!remoteWorkspace || (status && !enabled) || managedRemoteIds.has(key)) return
+    const workspace = remoteWorkspace
+    const mounted = () => workspaceCatalogs.current === workspace.catalogs &&
+      workspace.catalogs.identityFor(target.hostId) === target.identity
+    return {
+      label: desktopText(desktopPreferences.locale, 'rush.toggle'),
+      enabled,
+      toggle: () => {
+        if (!mounted()) return
+        remoteRushRequests.current.delete(key)
+        setRemoteRushOwners(previous => {
+          const next = new Map(previous)
+          if (enabled) next.delete(key)
+          else next.set(key, target.identity)
+          return next
+        })
+        if (enabled) return
+        setGroupCollapsed('rushed', false)
+        const token = {}
+        remoteRushRequests.current.set(key, token)
+        const current = () => remoteRushRequests.current.get(key) === token
+        void promoteRemoteRush(workspace, target, task, mounted, current).catch(() => {
+          if (mounted() && current()) pushNotice('Could not finish applying Rush. Check the task before continuing.')
+        }).finally(() => {
+          if (current()) remoteRushRequests.current.delete(key)
+        })
+      },
+    }
+  }
   const allRemoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
       ? remoteProjectGroups(
-          remoteRows.filter(({target}) => !managedRemoteIds.has(JSON.stringify([target.hostId, target.sessionId]))),
+          remoteRows.filter(({target}) => !managedRemoteIds.has(remoteRushKey(target)) && !remoteRushed.has(remoteRushKey(target))),
           remoteWorkspace.catalogs.hosts, sidebarOrdering, projectName,
         )
       : [],
-    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, managedRemoteIds],
+    [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, managedRemoteIds, remoteRushed],
   )
   const remoteProjects = useMemo(
     () => remoteProjectWindows(
@@ -2385,8 +2421,8 @@ function DesktopWorkspace() {
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
-      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks, managedRemoteIds),
-    [managedRemoteIds, remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks, managedRemoteIds, remoteRushed),
+    [managedRemoteIds, remoteRushed, remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
       desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks],
   )
   const mergeDateRows = (key: string, tasks: AgentSession[]) =>
@@ -2402,7 +2438,7 @@ function DesktopWorkspace() {
     ? sidebarOlderTasks(mergeDateRows('dormant', allDormantTasks), sidebarOrdering,
         Math.floor(sidebarNow / 1000), olderExpanded.dormant, 20)
     : dormantFold
-  const displayedRush = orderRelated(priority)
+  const displayedRush = orderRelated(remoteDates.merge('rushed', priority, sidebarOrdering))
   const displayedPins = orderRelated(displayedPinFold.tasks)
   const displayedDormant = orderRelated(displayedDormantFold.tasks)
   const displayedDates = dateGroups.map((group, index) => ({
@@ -2445,6 +2481,7 @@ function DesktopWorkspace() {
     const row = remoteDates.targets.get(task.id)
     return row && remoteWorkspace ? (
       <RemoteDateRow
+        rushFor={remoteRushFor}
         key={task.id}
         catalogs={remoteWorkspace.catalogs}
         row={row}
@@ -2530,7 +2567,8 @@ function DesktopWorkspace() {
       revealedSelection.current = null
       return
     }
-    const selection = JSON.stringify([sidebarGrouping, remoteSelected, selectedTaskId, !remoteSelected && rushed.has(id)])
+    const isRushed = remoteSelected ? remoteRushed.has(id) : rushed.has(id)
+    const selection = JSON.stringify([sidebarGrouping, remoteSelected, selectedTaskId, isRushed])
     if (revealedSelection.current === selection) return
     revealedSelection.current = null
     const remote = remoteSelected ? remoteDates.targets.get(remoteSelected) : undefined
@@ -2538,7 +2576,7 @@ function DesktopWorkspace() {
     if (!remote && draftTasks[id]) return
     const selected = remote ? remote.task as AgentSession : taskState?.sessions.find(task => task.id === id)
     if (!selected || !sidebarTaskVisible(selected)) return
-    if (!remote && rushed.has(id)) {
+    if (isRushed) {
       revealedSelection.current = selection
       setGroupCollapsed('rushed', false)
       return
@@ -7489,6 +7527,7 @@ function DesktopWorkspace() {
             projectGroups.map((project) => {
               if (project === 'remote') return remoteWorkspace && (
                 <RemoteProjectSidebar
+                  rushFor={remoteRushFor}
                   key="remote"
                   onNewTask={({ hostId, identity, projectId }) => startRemoteProjectDraft(hostId, identity, projectId)}
                   now={sidebarNow}
@@ -9694,7 +9733,9 @@ function DesktopWorkspace() {
         <GitCommitDialog context={paletteMode} onClose={() => setCommandPaletteOpen(false)} />
       ) : commandPaletteOpen && (
         <CommandPalette
-          rush={viewedTask && !remoteSelected && !projectFile && !inboxOpen && !managedIds.has(viewedTask.id)
+          rush={remoteRow && !projectFile && !inboxOpen
+            ? remoteRushFor(remoteRow.task as AgentSession, remoteRow.target, remoteRow.status)
+            : viewedTask && !remoteSelected && !projectFile && !inboxOpen && !managedIds.has(viewedTask.id)
             ? { enabled: rushed.has(viewedTask.id), toggle: () => toggleRush(viewedTask) }
             : undefined}
           identifiers={(() => {
