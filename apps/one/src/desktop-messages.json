@@ -364,6 +364,16 @@
     "ja": "実験的機能",
     "zh-CN": "实验"
   },
+  "settings.integrations": {
+    "en": "Integrations",
+    "ja": "連携",
+    "zh-CN": "集成"
+  },
+  "settings.integrations_keywords": {
+    "en": "integrations mcp servers tools linear github notion figma sentry stripe supabase vercel atlassian monday slack connect oauth api key agents",
+    "ja": "連携 インテグレーション mcp サーバー ツール linear github notion figma sentry stripe supabase vercel atlassian monday slack 接続 oauth api キー エージェント integrations servers tools connect key agents",
+    "zh-CN": "集成 integrations mcp 服务器 servers 工具 tools linear github notion figma sentry stripe supabase vercel atlassian monday slack 连接 connect oauth api key 密钥 智能体 agents"
+  },
   "settings.group_sessions": {
     "en": "Sessions",
     "ja": "セッション",
@@ -378,6 +388,241 @@
     "en": "Notifications",
     "ja": "通知",
     "zh-CN": "通知"
+  },
+  "integrations.description": {
+    "en": "Connect a service once and Goddard gives it to your agents through its local MCP proxy. Credentials stay in the keychain — agents see only the local endpoint.",
+    "ja": "サービスを一度接続すれば、Goddard がローカルの MCP プロキシ経由でエージェントに提供します。認証情報はキーチェーンに保存され、エージェントが見るのはローカルエンドポイントだけです。",
+    "zh-CN": "只需连接一次服务，Goddard 就会通过其本地 MCP 代理将其提供给智能体。凭据保存在钥匙串中 — 智能体只能看到本地端点。"
+  },
+  "integrations.loading": {
+    "en": "Loading integrations…",
+    "ja": "連携を読み込み中…",
+    "zh-CN": "正在加载集成…"
+  },
+  "integrations.connected": {
+    "en": "Connected",
+    "ja": "接続済み",
+    "zh-CN": "已连接"
+  },
+  "integrations.not_connected": {
+    "en": "Not connected",
+    "ja": "未接続",
+    "zh-CN": "未连接"
+  },
+  "integrations.sign_in_required": {
+    "en": "Sign-in required",
+    "ja": "サインインが必要",
+    "zh-CN": "需要登录"
+  },
+  "integrations.connect": {
+    "en": "Connect",
+    "ja": "接続",
+    "zh-CN": "连接"
+  },
+  "integrations.disconnect": {
+    "en": "Disconnect",
+    "ja": "接続を解除",
+    "zh-CN": "断开连接"
+  },
+  "integrations.confirm_disconnect": {
+    "en": "Disconnect %{name}?",
+    "ja": "%{name} の接続を解除しますか？",
+    "zh-CN": "断开 %{name}？"
+  },
+  "integrations.confirm_disconnect_detail": {
+    "en": "The sign-in and provider assignments are removed — connect again to use it.",
+    "ja": "サインインとプロバイダーの割り当てが削除されます — 使うにはもう一度接続してください。",
+    "zh-CN": "登录状态和服务商分配将被移除 — 需重新连接才能使用。"
+  },
+  "integrations.sign_in": {
+    "en": "Sign in",
+    "ja": "サインイン",
+    "zh-CN": "登录"
+  },
+  "integrations.agents": {
+    "en": "Agents",
+    "ja": "エージェント",
+    "zh-CN": "智能体"
+  },
+  "integrations.api_key": {
+    "en": "API key",
+    "ja": "API キー",
+    "zh-CN": "API 密钥"
+  },
+  "integrations.api_key_placeholder": {
+    "en": "API key",
+    "ja": "API キー",
+    "zh-CN": "API 密钥"
+  },
+  "integrations.api_key_hint": {
+    "en": "Stored in the keychain — never written to provider config.",
+    "ja": "キーチェーンに保存されます — プロバイダーの設定には書き込まれません。",
+    "zh-CN": "保存在钥匙串中 — 不会写入服务商配置。"
+  },
+  "mcp_servers.title": {
+    "en": "Custom MCP servers",
+    "ja": "カスタム MCP サーバー",
+    "zh-CN": "自定义 MCP 服务器"
+  },
+  "mcp_servers.description": {
+    "en": "Declare any MCP server — a command to run or a remote URL — and Goddard exposes it to your agents like a connected integration. Remote headers are injected by the proxy and stay out of provider config.",
+    "ja": "任意の MCP サーバー — 実行するコマンドまたはリモート URL — を宣言すると、Goddard は接続済みインテグレーションのようにエージェントへ公開します。リモートヘッダーはプロキシが注入し、プロバイダー設定には残りません。",
+    "zh-CN": "声明任意 MCP 服务器 — 要运行的命令或远程 URL — Goddard 会像已连接的集成一样把它提供给你的智能体。远程请求头由代理注入，不会进入服务商配置。"
+  },
+  "mcp_servers.add_server": {
+    "en": "Add server",
+    "ja": "サーバーを追加",
+    "zh-CN": "添加服务器"
+  },
+  "mcp_servers.edit_server": {
+    "en": "Edit server",
+    "ja": "サーバーを編集",
+    "zh-CN": "编辑服务器"
+  },
+  "mcp_servers.edit": {
+    "en": "Edit",
+    "ja": "編集",
+    "zh-CN": "编辑"
+  },
+  "mcp_servers.name": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-CN": "名称"
+  },
+  "mcp_servers.name_placeholder": {
+    "en": "Filesystem",
+    "ja": "ファイルシステム",
+    "zh-CN": "文件系统"
+  },
+  "mcp_servers.name_description": {
+    "en": "Agents see it as goddard_<slug> and employees can be granted it by id.",
+    "ja": "エージェントには goddard_<slug> として表示され、従業員には id で付与できます。",
+    "zh-CN": "智能体将其视为 goddard_<slug>，员工可按 id 获得授权。"
+  },
+  "mcp_servers.transport": {
+    "en": "Transport",
+    "ja": "トランスポート",
+    "zh-CN": "传输方式"
+  },
+  "mcp_servers.transport_stdio": {
+    "en": "Command (stdio)",
+    "ja": "コマンド（stdio）",
+    "zh-CN": "命令（stdio）"
+  },
+  "mcp_servers.transport_http": {
+    "en": "Remote (HTTP)",
+    "ja": "リモート（HTTP）",
+    "zh-CN": "远程（HTTP）"
+  },
+  "mcp_servers.command": {
+    "en": "Command",
+    "ja": "コマンド",
+    "zh-CN": "命令"
+  },
+  "mcp_servers.command_placeholder": {
+    "en": "npx",
+    "ja": "npx",
+    "zh-CN": "npx"
+  },
+  "mcp_servers.command_description": {
+    "en": "Executable the provider spawns — an absolute path or a name on PATH.",
+    "ja": "プロバイダーが起動する実行ファイル — 絶対パスまたは PATH 上の名前。",
+    "zh-CN": "服务商启动的可执行文件 — 绝对路径或 PATH 上的名称。"
+  },
+  "mcp_servers.args": {
+    "en": "Arguments",
+    "ja": "引数",
+    "zh-CN": "参数"
+  },
+  "mcp_servers.args_placeholder": {
+    "en": "-y\n@modelcontextprotocol/server-filesystem\n~/Documents",
+    "ja": "-y\n@modelcontextprotocol/server-filesystem\n~/Documents",
+    "zh-CN": "-y\n@modelcontextprotocol/server-filesystem\n~/Documents"
+  },
+  "mcp_servers.args_description": {
+    "en": "One argument per line.",
+    "ja": "1 行に 1 つの引数。",
+    "zh-CN": "每行一个参数。"
+  },
+  "mcp_servers.env": {
+    "en": "Environment",
+    "ja": "環境変数",
+    "zh-CN": "环境变量"
+  },
+  "mcp_servers.env_placeholder": {
+    "en": "API_KEY=…",
+    "ja": "API_KEY=…",
+    "zh-CN": "API_KEY=…"
+  },
+  "mcp_servers.env_description": {
+    "en": "One KEY=value pair per line.",
+    "ja": "1 行に 1 つの KEY=value ペア。",
+    "zh-CN": "每行一个 KEY=value 对。"
+  },
+  "mcp_servers.url": {
+    "en": "URL",
+    "ja": "URL",
+    "zh-CN": "URL"
+  },
+  "mcp_servers.url_placeholder": {
+    "en": "https://mcp.example.com/mcp",
+    "ja": "https://mcp.example.com/mcp",
+    "zh-CN": "https://mcp.example.com/mcp"
+  },
+  "mcp_servers.url_description": {
+    "en": "A streamable-HTTP MCP endpoint; requests go through the local proxy.",
+    "ja": "ストリーミング HTTP MCP エンドポイント。リクエストはローカルプロキシ経由で送信されます。",
+    "zh-CN": "支持流式传输的 HTTP MCP 端点；请求经由本地代理。"
+  },
+  "mcp_servers.headers": {
+    "en": "Headers",
+    "ja": "ヘッダー",
+    "zh-CN": "请求头"
+  },
+  "mcp_servers.headers_placeholder": {
+    "en": "Authorization=Bearer …",
+    "ja": "Authorization=Bearer …",
+    "zh-CN": "Authorization=Bearer …"
+  },
+  "mcp_servers.headers_description": {
+    "en": "One Name=value pair per line, injected upstream by the proxy.",
+    "ja": "1 行に 1 つの Name=value ペア。プロキシが上流へ注入します。",
+    "zh-CN": "每行一个 Name=value 对，由代理注入到上游。"
+  },
+  "mcp_servers.name_required": {
+    "en": "The server needs a name.",
+    "ja": "サーバーには名前が必要です。",
+    "zh-CN": "服务器需要一个名称。"
+  },
+  "mcp_servers.name_in_use": {
+    "en": "Another server or integration already uses that name.",
+    "ja": "その名前は別のサーバーまたはインテグレーションですでに使用されています。",
+    "zh-CN": "另一个服务器或集成已使用该名称。"
+  },
+  "mcp_servers.command_required": {
+    "en": "A stdio server needs a command.",
+    "ja": "stdio サーバーにはコマンドが必要です。",
+    "zh-CN": "stdio 服务器需要一个命令。"
+  },
+  "mcp_servers.url_invalid": {
+    "en": "A remote server needs an http:// or https:// URL.",
+    "ja": "リモートサーバーには http:// または https:// の URL が必要です。",
+    "zh-CN": "远程服务器需要 http:// 或 https:// URL。"
+  },
+  "mcp_servers.pairs_invalid": {
+    "en": "Enter one KEY=value pair per line.",
+    "ja": "1 行に 1 つの KEY=value ペアを入力してください。",
+    "zh-CN": "请每行输入一个 KEY=value 对。"
+  },
+  "mcp_servers.confirm_remove": {
+    "en": "Remove %{name}?",
+    "ja": "%{name} を削除しますか？",
+    "zh-CN": "移除 %{name}？"
+  },
+  "mcp_servers.confirm_remove_detail": {
+    "en": "The server is removed from every provider and the proxy stops serving it.",
+    "ja": "サーバーはすべてのプロバイダーから削除され、プロキシは提供を停止します。",
+    "zh-CN": "该服务器将从所有服务商中移除，代理将停止提供它。"
   },
   "commands.save": {
     "en": "Save",
@@ -413,6 +658,16 @@
     "en": "Apply",
     "ja": "適用",
     "zh-CN": "应用"
+  },
+  "experiments.integrations_title": {
+    "en": "MCP integrations",
+    "ja": "MCP 連携",
+    "zh-CN": "MCP 集成"
+  },
+  "experiments.integrations_description": {
+    "en": "A Settings → Integrations page for connecting official remote MCP servers — Linear, GitHub, Notion, Stripe, and more — once, and delivering them to every enabled agent through Goddard's local proxy.",
+    "ja": "設定 → 連携ページで Linear、GitHub、Notion、Stripe などの公式リモート MCP サーバーを一度接続すれば、Goddard のローカルプロキシを通じて有効なすべてのエージェントに提供されます。",
+    "zh-CN": "新增“设置 → 集成”页面，一次连接 Linear、GitHub、Notion、Stripe 等官方远程 MCP 服务器，并通过 Goddard 的本地代理提供给每个已启用的智能体。"
   },
   "experiments.open_jev_settings": {
     "en": "Open Jev settings",
@@ -1799,6 +2054,11 @@
     "ja": "音声",
     "zh-CN": "语音"
   },
+  "common.remove": {
+    "en": "Remove",
+    "ja": "削除",
+    "zh-CN": "移除"
+  },
   "common.rename": {
     "en": "Rename",
     "ja": "名前を変更",
@@ -2098,6 +2358,11 @@
     "en": "Cancel",
     "ja": "キャンセル",
     "zh-CN": "取消"
+  },
+  "common.save": {
+    "en": "Save",
+    "ja": "保存",
+    "zh-CN": "保存"
   },
   "activity.open_file": {
     "en": "Open file",

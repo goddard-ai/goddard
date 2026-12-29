@@ -1,7 +1,7 @@
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { useSyncExternalStore } from 'react'
 
-const disabled = { wireframes: false, computerUse: false }
+const disabled = { wireframes: false, computerUse: false, integrations: false }
 const stores = new WeakMap<WakuClient, ReturnType<typeof createExperimentStore>>()
 
 // The desktop and plan previews share one settings stream. The last subscriber
@@ -14,8 +14,9 @@ function createExperimentStore(desktop: WakuClient) {
   function publish(settings?: DaemonSettings) {
     const wireframes = settings?.wireframes_experiment_enabled === true
     const computerUse = settings?.computer_use_experiment_enabled === true
-    if (snapshot.wireframes === wireframes && snapshot.computerUse === computerUse) return
-    snapshot = { wireframes, computerUse }
+    const integrations = settings?.integrations_enabled === true
+    if (snapshot.integrations === integrations && snapshot.wireframes === wireframes && snapshot.computerUse === computerUse) return
+    snapshot = { wireframes, computerUse, integrations }
     for (const listener of listeners) listener()
   }
 

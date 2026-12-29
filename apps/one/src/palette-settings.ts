@@ -2,6 +2,7 @@ import { computerRows, matchingComputerRows } from './computer-settings'
 import {
   gitExperiments,
   sessionExperiments,
+  switchCard,
   switchCards,
   type ListenerMode,
 } from './daemon-settings'
@@ -10,12 +11,13 @@ import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
 
 export type SettingsPage =
-  'general' | 'providers' | 'terminal' | 'jev' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'providers' | 'terminal' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
 export type PaletteSettings = {
   computerUse: boolean
+  integrations: boolean
   friends: boolean
   sound: boolean
   external: boolean
@@ -63,6 +65,7 @@ const pages = [
     'settings.jev',
     'settings preferences jev typesafe eval evaluation model auto routing router backend',
   ],
+  ['integrations', 'settings.integrations', 'settings preferences integrations mcp servers agents tools oauth'],
   [
     'experiments',
     'settings.experiments',
@@ -115,12 +118,13 @@ export function paletteSettings(
   for (const [page, key, keywords] of pages) {
     if (
       (page === 'friends' && !access.friends) ||
+      (page === 'integrations' && !access.integrations) ||
       (page === 'computer' && !access.computerUse) ||
       (page === 'commands' && !access.commands)
     )
       continue
     const group = desktopText(locale, key)
-    rows.push({ id: page + '-settings', page, label: group, keywords })
+    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
     if (!searching) continue
     function setting(field: string, label: string) {
       rows.push({
@@ -169,7 +173,7 @@ export function paletteSettings(
     } else if (page === 'experiments') {
       // The destination checks the saved warning acknowledgement before
       // applying any filter. This list never changes the experiment itself.
-      for (const field of sessionExperiments('', true)) setting(field, switchCards[field].label)
+      for (const field of sessionExperiments('', true)) setting(field, switchCard(field, locale).label)
       for (const field of gitExperiments('', true)) setting(field, gitCardsByField[field].label)
       setting('friends', friendsExperiment.label)
     }

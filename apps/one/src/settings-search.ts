@@ -10,6 +10,7 @@ export const settingsPageOrder: readonly SettingsPage[] = [
   'friends',
   'computer',
   'jev',
+  'integrations',
   'experiments',
 ]
 

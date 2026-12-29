@@ -16,6 +16,7 @@ import { createTerminalCommand } from '../src/terminal-command'
 import { checkAttention } from './smoke-attention'
 import { checkFirstPrompt, checkRemoteFirstPrompt, checkRewindPrompt } from './smoke-first-prompt'
 import { checkResponseFork } from './smoke-response-fork'
+import { checkIntegrations } from './smoke-integrations'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
@@ -91,11 +92,12 @@ import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcrip
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
+const integrationsOnly = process.argv[2] === '--integrations-only'
 const gitOnly = process.argv[2] === '--git-only'
 const promptOnly = process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
-const bundle = process.argv[gitOnly || promptOnly || attentionOnly || terminalOnly ? 3 : 2] ?? fileURLToPath(
+const bundle = process.argv[integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -2795,6 +2797,16 @@ async function runSmoke() {
     temporary: false,
     starred: false,
     submissions_enabled: false,
+  }
+  if (integrationsOnly || !(gitOnly || terminalOnly || promptOnly || attentionOnly)) {
+    const home = join(data, 'integration-home')
+    await mkdir(home)
+    const daemon = makeDaemon(home)
+    const client = await connect(daemon)
+    await checkIntegrations(client, home)
+    client.disconnect()
+    await daemon.stop()
+    if (integrationsOnly) return
   }
   if (terminalOnly) {
     const daemon = makeDaemon()

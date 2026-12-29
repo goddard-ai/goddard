@@ -1,0 +1,1 @@
+- Manage MCP integrations and custom servers in the One desktop preview through Settings → Experiments → MCP integrations.

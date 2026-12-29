@@ -3,7 +3,7 @@ import type { DaemonSettings, WakuClient } from '@waku/client'
 import { desktopExperiments } from './desktop-experiments'
 import { watchDesktopWireframes } from './plan-wireframe'
 
-const disabled = { wireframes: false, computerUse: false }
+const disabled = { wireframes: false, computerUse: false, integrations: false }
 const both = { wireframes_experiment_enabled: true, computer_use_experiment_enabled: true }
 
 function fixture() {
@@ -51,9 +51,13 @@ test('desktop experiment gates prefer broadcasts and distinguish opt-in from acc
   await f.reply(0, both)
   expect(f.store.getSnapshot()).toEqual(disabled)
   f.toggle({ computer_use_experiment_enabled: true, computer_use_enabled: false })
-  expect(f.store.getSnapshot()).toEqual({ wireframes: false, computerUse: true })
+  expect(f.store.getSnapshot()).toEqual({ wireframes: false, computerUse: true, integrations: false })
   f.toggle({ computer_use_experiment_enabled: true, keep_awake: true })
   expect(changes).toBe(1)
+  f.toggle({ integrations_enabled: true })
+  expect(f.store.getSnapshot().integrations).toBe(true)
+  f.connect('disconnected')
+  expect(f.store.getSnapshot().integrations).toBe(false)
   stop()
 })
 
@@ -61,7 +65,7 @@ test('disconnect clears both gates and a late read cannot reopen them on reconne
   const f = fixture()
   const stop = f.store.subscribe(() => {})
   await f.reply(0, both)
-  expect(f.store.getSnapshot()).toEqual({ wireframes: true, computerUse: true })
+  expect(f.store.getSnapshot()).toEqual({ wireframes: true, computerUse: true, integrations: false })
   f.connect('disconnected')
   f.toggle(both)
   expect(f.store.getSnapshot()).toEqual(disabled)

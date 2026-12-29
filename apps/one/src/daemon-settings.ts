@@ -1,4 +1,5 @@
 import { settingSource, type MatchSource } from './settings-search'
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { monitorIcon } from './computer-settings'
 import { gitCardsByField, gitFields } from './git-experiments'
 import type { WakuClient } from '@waku/client'
@@ -19,6 +20,11 @@ export const switchCards = {
     description: 'Reveal the Computer Use settings page and let sessions drive Cua Driver capture and input through the bundled helper. Turning it off also turns Computer Use itself off.',
     icon: monitorIcon,
   },
+  integrations_enabled: {
+    label: desktopText('en', 'experiments.integrations_title'),
+    description: desktopText('en', 'experiments.integrations_description'),
+    icon: 'M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73zM12 22V12m3.3 7 7.703 4.734a2 2 0 0 0 1.994 0L20.7 7m7.5 4.27 9 5.15',
+  },
   wireframes_experiment_enabled: {
     label: 'Wireframes',
     description: 'Preview low-fidelity screen wireframes from task agents and planning sessions as themed UI in the right panel. Turning this off hides previews without deleting the files.',
@@ -32,7 +38,7 @@ export const switchCards = {
 }
 
 export type DaemonSwitch = keyof typeof switchCards
-const sessionFields = ['subagents_enabled', 'computer_use_experiment_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
+const sessionFields = ['subagents_enabled', 'computer_use_experiment_enabled', 'integrations_enabled', 'wireframes_experiment_enabled', 'composer_drafts_experiment_enabled'] as const
 
 export function matchesExperiment(query: string, group: string, card: { label: string; description: string }) {
   const page = 'experiments experimental beta preview unfinished opt in early'
@@ -40,9 +46,18 @@ export function matchesExperiment(query: string, group: string, card: { label: s
   return query.trim().toLowerCase().split(/\s+/).every((term) => text.includes(term))
 }
 
-export function sessionExperiments(query: string, acknowledged: boolean) {
+export function switchCard(field: DaemonSwitch, locale: DesktopLocale) {
+  const card = switchCards[field]
+  return field === 'integrations_enabled' ? {
+    ...card,
+    label: desktopText(locale, 'experiments.integrations_title'),
+    description: desktopText(locale, 'experiments.integrations_description'),
+  } : card
+}
+
+export function sessionExperiments(query: string, acknowledged: boolean, locale: DesktopLocale = 'en') {
   if (!acknowledged) return []
-  return sessionFields.filter((field) => matchesExperiment(query, 'Sessions & agents', switchCards[field]))
+  return sessionFields.filter((field) => matchesExperiment(query, 'Sessions & agents', switchCard(field, locale)))
 }
 
 export function gitExperiments(query: string, acknowledged: boolean) {

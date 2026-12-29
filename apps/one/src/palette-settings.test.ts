@@ -10,13 +10,14 @@ const access: PaletteSettings = {
   debugBuild: false,
   friends: false,
   computerUse: false,
+  integrations: false,
   sound: false,
   open() {},
 }
 
 test('settings pages and search results respect opt-ins and daemon ownership', () => {
   const hidden = paletteSettings('en', access, true)
-  expect(hidden.some((row) => ['friends', 'computer', 'commands'].includes(row.page))).toBe(false)
+  expect(hidden.some((row) => ['friends', 'computer', 'integrations', 'commands'].includes(row.page))).toBe(false)
   expect(hidden.some((row) => row.label === 'Expose managed daemon')).toBe(true)
   expect(hidden.some((row) => row.label === 'External daemon')).toBe(false)
 
@@ -26,6 +27,7 @@ test('settings pages and search results respect opt-ins and daemon ownership', (
       ...access,
       external: true,
       computerUse: true,
+      integrations: true,
       friends: true,
       commands() {},
     },
@@ -33,6 +35,7 @@ test('settings pages and search results respect opt-ins and daemon ownership', (
   )
   expect(external.some((row) => row.label === 'Expose managed daemon')).toBe(false)
   expect(external.some((row) => row.label === 'External daemon')).toBe(true)
+  expect(external.some((row) => row.page === 'integrations')).toBe(true)
   expect(external.some((row) => row.page === 'friends')).toBe(true)
   expect(external.some((row) => row.page === 'commands')).toBe(true)
   expect(external.some((row) => row.id === 'setting:computer:apps')).toBe(true)

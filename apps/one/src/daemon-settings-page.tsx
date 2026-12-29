@@ -34,7 +34,8 @@ import { ListenerSettings, useListenerDraft } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
 import { ComputerSettingsPage, useComputerPermissions } from './computer-settings-page'
 import { computerValues, editComputerSettings, computerResults, type ComputerEdit } from './computer-settings'
-import type { DaemonSettings, WakuClient } from '@waku/client'
+import { IntegrationSettingsPage } from './integration-settings-page'
+import type { DaemonSettings, ProviderKind, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
@@ -44,7 +45,7 @@ import { friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage, useFriendSettings } from './friend-settings-page'
-import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
+import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCard, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
@@ -140,6 +141,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
       inference: inferenceValues(settings),
       jev: jevValues(settings),
       computer: computerValues(settings),
+      integrations_enabled: settings.integrations_enabled === true,
       computer_use_experiment_enabled: settings.computer_use_experiment_enabled === true,
       keep_awake: settings.keep_awake,
       subagents_enabled: settings.subagents_enabled,
@@ -170,7 +172,7 @@ function SettingsSwitch({ switches, field }: {
   switches: ReturnType<typeof useDaemonSwitches>
   field: DaemonSwitch
 }) {
-  const { label, description, icon } = switchCards[field]
+  const { label, description, icon } = switchCard(field, useContext(DesktopLanguage))
   const { values, pending, failed, update } = switches
   const enabled = values?.[field]
   return (
@@ -277,6 +279,7 @@ export function DaemonSettingsPage({
   projects,
   friendsEnabled,
   changeFriends,
+  selectedProvider,
   providerTerminals,
   onDisabled,
   preferencesOwner,
@@ -304,6 +307,7 @@ export function DaemonSettingsPage({
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
+  selectedProvider?: ProviderKind
   providerTerminals: CodingTerminals
   onDisabled(disabled: CodingValues['disabled']): void
   preferencesOwner: string
@@ -383,7 +387,8 @@ export function DaemonSettingsPage({
   const switches = useDaemonSwitches(client, onDisabled)
   const staged = useMemo(() => inferenceDraft(), [client])
   useEffect(() => () => staged.clear(), [staged])
-  const sessionCards = sessionExperiments(query, acknowledged)
+  const locale = useContext(DesktopLanguage)
+  const sessionCards = sessionExperiments(query, acknowledged, locale)
   const gitCards = gitExperiments(query, acknowledged)
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
@@ -400,7 +405,6 @@ export function DaemonSettingsPage({
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerGroups = computer ? computerResults(query, !external) : []
   const computerVisible = computerGroups.length > 0
-  const locale = useContext(DesktopLanguage)
   const general = desktopText(locale, 'settings.general')
   const generalCards = generalGitCards(locale, query)
   const workspace = workspaceSettings(locale, query)
@@ -441,7 +445,12 @@ export function DaemonSettingsPage({
   const promptChoices = useSnapshot(suggestedPrompts.state)
   const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled),
     [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
-  const pages = { general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const integrations = switches.values?.integrations_enabled
+  const integrationTitle = desktopText(locale, 'settings.integrations')
+  const integrationTerms = [integrationTitle, desktopText(locale, 'settings.integrations_keywords'),
+    desktopText(locale, 'mcp_servers.title')].join(' ').toLowerCase()
+  const integrationsVisible = !!integrations && query.trim().toLowerCase().split(/\s+/).every(term => integrationTerms.includes(term))
+  const pages = { integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -451,11 +460,11 @@ export function DaemonSettingsPage({
   const labels: Record<SettingsPage, string> = {
     general, terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
-    daemon: 'Daemon', experiments: 'Experiments',
+    integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
   }
   const showProviders = shows('providers')
   const waitingForPage = !!client && !switches.values && !switches.failed &&
-    (page === 'computer' || page === 'providers' || page === 'jev')
+    (page === 'integrations' || page === 'computer' || page === 'providers' || page === 'jev')
   useLayoutEffect(() => {
     if (content.current && !waitingForPage) content.current.scrollTop = history.current.offset
   }, [history.current, waitingForPage])
@@ -479,6 +488,10 @@ export function DaemonSettingsPage({
   useEffect(() => {
     // A palette link may arrive before this dialog's own settings read.
     const confirmed = switches.values || switches.failed === 'load' || !client
+    if (confirmed && !integrations) {
+      setHistory(previous => removeSettingsPage(previous, 'integrations'))
+      if (page === 'integrations') setQuery('')
+    }
     if (confirmed && !computer) {
       setHistory(previous => removeSettingsPage(previous, 'computer'))
       if (page === 'computer') setQuery('')
@@ -487,7 +500,7 @@ export function DaemonSettingsPage({
       setHistory(previous => removeSettingsPage(previous, 'friends'))
       if (page === 'friends') setQuery('')
     }
-  }, [page, computer, friendsEnabled, switches.values, switches.failed, client])
+  }, [page, computer, integrations, friendsEnabled, switches.values, switches.failed, client])
   const terms = searching ? query.trim().toLowerCase().split(/\s+/) : []
   const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
   function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
@@ -676,7 +689,7 @@ export function DaemonSettingsPage({
           ))}
         </div>,
       )
-    const agentRows = sessionCards.filter((field) => belongs(switchCards[field], 'Sessions & agents'))
+    const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
     const reviewRows = gitCards.filter((field) => belongs(gitCardsByField[field], 'Git & review'))
     const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
     if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showFriends))
@@ -871,6 +884,9 @@ export function DaemonSettingsPage({
     )
     results.push({ page: 'daemon', source, key, body })
   }
+  if (shows('integrations') && client && switches.values)
+    add('integrations', panelSource('integrations'),
+      <IntegrationSettingsPage client={client} locale={locale} coding={switches.values.coding} selected={selectedProvider} />)
   if (shows('friends'))
     add(
       'friends',
@@ -994,6 +1010,12 @@ export function DaemonSettingsPage({
         aria-hidden="true"
       >
         <path d={friendsExperiment.icon} />
+      </svg>
+    ),
+    integrations: (
+      <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M3 12h18M12 3c2.5 2.5 3.8 5.5 3.8 9S14.5 18.5 12 21c-2.5-2.5-3.8-5.5-3.8-9S9.5 5.5 12 3Z" />
       </svg>
     ),
     computer: (

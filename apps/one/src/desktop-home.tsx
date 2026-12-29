@@ -7178,10 +7178,11 @@ function DesktopWorkspace() {
       if (!previous) return null
       let next = previous
       if (!desktopPreferences.friendsEnabled) next = removeSettingsPage(next, 'friends')
+      if (!experiments.integrations) next = removeSettingsPage(next, 'integrations')
       if (!experiments.computerUse) next = removeSettingsPage(next, 'computer')
       return next.current === previous.current ? next : null
     })
-  }, [desktopPreferences.friendsEnabled, experiments.computerUse])
+  }, [desktopPreferences.friendsEnabled, experiments.computerUse, experiments.integrations])
   const initializedHistoryScope = useRef<string | null>(null)
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
@@ -9760,6 +9761,7 @@ function DesktopWorkspace() {
             return true
           }}
           workspacePreferences={desktopPreferences.workspace}
+          selectedProvider={selectedTask?.provider}
           providerTerminals={providerTerminals}
           onDisabled={disabled => {
             if (connectedClientRef.current !== connectedClient) return
@@ -9953,6 +9955,7 @@ function DesktopWorkspace() {
             open: setDaemonSettings,
             friends: desktopPreferences.friendsEnabled,
             computerUse: experiments.computerUse,
+            integrations: experiments.integrations,
             sound: desktopPreferences.completionSoundEnabled,
             external: daemonConfig.kind === 'external',
             listener: exposure,
