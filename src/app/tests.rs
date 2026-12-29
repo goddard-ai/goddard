@@ -9813,6 +9813,7 @@ mod live_employee_approvals {
                 result: waku_client::boss::BossResult::ChatPage {
                     state: boss.lock().clone(),
                     positions: vec![],
+                    live: vec![],
                     reset: true,
                     cursor: waku_protocol::boss_chat::ChatCursor {
                         epoch: Uuid::nil(), generation: 0, revision: 0, first: None, has_more: false,
@@ -16883,10 +16884,27 @@ mod live_employee_approvals {
                 priority_after: None,
                 priority_before: None,
             });
+            state.chat_timeline.live.insert(incoming_id);
+            for text in ["Checking", "Checking the branch."] {
+                state.chat_events.last_mut().unwrap().content = EventContent::Answer {
+                    text: text.into(), intent: None,
+                };
+                waku.boss_tx.send((DaemonKey::Local, state.clone())).unwrap();
+                assert!(waku.drain_boss_events(cx));
+                waku.sync_transcript_rows();
+                let message = waku.boss_context_message(incoming_id).unwrap();
+                assert!(message.streaming);
+                assert_eq!(message.content, text);
+                assert!(!waku.boss_ui.chat_reading.incoming.contains(&incoming_id));
+                assert_pinned(waku);
+            }
+            state.chat_timeline.live.clear();
             state.revision += 1;
             waku.boss_tx.send((DaemonKey::Local, state)).unwrap();
             assert!(waku.drain_boss_events(cx));
             waku.sync_transcript_rows();
+            assert!(!waku.boss_context_message(incoming_id).unwrap().streaming);
+            assert!(waku.boss_ui.chat_reading.incoming.contains(&incoming_id));
             assert!(
                 waku.transcript_row_kinds
                     .borrow()

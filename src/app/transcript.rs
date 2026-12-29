@@ -1062,6 +1062,7 @@ impl Waku {
     fn boss_incoming_events(state: &waku_protocol::boss::BossState) -> HashSet<Uuid> {
         let artifacts: HashSet<_> = state.deliverables.iter().map(|artifact| artifact.id).collect();
         state.chat_events.iter().filter_map(|event| {
+            if state.chat_timeline.live.contains(&event.id) { return None; }
             match event.content {
                 EventContent::Deliverable { deliverable_id } if !artifacts.contains(&deliverable_id) => None,
                 _ => Some(event.id),
@@ -1169,7 +1170,7 @@ impl Waku {
             };
             let mut appearances = range.filter_map(|index| {
                 let id = self.boss_transcript_event_id(session, *rows.get(index)?)?;
-                reader.appearances.contains_key(&id).then_some(id)
+                (reader.appearances.contains_key(&id) && !state.chat_timeline.live.contains(&id)).then_some(id)
             });
             appearances.next().map(|first| {
                 let last = appearances.next_back().unwrap_or(first);

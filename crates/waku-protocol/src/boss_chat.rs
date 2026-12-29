@@ -60,6 +60,10 @@ pub struct Timeline {
     #[serde(skip)]
     #[ts(skip)]
     pub has_older: bool,
+    /// Desktop-only provisional rows, excluded from read receipts and replies.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub live: std::collections::BTreeSet<Uuid>,
     /// Service-only delivery receipts reconstructed from earlier generations.
     #[serde(skip)]
     #[ts(skip)]

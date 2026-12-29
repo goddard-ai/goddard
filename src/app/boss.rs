@@ -1296,8 +1296,12 @@ impl Waku {
                 continue;
             }
             if self.boss_ui.states.get(&key).is_some_and(|previous| {
+                // A retry can remove preview rows at the same saved revision.
+                let saved = |page: &waku_protocol::boss::BossState| {
+                    page.chat_appearances.len().saturating_sub(page.chat_timeline.live.len())
+                };
                 previous.identity.id == state.identity.id && (previous.revision > state.revision
-                    || (previous.revision == state.revision && previous.chat_appearances.len() > state.chat_appearances.len()))
+                    || (previous.revision == state.revision && saved(previous) > saved(&state)))
             }) {
                 continue;
             }
@@ -1457,7 +1461,16 @@ impl Waku {
                     self.boss_ui.chat_previews.remove(&key);
                 }
             }
-            self.boss_ui.states.insert(key, state);
+            // A text update can change height without advancing the saved revision.
+            let mut streaming = state.chat_timeline.live.clone();
+            if let Some(previous) = self.boss_ui.states.insert(key, state) {
+                streaming.extend(previous.chat_timeline.live);
+            }
+            if viewing_chat {
+                for id in streaming {
+                    self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
+                }
+            }
             for id in approved_cards {
                 self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
             }

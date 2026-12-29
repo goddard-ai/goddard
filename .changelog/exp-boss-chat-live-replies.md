@@ -1,0 +1,1 @@
+- Read Boss Chat replies as they arrive. Messages stay in the conversation when Boss delegates work or starts a plan.

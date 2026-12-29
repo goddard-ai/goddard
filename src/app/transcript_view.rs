@@ -5864,6 +5864,7 @@ impl Waku {
             .chat_appearances
             .get(*reader.appearances.get(&appearance_id)?)?;
         if appearance.id != appearance_id
+            || state.chat_timeline.live.contains(&event_id)
             || appearance.event_id != event_id
             || !reader.events.contains_key(&event_id)
         {
@@ -6589,6 +6590,8 @@ impl Waku {
         let mut message = Message::new(MessageRole::Assistant, boss_event_message_text(event)?);
         message.id = id;
         message.created_at = event.created_at / 1000;
+        message.streaming = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?
+            .chat_timeline.live.contains(&id);
         Some(message)
     }
 

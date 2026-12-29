@@ -109,8 +109,24 @@ async function readChat(client: BossClient, older: boolean, options?: RequestOpt
     const state = page.reset ? page.state : mergePage(previous!.state, page)
     readers.set(client, { state, cursor: page.cursor })
     const unread = state.chatReadPosition?.firstUnread
-    if (!page.cursor.hasMore || !unread || state.chatAppearances.some(row => row.id === unread)) return state
-    older = true
+    if (page.cursor.hasMore && unread && !state.chatAppearances.some(row => row.id === unread)) {
+      older = true
+      continue
+    }
+    // Only durable appearances participate in the next page's insertion indices.
+    if (!page.live?.length) return state
+    const live = page.live.filter(event => !state.chatTimeline.events.includes(event.id))
+    return {
+      ...state,
+      chatEvents: [...state.chatEvents, ...live],
+      chatAppearances: [...state.chatAppearances, ...live.map(({ id }) => ({
+        id, eventId: id, groupId: id, repeatedContext: false, priorityAfter: null,
+      }))],
+      chatTimeline: {
+        ...state.chatTimeline,
+        events: [...state.chatTimeline.events, ...live.map(event => event.id)],
+      },
+    }
   }
 }
 

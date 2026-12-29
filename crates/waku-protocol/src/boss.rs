@@ -4277,6 +4277,11 @@ pub enum BossResult {
         cursor: crate::boss_chat::ChatCursor,
         reset: bool,
         positions: Vec<usize>,
+        /// Current coordinator messages, replaced wholesale on every page.
+        /// These never contribute to the durable cursor or insertion indices.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[ts(optional, as = "Option<Vec<crate::boss_chat::Event>>")]
+        live: Vec<crate::boss_chat::Event>,
     },
     ChatRouting { routing: crate::boss_chat::Routing },
     DuoDelegated {

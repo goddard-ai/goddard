@@ -350,7 +350,11 @@ impl WakuBackend {
         }
         match operation {
             BossOperation::GetChatPage { .. } | BossOperation::GetChatChanges { .. } => {
-                self.boss.handle(caller, operation)
+                let mut result = self.boss.handle(caller, operation)?;
+                if let BossResult::ChatPage { live, .. } = &mut result {
+                    *live = self.live_chat_messages();
+                }
+                Ok(result)
             }
             BossOperation::ChatViewport { viewport } => {
                 self.boss.set_chat_viewport(caller, viewport, events.source_subscription())

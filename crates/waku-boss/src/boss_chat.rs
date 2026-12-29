@@ -924,8 +924,7 @@ impl BossService {
         Ok(())
     }
 
-    /// Publish only after the planning task has been launched. The provider's
-    /// closing prose is then redundant for this particular coordinator turn.
+    /// Publish only after the planning task has been launched.
     pub fn record_chat_planning_work(
         &self,
         coordinator: Uuid,
@@ -978,12 +977,12 @@ impl BossService {
         text: Option<String>,
     ) -> anyhow::Result<()> {
         self.settle_chat_coordinator_inputs(
-            coordinator, turn_id, &[prompt_id], completed_at, success, text,
+            coordinator, turn_id, &[prompt_id], completed_at, success,
+            text.into_iter().map(|text| (turn_id, text)).collect(),
         )
     }
 
-    /// One provider turn can answer its opening prompt and several accepted
-    /// steers. Settle them atomically and publish only one answer.
+    /// Settle all accepted steers and publish the visible messages atomically.
     pub fn settle_chat_coordinator_inputs(
         &self,
         coordinator: Uuid,
@@ -991,10 +990,10 @@ impl BossService {
         inputs: &[Uuid],
         completed_at: u64,
         success: bool,
-        text: Option<String>,
+        messages: Vec<(Uuid, String)>,
     ) -> anyhow::Result<()> {
         let viewport = self.live_chat_viewport();
-        self.update_with_answer(turn_id, |state| {
+        self.update_with_answer(messages.last().map_or(turn_id, |m| m.0), |state| {
             let Some(request) = state.chat_requests.iter().find(|request| {
                 request.coordinator_session == Some(coordinator)
             }) else {
@@ -1052,24 +1051,31 @@ impl BossService {
                         if coordinator_turn_id == turn_id)
             });
             let success = superseded || (success && (origin.is_none() || delegated || started_plan
-                || text.as_ref().is_some_and(|answer| !answer.trim().is_empty())));
+                || messages.iter().any(|(_, text)| !text.trim().is_empty())));
             for &id in inputs {
                 if id == prompt_id || request.coordinator_turns.contains_key(&id) {
                     request.set_coordinator_turn(id, CoordinatorTurn::Settled(success));
                 }
             }
-            let text = if success {
-                text.filter(|_| !delegated && !started_plan)
+            let project_id = prompt.project_id;
+            // Private recovery turns only publish their final response.
+            let messages = if superseded {
+                Vec::new()
+            } else if !success {
+                vec![(turn_id, "The Boss coordinator could not finish this turn.".into())]
+            } else if origin.is_some() {
+                messages.into_iter().last().filter(|_| !delegated && !started_plan)
+                    .into_iter().collect()
             } else {
-                Some("The Boss coordinator could not finish this turn.".into())
+                messages
             };
-            if let Some(text) = text.filter(|_| !superseded) {
+            for (id, text) in messages {
                 let event = Event {
-                    id: turn_id,
+                    id,
                     request_id,
                     parent_id: Some(parent),
                     task_id: Some(coordinator),
-                    project_id: prompt.project_id,
+                    project_id,
                     outcome_id: None,
                     created_at: completed_at.saturating_mul(1000),
                     content: if success {
@@ -1721,7 +1727,7 @@ mod tests {
     }
 
     #[test]
-    fn planning_work_replaces_only_its_launch_turn_answer() {
+    fn planning_work_preserves_the_launch_turn_messages() {
         let request = Uuid::new_v4();
         let root = std::env::temp_dir().join(format!("boss-chat-planning-{request}"));
         let service = BossService::open_database(root.clone(), root.join("boss.sqlite")).unwrap();
@@ -1764,7 +1770,8 @@ mod tests {
         ).unwrap();
         let state = service.document();
         assert_eq!(state.chat_requests[0].status, RequestStatus::Completed);
-        let [event] = state.chat_events.as_slice() else { panic!("expected one planning event") };
+        let [event, answer] = state.chat_events.as_slice() else { panic!("expected planning and answer") };
+        assert_eq!(answer.id, launch);
         assert_eq!(event.id, plan.id);
         assert_eq!(event.parent_id, Some(request));
         assert_eq!(event.task_id, Some(plan.session_id));
@@ -1857,7 +1864,8 @@ mod tests {
             Some(RequestStatus::Active)
         );
 
-        assert!(service.document().chat_events.is_empty());
+        assert!(matches!(&service.document().chat_events[0].content,
+            EventContent::Answer { text, .. } if text == "I assigned a reviewer."));
         assert!(service.document().chat_requests[0].delegated_prompts.contains(&request));
 
         let id = employee.session_id;
@@ -1959,9 +1967,9 @@ mod tests {
         let answers: Vec<_> = saved.chat_events.iter().filter(|event| {
             matches!(event.content, EventContent::Answer { .. })
         }).collect();
-        assert_eq!(answers.len(), 1);
-        assert_eq!(answers[0].id, answer);
-        assert_eq!(answers[0].task_id, Some(id));
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[1].id, answer);
+        assert_eq!(answers[1].task_id, Some(id));
         service
             .complete_expiry(id, Some(EmployeeExpiry::settle(ExpiryCause::Finished)))
             .unwrap();

@@ -823,8 +823,9 @@ fn codex_retry_keeps_completed_text_and_excludes_stream_fragments_after_reload()
         2
     );
     assert_eq!(
-        super::boss_chat_routing::chat_turn_response(&saved, turn).as_deref(),
-        Some(answer)
+        super::boss_chat_routing::chat_turn_messages(&saved, turn).into_iter()
+            .map(|(_, text)| text).collect::<Vec<_>>(),
+        ["I’m opening the repository.", answer]
     );
     std::fs::remove_dir_all(root).unwrap();
 }
@@ -909,6 +910,14 @@ pub(super) fn forward_driver_events(
     repo_maps: Arc<(Mutex<RepoMaps>, Condvar)>,
 ) {
     let lifecycle = lifecycles.session(session_id);
+    // Coalesce text bursts without losing the last fragment before a tool
+    // starts. Readers sample resident text, so no Boss database write is needed.
+    let mut chat_wake = None::<std::time::Instant>;
+    let schedule_chat = |wake: &mut Option<std::time::Instant>| {
+        if wake.is_none() && boss.is_chat_coordinator(session_id) {
+            *wake = Some(std::time::Instant::now() + std::time::Duration::from_millis(100));
+        }
+    };
     let mut page_owner = None;
     let mut pending_reasoning_newlines = 0;
     let mut pending = std::collections::VecDeque::new();
@@ -917,7 +926,26 @@ pub(super) fn forward_driver_events(
         crate::persistence::StableLinkRow,
         crate::model::RuntimeEventCursor,
     )> = None;
-    while let Some(event) = pending.pop_front().or_else(|| event_receiver.recv().ok()) {
+    loop {
+        if chat_wake.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+            chat_wake = None;
+            boss.notify_session_commit();
+        }
+        let event = if let Some(event) = pending.pop_front() {
+            event
+        } else if let Some(deadline) = chat_wake {
+            match event_receiver.recv_deadline(deadline) {
+                Ok(event) => event,
+                Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+                Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
+                    boss.notify_session_commit();
+                    break;
+                }
+            }
+        } else {
+            let Ok(event) = event_receiver.recv() else { break };
+            event
+        };
         #[cfg(test)]
         if let Some(received) = lifecycles.event_received.lock().clone() {
             received(session_id, runtime_id);
@@ -1025,6 +1053,11 @@ pub(super) fn forward_driver_events(
                 link.acknowledge_checkpoint(&cursor);
                 if let Some(entry) = sessions.lock().get_mut(&session_id) {
                     entry.last_active = std::time::Instant::now();
+                }
+                if !stale && managed && batch.iter().any(|event| {
+                    matches!(event, DriverEvent::TextItem(_) | DriverEvent::TextDelta(_))
+                }) {
+                    schedule_chat(&mut chat_wake);
                 }
                 for event in batch {
                     let wire = event_to_wire(event).expect("text and reasoning serialize");
@@ -1157,6 +1190,9 @@ pub(super) fn forward_driver_events(
                     break;
                 }
             } else if !stale {
+                if managed && matches!(event, DriverEvent::TextItem(_) | DriverEvent::TextDelta(_)) {
+                    schedule_chat(&mut chat_wake);
+                }
                 if matches!(event, DriverEvent::TurnStarted) && boss.is_employee(session_id) {
                     let prompt = {
                         let state = task_state.lock();
@@ -1179,24 +1215,25 @@ pub(super) fn forward_driver_events(
                     && !interrupted
                     && boss.chat_coordinator_status(session_id).is_some()
                 {
+                    chat_wake = None;
                     let reply = {
                         let state = task_state.lock();
                         state.sessions.iter().find(|session| session.id == session_id)
                             .and_then(|session| {
                                 let turn = session.turns.last()?;
                                 let prompts = super::boss_chat_routing::chat_turn_prompts(session, turn.id);
-                                let text =
-                                    super::boss_chat_routing::chat_turn_response(session, turn.id);
+                                let messages =
+                                    super::boss_chat_routing::chat_turn_messages(session, turn.id);
                                 Some((
                                     turn.id,
                                     prompts,
                                     turn.completed_at.unwrap_or(turn.started_at),
-                                    text,
+                                    messages,
                                 ))
                             })
                     };
-                    if let Some((turn, prompts, at, text)) = reply
-                        && boss.settle_chat_coordinator_inputs(session_id, turn, &prompts, at, *success, text).is_err()
+                    if let Some((turn, prompts, at, messages)) = reply
+                        && boss.settle_chat_coordinator_inputs(session_id, turn, &prompts, at, *success, messages).is_err()
                     {
                         eprintln!("could not record Boss Chat coordinator result {turn}");
                     }

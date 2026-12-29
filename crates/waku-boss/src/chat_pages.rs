@@ -259,6 +259,7 @@ impl Changes {
             state,
             cursor,
             reset: base.is_none(),
+            live: Vec::new(),
             positions,
         }
     }
@@ -443,6 +444,7 @@ mod tests {
             state: patch,
             positions,
             reset,
+            ..
         } = changes.page(&next, Some(cursor), false)
         else {
             panic!()

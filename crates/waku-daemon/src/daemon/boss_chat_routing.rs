@@ -645,6 +645,44 @@ impl WakuBackend {
         (work, recent_conversation(&state, prompt, in_scope))
     }
 
+    pub(super) fn live_chat_messages(&self) -> Vec<Event> {
+        let inputs = self.boss.live_chat_inputs();
+        if inputs.is_empty() {
+            return Vec::new();
+        }
+        let state = self.task_state.lock();
+        let mut events = Vec::new();
+        for session in &state.sessions {
+            let Some(turn) = session.turns.last() else { continue };
+            if turn.status != crate::model::TurnStatus::Running
+                || !inputs.iter().any(|input| input.coordinator == session.id)
+            {
+                continue;
+            }
+            // A steer must not make an earlier private research turn visible.
+            let Some(first) = session.messages.iter().find(|message| {
+                message.turn_id == Some(turn.id) && message.role == crate::model::MessageRole::User
+            }) else { continue };
+            let Some(input) = inputs.iter().find(|input| {
+                input.coordinator == session.id && input.prompt == first.id
+            }) else { continue };
+            for (id, text) in chat_turn_messages(session, turn.id) {
+                events.push(Event {
+                    id,
+                    created_at: turn.started_at.saturating_mul(1000),
+                    request_id: input.request,
+                    parent_id: Some(input.prompt),
+                    task_id: Some(session.id),
+                    project_id: input.project,
+                    outcome_id: None,
+                    content: EventContent::Answer { text, intent: None },
+                });
+            }
+        }
+        events.sort_by_key(|event| event.created_at);
+        events
+    }
+
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
     /// transcript before the scheduler can deliver parked work.
     pub(super) fn recover_chat_coordinators(&self) -> anyhow::Result<()> {
@@ -897,7 +935,7 @@ impl WakuBackend {
                 turn: Uuid,
                 at: u64,
                 success: bool,
-                text: Option<String>,
+                messages: Vec<(Uuid, String)>,
             },
         }
         let recovery = {
@@ -922,13 +960,13 @@ impl WakuBackend {
                     && matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed)
                 {
                     let success = turn.status == TurnStatus::Completed;
-                    let text = chat_turn_response(session, turn.id);
+                    let messages = chat_turn_messages(session, turn.id);
                     Recovery::Settled {
                         prompts: chat_turn_prompts(session, turn.id),
                         turn: turn.id,
                         at: turn.completed_at.unwrap_or(turn.started_at),
                         success,
-                        text,
+                        messages,
                     }
                 } else {
                     Recovery::Unconfirmed
@@ -966,13 +1004,13 @@ impl WakuBackend {
                 id,
                 waku_protocol::model::unix_time(),
             ),
-            (Recovery::Settled { prompts, turn, at, success, text }, _) => self.boss.settle_chat_coordinator_inputs(
+            (Recovery::Settled { prompts, turn, at, success, messages }, _) => self.boss.settle_chat_coordinator_inputs(
                 coordinator,
                 turn,
                 &prompts,
                 at,
                 success,
-                text,
+                messages,
             ),
         }
     }
@@ -1222,21 +1260,19 @@ pub(super) fn chat_turn_prompts(session: &crate::model::AgentSession, turn: Uuid
         .collect()
 }
 
-pub(super) fn chat_turn_response(
+pub(super) fn chat_turn_messages(
     session: &crate::model::AgentSession,
     turn: Uuid,
-) -> Option<String> {
-    session
-        .messages
-        .iter()
-        .rev()
-        .find(|message| {
-            message.turn_id == Some(turn)
-                && message.role == crate::model::MessageRole::Assistant
-                && !message.hidden
-                && !message.visible_content().trim().is_empty()
+) -> Vec<(Uuid, String)> {
+    session.messages.iter()
+        .filter(|message| message.turn_id == Some(turn)
+            && message.role == crate::model::MessageRole::Assistant
+            && !message.hidden && message.notice.is_none())
+        .filter_map(|message| {
+            let text = message.visible_content();
+            (!text.trim().is_empty()).then(|| (message.id, text.to_owned()))
         })
-        .map(|message| message.visible_content().to_owned())
+        .collect()
 }
 
 fn reply_request(state: &BossState, parent: Uuid) -> Option<Uuid> {
@@ -2029,6 +2065,34 @@ mod tests {
         // A retry while the provider owes an echo must neither steer twice
         // nor leave a second turn waiting behind the first.
         use crate::model::DriverEvent;
+        let read_page = |operation| {
+            let BossResult::ChatPage { cursor, live, state, .. } = backend
+                .handle_boss_operation(None, operation, &EventSink::detached()).unwrap()
+            else { panic!("expected chat page") };
+            (cursor, live, state)
+        };
+        let (cursor, _, _) = read_page(BossOperation::GetChatPage { cursor: None });
+        let (wake, updates) = crossbeam_channel::unbounded();
+        backend.boss.set_task_notifier(Arc::new(move || { let _ = wake.send(()); }));
+        let driver = backend.sessions.lock()[&coordinator].driver.clone();
+        let (cursor, live, page) = std::thread::scope(|scope| {
+            let (tx, rx) = crossbeam_channel::unbounded();
+            let backend = &backend;
+            let driver = driver.clone();
+            scope.spawn(move || super::super::tests::runtime_generation_forward(
+                backend, coordinator, runtime_id, rx, EventSink::detached(), driver,
+            ));
+            tx.send(DriverEvent::TextDelta("Checking".into())).unwrap();
+            tx.send(DriverEvent::TextDelta(" the branch.".into())).unwrap();
+            updates.recv_timeout(std::time::Duration::from_secs(5))
+                .expect("assistant text must wake chat readers during the turn");
+            read_page(BossOperation::GetChatChanges { cursor })
+        });
+        let [preview] = live.as_slice() else { panic!("expected one live message") };
+        assert!(matches!(&preview.content, EventContent::Answer { text, .. } if text == "Checking the branch."));
+        assert_eq!(preview.parent_id, Some(id));
+        assert!(!page.chat_events.iter().any(|event| event.id == preview.id));
+
         let files = vec![prompt_attachment(&root)];
         let mut replies = Vec::new();
         for (text, attachments) in [
@@ -2078,10 +2142,12 @@ mod tests {
             summary_i18n: None,
         }).unwrap();
         drop(tx);
-        let driver = backend.sessions.lock()[&coordinator].driver.clone();
         super::super::tests::runtime_generation_forward(
             &backend, coordinator, runtime_id, rx, EventSink::detached(), driver.clone(),
         );
+        let (_, live, page) = read_page(BossOperation::GetChatChanges { cursor });
+        assert!(live.is_empty());
+        assert_eq!(page.chat_events.iter().filter(|event| event.id == preview.id).count(), 1);
         let state = backend.boss.document();
         let request = state.chat_requests.iter().find(|row| row.id == id).unwrap();
         assert_eq!(request.coordinator_turns[&id], Some(true));

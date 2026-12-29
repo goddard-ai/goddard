@@ -111,6 +111,13 @@ struct LiveChatViewport {
 #[path = "chat_pages.rs"]
 mod chat_pages;
 
+pub struct LiveChatInput {
+    pub coordinator: Uuid,
+    pub prompt: Uuid,
+    pub request: Uuid,
+    pub project: Option<Uuid>,
+}
+
 pub struct BossService {
     chat_changes: Mutex<chat_pages::Changes>,
     root: PathBuf,
@@ -676,6 +683,34 @@ impl BossService {
         state.chat_requests.iter().find(|row| {
             Some(row.id) == request || row.recovery_prompts.contains_key(&id)
         }).map(|row| row.status)
+    }
+
+    /// Only the coordinator's pending user inputs may produce live rows.
+    /// Snapshot routing before reading task state to avoid nesting the two locks.
+    pub fn live_chat_inputs(&self) -> Vec<LiveChatInput> {
+        use waku_protocol::boss_chat::{CoordinatorTurn, RequestStatus};
+        let state = self.state.lock();
+        let mut inputs = Vec::new();
+        for request in &state.chat_requests {
+            let Some(coordinator) = request.coordinator_session else { continue };
+            if !matches!(request.status, RequestStatus::Active | RequestStatus::Blocked) {
+                continue;
+            }
+            for &id in request.coordinator_turns.keys() {
+                if request.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
+                    && state.chat_timeline.messages.contains_key(&id)
+                    && let Some(prompt) = state.chat_prompts.iter().find(|p| p.id == id)
+                {
+                    inputs.push(LiveChatInput {
+                        coordinator,
+                        prompt: id,
+                        request: request.id,
+                        project: prompt.project_id,
+                    });
+                }
+            }
+        }
+        inputs
     }
 
     pub fn chat_coordinator_status(&self, session: Uuid) -> Option<waku_protocol::boss_chat::RequestStatus> {
