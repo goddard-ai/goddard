@@ -1113,10 +1113,8 @@ impl Waku {
             now: unix_time(),
             status: Some(status),
             status_marker: Some(status_marker),
-            attention: self.boss_ui.attention.contains(&id),
             focus: None,
             navigable: true,
-            nested: false,
             aria: None,
         })
     }

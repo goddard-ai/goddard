@@ -6,7 +6,7 @@ use std::path::{Component, Path, PathBuf};
 
 use super::*;
 use crate::ui::ActivationExt;
-use crate::ui::style::{DesktopStyle, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, SidebarRowStyle, TextRole};
 use waku_client::DaemonKey;
 
 const TAB_SCROLL_FADE_WIDTH: f32 = 24.0;
@@ -1854,23 +1854,12 @@ fn tab_scroll_fade(
     .w(px(TAB_SCROLL_FADE_WIDTH))
 }
 
-/// The Goals panel's compact row geometry: uniform two-line rows and a
-/// finished-history preview bounded to five complete rows. Show more adds
-/// the remaining history to the same scroll surface as active work.
-const GOALS_PANEL_ROW_HEIGHT: f32 = 50.0;
 const GOALS_PANEL_RECENT_LIMIT: usize = 5;
-/// A section's rows older than this fold behind its history toggle —
-/// the panel leads with what moved in the last day.
-const GOALS_PANEL_STALE_AGE_SECS: u64 = 24 * 60 * 60;
-const GOALS_PANEL_SECTION_GAP: f32 = 12.0;
 
 fn boss_goal_row_height(font_size: f32) -> f32 {
-    // Whole-pixel heights keep fractional measurement from accumulating
-    // at the preview's cutoff.
-    (GOALS_PANEL_ROW_HEIGHT * waku_client::persistence::sanitized_ui_font_size(font_size)
-        / waku_client::persistence::DEFAULT_UI_FONT_SIZE)
-        .ceil()
-        .max(GOALS_PANEL_ROW_HEIGHT)
+    // GPUI measures each virtual item in whole pixels. Round the sidebar
+    // step once so size hints and measured rows agree at larger font sizes.
+    NavigationRow::STANDARD.step(font_size).ceil()
 }
 
 /// The coarse execution bucket that decides which Goals section a row
@@ -1916,9 +1905,6 @@ enum BossGoalStatus {
     Open,
     /// The outcome closed without success — never read as completed.
     Cancelled,
-    /// A replaced admission or a history row nothing can describe.
-    Superseded,
-    UnavailableHistory,
 }
 
 impl BossGoalStatus {
@@ -1946,8 +1932,6 @@ impl BossGoalStatus {
             Self::NotStarted => tr!("boss.goals_status_not_started"),
             Self::Open => tr!("boss.goals_status_open"),
             Self::Cancelled => tr!("boss.goals_status_cancelled"),
-            Self::Superseded => tr!("boss.goals_status_superseded"),
-            Self::UnavailableHistory => tr!("boss.goals_history_unavailable"),
         }
     }
 
@@ -1962,9 +1946,7 @@ impl BossGoalStatus {
             Self::Queued | Self::Active | Self::BackgroundWork | Self::Waiting => {
                 ("icons/hourglass.svg", BossGoalTone::Secondary, false)
             }
-            Self::Unavailable | Self::UnavailableHistory => {
-                ("icons/hourglass.svg", BossGoalTone::Tertiary, false)
-            }
+            Self::Unavailable => ("icons/hourglass.svg", BossGoalTone::Tertiary, false),
             Self::NeedsInput
             | Self::UsageLimited
             | Self::Blocked
@@ -1975,7 +1957,6 @@ impl BossGoalStatus {
             Self::Paused => ("icons/pause.svg", BossGoalTone::Secondary, false),
             Self::Failed => ("icons/x-bold.svg", BossGoalTone::Danger, false),
             Self::Cancelled => ("icons/ban.svg", BossGoalTone::Secondary, false),
-            Self::Superseded => ("icons/rotate-cw.svg", BossGoalTone::Tertiary, false),
             Self::NotStarted | Self::Open => {
                 ("icons/circle-dot.svg", BossGoalTone::Tertiary, false)
             }
@@ -1984,7 +1965,7 @@ impl BossGoalStatus {
         }
     }
 
-    /// Whether the status counts toward a section's "needs attention" tally.
+    /// Whether the current live assignment needs intervention.
     fn attention(self) -> bool {
         matches!(
             self,
@@ -2026,9 +2007,7 @@ impl BossGoalTone {
 
 /// One member's lifecycle plus cached session evidence → its execution
 /// bucket and status, in the design's precedence order: queue admission,
-/// explicit terminal results, then live session signals. The same
-/// derivation backs the outcome row's running status and each expanded
-/// in-flight entry.
+/// explicit terminal results, then live session signals.
 fn boss_member_status(
     member: &waku_protocol::boss::BossEmployee,
     session: Option<&AgentSession>,
@@ -2096,7 +2075,7 @@ fn boss_member_status(
     }
 }
 
-/// The member an outcome's collapsed row speaks for — the live assignee
+/// The member an outcome row speaks for — the live assignee
 /// with attention first, then the newest live admission. `None` when no
 /// member holds running or starting work.
 fn boss_outcome_live_member(row: &boss::BossOutcomeRow) -> Option<&boss::BossOutcomeMember> {
@@ -2123,7 +2102,7 @@ fn boss_outcome_queued(member: &boss::BossOutcomeMember) -> bool {
         && member.employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued
 }
 
-/// The member whose session the collapsed outcome row names — the active
+/// The member whose session the outcome row names — the active
 /// member, then the next queued admission, then the latest recorded attempt.
 fn boss_outcome_speaker_member(row: &boss::BossOutcomeRow) -> Option<&boss::BossOutcomeMember> {
     boss_outcome_live_member(row).or_else(|| {
@@ -2143,17 +2122,6 @@ fn boss_outcome_speaker_session(row: &boss::BossOutcomeRow) -> Option<Uuid> {
                 .last()
                 .map(|assignment| assignment.session)
         })
-}
-
-/// A member's admission wait, kept separate from the project detail so it
-/// cannot be lost to that line's truncation. Blockers stay in expanded
-/// assignment details rather than the collapsed outcome row.
-fn boss_outcome_row_reason(
-    member: Option<&boss::BossOutcomeMember>,
-    queued: &HashMap<Uuid, String>,
-) -> Option<String> {
-    let member = member?;
-    queued.get(&member.employee.session_id).cloned()
 }
 
 /// A defer-until's local timestamp — "Oct 9, 14:32" — for the recorded
@@ -2200,15 +2168,8 @@ fn boss_expiry_cause_label(cause: waku_protocol::boss::ExpiryCause) -> Option<St
     }
 }
 
-/// The outcome's section and headline status — the plan's section rules.
-/// Terminal state owns Finished outright; needs-attention evidence and
-/// owed decisions land in Blocked; a healthy live member owns In progress
-/// even when queued work or a wait stands beside it; everything else
-/// lands in Pending with its honest label — queued, waiting with its
-/// recorded reason, not started, or simply open. A recorded wait the
-/// boss wrote after the attention evidence is the newer truth and reads
-/// Waiting instead of Blocked — evidence newer than the wait still
-/// surfaces, and an owed review always does.
+/// A live assignee or a terminal result takes precedence over stale alerts.
+/// A pending handoff waits on Boss, so it does not ask the user for input.
 fn boss_outcome_status(
     row: &boss::BossOutcomeRow,
     sessions: &HashMap<Uuid, &AgentSession>,
@@ -2260,7 +2221,7 @@ fn boss_outcome_status(
         return (BossGoalBucket::Blocked, status);
     }
     if row.outcome.pending_handoffs().next().is_some() {
-        return (BossGoalBucket::Blocked, BossGoalStatus::FollowUp);
+        return (BossGoalBucket::Pending, BossGoalStatus::FollowUp);
     }
     if row.members.iter().any(boss_outcome_queued) {
         return (BossGoalBucket::Pending, BossGoalStatus::Queued);
@@ -2291,51 +2252,11 @@ fn hide_archived_outcome_row(
         .is_some_and(|session| session.archived_at.is_some())
 }
 
-/// One expanded assignment entry's status — an owed follow-up first,
-/// then the durable settle verdict or live roster and session evidence.
-/// An unsettled row no roster covers can only read as unavailable: it is
-/// either still in flight somewhere the snapshot cannot see, or its
-/// settle was never recorded — inventing a result would be worse.
-fn boss_outcome_entry_status(
-    row: &boss::BossOutcomeRow,
-    assignment: &waku_protocol::boss::OutcomeAssignment,
-    sessions: &HashMap<Uuid, &AgentSession>,
-) -> BossGoalStatus {
-    use waku_protocol::boss::AssignmentVerdict;
-    if row.outcome.pending_handoffs().any(|handoff| {
-        handoff.assignment == assignment.session && handoff.attempt == assignment.generation
-    }) {
-        return BossGoalStatus::FollowUp;
-    }
-    if let Some(settle) = &assignment.settled {
-        return match settle.verdict {
-            AssignmentVerdict::Finished => BossGoalStatus::Finished,
-            AssignmentVerdict::Failed => BossGoalStatus::Failed,
-            AssignmentVerdict::Cancelled => BossGoalStatus::Cancelled,
-            AssignmentVerdict::Superseded => BossGoalStatus::Superseded,
-            AssignmentVerdict::Unavailable => BossGoalStatus::UnavailableHistory,
-        };
-    }
-    let member = row
-        .members
-        .iter()
-        .find(|member| member.employee.session_id == assignment.session);
-    let Some(member) = member else {
-        return BossGoalStatus::UnavailableHistory;
-    };
-    boss_member_status(
-        &member.employee,
-        sessions.get(&member.employee.session_id).copied(),
-    )
-    .1
-}
-
 /// The cause a Needs-attention row names — the unresolved member's own
 /// blocker text or reporting settle cause first, then the newest settled
 /// failure or blocked attempt no roster record still answers. Mirrors
 /// `boss_outcome_attention`'s evidence; `None` when nothing more specific
 /// than the status itself is recorded.
-#[cfg(test)]
 fn boss_outcome_attention_cause(row: &boss::BossOutcomeRow) -> Option<String> {
     for member in &row.members {
         let employee = &member.employee;
@@ -2390,609 +2311,140 @@ fn boss_outcome_attention_cause(row: &boss::BossOutcomeRow) -> Option<String> {
 /// refresh so the virtualized builder touches only prepared data.
 struct BossOutcomePanelRow {
     outcome: Uuid,
-    /// The row's stable focus handle, held by `boss_ui.goals_focus_handles`
-    /// — a section move remounts the row between the two virtualized
-    /// lists, and the shared handle keeps it the same focused element.
-    focus: FocusHandle,
+    coordinator: Option<Uuid>,
+    focus: Option<FocusHandle>,
     height: f32,
     bucket: BossGoalBucket,
     status: BossGoalStatus,
-    /// Queued members waiting behind the running work — the In progress
-    /// row's "with any queued work also indicated" detail.
-    queued_extra: usize,
     title: String,
     project_label: Option<String>,
-    /// An owed-handoff count, when the outcome has pending decisions.
-    detail: Option<String>,
-    /// A queued member's admission wait, rendered on its own third line.
-    reason: Option<String>,
+    detail: String,
     updated_label: Option<String>,
-    attention: bool,
-    expanded: bool,
-    aria: String,
     updated_sort: u64,
     created_sort: u64,
 }
 
-/// One line inside an expanded outcome — a chronological assignment
-/// attempt, an owed handoff, or a recorded wait/conflict note. Entries
-/// that name a conversation navigate to it; notes stay put.
-struct BossOutcomeEntry {
-    /// The signature key distinguishing this entry across refreshes.
-    key: String,
-    /// The entry's stable focus handle when it is a navigable
-    /// destination — kept by `boss_ui.goals_focus_handles` across its
-    /// outcome's section moves.
-    focus: Option<FocusHandle>,
-    /// The conversation the entry opens — assignment sessions and
-    /// handoff results navigate when their session is known.
-    session: Option<Uuid>,
-    icon: &'static str,
-    tone: BossGoalTone,
-    spin: bool,
-    title: String,
-    detail: String,
-    aria: String,
-    destination: bool,
-}
-
-#[derive(Clone)]
 enum BossOutcomeItem {
-    Header {
-        section: boss::BossGoalSection,
-        label: String,
-        count: usize,
-        attention: usize,
-        collapsed: bool,
-        top_gap: bool,
-        /// The header's stable focus handle, held by
-        /// `boss_ui.goals_focus_handles` — a reset that scrolls it out of
-        /// the painted range keeps it rendering instead of dropping focus.
-        focus: FocusHandle,
-    },
-    Row(Arc<BossOutcomePanelRow>),
-    /// An expanded outcome's current assignment — one per session,
-    /// painted with the sidebar employee row's look.
-    Employee(Arc<boss::BossEmployeeRow>),
-    /// A line nested under an expanded outcome — a conflict, wait, or
-    /// empty marker. The item's height keeps the list's uniform geometry.
-    Entry(Arc<BossOutcomeEntry>),
-    HistoryToggle {
-        /// The section the toggle unfolds — one toggle trails each
-        /// section's visible rows.
-        section: boss::BossGoalSection,
-        older_count: usize,
-        expanded: bool,
-    },
+    Header { label: String, count: usize },
+    Row(BossOutcomePanelRow),
+    HistoryToggle { older_count: usize, expanded: bool },
 }
 
-/// Replace a Goals list's items like `reset_with_uniform_height`, also
-/// seeding each item's focus handle into the list's item records — a
-/// focused row, entry, or header scrolled out of the painted range keeps
-/// rendering. Preserve the viewport across expansion and other item updates.
 fn reset_boss_goals_list(list_state: &ListState, items: &[BossOutcomeItem], row_height: f32) {
     let scroll_top = list_state.logical_scroll_top();
     list_state.reset(items.len());
     list_state.splice_focusable(
         0..items.len(),
         items.iter().map(|item| match item {
-            BossOutcomeItem::Row(row) => Some(row.focus.clone()),
-            BossOutcomeItem::Employee(employee) => employee.focus.clone(),
-            BossOutcomeItem::Entry(entry) => entry.focus.clone(),
-            BossOutcomeItem::Header { focus, .. } => Some(focus.clone()),
-            BossOutcomeItem::HistoryToggle { .. } => None,
+            BossOutcomeItem::Row(row) => row.focus.clone(),
+            _ => None,
         }),
     );
     list_state.set_size_hints(
         0..items.len(),
-        std::iter::repeat_n(Some(px(row_height)), items.len()),
+        items.iter().map(|item| {
+            Some(px(match item {
+                BossOutcomeItem::Row(_) => row_height,
+                _ => 32.0,
+            }))
+        }),
     );
     list_state.scroll_to(scroll_top);
 }
 
-/// The `boss_ui.goals_focus_handles` key a focusable panel item owns —
-/// each item's stable id, so a remount re-registers the same element.
-fn boss_goals_item_focus_key(item: &BossOutcomeItem) -> Option<String> {
-    match item {
-        BossOutcomeItem::Header { section, .. } => Some(format!("header:{section:?}")),
-        BossOutcomeItem::Row(row) => Some(format!("row:{}", row.outcome)),
-        BossOutcomeItem::Employee(employee) => employee
-            .navigable
-            .then(|| format!("entry:{}", employee.slot)),
-        BossOutcomeItem::Entry(entry) => entry.destination.then(|| format!("entry:{}", entry.key)),
-        BossOutcomeItem::HistoryToggle { .. } => None,
-    }
-}
-
-/// One disclosure header — quiet label, its trailing chevron, and, while
-/// the section is folded, a muted total next to the label plus the "needs
-/// attention" tally folded sections carry in place of their hidden rows.
-#[track_caller]
-fn boss_goal_section_header(
-    section: boss::BossGoalSection,
-    label: &str,
-    count: usize,
-    attention: usize,
-    collapsed: bool,
-    top_gap: bool,
-    focus: &FocusHandle,
-    key: waku_client::DaemonKey,
-    waku: &WeakEntity<Waku>,
-    theme: &Theme,
-) -> Stateful<Div> {
-    let toggle_waku = waku.clone();
-    let arrow_waku = waku.clone();
-    div()
-        .id(SharedString::from(format!(
-            "boss-goal-header-{key:?}-{section:?}"
-        )))
-        .track_focus(focus)
-        .when(top_gap, |element| element.mt(px(GOALS_PANEL_SECTION_GAP)))
-        .h(px(28.0))
-        .w_full()
-        .flex()
-        .items_center()
-        .gap(px(6.0))
-        .rounded(px(6.0))
-        .cursor_default()
-        .focus_visible(|style| style.bg(theme.focus_highlight()))
-        .hover(|style| style.bg(theme.overlay))
-        .active(|style| style.bg(theme.overlay_strong))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .ui_text(TextRole::Section)
-                .text_color(theme.text_secondary)
-                .child(label.to_owned()),
-        )
-        .when(collapsed, |element| {
-            element.child(
-                div()
-                    .flex_none()
-                    .text_size(sp(11.0))
-                    .text_color(theme.text_tertiary)
-                    .child(count.to_string()),
-            )
-        })
-        .child(icon(
-            if collapsed {
-                "icons/chevron-right.svg"
-            } else {
-                "icons/chevron-down.svg"
-            },
-            11.0,
-            theme.text_tertiary,
-        ))
-        .child(div().flex_1())
-        .when(
-            attention > 0
-                && collapsed
-                && !matches!(
-                    section,
-                    boss::BossGoalSection::Finished | boss::BossGoalSection::Blocked
-                ),
-            |element| {
-                element.child(
-                    div()
-                        .flex_none()
-                        .text_size(sp(11.0))
-                        .text_color(theme.warning)
-                        .child(tr!("boss.goals_needs_attention", count = attention)),
-                )
-            },
-        )
-        .on_activation_app(move |_, cx| {
-            let _ = toggle_waku.update(cx, |this, cx| {
-                let id = (key, section);
-                if !this.boss_ui.goals_collapsed.remove(&id) {
-                    this.boss_ui.goals_collapsed.insert(id);
-                }
-                cx.notify();
-            });
-        })
-        .on_key_down(move |event, _, cx| {
-            let collapse = match event.keystroke.key.as_str() {
-                "left" => true,
-                "right" => false,
-                _ => return,
-            };
-            let _ = arrow_waku.update(cx, |this, cx| {
-                let id = (key, section);
-                if collapse {
-                    this.boss_ui.goals_collapsed.insert(id);
-                } else {
-                    this.boss_ui.goals_collapsed.remove(&id);
-                }
-                cx.notify();
-            });
-            cx.stop_propagation();
-        })
-}
-
-/// The compact two-line outcome row: status icon and outcome title with
-/// a disclosure chevron, then an indented context line — the project
-/// folder and label with any flagged cause or owed decision beside it,
-/// and the relative update time at the far right. A live member's
-/// blocker or extra queued work earns its own third line.
-/// Activation toggles the assignment detail; the expanded entries carry
-/// the conversation navigation.
-/// Activation defers to `on_activation_app` so the list item builder never
-/// re-leases Waku.
 #[track_caller]
 fn boss_goal_panel_row_element(
-    row: &Arc<BossOutcomePanelRow>,
-    key: waku_client::DaemonKey,
+    row: &BossOutcomePanelRow,
     waku: &WeakEntity<Waku>,
     cx: &App,
-) -> Stateful<Div> {
+) -> Div {
     let theme = Theme::current(cx);
-    let (icon_path, tone, spin) = row.status.marker();
-    let status_icon = if spin {
-        motion::spin_slow(icon(icon_path, 12.0, tone.color(&theme)))
+    let (path, tone, spin) = row.status.marker();
+    let marker = icon(path, 12.0, tone.color(&theme));
+    let marker = if spin {
+        motion::spin_slow(marker)
     } else {
-        icon(icon_path, 12.0, tone.color(&theme)).into_any_element()
+        marker.into_any_element()
     };
     let outcome = row.outcome;
-    let activate_waku = waku.clone();
-    let arrow_waku = waku.clone();
-    div()
-        .id(SharedString::from(format!("boss-goal-{outcome}")))
-        .track_focus(&row.focus)
-        .w_full()
-        .h(px(row.height))
-        .flex_none()
-        .px(px(8.0))
-        .py(px(7.0))
-        .rounded(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .aria_label(row.aria.clone())
-        .cursor_default()
-        .focus_visible(|style| style.bg(theme.focus_highlight()))
-        .hover(|style| style.bg(theme.overlay))
-        .active(|style| style.bg(theme.overlay_strong))
-        .on_activation_app(move |_, cx| {
-            let _ = activate_waku.update(cx, |this, cx| {
-                let id = (key, outcome);
-                if !this.boss_ui.goals_row_expanded.remove(&id) {
-                    this.boss_ui.goals_row_expanded.insert(id);
-                }
-                cx.notify();
-            });
-        })
-        .on_key_down(move |event, _, cx| {
-            let collapse = match event.keystroke.key.as_str() {
-                "left" => true,
-                "right" => false,
-                _ => return,
-            };
-            let _ = arrow_waku.update(cx, |this, cx| {
-                let id = (key, outcome);
-                if collapse {
-                    this.boss_ui.goals_row_expanded.remove(&id);
-                } else {
-                    this.boss_ui.goals_row_expanded.insert(id);
-                }
-                cx.notify();
-            });
-            cx.stop_propagation();
-        })
-        .child(
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(12.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(status_icon),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .ui_text(TextRole::FieldLabel)
-                        .text_color(theme.text)
-                        .child(row.title.clone()),
-                )
-                .child(icon(
-                    if row.expanded {
-                        "icons/chevron-down.svg"
-                    } else {
-                        "icons/chevron-right.svg"
-                    },
-                    11.0,
-                    theme.text_tertiary,
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .min_w_0()
-                .items_center()
-                .gap(px(5.0))
-                // Indent past the status icon and its gap so the detail line
-                // opens under the title, leaving the marker column clear.
-                .pl(px(18.0))
-                .when_some(row.project_label.clone(), |element, project| {
-                    element
-                        .child(icon("icons/folder.svg", 11.0, theme.text_tertiary))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .max_w(px(160.0))
-                                .truncate()
-                                .ui_text(TextRole::Detail)
-                                .text_color(theme.text_tertiary)
-                                .child(project),
-                        )
-                })
-                .when_some(row.detail.clone(), |element, detail| {
-                    element.child(
+    let description = [
+        Some(row.title.as_str()),
+        row.project_label.as_deref(),
+        Some(row.detail.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" · ");
+    let description = if row.coordinator.is_some() {
+        format!("{description} · {}", tr!("boss.open_request"))
+    } else {
+        description
+    };
+    let activate = waku.clone();
+    let layout = NavigationRow::STANDARD;
+    let button = sidebar::task_row_frame(
+        SharedString::from(format!("boss-goal-{outcome}")),
+        px(row.height - layout.after),
+    )
+    .debug_selector(move || format!("boss-goal-{outcome}"))
+    .aria_label(description.clone())
+    .tooltip(Tooltip::text(description))
+    .when_some(row.focus.as_ref(), |element, focus| {
+        element.track_focus(focus)
+    })
+    .when_some(row.coordinator, |element, session| {
+        element
+            .sidebar_selection(&theme, false, false)
+            .on_activation_app(move |_, cx| {
+                let _ = activate.update(cx, |this, cx| {
+                    this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
+                    cx.notify();
+                });
+            })
+    })
+    .child(
+        div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(px(layout.line_gap))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .child(sidebar::task_row_title(&theme).child(row.title.clone()))
+                    .child(marker),
+            )
+            .child(
+                sidebar::task_row_detail()
+                    .text_color(theme.text_tertiary)
+                    .when_some(row.project_label.clone(), |line, project| {
+                        line.child(icon("icons/folder.svg", 12.5, theme.text_tertiary))
+                            .child(
+                                div()
+                                    .max_w(gpui::relative(0.32))
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(project),
+                            )
+                            .child("·")
+                    })
+                    .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .ui_text(TextRole::Detail)
-                            .text_color(theme.text_tertiary)
-                            .child(detail),
+                            .child(row.detail.clone()),
                     )
-                })
-                .child(div().flex_1().min_w_0())
-                .when_some(row.updated_label.clone(), |element, label| {
-                    element.child(
-                        div()
-                            .flex_none()
-                            .ui_text(TextRole::Detail)
-                            .text_color(theme.text_tertiary)
-                            .child(label),
-                    )
-                }),
-        )
-        .when(row.reason.is_some() || row.queued_extra > 0, |element| {
-            element.child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .pl(px(18.0))
-                    .items_center()
-                    .gap(px(5.0))
-                    .line_height(sp(15.0))
-                    .text_color(theme.text_secondary)
-                    .when(row.queued_extra > 0, |element| {
-                        element.child(
-                            div()
-                                .flex_none()
-                                .text_size(sp(11.0))
-                                .text_color(theme.text_tertiary)
-                                .child(tr!("boss.goals_more_queued", count = row.queued_extra)),
-                        )
-                    })
-                    .when_some(row.reason.clone(), |element, reason| {
-                        element.child(
-                            div()
-                                .min_w_0()
-                                .flex_1()
-                                .truncate()
-                                .text_size(sp(11.0))
-                                .text_color(theme.text_secondary)
-                                .child(reason),
-                        )
+                    .when_some(row.updated_label.clone(), |line, label| {
+                        line.child(div().flex_none().child(label))
                     }),
-            )
-        })
-}
-
-/// One line inside an expanded outcome — an indented status marker, the
-/// attempt's assignee and job or the note's label, then its detail and
-/// relative time. Entries that name a known conversation activate into
-/// it; notes render inert.
-/// Activation defers to `on_activation_app` so the list item builder never
-/// re-leases Waku.
-#[track_caller]
-fn boss_goal_entry_element(
-    entry: &Arc<BossOutcomeEntry>,
-    waku: &WeakEntity<Waku>,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = Theme::current(cx);
-    let marker = if entry.spin {
-        motion::spin_slow(icon(entry.icon, 11.0, entry.tone.color(&theme)))
-    } else {
-        icon(entry.icon, 11.0, entry.tone.color(&theme)).into_any_element()
-    };
-    let session = entry.session;
-    let activate_waku = waku.clone();
-    div()
-        .id(SharedString::from(format!("boss-goal-entry-{}", entry.key)))
-        .when_some(entry.focus.clone(), |element, focus| {
-            element.track_focus(&focus)
-        })
-        .w_full()
-        .h_full()
-        .flex_none()
-        .pl(px(26.0))
-        .pr(px(8.0))
-        .py(px(7.0))
-        .rounded(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .aria_label(entry.aria.clone())
-        .when(entry.destination, |element| {
-            element
-                .cursor_default()
-                .focus_visible(|style| style.bg(theme.focus_highlight()))
-                .hover(|style| style.bg(theme.overlay))
-                .active(|style| style.bg(theme.overlay_strong))
-                .on_activation_app(move |_, cx| {
-                    let Some(session_id) = session else {
-                        return;
-                    };
-                    let _ = activate_waku.update(cx, |this, cx| {
-                        this.request_session_activation(
-                            session_id,
-                            SessionActivationTransition::Visit,
-                            cx,
-                        );
-                    });
-                })
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(
-                    div()
-                        .flex_none()
-                        .size(px(11.0))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(marker),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .ui_text(TextRole::Detail)
-                        .text_color(theme.text_secondary)
-                        .child(entry.title.clone()),
-                ),
-        )
-        .when(!entry.detail.is_empty(), |element| {
-            element.child(
-                div()
-                    .pl(px(17.0))
-                    .truncate()
-                    .ui_text(TextRole::Detail)
-                    .text_color(theme.text_tertiary)
-                    .child(entry.detail.clone()),
-            )
-        })
-}
-
-/// An expanded outcome's employee — the sidebar employee row's anatomy:
-/// the 24px face, the shared sidebar label's name-over-job identity, the
-/// boss-flagged attention dot, and the status marker at the far right.
-/// Activation opens the attempt's session. Activation defers to
-/// `on_activation_app` so the list item builder never re-leases Waku.
-#[track_caller]
-fn boss_goal_employee_element(
-    employee: &Arc<boss::BossEmployeeRow>,
-    waku: &WeakEntity<Waku>,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = Theme::current(cx);
-    let session_id = employee.session_id;
-    let activate_waku = waku.clone();
-    let status_marker = employee.status_marker.map(|(icon_path, spin)| {
-        let color = employee
-            .status
-            .as_ref()
-            .map(|(_, color)| *color)
-            .unwrap_or(theme.text_secondary);
-        let marker = if spin {
-            motion::spin_slow(icon(icon_path, 12.0, color))
-        } else {
-            icon(icon_path, 12.0, color).into_any_element()
-        };
-        div()
-            .id(SharedString::from(format!(
-                "boss-employee-status-{}-{session_id}",
-                employee.slot
-            )))
-            .flex_none()
-            .size(px(12.0))
-            .flex()
-            .items_center()
-            .justify_center()
-            .when_some(
-                employee.status.as_ref().map(|(label, _)| label.clone()),
-                |element, label| element.tooltip(Tooltip::text(label)),
-            )
-            .child(marker)
-            .into_any_element()
-    });
-    div()
-        .id(SharedString::from(format!(
-            "boss-employee-row-{}-{session_id}",
-            employee.slot
-        )))
-        .debug_selector(|| format!("boss-goal-employee-{session_id}"))
-        .when_some(employee.focus.clone(), |element, focus| {
-            element.track_focus(&focus)
-        })
-        .when(employee.focus.is_none() && employee.navigable, |element| {
-            element.tab_index(0)
-        })
-        .h(px(boss::BOSS_EMPLOYEE_ROW_HEIGHT))
-        .w_full()
-        .pl(px(if employee.nested { 26.0 } else { 8.0 }))
-        .pr(px(8.0))
-        .flex()
-        .items_center()
-        .gap(px(8.0))
-        .rounded(px(6.0))
-        .when_some(employee.aria.clone(), |element, aria| {
-            element.aria_label(aria)
-        })
-        .when(employee.navigable, |element| {
-            element
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.overlay))
-                .focus_visible(|style| style.bg(theme.focus_highlight()))
-                .on_activation_app(move |_, cx| {
-                    let _ = activate_waku.update(cx, |this, cx| {
-                        this.request_session_activation(
-                            session_id,
-                            SessionActivationTransition::Visit,
-                            cx,
-                        );
-                    });
-                })
-        })
-        .child(boss::boss_employee_avatar_element(&employee.avatar, &theme))
-        .child(boss::boss_sidebar_label(
-            employee.name.clone(),
-            employee.detail.clone(),
-            None,
-            Some(employee.job_icon),
-            true,
-            &theme,
-            None,
-            None,
-            None,
-        ))
-        // The flagged employee wears the same unread dot the sidebar row
-        // carries — boss-flagged attention is the only "unread" an
-        // employee row shows.
-        .when(employee.attention, |element| {
-            element.child(
-                div()
-                    .id(SharedString::from(format!(
-                        "boss-employee-attention-{}-{session_id}",
-                        employee.slot
-                    )))
-                    .flex_none()
-                    .size(px(12.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .tooltip(Tooltip::text(tr!("boss.employee_needs_attention")))
-                    .child(div().size(px(7.0)).rounded_full().bg(theme.info)),
-            )
-        })
-        .when_some(status_marker, |element, marker| element.child(marker))
+            ),
+    );
+    sidebar::task_list_item(button)
 }
 
 #[allow(clippy::items_after_test_module)]
@@ -3014,70 +2466,6 @@ mod tests {
         assert!(should_park_composer_on_save_shortcut(true, false));
         assert!(!should_park_composer_on_save_shortcut(true, true));
         assert!(!should_park_composer_on_save_shortcut(false, false));
-    }
-
-    #[gpui::test]
-    fn goals_section_fold_hides_day_old_rows_but_never_empties_a_section(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let row = |cx: &App, updated_sort: u64| {
-            Arc::new(BossOutcomePanelRow {
-                outcome: Uuid::from_u128(u128::from(updated_sort)),
-                focus: cx.focus_handle().tab_stop(true),
-                height: GOALS_PANEL_ROW_HEIGHT,
-                bucket: BossGoalBucket::Pending,
-                status: BossGoalStatus::Open,
-                queued_extra: 0,
-                title: "Outcome".into(),
-                project_label: None,
-                detail: None,
-                reason: None,
-                updated_label: None,
-                attention: false,
-                expanded: false,
-                aria: "Show details".into(),
-                updated_sort,
-                created_sort: 0,
-            })
-        };
-        cx.update(|cx| {
-            let now = unix_time();
-            let fresh = now - 3600;
-            let boundary = now - GOALS_PANEL_STALE_AGE_SECS;
-            let stale = now - GOALS_PANEL_STALE_AGE_SECS - 1;
-            // Fresh rows keep their place; stale ones fold in place.
-            let rows = vec![
-                row(cx, stale),
-                row(cx, fresh),
-                row(cx, boundary),
-                row(cx, stale),
-            ];
-            let (visible, hidden) = boss_goals_section_fold(&rows, now, usize::MAX);
-            assert_eq!(
-                visible
-                    .iter()
-                    .map(|row| row.updated_sort)
-                    .collect::<Vec<_>>(),
-                vec![fresh, boundary]
-            );
-            assert_eq!(hidden, 2);
-            let mut unattended = row(cx, stale);
-            Arc::get_mut(&mut unattended).unwrap().status = BossGoalStatus::Unattended;
-            let rows = vec![row(cx, fresh), unattended];
-            let (visible, hidden) = boss_goals_section_fold(&rows, now, usize::MAX);
-            assert_eq!((visible.len(), hidden), (2, 0));
-
-            // An all-stale section still shows its leading row.
-            let rows = vec![row(cx, stale), row(cx, stale), row(cx, stale)];
-            let (visible, hidden) = boss_goals_section_fold(&rows, now, usize::MAX);
-            assert_eq!(visible.len(), 1);
-            assert_eq!(hidden, 2);
-            // The cap bounds how many fresh rows a section shows.
-            let rows: Vec<_> = (0..8).map(|index| row(cx, now - index)).collect();
-            let (visible, hidden) = boss_goals_section_fold(&rows, now, GOALS_PANEL_RECENT_LIMIT);
-            assert_eq!(visible.len(), GOALS_PANEL_RECENT_LIMIT);
-            assert_eq!(hidden, 3);
-        });
     }
 
     struct FinishedGoalsLayoutHarness {
@@ -3106,32 +2494,22 @@ mod tests {
                         .debug_selector(|| "finished-viewport".into())
                         .child(
                             list(rows, move |index, _, cx| {
-                                let row = Arc::new(BossOutcomePanelRow {
+                                let row = BossOutcomePanelRow {
                                     outcome: Uuid::from_u128(index as u128 + 1),
-                                    focus: cx.focus_handle().tab_stop(true),
+                                    focus: Some(cx.focus_handle().tab_stop(true)),
+                                    coordinator: Some(Uuid::nil()),
                                     height: row_height,
                                     bucket: BossGoalBucket::Finished,
                                     status: BossGoalStatus::Attention,
-                                    queued_extra: 0,
                                     title: "A completed goal with a long task title".into(),
                                     project_label: Some("Goddard".into()),
-                                    detail: None,
-                                    reason: None,
+                                    detail: "Working".into(),
                                     updated_label: Some("23h".into()),
-                                    attention: true,
-                                    expanded: false,
-                                    aria: "Show details".into(),
                                     updated_sort: 0,
                                     created_sort: 0,
-                                });
-                                boss_goal_panel_row_element(
-                                    &row,
-                                    waku_client::DaemonKey::Local,
-                                    &WeakEntity::new_invalid(),
-                                    cx,
-                                )
-                                .debug_selector(move || format!("finished-row-{index}"))
-                                .into_any_element()
+                                };
+                                boss_goal_panel_row_element(&row, &WeakEntity::new_invalid(), cx)
+                                    .into_any_element()
                             })
                             .size_full(),
                         ),
@@ -3162,17 +2540,21 @@ mod tests {
                 let viewport = cx
                     .debug_bounds("finished-viewport")
                     .expect("viewport painted");
+                // Measure the fifth button itself, excluding the gap below it.
                 let last_row = cx
-                    .debug_bounds("finished-row-4")
+                    .debug_bounds("boss-goal-00000000-0000-0000-0000-000000000005")
                     .expect("fifth row painted");
                 let toggle = cx.debug_bounds("history-toggle").expect("toggle painted");
-                let row_height = px((GOALS_PANEL_ROW_HEIGHT * font_size
-                    / waku_client::persistence::DEFAULT_UI_FONT_SIZE)
-                    .ceil()
-                    .max(GOALS_PANEL_ROW_HEIGHT));
-                assert!((f32::from(last_row.size.height - row_height)).abs() < 0.1);
+                let row_height = px(NavigationRow::STANDARD.height(font_size).ceil());
+                assert_eq!(
+                    last_row.size.height, row_height,
+                    "ongoing={ongoing}, font_size={font_size}, last_row={last_row:?}",
+                );
                 assert!(
-                    (f32::from(viewport.bottom() - last_row.bottom())).abs() < 0.1,
+                    (f32::from(viewport.bottom() - last_row.bottom())
+                        - NavigationRow::STANDARD.after)
+                        .abs()
+                        < 0.1,
                     "ongoing={ongoing}, font_size={font_size}, viewport={viewport:?}, last_row={last_row:?}",
                 );
                 assert_eq!(toggle.origin.y, viewport.bottom() + px(4.0));
@@ -3180,7 +2562,7 @@ mod tests {
         }
     }
 
-    /// The Goals panel's two virtualized lists reduced to what the focus
+    /// The Tasks panel's virtualized list reduced to what the focus
     /// contract needs: outcome rows keyed by id, signature-gated resets,
     /// and the focus-lost fallback the app installs on the window.
     struct GoalsRowFocusHarness {
@@ -3214,7 +2596,9 @@ mod tests {
             let mut boss_ui = boss::BossUi::default();
             // One row of overdraw keeps the painted range nearly the
             // viewport so a row beyond it is genuinely unmounted.
-            let overdraw = px(GOALS_PANEL_ROW_HEIGHT);
+            let overdraw = px(boss_goal_row_height(
+                waku_client::persistence::DEFAULT_UI_FONT_SIZE,
+            ));
             boss_ui.goals_list = ListState::new(0, ListAlignment::Top, overdraw);
             Self {
                 boss_ui,
@@ -3228,7 +2612,7 @@ mod tests {
         }
 
         fn focus_handle(&self, outcome: Uuid) -> FocusHandle {
-            self.boss_ui.goals_focus_handles[&(self.key, format!("row:{outcome}"))].clone()
+            self.boss_ui.goals_focus_handles[&(self.key, outcome)].clone()
         }
     }
 
@@ -3245,11 +2629,8 @@ mod tests {
             } = self;
             let key = *key;
             // Prune and seed handles exactly as the panel does.
-            let live_focus_keys: HashSet<String> = finished
-                .iter()
-                .chain(ongoing.iter())
-                .map(|id| format!("row:{id}"))
-                .collect();
+            let live_focus_keys: HashSet<Uuid> =
+                finished.iter().chain(ongoing.iter()).copied().collect();
             boss_ui.goals_focus_handles.retain(|(daemon, item_key), _| {
                 *daemon != key || live_focus_keys.contains(item_key)
             });
@@ -3258,34 +2639,31 @@ mod tests {
                     .map(|id| {
                         let focus = boss_ui
                             .goals_focus_handles
-                            .entry((key, format!("row:{id}")))
+                            .entry((key, *id))
                             .or_insert_with(|| cx.focus_handle().tab_stop(true))
                             .clone();
-                        BossOutcomeItem::Row(Arc::new(BossOutcomePanelRow {
+                        BossOutcomeItem::Row(BossOutcomePanelRow {
                             outcome: *id,
-                            focus,
-                            height: GOALS_PANEL_ROW_HEIGHT,
+                            focus: Some(focus),
+                            coordinator: Some(Uuid::nil()),
+                            height: boss_goal_row_height(
+                                waku_client::persistence::DEFAULT_UI_FONT_SIZE,
+                            ),
                             bucket: BossGoalBucket::Pending,
                             status: BossGoalStatus::Open,
-                            queued_extra: 0,
                             title: format!("Outcome {id}"),
                             project_label: None,
-                            detail: None,
-                            reason: None,
+                            detail: "Working".into(),
                             updated_label: None,
-                            attention: false,
-                            expanded: false,
-                            aria: "Show details".into(),
                             updated_sort: 0,
                             created_sort: 0,
-                        }))
+                        })
                     })
                     .collect()
             };
             let mut all_items = build(finished, cx);
             if finished.len() > GOALS_PANEL_RECENT_LIMIT {
                 all_items.push(BossOutcomeItem::HistoryToggle {
-                    section: boss::BossGoalSection::Finished,
                     older_count: 0,
                     expanded: true,
                 });
@@ -3300,9 +2678,16 @@ mod tests {
             };
             if items_signature != *signature {
                 *signature = items_signature;
-                reset_boss_goals_list(&boss_ui.goals_list, &all_items, GOALS_PANEL_ROW_HEIGHT);
+                reset_boss_goals_list(
+                    &boss_ui.goals_list,
+                    &all_items,
+                    boss_goal_row_height(waku_client::persistence::DEFAULT_UI_FONT_SIZE),
+                );
             }
-            let viewport = px(GOALS_PANEL_ROW_HEIGHT * (*viewport_rows).max(1) as f32);
+            let viewport = px(
+                boss_goal_row_height(waku_client::persistence::DEFAULT_UI_FONT_SIZE)
+                    * (*viewport_rows).max(1) as f32,
+            );
             let goals_list = boss_ui.goals_list.clone();
             let weak = WeakEntity::new_invalid();
             let render_items =
@@ -3315,7 +2700,7 @@ mod tests {
                             |item| match item {
                                 BossOutcomeItem::Row(row) => {
                                     let tracked = row.outcome;
-                                    boss_goal_panel_row_element(row, key, &weak, cx)
+                                    boss_goal_panel_row_element(row, &weak, cx)
                                         .debug_selector(move || {
                                             if tracked == TRACKED_OUTCOME {
                                                 "tracked-goal-row".into()
@@ -3465,11 +2850,10 @@ mod tests {
         list.scroll_to(scroll_top);
         cx.run_until_parked();
 
-        // Expansion inserts items after the outcome; collapse removes them.
-        // Both changes rebuild the list's focus records and size hints.
-        for expanded in [true, false] {
+        // Tasks arriving and leaving rebuild the focus records and size hints.
+        for insert in [true, false] {
             let _ = view.update(cx, |this, cx| {
-                if expanded {
+                if insert {
                     this.ongoing.insert(9, Uuid::from_u128(999));
                 } else {
                     this.ongoing.remove(9);
@@ -4562,6 +3946,8 @@ mod tests {
         members: Vec<waku_protocol::boss::BossEmployee>,
     ) -> boss::BossOutcomeRow {
         boss::BossOutcomeRow {
+            coordinator: None,
+            request_project: None,
             outcome: boss_outcome(state),
             members: members
                 .into_iter()
@@ -4640,32 +4026,26 @@ mod tests {
     }
 
     #[test]
-    fn outcome_rows_keep_blocked_and_queued_reasons_separate() {
-        use waku_protocol::boss::EmployeeLifecycle;
-
-        let blocked = boss::BossOutcomeMember {
-            employee: boss_employee(EmployeeLifecycle::Working, Some("Needs a signing key")),
-            queue_rank: None,
-        };
-        let queued_employee = boss_employee(EmployeeLifecycle::Queued, None);
-        let queued_id = queued_employee.session_id;
-        let queued = boss::BossOutcomeMember {
-            employee: queued_employee,
-            queue_rank: Some(1),
-        };
-        let waits = HashMap::from([(queued_id, "Waiting for an available slot".to_owned())]);
-
-        assert_eq!(boss_outcome_row_reason(Some(&blocked), &waits), None);
-        assert_eq!(
-            boss_outcome_row_reason(Some(&queued), &waits).as_deref(),
-            Some("Waiting for an available slot")
+    fn task_rows_show_the_current_blocker_or_queue_reason() {
+        use waku_protocol::boss::{EmployeeLifecycle, OutcomeState};
+        let mut row = outcome_row(
+            OutcomeState::Open,
+            vec![
+                boss_employee(EmployeeLifecycle::Working, Some("Needs a signing key")),
+                boss_employee(EmployeeLifecycle::Queued, None),
+            ],
         );
-        assert_eq!(boss_outcome_row_reason(None, &waits), None);
-        let ordinary = boss::BossOutcomeMember {
-            employee: boss_employee(EmployeeLifecycle::Working, None),
-            queue_rank: None,
+        let waits = HashMap::from([(
+            row.members[1].employee.session_id,
+            "Waiting for an available slot".to_owned(),
+        )]);
+        let detail = |row: &boss::BossOutcomeRow| {
+            let (_, status) = boss_outcome_status(row, &HashMap::new(), 10);
+            boss_task_detail(row, status, boss_outcome_speaker_member(row), &waits, 10)
         };
-        assert_eq!(boss_outcome_row_reason(Some(&ordinary), &waits), None);
+        assert_eq!(detail(&row), "Nina · Needs a signing key");
+        row.members.remove(0);
+        assert_eq!(detail(&row), "Nina · Waiting for an available slot");
     }
 
     /// The lifecycle contract the Goals panel's sectioning depends on:
@@ -4885,8 +4265,7 @@ mod tests {
             (BossGoalBucket::Pending, BossGoalStatus::Open)
         );
 
-        // An owed handoff reads Blocked · Needs follow-up — a decision the
-        // boss still owes is an attention item.
+        // A pending handoff needs review by Boss, not a user decision.
         let mut row = outcome_row(OutcomeState::Open, Vec::new());
         row.outcome
             .handoffs
@@ -4900,7 +4279,7 @@ mod tests {
             });
         assert_eq!(
             boss_outcome_status(&row, &sessions, now),
-            (BossGoalBucket::Blocked, BossGoalStatus::FollowUp)
+            (BossGoalBucket::Pending, BossGoalStatus::FollowUp)
         );
 
         // Unresolved failures read Blocked · Needs attention and outrank
@@ -4968,8 +4347,6 @@ mod tests {
             (BossGoalBucket::Blocked, BossGoalStatus::Unattended)
         );
         assert!(BossGoalStatus::Unattended.attention());
-        let notes = boss_outcome_note_entries(&row, 90001);
-        assert_eq!(notes[0].detail, tr!("boss.goals_unattended_detail"));
     }
 
     /// A recorded wait the boss wrote after the attention evidence is
@@ -5051,7 +4428,7 @@ mod tests {
             });
         assert_eq!(
             boss_outcome_status(&row, &sessions, now),
-            (BossGoalBucket::Blocked, BossGoalStatus::FollowUp)
+            (BossGoalBucket::Pending, BossGoalStatus::FollowUp)
         );
     }
 
@@ -5070,306 +4447,6 @@ mod tests {
             assigned_at: Some(10),
             settled: None,
         }
-    }
-
-    /// Assignment rows retain their status and newest-first ordering;
-    /// only known conversations become navigable.
-    #[test]
-    fn outcome_employees_track_status_order_and_navigation() {
-        use waku_protocol::boss::{
-            AssignmentSettle, AssignmentVerdict, EmployeeLifecycle, ExpiryCause, OutcomeState,
-        };
-        let failed = Uuid::new_v4();
-        let dependent = Uuid::new_v4();
-        let flagged = Uuid::new_v4();
-
-        let mut row = outcome_row(OutcomeState::Open, Vec::new());
-        // A settled failure with a recorded cause — its roster record is
-        // gone, so only the durable row can describe it.
-        let mut attempt = outcome_assignment(failed, 1);
-        attempt.settled = Some(AssignmentSettle {
-            verdict: AssignmentVerdict::Failed,
-            cause: Some(ExpiryCause::ExitedMidTurn),
-            blocked: false,
-            at: Some(20),
-        });
-        // A queued dependent of the failed attempt — blocked, never
-        // ordinary progress.
-        let mut waiting = outcome_assignment(dependent, 1);
-        waiting.prerequisites = vec![failed];
-        // An unsettled attempt whose roster record carries a blocker.
-        let blocked_attempt = outcome_assignment(flagged, 1);
-        row.outcome.assignments = vec![attempt, waiting, blocked_attempt];
-
-        let mut queued_member = boss_employee(EmployeeLifecycle::Queued, None);
-        queued_member.session_id = dependent;
-        queued_member.created_at = Some(300);
-        let mut expired_member =
-            boss_employee(EmployeeLifecycle::Expired, Some("missing credentials"));
-        expired_member.session_id = flagged;
-        expired_member.created_at = Some(200);
-        row.members = [queued_member, expired_member]
-            .into_iter()
-            .map(|employee| boss::BossOutcomeMember {
-                employee,
-                queue_rank: None,
-            })
-            .collect();
-
-        let mut session = AgentSession::new(dependent, ProviderKind::Codex);
-        session.id = dependent;
-        let sessions: HashMap<Uuid, &AgentSession> = HashMap::from([(dependent, &session)]);
-
-        // The flagged member's blocker is also the row's named cause.
-        assert_eq!(
-            boss_outcome_attention_cause(&row).as_deref(),
-            Some("missing credentials")
-        );
-
-        let employees = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(employees.len(), 3);
-
-        // Newest summon first — the member's `created_at` stamp; the
-        // roster-less attempt falls back to its recorded assignment time.
-        assert_eq!(
-            employees
-                .iter()
-                .map(|employee| employee.session_id)
-                .collect::<Vec<_>>(),
-            vec![dependent, flagged, failed]
-        );
-
-        let waiting_entry = &employees[0];
-        assert_eq!(
-            waiting_entry.key,
-            format!("{}:{}:1", row.outcome.id, dependent)
-        );
-        assert_eq!(waiting_entry.status, BossGoalStatus::Queued);
-        assert_eq!(waiting_entry.name, "Nina");
-        assert!(waiting_entry.detail.is_empty());
-        assert!(!waiting_entry.aria.contains("Reviewer"));
-        assert!(waiting_entry.navigable);
-        assert!(waiting_entry.aria.starts_with("Open conversation"));
-
-        assert_eq!(employees[1].status, BossGoalStatus::Attention);
-
-        let failure = &employees[2];
-        assert_eq!(failure.key, format!("{}:{}:1", row.outcome.id, failed));
-        assert_eq!(failure.status, BossGoalStatus::Failed);
-        assert!(!failure.navigable);
-        assert!(
-            !failure.aria.starts_with("Open conversation"),
-            "an unknown conversation does not promise navigation"
-        );
-    }
-
-    /// A session's retries collapse to one card: the newest generation —
-    /// and anything still in flight — keeps `current`. Earlier settled
-    /// generations are omitted from the expanded outcome.
-    #[test]
-    fn outcome_retries_keep_only_current_employee_rows() {
-        use waku_protocol::boss::{AssignmentSettle, AssignmentVerdict, ExpiryCause, OutcomeState};
-        let session_id = Uuid::new_v4();
-        let other = Uuid::new_v4();
-
-        let mut row = outcome_row(OutcomeState::Open, Vec::new());
-        // Two settled generations of one session — the retry history the
-        // expanded outcome used to paint as two full cards.
-        let mut first = outcome_assignment(session_id, 1);
-        first.settled = Some(AssignmentSettle {
-            verdict: AssignmentVerdict::Failed,
-            cause: Some(ExpiryCause::ExitedMidTurn),
-            blocked: false,
-            at: Some(940),
-        });
-        let mut second = outcome_assignment(session_id, 2);
-        second.settled = Some(AssignmentSettle {
-            verdict: AssignmentVerdict::Cancelled,
-            cause: None,
-            blocked: false,
-            at: Some(980),
-        });
-        // An unsettled attempt elsewhere stays a card.
-        let running = outcome_assignment(other, 1);
-        row.outcome.assignments = vec![first, second, running];
-
-        let sessions: HashMap<Uuid, &AgentSession> = HashMap::new();
-        let fields = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(fields.len(), 3);
-        let by_generation = |session: Uuid, generation: u64| {
-            fields
-                .iter()
-                .find(|fields| {
-                    fields.session_id == session && fields.key.ends_with(&format!(":{generation}"))
-                })
-                .unwrap()
-        };
-        assert!(!by_generation(session_id, 1).current);
-        assert!(by_generation(session_id, 2).current);
-        assert!(by_generation(other, 1).current);
-    }
-
-    #[test]
-    fn outcome_follow_up_belongs_to_the_employee_attempt_until_resolved() {
-        use waku_protocol::boss::{
-            AssignmentSettle, AssignmentVerdict, HandoffDecision, HandoffResolution,
-            OutcomeHandoff, OutcomeState,
-        };
-        let session = Uuid::new_v4();
-        let mut row = outcome_row(OutcomeState::Open, Vec::new());
-        let mut first = outcome_assignment(session, 1);
-        first.settled = Some(AssignmentSettle {
-            verdict: AssignmentVerdict::Finished,
-            cause: None,
-            blocked: false,
-            at: Some(20),
-        });
-        let mut retry = first.clone();
-        retry.generation = 2;
-        row.outcome.assignments = vec![first, retry];
-        row.outcome.handoffs.push(OutcomeHandoff {
-            id: Uuid::new_v4(),
-            assignment: session,
-            attempt: 1,
-            intent: "Review the result".into(),
-            created_at: 30,
-            resolution: None,
-        });
-        let sessions = HashMap::new();
-        let fields = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(fields[0].status, BossGoalStatus::FollowUp);
-        assert!(
-            fields[0].current,
-            "an owed follow-up remains visible after a retry"
-        );
-        assert!(fields[0].aria.contains(&BossGoalStatus::FollowUp.label()));
-        assert_eq!(fields[1].status, BossGoalStatus::Finished);
-        let (icon, tone, spin) = fields[0].status.marker();
-        assert_eq!(icon, "icons/bell.svg");
-        assert!(matches!(tone, BossGoalTone::Warning));
-        assert!(!spin);
-        assert!(boss_outcome_note_entries(&row, 40).is_empty());
-
-        row.outcome.handoffs[0].resolution = Some(HandoffResolution {
-            decision: HandoffDecision::Dismiss,
-            at: 40,
-        });
-        let fields = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(fields[0].status, BossGoalStatus::Finished);
-        assert!(!fields[0].current);
-        assert!(fields[1].current);
-    }
-
-    /// The expanded view's member joins and note lines: two running
-    /// assignments share the outcome and both appear, recorded waits
-    /// keep their notes without duplicating follow-ups, a settled row nobody can
-    /// describe reads as unavailable, and an empty outcome says so rather
-    /// than inventing history.
-    #[test]
-    fn outcome_entries_cover_live_work_notes_and_unavailable_rows() {
-        use waku_protocol::boss::{
-            AssignmentSettle, AssignmentVerdict, EmployeeLifecycle, OutcomeState,
-        };
-        let now = 1_000u64;
-        let first = Uuid::new_v4();
-        let second = Uuid::new_v4();
-        let ghost = Uuid::new_v4();
-
-        // Two running assignments, one row, both visible on expansion.
-        let mut row = outcome_row(
-            OutcomeState::Open,
-            vec![
-                boss_employee(EmployeeLifecycle::Working, None),
-                boss_employee(EmployeeLifecycle::Working, None),
-            ],
-        );
-        row.members[0].employee.session_id = first;
-        row.members[1].employee.session_id = second;
-        row.outcome.assignments = vec![
-            outcome_assignment(first, 1),
-            outcome_assignment(second, 1),
-            // A dangling attempt — unsettled, no roster record, nothing
-            // recoverable. It reads as unavailable, never as success.
-            outcome_assignment(ghost, 1),
-        ];
-        let mut first_session = AgentSession::new(first, ProviderKind::Codex);
-        first_session.status = SessionStatus::Working;
-        let mut second_session = AgentSession::new(second, ProviderKind::Codex);
-        second_session.status = SessionStatus::Working;
-        let sessions: HashMap<Uuid, &AgentSession> =
-            HashMap::from([(first, &first_session), (second, &second_session)]);
-        let employees = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(employees.len(), 3);
-        for employee in &employees[..2] {
-            assert_eq!(employee.status, BossGoalStatus::Working);
-        }
-        assert_eq!(employees[2].status, BossGoalStatus::UnavailableHistory);
-        assert_eq!(employees[2].name, tr!("boss.goals_entry_unavailable"));
-
-        // Follow-ups belong on employees; recorded pauses keep their notes.
-        let mut row = outcome_row(OutcomeState::Open, Vec::new());
-        row.outcome.assignments = vec![outcome_assignment(first, 1)];
-        row.outcome
-            .handoffs
-            .push(waku_protocol::boss::OutcomeHandoff {
-                id: Uuid::new_v4(),
-                assignment: first,
-                attempt: 1,
-                intent: "Review the result".into(),
-                created_at: now - 60,
-                resolution: None,
-            });
-        row.outcome.waiting = Some(waku_protocol::boss::OutcomeWait::Dependency {
-            note: "upstream deploy".into(),
-            recorded_at: None,
-        });
-        let entries = boss_outcome_note_entries(&row, now);
-        assert_eq!(entries.len(), 1, "follow-ups belong on employee rows");
-        assert!(
-            entries
-                .iter()
-                .any(|entry| entry.title.contains("upstream deploy")),
-            "{}",
-            entries
-                .iter()
-                .map(|entry| entry.title.as_str())
-                .collect::<Vec<_>>()
-                .join(" | ")
-        );
-
-        // An empty outcome names the gap instead of fabricating a row.
-        let empty = boss_outcome_empty_entry(Uuid::new_v4());
-        assert_eq!(empty.title, tr!("boss.goals_no_assignments"));
-        assert!(!empty.destination);
-
-        // A recorded close-out conflict gets its own note.
-        let mut row = outcome_row(OutcomeState::Open, Vec::new());
-        row.outcome.assignments = vec![outcome_assignment(first, 1)];
-        row.outcome.completion_conflict = Some(waku_protocol::boss::CompletionConflict {
-            assignment: first,
-            attempt: 1,
-            reason: "evidence missing".into(),
-            at: now - 30,
-        });
-        let entries = boss_outcome_note_entries(&row, now);
-        let conflict = entries.last().unwrap();
-        assert_eq!(conflict.title, tr!("boss.goals_conflict"));
-        assert_eq!(conflict.detail, "evidence missing");
-
-        // A settle nothing survived beyond the reference reads
-        // unavailable rather than finished.
-        let mut row = outcome_row(OutcomeState::Completed, Vec::new());
-        let mut recovered = outcome_assignment(ghost, 1);
-        recovered.settled = Some(AssignmentSettle {
-            verdict: AssignmentVerdict::Unavailable,
-            cause: None,
-            blocked: false,
-            at: None,
-        });
-        row.outcome.assignments = vec![recovered];
-        let employees = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(employees[0].status, BossGoalStatus::UnavailableHistory);
-        assert_eq!(employees[0].name, tr!("boss.goals_entry_unavailable"));
     }
 
     /// Recorded snoozes read as deliberate pauses until they elapse, and
@@ -5392,10 +4469,7 @@ mod tests {
             boss_outcome_status(&row, &sessions, now),
             (BossGoalBucket::Pending, BossGoalStatus::Waiting)
         );
-        assert_eq!(
-            boss_outcome_note_entries(&row, now).last().unwrap().key,
-            format!("{}:wait", row.outcome.id)
-        );
+        assert!(boss_outcome_wait_label(&row.outcome, now).is_some());
         // An elapsed snooze stops explaining the pause.
         row.outcome.snoozed_until = Some(now - 1);
         assert_eq!(
@@ -5460,10 +4534,6 @@ mod tests {
             boss_outcome_attention_cause(&row).as_deref(),
             Some("interrupted by a daemon restart")
         );
-        let employees = boss_outcome_employee_fields(&row, &sessions);
-        assert_eq!(employees.len(), 2);
-        assert_eq!(employees[0].status, BossGoalStatus::Failed);
-        assert_eq!(employees[1].status, BossGoalStatus::Finished);
     }
 }
 
@@ -6014,29 +5084,20 @@ impl Waku {
 
     /// Restore the Boss chat's built-in tabs when its strip mounts.
     pub(super) fn sync_boss_tasks_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.boss_chat_key().filter(|key| {
+        if !self.boss_chat_key().is_some_and(|key| {
             self.boss_ui.page.is_none()
-                && self.active_right_panel_owner() == RightPanelOwner::Boss(*key)
-        }) else {
+                && self.active_right_panel_owner() == RightPanelOwner::Boss(key)
+        }) {
             return;
         };
-        // The queued backlog starts folded — seeded once per daemon before
-        // any header toggle can override it.
-        if self.boss_ui.goals_collapsed_seeded.insert(key) {
-            self.boss_ui
-                .goals_collapsed
-                .insert((key, boss::BossGoalSection::Pending));
-        }
         let Some(first_tab) = ensure_boss_tabs(
             &mut self.right_panel_surfaces,
             &mut self.right_panel_active_surface,
         ) else {
             return;
         };
-        if first_tab {
-            if self.right_panel_width == DEFAULT_RIGHT_PANEL_WIDTH {
-                self.right_panel_width = RIGHT_PANEL_MIN_WIDTH;
-            }
+        if first_tab && self.right_panel_width == DEFAULT_RIGHT_PANEL_WIDTH {
+            self.right_panel_width = RIGHT_PANEL_MIN_WIDTH;
         }
         cx.notify();
     }
@@ -13648,18 +12709,16 @@ impl Waku {
 
     /// Resolves one cached outcome row against the cached session
     /// snapshot — status, title, the member the detail line speaks for,
-    /// project, workspace, and the relative update label — so the list
+    /// project, and the relative update label — so the list
     /// item builders paint only prepared data.
     fn prepare_boss_outcome_row(
         &self,
         row: &boss::BossOutcomeRow,
-        key: waku_client::DaemonKey,
         sessions: &HashMap<Uuid, &AgentSession>,
         now: u64,
-        focus: FocusHandle,
+        coordinator: Option<Uuid>,
     ) -> BossOutcomePanelRow {
         let (bucket, status) = boss_outcome_status(row, sessions, now);
-        let status_label = status.label();
         let title = {
             let outcome = row.outcome.outcome.trim();
             if outcome.is_empty() {
@@ -13668,28 +12727,20 @@ impl Waku {
                 outcome.to_owned()
             }
         };
-        // The member the status speaks for: a live assignee first, then
-        // the next queued admission. Only queued admission wait text earns
-        // the row's third line; blocker causes and outcome wait labels stay
-        // out of Tasks rows.
-        let queued: Vec<&boss::BossOutcomeMember> = row
-            .members
-            .iter()
-            .filter(|member| boss_outcome_queued(member))
-            .collect();
         let speaker_member = boss_outcome_speaker_member(row);
-        let pending = bucket == BossGoalBucket::Pending;
-        let reason = (!pending)
-            .then(|| boss_outcome_row_reason(speaker_member, &self.boss_ui.queued))
-            .flatten();
+        let detail = boss_task_detail(row, status, speaker_member, &self.boss_ui.queued, now);
         let speaker_session = boss_outcome_speaker_session(row);
         let speaker_session_ref = speaker_session.and_then(|id| sessions.get(&id).copied());
-        let project = speaker_session_ref.and_then(|session| {
-            self.state
-                .projects
-                .iter()
-                .find(|project| project.id == session.project_id)
-        });
+        let project = speaker_session_ref
+            .map(|session| session.project_id)
+            .or(row.request_project)
+            .and_then(|id| {
+                self.state
+                    .projects
+                    .iter()
+                    .find(|p| p.id == id)
+                    .or_else(|| self.boss_ui.projects.get(&id))
+            });
         // The queued ticket's declared project stands in until the
         // assignment's session shell exists.
         let project_label = project.map(Project::display_name).or_else(|| {
@@ -13715,421 +12766,65 @@ impl Waku {
         .into_iter()
         .flatten()
         .max();
-        let updated_label = updated_at.map(|updated| {
-            let elapsed = now.saturating_sub(updated);
-            if elapsed < 60 {
-                sidebar::format_time_ago(elapsed)
-            } else {
-                tr!(
-                    "boss.goals_updated_ago",
-                    ago = sidebar::format_time_ago(elapsed)
-                )
-            }
-        });
-        // Queued work beside the speaker stays indicated on the row —
-        // the In progress section's "also queued" detail.
-        let queued_extra = queued
-            .len()
-            .saturating_sub(usize::from(speaker_member.is_some_and(|member| {
-                member.employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued
-            })));
-        // Keep the compact row free of blocker causes and outcome wait
-        // labels. An owed-decision count remains useful without exposing
-        // the underlying reason.
-        let pending_handoffs = row.outcome.pending_handoffs().count();
-        let detail = if status == BossGoalStatus::Unattended {
-            Some(status_label.clone())
-        } else {
-            (!pending && pending_handoffs > 0)
-                .then(|| tr!("boss.goals_handoffs_owed", count = pending_handoffs))
-        };
-        let expanded = self
-            .boss_ui
-            .goals_row_expanded
-            .contains(&(key, row.outcome.id));
         BossOutcomePanelRow {
             outcome: row.outcome.id,
-            focus,
-            height: {
-                let height = boss_goal_row_height(self.state.ui_font_size);
-                let has_status_detail = reason.is_some() || queued_extra > 0;
-                height
-                    + if has_status_detail {
-                        (height * 0.3).ceil()
-                    } else {
-                        0.0
-                    }
-            },
+            coordinator,
+            focus: None,
+            height: boss_goal_row_height(self.state.ui_font_size),
             bucket,
             status,
-            queued_extra,
-            project_label,
-            detail,
-            reason,
-            updated_label,
-            attention: status.attention(),
-            expanded,
-            aria: if expanded {
-                tr!(
-                    "boss.goals_hide_details",
-                    title = title,
-                    status = status_label
-                )
-            } else {
-                tr!(
-                    "boss.goals_show_details",
-                    title = title,
-                    status = status_label
-                )
-            },
             title,
+            project_label,
+            detail: if coordinator.is_some() {
+                detail
+            } else {
+                format!("{} · {detail}", tr!("boss.goals_no_coordinator"))
+            },
+            updated_label: updated_at.map(|at| sidebar::format_time_ago(now.saturating_sub(at))),
             updated_sort: updated_at.unwrap_or(0),
             created_sort: row.outcome.created_at,
         }
     }
-
-    /// An expanded outcome's assignment rows — `boss_outcome_employee_fields`
-    /// supplies the derivable parts; this adds what only the view knows:
-    /// the face, project, and the status marker's color. Only each
-    /// session's current attempt keeps the sidebar-styled employee row;
-    /// older settled attempts stay in the durable history so a retried
-    /// outcome cannot fill the panel with repeating rows.
-    fn prepare_boss_outcome_assignments(
-        &self,
-        row: &boss::BossOutcomeRow,
-        sessions: &HashMap<Uuid, &AgentSession>,
-        now: u64,
-        cx: &App,
-    ) -> Vec<boss::BossEmployeeRow> {
-        let theme = Theme::current(cx);
-        let mut employees = Vec::new();
-        for fields in boss_outcome_employee_fields(row, sessions) {
-            if !fields.current {
-                continue;
-            }
-            let member = row
-                .members
-                .iter()
-                .find(|member| member.employee.session_id == fields.session_id);
-            let employee = member.map(|member| &member.employee);
-            let session = sessions.get(&fields.session_id).copied();
-            let avatar = fields
-                .identity
-                .as_ref()
-                .map(|identity| {
-                    self.prepare_boss_employee_avatar(identity, boss::BOSS_EMPLOYEE_AVATAR, cx)
-                })
-                .unwrap_or_else(|| boss::BossEmployeeAvatar::Still {
-                    image: None,
-                    circular: false,
-                    initial: SharedString::from("?"),
-                });
-            let project = session
-                .and_then(|session| {
-                    self.state
-                        .projects
-                        .iter()
-                        .find(|project| project.id == session.project_id)
-                })
-                .map(|project| project.display_name())
-                .or_else(|| {
-                    employee
-                        .and_then(|employee| employee.ticket.as_ref())
-                        .map(|ticket| ticket.project.trim().to_owned())
-                })
-                .filter(|project| !project.is_empty());
-            let (icon_path, tone, spin) = fields.status.marker();
-            employees.push(boss::BossEmployeeRow {
-                slot: fields.key,
-                session_id: fields.session_id,
-                avatar,
-                name: fields.name,
-                // The sidebar-style detail line: the employee's job title
-                // first, then the attempt context the outcome adds.
-                detail: [fields.job.as_str(), fields.detail.as_str()]
-                    .into_iter()
-                    .filter(|part| !part.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" · "),
-                job_icon: employee
-                    .and_then(|employee| {
-                        self.boss_ui
-                            .employee_icons
-                            .get(&employee.session_id)
-                            .copied()
-                            .flatten()
-                    })
-                    .map(crate::custom_commands::icon_path)
-                    .unwrap_or_else(|| boss::job_title_icon(&fields.job)),
-                project,
-                stamp: fields.stamp,
-                now,
-                status: Some((fields.status.label(), tone.color(&theme))),
-                status_marker: Some((icon_path, spin)),
-                attention: self.boss_ui.attention.contains(&fields.session_id),
-                focus: None,
-                navigable: fields.navigable,
-                nested: true,
-                aria: Some(fields.aria),
-            });
-        }
-        employees
-    }
 }
 
-/// One expanded-outcome assignment row's derivable fields — everything
-/// the employee row paints without the live view. `Waku`'s `prepare_boss_outcome_assignments` adds
-/// the avatar, project, and chip data only the view can resolve.
-struct BossOutcomeEmployeeFields {
-    /// The entry's stable key — `{outcome}:{session}:{generation}` — the
-    /// row's element-id slot and focus-handle key.
-    key: String,
-    session_id: Uuid,
-    /// The identity the assignment recorded — the roster member's live
-    /// identity is the fallback.
-    identity: Option<waku_client::boss::BossIdentity>,
-    name: String,
-    /// The employee job title — the sidebar-styled row's detail line
-    /// leads with it, and it feeds the icon lookup.
-    job: String,
-    /// Outcome-specific context such as attempt number or finisher,
-    /// joined with " · " after the job title on the detail line.
-    detail: String,
-    status: BossGoalStatus,
-    /// The newest attempt, live work, or an attempt still owed a follow-up.
-    /// Earlier settled attempts stay in the durable history.
-    current: bool,
-    /// The settle or assignment stamp the card shows.
-    stamp: Option<u64>,
-    /// Newest-first ordering — the member's summon stamp, then the
-    /// attempt's assignment time, then the session's creation.
-    sort_key: u64,
-    /// The assignment's session is in the snapshot — the row can open it.
-    navigable: bool,
-    aria: String,
-}
-
-/// The expanded outcome's employee rows — every recorded assignment
-/// attempt with its live status or settle verdict, newest first.
-/// Attempts remain in the durable record; `current` selects the visible
-/// employee rows. Kept free of `Waku` so the panel's tests pin the
-/// contract without building a view.
-fn boss_outcome_employee_fields(
+/// Show what is happening without having to open the coordinator.
+fn boss_task_detail(
     row: &boss::BossOutcomeRow,
-    sessions: &HashMap<Uuid, &AgentSession>,
-) -> Vec<BossOutcomeEmployeeFields> {
-    // Each session's newest recorded generation is its current attempt —
-    // one shown on its employee row. Earlier settled generations stay
-    // out of the expanded outcome.
-    let mut latest_generation: HashMap<Uuid, u64> = HashMap::new();
-    for assignment in &row.outcome.assignments {
-        let latest = latest_generation.entry(assignment.session).or_default();
-        *latest = (*latest).max(assignment.generation);
-    }
-    let mut fields: Vec<BossOutcomeEmployeeFields> = row
-        .outcome
-        .assignments
-        .iter()
-        .map(|assignment| {
-            let member = row
-                .members
-                .iter()
-                .find(|member| member.employee.session_id == assignment.session);
-            let session = sessions.get(&assignment.session).copied();
-            let status = boss_outcome_entry_status(row, assignment, sessions);
-            let name = assignment
-                .identity
-                .as_ref()
-                .map(|identity| identity.name.trim().to_owned())
-                .filter(|name| !name.is_empty())
-                .or_else(|| {
-                    member
-                        .map(|member| member.employee.identity.name.trim().to_owned())
-                        .filter(|name| !name.is_empty())
-                });
-            let job = assignment
-                .job_title
-                .as_deref()
-                .map(str::trim)
-                .filter(|job| !job.is_empty())
-                .or_else(|| {
-                    member
-                        .map(|member| member.employee.job_title.trim())
-                        .filter(|job| !job.is_empty())
-                });
-            // An attempt that recorded neither name nor job reads as
-            // unavailable rather than blank.
-            let (name, job) = match (name, job) {
-                (Some(name), Some(job)) => (name, job.to_owned()),
-                (Some(name), None) => (name, String::new()),
-                (None, Some(job)) => (tr!("boss.goals_unknown_employee"), job.to_owned()),
-                (None, None) => (tr!("boss.goals_entry_unavailable"), String::new()),
-            };
-            let mut suffixes: Vec<String> = Vec::new();
-            if assignment.generation > 1 {
-                suffixes.push(tr!(
-                    "boss.goals_entry_attempt",
-                    number = assignment.generation
-                ));
-            }
-            if assignment.finishes_outcome == Some(true) {
-                suffixes.push(tr!("boss.goals_entry_finisher"));
-            }
-            let detail = suffixes
-                .iter()
-                .map(String::as_str)
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ");
-            let stamp = assignment
-                .settled
-                .as_ref()
-                .and_then(|settle| settle.at)
-                .or(assignment.assigned_at);
-            let navigable = sessions.contains_key(&assignment.session);
-            let aria_label = if detail.is_empty() {
-                name.clone()
-            } else {
-                format!("{name} — {detail}")
-            };
-            let aria_status = status.label();
-            BossOutcomeEmployeeFields {
-                key: format!(
-                    "{}:{}:{}",
-                    row.outcome.id, assignment.session, assignment.generation
-                ),
-                session_id: assignment.session,
-                identity: assignment
-                    .identity
-                    .clone()
-                    .or_else(|| member.map(|member| member.employee.identity.clone())),
-                name,
-                job,
-                detail,
-                status,
-                current: assignment.settled.is_none()
-                    || status == BossGoalStatus::FollowUp
-                    || latest_generation.get(&assignment.session) == Some(&assignment.generation),
-                stamp,
-                sort_key: member
-                    .and_then(|member| member.employee.created_at)
-                    .or(assignment.assigned_at)
-                    .or_else(|| session.map(|session| session.created_at))
-                    .unwrap_or(0),
-                navigable,
-                aria: if navigable {
-                    tr!(
-                        "boss.goals_open_assignment",
-                        label = aria_label,
-                        status = aria_status
-                    )
-                } else {
-                    tr!(
-                        "boss.goals_assignment_status",
-                        label = aria_label,
-                        status = aria_status
-                    )
-                },
-            }
-        })
-        .collect();
-    // Newest summoned first; the stable sort keeps an employee's attempts
-    // in admission order under the shared stamp.
-    fields.sort_by_key(|fields| std::cmp::Reverse(fields.sort_key));
-    fields
-}
-
-/// The expanded outcome's conflict and wait notes. Owed follow-ups
-/// appear as the corresponding employee's status.
-fn boss_outcome_note_entries(row: &boss::BossOutcomeRow, now: u64) -> Vec<BossOutcomeEntry> {
-    let mut entries = Vec::new();
-    if row.outcome.unattended_attention_at().is_some() {
-        let detail = tr!("boss.goals_unattended_detail");
-        entries.push(BossOutcomeEntry {
-            focus: None,
-            key: format!("{}:unattended", row.outcome.id),
-            session: None,
-            icon: "icons/alert.svg",
-            tone: BossGoalTone::Warning,
-            spin: false,
-            title: tr!("boss.goals_status_blocked"),
-            aria: detail.clone(),
-            detail,
-            destination: false,
-        });
-    }
-    if let Some(conflict) = &row.outcome.completion_conflict {
-        entries.push(BossOutcomeEntry {
-            focus: None,
-            key: format!("{}:conflict", row.outcome.id),
-            session: None,
-            icon: "icons/alert.svg",
-            tone: BossGoalTone::Warning,
-            spin: false,
-            title: tr!("boss.goals_conflict"),
-            aria: conflict.reason.clone(),
-            detail: conflict.reason.clone(),
-            destination: false,
-        });
-    }
-    if let Some(wait) = boss_outcome_wait_label(&row.outcome, now) {
-        entries.push(BossOutcomeEntry {
-            focus: None,
-            key: format!("{}:wait", row.outcome.id),
-            session: None,
-            icon: "icons/hourglass.svg",
-            tone: BossGoalTone::Secondary,
-            spin: false,
-            aria: wait.clone(),
-            title: wait,
-            detail: String::new(),
-            destination: false,
-        });
-    }
-    entries
-}
-
-/// The marker an expanded outcome with no employees and no notes shows —
-/// the gap is named rather than left blank.
-fn boss_outcome_empty_entry(outcome: Uuid) -> BossOutcomeEntry {
-    BossOutcomeEntry {
-        focus: None,
-        key: format!("{outcome}:empty"),
-        session: None,
-        icon: "icons/circle-dot.svg",
-        tone: BossGoalTone::Tertiary,
-        spin: false,
-        aria: tr!("boss.goals_no_assignments"),
-        title: tr!("boss.goals_no_assignments"),
-        detail: String::new(),
-        destination: false,
-    }
-}
-
-/// A section's fold split — the rows that stay above the fold and how many
-/// hide behind its history toggle. Unattended work stays visible even
-/// after a day. Other stale rows fold away, keeping the leading row even
-/// when every outcome is stale. `cap` bounds how many rows a section can
-/// show (Finished's recent limit); the section's length means no cap.
-fn boss_goals_section_fold(
-    rows: &[Arc<BossOutcomePanelRow>],
+    status: BossGoalStatus,
+    speaker: Option<&boss::BossOutcomeMember>,
+    queued: &HashMap<Uuid, String>,
     now: u64,
-    cap: usize,
-) -> (Vec<Arc<BossOutcomePanelRow>>, usize) {
-    let mut visible: Vec<Arc<BossOutcomePanelRow>> = rows
-        .iter()
-        .filter(|row| {
-            row.status == BossGoalStatus::Unattended
-                || now.saturating_sub(row.updated_sort) <= GOALS_PANEL_STALE_AGE_SECS
+) -> String {
+    let reason = match status {
+        BossGoalStatus::Waiting => boss_outcome_wait_label(&row.outcome, now),
+        BossGoalStatus::Queued => speaker.and_then(|m| queued.get(&m.employee.session_id).cloned()),
+        BossGoalStatus::Unattended => Some(tr!("boss.goals_unattended_detail")),
+        BossGoalStatus::FollowUp => Some(tr!("boss.goals_waiting_boss")),
+        BossGoalStatus::Blocked | BossGoalStatus::Attention => speaker
+            .and_then(|m| m.employee.blocker.clone())
+            .or_else(|| {
+                row.outcome
+                    .completion_conflict
+                    .as_ref()
+                    .map(|c| c.reason.clone())
+            })
+            .or_else(|| boss_outcome_attention_cause(row)),
+        _ => None,
+    };
+    let label = reason
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| status.label());
+    let name = speaker
+        .filter(|_| {
+            matches!(status, BossGoalStatus::Queued) || boss_outcome_live_member(row).is_some()
         })
-        .take(cap)
-        .cloned()
-        .collect();
-    if visible.is_empty() {
-        visible.extend(rows.iter().take(1).cloned());
+        .filter(|_| !row.outcome.state.terminal())
+        .map(|m| m.employee.identity.name.trim())
+        .filter(|name| !name.is_empty());
+    match name {
+        Some(name) => format!("{name} · {label}"),
+        None => label,
     }
-    let hidden = rows.len() - visible.len();
-    (visible, hidden)
 }
 
 // A later completion of the same outcome belongs in Tasks again.
@@ -14160,6 +12855,17 @@ impl Waku {
                 .outcome
                 .to_lowercase()
                 .contains(&self.boss_ui.goals_query)
+            && !row.members.iter().any(|m| {
+                m.employee
+                    .identity
+                    .name
+                    .to_lowercase()
+                    .contains(&self.boss_ui.goals_query)
+                    || m.employee
+                        .job_title
+                        .to_lowercase()
+                        .contains(&self.boss_ui.goals_query)
+            })
         {
             return false;
         }
@@ -14187,7 +12893,7 @@ impl Waku {
                     .get(&assignment.session)
                     .is_some_and(|session| session.project_id == project_id)
             });
-            if !member_matches && !history_matches {
+            if !member_matches && !history_matches && row.request_project != Some(project_id) {
                 return false;
             }
         }
@@ -14388,14 +13094,10 @@ impl Waku {
             .collect();
         let searching = !self.boss_ui.goals_query.is_empty();
         let now = unix_time();
-        let mut finished: Vec<Arc<BossOutcomePanelRow>> = Vec::new();
+        let mut finished = Vec::new();
         let mut running = Vec::new();
         let mut blocked = Vec::new();
         let mut pending = Vec::new();
-        // Expanded detail items are prepared beside their rows so the
-        // item lists and signatures below carry them; a row moving
-        // sections keeps its expansion and its focus-friendly outcome id.
-        let mut entries: HashMap<Uuid, Vec<BossOutcomeItem>> = HashMap::new();
         for row in rows.iter() {
             if hide_archived_outcome_row(row, &sessions, now) {
                 continue;
@@ -14408,60 +13110,10 @@ impl Waku {
             {
                 continue;
             }
-            let focus = self
-                .boss_ui
-                .goals_focus_handles
-                .entry((key, format!("row:{}", row.outcome.id)))
-                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                .clone();
-            let prepared = Arc::new(self.prepare_boss_outcome_row(row, key, &sessions, now, focus));
-            if prepared.expanded {
-                // Each session's current attempt paints the same card the
-                // Employees tab uses, newest summoned first, followed by
-                // completion conflict notes. Entries
-                // that name a conversation the session snapshot knows get
-                // the list's persistent focus handle; the rest stay inert.
-                let employees = self.prepare_boss_outcome_assignments(row, &sessions, now, cx);
-                let mut detail_items: Vec<BossOutcomeItem> = employees
-                    .into_iter()
-                    .map(|mut employee| {
-                        if employee.navigable {
-                            employee.focus = Some(
-                                self.boss_ui
-                                    .goals_focus_handles
-                                    .entry((key, format!("entry:{}", employee.slot)))
-                                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                                    .clone(),
-                            );
-                        }
-                        BossOutcomeItem::Employee(Arc::new(employee))
-                    })
-                    .collect();
-                let mut entries_focus = |mut entry: BossOutcomeEntry| {
-                    if entry.destination {
-                        entry.focus = Some(
-                            self.boss_ui
-                                .goals_focus_handles
-                                .entry((key, format!("entry:{}", entry.key)))
-                                .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                                .clone(),
-                        );
-                    }
-                    BossOutcomeItem::Entry(Arc::new(entry))
-                };
-                detail_items.extend(
-                    boss_outcome_note_entries(row, now)
-                        .into_iter()
-                        .filter(|entry| !entry.key.ends_with(":wait"))
-                        .map(&mut entries_focus),
-                );
-                if detail_items.is_empty() {
-                    detail_items.push(BossOutcomeItem::Entry(Arc::new(boss_outcome_empty_entry(
-                        row.outcome.id,
-                    ))));
-                }
-                entries.insert(row.outcome.id, detail_items);
-            }
+            let coordinator = row.coordinator.filter(|id| {
+                self.boss_ui.request_sessions.contains(id) && sessions.contains_key(id)
+            });
+            let prepared = self.prepare_boss_outcome_row(row, &sessions, now, coordinator);
             match prepared.bucket {
                 BossGoalBucket::Finished => finished.push(prepared),
                 BossGoalBucket::Blocked => blocked.push(prepared),
@@ -14469,155 +13121,75 @@ impl Waku {
                 BossGoalBucket::Pending => pending.push(prepared),
             }
         }
-        // Finished is newest first; In progress, Blocked, and Pending lead
-        // with actionable items, then outcome age.
-        finished.sort_by(|a, b| {
-            b.updated_sort
-                .cmp(&a.updated_sort)
-                .then_with(|| a.outcome.cmp(&b.outcome))
-        });
-        for section_rows in [&mut running, &mut blocked, &mut pending] {
-            section_rows.sort_by(|a, b| {
-                b.attention
-                    .cmp(&a.attention)
-                    .then_with(|| a.created_sort.cmp(&b.created_sort))
-                    .then_with(|| a.outcome.cmp(&b.outcome))
-            });
+        finished.sort_by_key(|row| (std::cmp::Reverse(row.updated_sort), row.outcome));
+        for rows in [&mut blocked, &mut running, &mut pending] {
+            rows.sort_by_key(|row| (row.created_sort, row.outcome));
         }
-        // A row and its expanded detail items travel together through the
-        // single list that also contains section headers and each
-        // section's history toggle.
-        let expand = |row: &Arc<BossOutcomePanelRow>,
-                      entries: &HashMap<Uuid, Vec<BossOutcomeItem>>| {
-            let mut items = Vec::with_capacity(1 + entries.get(&row.outcome).map_or(0, Vec::len));
-            items.push(BossOutcomeItem::Row(row.clone()));
-            if let Some(list) = entries.get(&row.outcome) {
-                items.extend(list.iter().cloned());
-            }
-            items
-        };
-        let mut items: Vec<BossOutcomeItem> = Vec::new();
-        for (section, label, section_rows, cap) in [
+        let mut items = Vec::new();
+        let mut live = HashSet::new();
+        let open_count = blocked.len() + running.len() + pending.len();
+        let expanded = self.boss_ui.goals_history_expanded.contains(&key);
+        for (label, section, limit) in [
+            (tr!("boss.chat_blocker"), blocked, usize::MAX),
+            (tr!("boss.goals_status_working"), running, usize::MAX),
+            (tr!("boss.goals_status_waiting"), pending, usize::MAX),
             (
-                boss::BossGoalSection::Pending,
-                tr!("boss.goals_section_pending"),
-                &pending,
-                usize::MAX,
-            ),
-            (
-                boss::BossGoalSection::Blocked,
-                tr!("boss.goals_section_blocked"),
-                &blocked,
-                usize::MAX,
-            ),
-            (
-                boss::BossGoalSection::InProgress,
-                tr!("boss.goals_in_progress"),
-                &running,
-                usize::MAX,
-            ),
-            (
-                boss::BossGoalSection::Finished,
                 tr!("boss.goals_section_finished"),
-                &finished,
+                finished,
                 GOALS_PANEL_RECENT_LIMIT,
             ),
         ] {
-            if section_rows.is_empty() {
+            let count = section.len();
+            if count == 0 {
                 continue;
             }
-            let collapsed = !searching && self.boss_ui.goals_collapsed.contains(&(key, section));
-            items.push(BossOutcomeItem::Header {
-                section,
-                label,
-                count: section_rows.len(),
-                attention: section_rows.iter().filter(|row| row.attention).count(),
-                collapsed,
-                top_gap: !items.is_empty(),
-                focus: self
-                    .boss_ui
-                    .goals_focus_handles
-                    .entry((key, format!("header:{section:?}")))
-                    .or_insert_with(|| cx.focus_handle().tab_stop(true))
-                    .clone(),
-            });
-            if collapsed {
-                continue;
-            }
-            // The section's age fold leaves same-day rows visible and
-            // hides the rest behind its own toggle — revealing a section
-            // never unfolds its neighbors.
-            let history_expanded = self
-                .boss_ui
-                .goals_history_expanded
-                .contains(&(key, section));
-            let (visible, hidden) = boss_goals_section_fold(section_rows, now, cap);
-            let shown = if searching || history_expanded {
-                section_rows.as_slice()
+            items.push(BossOutcomeItem::Header { label, count });
+            let shown = if expanded || searching {
+                count
             } else {
-                visible.as_slice()
+                count.min(limit)
             };
-            items.extend(shown.iter().flat_map(|row| expand(row, &entries)));
-            if hidden > 0 && !searching {
+            for mut row in section.into_iter().take(shown) {
+                if row.coordinator.is_some() {
+                    live.insert(row.outcome);
+                    let focus = self
+                        .boss_ui
+                        .goals_focus_handles
+                        .entry((key, row.outcome))
+                        .or_insert_with(|| cx.focus_handle().tab_stop(true));
+                    row.focus = Some(focus.clone());
+                }
+                items.push(BossOutcomeItem::Row(row));
+            }
+            if !searching && count > limit {
                 items.push(BossOutcomeItem::HistoryToggle {
-                    section,
-                    older_count: hidden,
-                    expanded: history_expanded,
+                    older_count: count - limit,
+                    expanded,
                 });
             }
         }
-        // Focus handles live only while their item renders — a removed
-        // outcome, a collapsed section's rows, or an entry line that
-        // stopped navigating drop out and cannot hold a dead focus.
-        let live_focus_keys: HashSet<String> =
-            items.iter().filter_map(boss_goals_item_focus_key).collect();
         self.boss_ui
             .goals_focus_handles
-            .retain(|(daemon, item_key), _| *daemon != key || live_focus_keys.contains(item_key));
-        // Refresh item records when the sequence or scaled row height changes,
-        // preserving the viewport. Title and timestamp ticks need no refresh.
+            .retain(|(daemon, id), _| *daemon != key || live.contains(id));
         let row_height = boss_goal_row_height(self.state.ui_font_size);
-        // The item signature names each row's outcome and each expanded
-        // entry's own key — an expansion or a membership change in the
-        // sequence refreshes the records; a status label tick does not.
-        let item_signature = |hasher: &mut DefaultHasher, item: &BossOutcomeItem| match item {
-            BossOutcomeItem::Header {
-                section,
-                count,
-                attention,
-                collapsed,
-                ..
-            } => {
-                0u8.hash(hasher);
-                section.hash(hasher);
-                count.hash(hasher);
-                attention.hash(hasher);
-                collapsed.hash(hasher);
-            }
-            BossOutcomeItem::Row(row) => {
-                1u8.hash(hasher);
-                row.outcome.hash(hasher);
-            }
-            BossOutcomeItem::Entry(entry) => {
-                2u8.hash(hasher);
-                entry.key.hash(hasher);
-            }
-            BossOutcomeItem::Employee(employee) => {
-                // Interactivity changes the item's focus record, so it
-                // rides the signature.
-                4u8.hash(hasher);
-                employee.slot.hash(hasher);
-                employee.navigable.hash(hasher);
-            }
-            BossOutcomeItem::HistoryToggle {
-                section,
-                older_count,
-                expanded,
-            } => {
-                3u8.hash(hasher);
-                section.hash(hasher);
-                older_count.hash(hasher);
-                expanded.hash(hasher);
+        let item_signature = |hasher: &mut DefaultHasher, item: &BossOutcomeItem| {
+            std::mem::discriminant(item).hash(hasher);
+            match item {
+                BossOutcomeItem::Header { label, count } => {
+                    label.hash(hasher);
+                    count.hash(hasher);
+                }
+                BossOutcomeItem::Row(row) => {
+                    row.outcome.hash(hasher);
+                    row.coordinator.hash(hasher);
+                }
+                BossOutcomeItem::HistoryToggle {
+                    older_count,
+                    expanded,
+                } => {
+                    older_count.hash(hasher);
+                    expanded.hash(hasher);
+                }
             }
         };
         let signature = {
@@ -14688,54 +13260,45 @@ impl Waku {
                         items.get(index).map_or_else(
                             || div().into_any_element(),
                             |item| match item {
-                                BossOutcomeItem::Header {
-                                    section,
-                                    label,
-                                    count,
-                                    attention,
-                                    collapsed,
-                                    top_gap,
-                                    focus,
-                                } => boss_goal_section_header(
-                                    *section,
-                                    label,
-                                    *count,
-                                    *attention,
-                                    *collapsed,
-                                    *top_gap,
-                                    focus,
-                                    key,
-                                    &weak,
-                                    &Theme::current(cx),
-                                )
-                                .into_any_element(),
+                                BossOutcomeItem::Header { label, count } => {
+                                    let theme = Theme::current(cx);
+                                    sidebar::session_group_header(&theme, 32.0)
+                                        .gap(px(6.0))
+                                        .child(label.clone())
+                                        .child(
+                                            div()
+                                                .ui_text(TextRole::Detail)
+                                                .text_color(theme.text_tertiary)
+                                                .child(count.to_string()),
+                                        )
+                                        .when(index == 0, |header| {
+                                            header.child(div().flex_1()).child(
+                                                div()
+                                                    .ui_text(TextRole::Detail)
+                                                    .text_color(theme.text_tertiary)
+                                                    .child(tr!(
+                                                        "boss.goals_open_count",
+                                                        count = open_count
+                                                    )),
+                                            )
+                                        })
+                                        .into_any_element()
+                                }
                                 BossOutcomeItem::Row(row) => {
-                                    boss_goal_panel_row_element(row, key, &weak, cx)
-                                        .into_any_element()
-                                }
-                                BossOutcomeItem::Employee(employee) => {
-                                    boss_goal_employee_element(employee, &weak, cx)
-                                        .into_any_element()
-                                }
-                                BossOutcomeItem::Entry(entry) => {
-                                    boss_goal_entry_element(entry, &weak, cx).into_any_element()
+                                    boss_goal_panel_row_element(row, &weak, cx).into_any_element()
                                 }
                                 BossOutcomeItem::HistoryToggle {
-                                    section,
                                     older_count,
                                     expanded,
                                 } => {
                                     let toggle_waku = weak.clone();
-                                    let section = *section;
                                     let theme = Theme::current(cx);
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "boss-goals-history-toggle-{section:?}"
-                                        )))
+                                        .id("boss-goals-history-toggle")
                                         .tab_index(0)
                                         .flex_none()
-                                        .h(px(28.0))
-                                        .mt(px(4.0))
+                                        .h(px(32.0))
+                                        .pt(px(4.0))
                                         .pl(px(8.0))
                                         .flex()
                                         .items_center()
@@ -14753,10 +13316,9 @@ impl Waku {
                                         })
                                         .on_activation_app(move |_, cx| {
                                             let _ = toggle_waku.update(cx, |this, cx| {
-                                                let id = (key, section);
-                                                if !this.boss_ui.goals_history_expanded.remove(&id)
+                                                if !this.boss_ui.goals_history_expanded.remove(&key)
                                                 {
-                                                    this.boss_ui.goals_history_expanded.insert(id);
+                                                    this.boss_ui.goals_history_expanded.insert(key);
                                                 }
                                                 cx.notify();
                                             });

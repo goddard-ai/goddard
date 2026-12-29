@@ -400,7 +400,8 @@ fn session_date_group(timestamp: u64, dates: SidebarDateContext) -> SessionDateG
     }
 }
 
-fn session_group_header(theme: &Theme, height: f32) -> Div {
+#[track_caller]
+pub(super) fn session_group_header(theme: &Theme, height: f32) -> Div {
     div()
         .h(px(height))
         .px(px(SIDEBAR_ROW_PADDING))
@@ -785,6 +786,54 @@ const SIDEBAR_ROW_GUTTER: f32 = 8.0;
 // Move the row edges outward while keeping their contents in the same columns.
 pub(super) const SIDEBAR_ROW_HIGHLIGHT_OUTSET: f32 = 2.0;
 pub(super) const SIDEBAR_ROW_PADDING: f32 = 8.0 + SIDEBAR_ROW_HIGHLIGHT_OUTSET;
+
+/// Shared geometry for task buttons in the sidebar and Boss Tasks.
+#[track_caller]
+pub(super) fn task_row_frame(id: SharedString, height: Pixels) -> Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .w_full()
+        .min_w_0()
+        .px(px(SIDEBAR_ROW_PADDING))
+        .h(height)
+        .py(px(NavigationRow::STANDARD.inset))
+        .rounded(px(9.0))
+        .cursor_default()
+}
+
+/// Keep the gap outside the hit area but inside the virtual list's measured item.
+#[track_caller]
+pub(super) fn task_list_item(row: impl IntoElement) -> Div {
+    div()
+        .relative()
+        .w_full()
+        .pb(px(SIDEBAR_SESSION_ROW_GAP))
+        .child(row)
+}
+
+#[track_caller]
+pub(super) fn task_row_title(theme: &Theme) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .whitespace_normal()
+        .line_clamp(1)
+        .text_overflow(gpui::TextOverflow::Truncate("...".into()))
+        .ui_text(TextRole::RowTitle)
+        .text_color(theme.text)
+}
+
+#[track_caller]
+pub(super) fn task_row_detail() -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.0))
+        .min_h(sp(15.0))
+        .ui_text(TextRole::Detail)
+}
+
 const BOSS_SIDEBAR_ROW_GAP: f32 = NavigationRow::AVATAR_GAP;
 const SIDEBAR_GROUP_ICON_WIDTH: f32 = 14.0;
 const SIDEBAR_GROUP_ICON_GAP: f32 = 5.0;
@@ -7752,10 +7801,12 @@ impl Waku {
         let menu = self.menu_handle(format!("session-{session_id}"), cx);
         let row_focus = menu.trigger_focus_handle().clone();
         let keyboard_menu = menu.clone();
-        let row = div()
-            .id(SharedString::from(format!("session-{}", session.id)))
+        let row = task_row_frame(
+            SharedString::from(format!("session-{}", session.id)),
+            self.sidebar_session_height(session_id),
+        );
+        let row = row
             .debug_selector(|| format!("session-row-{}", session.id))
-            .relative()
             // GPUI also reports hover after layout moves a row under a
             // stationary pointer, so the actions can take space on the next frame.
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -7767,14 +7818,7 @@ impl Waku {
                 this.set_transcript_preload_hover(session_id, *hovered, cx);
                 cx.notify();
             }))
-            .w_full()
-            .min_w_0()
             .pl(px(left_padding))
-            .pr(px(SIDEBAR_ROW_PADDING))
-            .h(self.sidebar_session_height(session_id))
-            .py(px(NavigationRow::STANDARD.inset))
-            .rounded(px(9.0))
-            .cursor_default()
             .sidebar_selection(&theme, selected, multi_selected)
             .child(self.render_session_row_body(
                 session_id,
@@ -8137,11 +8181,7 @@ impl Waku {
             )
         };
 
-        div()
-            .relative()
-            .w_full()
-            .pb(px(SIDEBAR_SESSION_ROW_GAP))
-            .child(row)
+        task_list_item(row)
             // Keep the outline visible over selection and bridge only gaps within the group.
             .when(connects_above || connects_below, |element| {
                 let color = theme.text.opacity(0.16);
@@ -8690,16 +8730,9 @@ impl Waku {
                 .child(rename_input)
                 .into_any_element()
         } else {
-            div()
+            task_row_title(&theme)
                 .id(SharedString::from(format!("session-title-{session_id}")))
                 .debug_selector(|| format!("session-title-{session_id}"))
-                .flex_1()
-                .min_w_0()
-                .whitespace_normal()
-                .line_clamp(1)
-                .text_overflow(gpui::TextOverflow::Truncate("...".into()))
-                .ui_text(TextRole::RowTitle)
-                .text_color(theme.text)
                 .when(interactive, |title| {
                     title.on_click(cx.listener(
                         move |this, event: &gpui::ClickEvent, window, cx| {
@@ -8849,12 +8882,7 @@ impl Waku {
                 )
             })
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.0))
-                    .min_h(sp(15.0))
-                    .ui_text(TextRole::Detail)
+                task_row_detail()
                     .when_some(model_detail, |element, label| {
                         element
                             .child(provider_mark(session.provider, 12.5, theme.text_tertiary))

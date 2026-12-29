@@ -3170,6 +3170,9 @@ boss.goals_status_attention: 请求关注
 boss.goals_status_finishing: 收尾中
 boss.goals_status_unavailable: 状态不可用
 boss.goals_status_finished: 已结束
+boss.goals_open_count: "%{count} 项未完成"
+boss.goals_no_coordinator: 协调员不可用
+boss.goals_waiting_boss: 等待 Boss 审核
 boss.goals_section_finished: 已结束
 boss.goals_section_pending: 待处理
 boss.goals_section_blocked: 已阻塞

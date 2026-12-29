@@ -39,8 +39,7 @@ use presentation::{boss_empty_state, boss_input};
 #[cfg(test)]
 pub(crate) use sidebar_rows::job_title_icon_paths;
 pub(super) use sidebar_rows::{
-    BOSS_EMPLOYEE_AVATAR, BOSS_EMPLOYEE_ROW_HEIGHT, boss_employee_avatar_element,
-    boss_employee_row_element, boss_sidebar_label, job_title_icon,
+    BOSS_EMPLOYEE_AVATAR, boss_employee_row_element, boss_sidebar_label, job_title_icon,
 };
 use sidebar_rows::{boss_employee_plan_chips, boss_queue_detail};
 use submission::ChatRetryPayload;
@@ -578,8 +577,7 @@ pub(super) struct BossUi {
     pub chat_page_loading: HashSet<DaemonKey>,
     pub chat_page_failed: HashSet<DaemonKey>,
     pub(super) outcome_rows: HashMap<DaemonKey, Arc<Vec<BossOutcomeRow>>>,
-    /// The Goals panel's single virtualized scroll surface. Fold and history
-    /// choices are honored per Boss daemon across snapshots.
+    /// One scroll surface for active tasks and finished history.
     pub(super) goals_list: ListState,
     pub(super) commits: super::boss_commits::BossCommits,
     pub(super) goals_scrollbar: Rc<ScrollbarState>,
@@ -588,27 +586,13 @@ pub(super) struct BossUi {
     pub(super) goals_reveal: Option<(DaemonKey, Uuid)>,
     /// Selected project per Tasks host; no entry means all projects.
     pub(super) goals_project: HashMap<DaemonKey, Uuid>,
-    /// Normalized title query, mirrored from the search input on edits.
+    /// Normalized task or employee query, mirrored from the search input on edits.
     pub(super) goals_query: String,
     pub(super) task_handoffs: HashMap<DaemonKey, super::boss_task_handoffs::TaskHandoffView>,
-    pub(super) goals_collapsed: HashSet<(DaemonKey, BossGoalSection)>,
-    /// Daemons whose Pending section was seeded collapsed — the fold is a
-    /// first-visit default; toggles after that win freely.
-    pub(super) goals_collapsed_seeded: HashSet<DaemonKey>,
-    /// Sections whose age-folded rows the user revealed — honored per Boss
-    /// daemon and section across snapshots.
-    pub(super) goals_history_expanded: HashSet<(DaemonKey, BossGoalSection)>,
-    /// Outcome rows the user opened for assignment detail — honored per
-    /// Boss daemon across snapshots and section moves.
-    pub(super) goals_row_expanded: HashSet<(DaemonKey, Uuid)>,
-    /// A stable focus handle per focusable Goals item — outcome row,
-    /// expanded attempt entry, or section header — keyed by each item's
-    /// stable id. A row changing sections remounts between the two
-    /// virtualized lists; sharing one handle keeps `Window`'s focus on
-    /// the same element across the move, and seeding it into the list's
-    /// item records keeps a focused item rendering while it sits outside
-    /// the painted range. Handles are pruned as items leave the panel.
-    pub(super) goals_focus_handles: HashMap<(DaemonKey, String), FocusHandle>,
+    /// Only finished history can be folded. Open tasks stay visible regardless of age.
+    pub(super) goals_history_expanded: HashSet<DaemonKey>,
+    /// An outcome retains keyboard focus as it moves between sections.
+    pub(super) goals_focus_handles: HashMap<(DaemonKey, Uuid), FocusHandle>,
     pub projects: HashMap<Uuid, Project>,
     pub hosts: Vec<DaemonKey>,
     pub managed: HashSet<Uuid>,
@@ -841,10 +825,7 @@ impl Default for BossUi {
             goals_project: HashMap::new(),
             goals_query: String::new(),
             task_handoffs: HashMap::new(),
-            goals_collapsed: HashSet::new(),
-            goals_collapsed_seeded: HashSet::new(),
             goals_history_expanded: HashSet::new(),
-            goals_row_expanded: HashSet::new(),
             goals_focus_handles: HashMap::new(),
             projects: HashMap::new(),
             hosts: Vec::new(),
@@ -949,15 +930,6 @@ struct WireBossBucket {
     purpose: String,
 }
 
-/// A Tasks panel section in display order.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(super) enum BossGoalSection {
-    Pending,
-    Blocked,
-    InProgress,
-    Finished,
-}
-
 /// One daemon-owned outcome prepared for the Tasks panel — the durable
 /// record plus the roster members linked to it. The panel lists outcomes
 /// only: an assignment without `Assignment::outcome_id` produces no row,
@@ -967,6 +939,9 @@ pub(super) struct BossOutcomeRow {
     /// The durable record — outcome text, stored state, recorded waits,
     /// handoffs, and the chronological assignment history.
     pub outcome: waku_protocol::boss::BossOutcome,
+    /// Original request's side chat, resolved once per host snapshot.
+    pub coordinator: Option<Uuid>,
+    pub request_project: Option<Uuid>,
     /// Members linked by `Assignment::outcome_id` — live roster records
     /// first, then retired ones, each in roster order. Live records drive
     /// the status join; expired and retired ones still classify their
@@ -1024,21 +999,13 @@ pub(super) struct BossEmployeePlanRecovery {
     pub retry: bool,
 }
 
-/// One employee row's prepared paint data — the Employees tab paints it
-/// through `boss_employee_row_element` while an expanded outcome's member
-/// list paints the sidebar-styled `boss_goal_employee_element` in the
-/// right panel, so both surfaces resolve the same record the same way.
+/// The Employees tab's prepared row.
 pub(super) struct BossEmployeeRow {
-    /// Element-id slot — "page" on the Employees tab, the outcome's
-    /// `outcome:session:generation` entry key inside an expanded row —
-    /// keeps the id unique when one employee shows on both surfaces.
     pub slot: String,
     /// The row's activation destination.
     pub session_id: Uuid,
     pub avatar: BossEmployeeAvatar,
     pub name: String,
-    /// Employee rows keep the job title here; outcome rows lead with it
-    /// and append their attempt and finisher context.
     pub detail: String,
     pub job_icon: &'static str,
     pub project: Option<String>,
@@ -1049,18 +1016,54 @@ pub(super) struct BossEmployeeRow {
     /// The sidebar-style status marker — icon path and whether it spins,
     /// colored by `status`.
     pub status_marker: Option<(&'static str, bool)>,
-    /// Boss-flagged attention — the sidebar row's unread dot beside the
-    /// status marker.
-    pub attention: bool,
     /// Virtualized rows keep a persistent focus handle so a remount
     /// across sections holds focus; the page list's tab stop is `None`.
     pub focus: Option<FocusHandle>,
     /// Rows without a resolvable session stay inert — no pointer, tab
     /// stop, or activation.
     pub navigable: bool,
-    /// Nested under an outcome row — indented past its marker column.
-    pub nested: bool,
     pub aria: Option<String>,
+}
+
+/// Prefer the recorded origin even after a different coordinator takes over.
+/// Older outcomes can still be linked by assignment history or a chat event.
+/// Do not infer ownership from a title, project, or the current Boss session.
+fn outcome_coordinators(state: &BossState) -> HashMap<Uuid, Uuid> {
+    let requests: HashMap<_, _> = state
+        .chat_requests
+        .iter()
+        .filter_map(|r| Some((r.id, r.coordinator_session?)))
+        .collect();
+    let owners: HashMap<_, _> = state
+        .chat_requests
+        .iter()
+        .filter_map(|r| Some((r, r.coordinator_session?)))
+        .flat_map(|(r, session)| r.employees.iter().map(move |&id| (id, session)))
+        .collect();
+    let mut links = HashMap::new();
+    for outcome in &state.outcomes {
+        if let Some(session) = outcome.reminder_coordinator.or_else(|| {
+            outcome
+                .assignments
+                .iter()
+                .find_map(|a| owners.get(&a.session).copied())
+        }) {
+            links.insert(outcome.id, session);
+        }
+    }
+    for employee in state.employees.iter().chain(state.retired_employees.iter()) {
+        if let (Some(link), Some(&session)) =
+            (&employee.assignment, owners.get(&employee.session_id))
+        {
+            links.entry(link.outcome_id).or_insert(session);
+        }
+    }
+    for event in &state.chat_events {
+        if let (Some(id), Some(&session)) = (event.outcome_id, requests.get(&event.request_id)) {
+            links.entry(id).or_insert(session);
+        }
+    }
+    links
 }
 
 /// An outcome's attention flag and the newest stamp among its evidence —
@@ -1414,6 +1417,12 @@ impl Waku {
                 finalized_plan_host = Some(key);
             }
             let queue_rank = boss_queue_ranks(&state);
+            let coordinators = outcome_coordinators(&state);
+            let request_projects: HashMap<_, _> = state
+                .chat_requests
+                .iter()
+                .filter_map(|r| Some((r.coordinator_session?, r.project_id?)))
+                .collect();
             let rows = Arc::new(
                 state
                     .outcomes
@@ -1436,7 +1445,11 @@ impl Waku {
                             .collect();
                         let (attention, attention_at) =
                             boss_outcome_attention(outcome, &members, &state.chains);
+                        let coordinator = coordinators.get(&outcome.id).copied();
                         BossOutcomeRow {
+                            coordinator,
+                            request_project: coordinator
+                                .and_then(|id| request_projects.get(&id).copied()),
                             attention,
                             attention_at,
                             outcome: outcome.clone(),

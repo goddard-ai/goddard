@@ -1,0 +1,1 @@
+- In Boss Chat’s Tasks panel, select a task to open its coordinator directly. Open tasks stay visible and show what they’re waiting for.

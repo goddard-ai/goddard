@@ -3219,6 +3219,9 @@ boss.goals_status_attention: 確認を求めています
 boss.goals_status_finishing: 終了処理中
 boss.goals_status_unavailable: 状態を取得できません
 boss.goals_status_finished: 終了
+boss.goals_open_count: "未完了 %{count} 件"
+boss.goals_no_coordinator: コーディネーターを利用できません
+boss.goals_waiting_boss: Boss の確認待ち
 boss.goals_section_finished: 終了
 boss.goals_section_pending: 保留中
 boss.goals_section_blocked: ブロック中

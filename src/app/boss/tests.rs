@@ -989,6 +989,43 @@ fn outcome(id: u128) -> waku_protocol::boss::BossOutcome {
     }
 }
 
+#[test]
+fn tasks_keep_the_original_coordinator_and_resolve_legacy_assignments() {
+    let mut state = deliverable_state(0, None);
+    let original = Uuid::from_u128(11);
+    let supervisor = Uuid::from_u128(12);
+    let employee = Uuid::from_u128(13);
+    state.chat_requests.push(
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::from_u128(14),
+            "version": 1,
+            "status": "completed",
+            "bossSessions": [supervisor],
+            "coordinatorSession": supervisor,
+            "employees": [employee]
+        }))
+        .unwrap(),
+    );
+    let mut first = outcome(1);
+    first.reminder_coordinator = Some(original);
+    first.assignments.push(settled_row(
+        13,
+        waku_protocol::boss::AssignmentVerdict::Finished,
+        false,
+    ));
+    let mut legacy = outcome(2);
+    legacy.assignments.clone_from(&first.assignments);
+    // Even with the same title, the third task has no known owner.
+    state.outcomes = vec![first, legacy, outcome(3)];
+    assert_eq!(
+        outcome_coordinators(&state),
+        HashMap::from([
+            (Uuid::from_u128(1), original),
+            (Uuid::from_u128(2), supervisor),
+        ])
+    );
+}
+
 fn settled_row(
     session: u128,
     verdict: waku_protocol::boss::AssignmentVerdict,

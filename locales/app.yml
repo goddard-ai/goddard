@@ -6872,6 +6872,12 @@ boss.goals_status_unavailable:
   en: Status unavailable
 boss.goals_status_finished:
   en: Finished
+boss.goals_open_count:
+  en: "%{count} open"
+boss.goals_no_coordinator:
+  en: Coordinator unavailable
+boss.goals_waiting_boss:
+  en: Waiting for Boss to review
 boss.goals_section_finished:
   en: Finished
 boss.goals_section_pending:
