@@ -1,3 +1,5 @@
+import { backupProjects } from './merge-submit-backup'
+import { BackupPicker } from './merge-submit-backup-picker'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { appearanceIcons } from './appearance-icons'
 import { InboxIcon } from './github-inbox-icons'
@@ -214,7 +216,8 @@ export function CommandPalette({
   const [commit, setCommit] = useState<PaletteGit['commit']>(null)
   const [query, setQuery] = useState('')
   const locale = useContext(DesktopLanguage)
-  // Keep the exact host and checkout that were shown when entering the removal list.
+  // Keep the exact host and checkout shown when entering either project list.
+  const [backup, setBackup] = useState<SyncProject[]>()
   const [removals, setRemovals] = useState<SyncProject[]>([])
   const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts' | 'issue-project' | 'issue-template'>('main')
   const [picker, setPicker] = useState<{
@@ -326,7 +329,7 @@ export function CommandPalette({
     startSync ? syncContext() : null,
   )
   const searchTranscript =
-    !scriptPickerOpen && !browseWorktrees && !syncPicker && !!normalizedNeedle && !titleMatches.length
+    !scriptPickerOpen && !browseWorktrees && !syncPicker && !backup && !!normalizedNeedle && !titleMatches.length
   const jobs = paletteSearchJobs(
     client,
     searchTranscript ? candidates : [],
@@ -690,6 +693,10 @@ export function CommandPalette({
           onClose()
           onOpenProject()
         }, 'add project directory folder')
+      if (sync.projects.some(project => !project.temporary))
+        add('configure-backup', desktopText(locale, 'command_palette.configure_backup'), undefined, 0,
+          () => setBackup(backupProjects(sync.projects, projectOrder(sync.selectedProject))),
+          'git remote push backup merge submit project qa branch', undefined, 'git_branch')
       if (sync.projects.length)
         add('remove-project', desktopText(locale, 'command_palette.remove_project'), undefined, 0, () => {
           const order = projectOrder(sync.selectedProject)
@@ -1075,7 +1082,7 @@ export function CommandPalette({
         : Math.min(selected, Math.max(0, results.length - 1))
   useEffect(() => {
     input.current?.focus()
-  }, [mode, syncPicker, browseWorktrees, scriptPickerOpen])
+  }, [mode, syncPicker, backup, browseWorktrees, scriptPickerOpen])
   const highlighted = results[index]?.id
   // Snapshot the actual highlight (including the default first result) when
   // a batch arrives. Arrow keys alone should never reorder existing rows.
@@ -1102,6 +1109,9 @@ export function CommandPalette({
       }}
     />
   )
+  if (backup)
+    return <BackupPicker projects={backup} home={sync.home} notify={sync.notify} close={onClose}
+      back={() => setBackup(undefined)} />
   if (syncPicker)
     return (
       <SyncPicker

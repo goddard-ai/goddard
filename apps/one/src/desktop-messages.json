@@ -324,6 +324,111 @@
     "ja": "ブランチを同期するプロジェクトを選択…",
     "zh-CN": "选择要同步分支的项目…"
   },
+  "command_palette.configure_backup": {
+    "en": "Configure Merge Submit Backup…",
+    "ja": "Configure Merge Submit Backup…",
+    "zh-CN": "Configure Merge Submit Backup…"
+  },
+  "command_palette.backup_projects": {
+    "en": "Select a project to back up…",
+    "ja": "Select a project to back up…",
+    "zh-CN": "Select a project to back up…"
+  },
+  "command_palette.backup_remotes": {
+    "en": "Select a backup remote…",
+    "ja": "Select a backup remote…",
+    "zh-CN": "Select a backup remote…"
+  },
+  "command_palette.backup_branch": {
+    "en": "Type a remote backup branch name…",
+    "ja": "Type a remote backup branch name…",
+    "zh-CN": "Type a remote backup branch name…"
+  },
+  "command_palette.backup_review": {
+    "en": "Review backup to %{target}",
+    "ja": "Review backup to %{target}",
+    "zh-CN": "Review backup to %{target}"
+  },
+  "command_palette.backup_confirm": {
+    "en": "Back up to %{target}?",
+    "ja": "Back up to %{target}?",
+    "zh-CN": "Back up to %{target}?"
+  },
+  "command_palette.backup_confirm_detail": {
+    "en": "%{project} · %{source} → %{target}\n%{repository}\n\nAfter Merge Submit succeeds, Goddard will push the landed commit and any earlier commits the backup branch is missing. Use a dedicated backup branch.",
+    "ja": "%{project} · %{source} → %{target}\n%{repository}\n\nAfter Merge Submit succeeds, Goddard will push the landed commit and any earlier commits the backup branch is missing. Use a dedicated backup branch.",
+    "zh-CN": "%{project} · %{source} → %{target}\n%{repository}\n\nAfter Merge Submit succeeds, Goddard will push the landed commit and any earlier commits the backup branch is missing. Use a dedicated backup branch."
+  },
+  "command_palette.backup_enable": {
+    "en": "Enable backup",
+    "ja": "Enable backup",
+    "zh-CN": "Enable backup"
+  },
+  "command_palette.backup_enabled": {
+    "en": "Merge Submit backup enabled",
+    "ja": "Merge Submit backup enabled",
+    "zh-CN": "Merge Submit backup enabled"
+  },
+  "command_palette.backup_disabled": {
+    "en": "Merge Submit backup turned off",
+    "ja": "Merge Submit backup turned off",
+    "zh-CN": "Merge Submit backup turned off"
+  },
+  "command_palette.backup_complete": {
+    "en": "Backed up %{sha}",
+    "ja": "Backed up %{sha}",
+    "zh-CN": "Backed up %{sha}"
+  },
+  "command_palette.backup_edit": {
+    "en": "Edit backup to %{target}",
+    "ja": "Edit backup to %{target}",
+    "zh-CN": "Edit backup to %{target}"
+  },
+  "command_palette.backup_disable": {
+    "en": "Turn off backup",
+    "ja": "Turn off backup",
+    "zh-CN": "Turn off backup"
+  },
+  "command_palette.backup_retry": {
+    "en": "Retry backup of %{sha}",
+    "ja": "Retry backup of %{sha}",
+    "zh-CN": "Retry backup of %{sha}"
+  },
+  "command_palette.backup_last": {
+    "en": "Last backed up %{sha}",
+    "ja": "Last backed up %{sha}",
+    "zh-CN": "Last backed up %{sha}"
+  },
+  "command_palette.backup_no_commit": {
+    "en": "none yet",
+    "ja": "none yet",
+    "zh-CN": "none yet"
+  },
+  "command_palette.backup_reconfirm": {
+    "en": "Destination changed · confirm again",
+    "ja": "Destination changed · confirm again",
+    "zh-CN": "Destination changed · confirm again"
+  },
+  "command_palette.backup_unfinished": {
+    "en": "The previous attempt has no confirmed result",
+    "ja": "The previous attempt has no confirmed result",
+    "zh-CN": "The previous attempt has no confirmed result"
+  },
+  "command_palette.backup_unavailable": {
+    "en": "Merge Submit backup is unavailable on this daemon",
+    "ja": "Merge Submit backup is unavailable on this daemon",
+    "zh-CN": "Merge Submit backup is unavailable on this daemon"
+  },
+  "command_palette.backup_no_remotes": {
+    "en": "No backup remotes available",
+    "ja": "No backup remotes available",
+    "zh-CN": "No backup remotes available"
+  },
+  "command_palette.backup_no_remotes_hint": {
+    "en": "Configure a Git remote with a single push URL",
+    "ja": "Configure a Git remote with a single push URL",
+    "zh-CN": "Configure a Git remote with a single push URL"
+  },
   "command_palette.code_block_project_placeholder": {
     "en": "Select a project to run in…",
     "ja": "実行するプロジェクトを選択…",
@@ -388,6 +493,11 @@
     "en": "Recently sent prompts",
     "ja": "最近送信したプロンプト",
     "zh-CN": "最近发送的提示"
+  },
+  "command_palette.loading_sessions": {
+    "en": "Loading terminal sessions…",
+    "ja": "ターミナルセッションを読み込み中…",
+    "zh-CN": "正在加载终端会话…"
   },
   "file_finder.loading": {
     "en": "Loading files…",

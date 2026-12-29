@@ -1,0 +1,1 @@
+- One adds Configure Merge Submit Backup to the command palette, with destination review, pending backup retries and an option to turn backups off.

@@ -278,6 +278,8 @@ const keys = [
   'issue.created',
   'issue.created_numbered',
   'issue.view',
+  'command_palette.configure_backup',
+  'command_palette.loading_sessions',
   'command_palette.new_github_issue',
   'command_palette.issue_project_placeholder',
   'command_palette.issue_template_placeholder',
@@ -1223,14 +1225,16 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
+      !key.startsWith('command_palette.backup_') &&
       !/^(app_close\.|terminal\.|status_markers\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
       )
     )
       continue
     const en = (app[key] as { en: string }).en
-    // The Rust catalogs currently ship some chat introductions and queue hints in English only.
-    const fallback = key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined
+    // The Rust catalogs currently ship backup commands, some chat introductions and queue hints in English only.
+    const fallback = key === 'command_palette.configure_backup' || key.startsWith('command_palette.backup_') ||
+      key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined
     const japanese = ja[key] ?? fallback
     const chinese = zh[key] ?? fallback
     if (typeof en !== 'string' || typeof japanese !== 'string' || typeof chinese !== 'string')
