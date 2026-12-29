@@ -15,10 +15,14 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
     var expectedFind = [("Recovered", 0), ("covered", 1), ("covered", 0), ("covered", 1)]
+    var stage = "startup"
     var finished = false
     var failure: String?
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard !finished, let body = message.body as? [String: Any] else { return }
+        if body["type"] as? String == "stage", let name = body["name"] as? String {
+            stage = name
+        }
         if body["type"] as? String == "resize", let cols = body["cols"] as? Int {
             message.webView?.evaluateJavaScript("window.gridCols = \(cols); true")
         }
@@ -46,6 +50,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 return
             }
             expectedFind.removeFirst()
+            stage = expectedFind.isEmpty ? "history selection" : "find (\(expectedFind.count) replies left)"
             let script: String
             switch expectedFind.count {
             case 3:
@@ -122,6 +127,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                                 pane.scrollHeight > pane.clientHeight &&
                                 pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 1;
                             if (window.failDecode) {
+                                window.webkit.messageHandlers.terminal.postMessage({type:'stage', name:'wide history rollover'});
                                 // Overflow Ghostty's page budget in a wide pane between paints.
                                 for (let i = 0; i < 16; i++) {
                                     const lines = Array.from({ length: 1000 }, (_, n) => 'roll-' + (1000 * i + n));
@@ -148,6 +154,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                                 checkReconnect();
                             }
                             function checkReconnect() {
+                                window.webkit.messageHandlers.terminal.postMessage({type:'stage', name:'reconnect replay'});
                                 // A daemon replay can arrive before the renderer gets another frame.
                                 window.terminalReset();
                                 window.terminalWrite(btoa('replay-start' + '\\r\\nreplayed'.repeat(100) + 'replay-end'));
@@ -186,6 +193,7 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
             finished = true
         }
         if body["type"] as? String == "ready" {
+            stage = "input and worker search"
             guard let cols = body["cols"] as? Int, let rows = body["rows"] as? Int,
                   cols > 0, rows > 0, let webView = message.webView else {
                 failure = "Terminal dimensions were invalid."
@@ -347,6 +355,9 @@ func checkTerminal(_ html: String, failDecode: Bool) {
     // An offscreen WKWebView suspends animation frames. Let WTerm flush its grid.
     config.userContentController.addUserScript(WKUserScript(source: """
         window.addEventListener('error', event => {
+            window.webkit.messageHandlers.terminal.postMessage({
+                type: 'error', message: event.message || 'Unexpected terminal script error.'
+            });
         });
         window.failDecode = \(failDecode);
         window.requestAnimationFrame = callback => setTimeout(() => callback(performance.now()), 16);
@@ -362,7 +373,9 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         RunLoop.current.run(until: Date().addingTimeInterval(0.025))
     }
     if !smoke.finished || smoke.failure != nil {
-        FileHandle.standardError.write(Data(((smoke.failure ?? "Terminal smoke check timed out.") + "\n").utf8))
+        let mode = failDecode ? "wide" : "standard"
+        let reason = smoke.failure ?? "Timed out"
+        FileHandle.standardError.write(Data("\(reason) (\(mode) terminal, \(smoke.stage))\n".utf8))
         exit(1)
     }
     guard smoke.mouse == ["\u{1b}[<35;1;1M", "\u{1b}[<35;1;3M", "\u{1b}[<0;1;1M",
