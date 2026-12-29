@@ -59,34 +59,17 @@ function AppIcon({ bundleId }: { bundleId: string }) {
   return icon ? <img alt="" className={styles.icon} src={icon} /> : <div className={styles.icon} />
 }
 
-export function ComputerSettingsPage({
-  client,
-  local,
-  values,
-  rows,
-  searching,
-  pending,
-  failed,
-  update,
-}: {
-  client: WakuClient
-  local: boolean
-  values: ReturnType<typeof computerValues>
-  rows: ReturnType<typeof matchingComputerRows>
-  searching: boolean
-  pending: boolean
-  failed: boolean
-  update(edit?: ComputerEdit): Promise<boolean | undefined>
-}) {
+// A search can place the permission controls in two sections. They share
+// one passive probe and one in-flight guard for explicit permission requests.
+export function useComputerPermissions(client: WakuClient | null) {
   const [permissions, setPermissions] = useState<ComputerPermissions | null>(null)
   const [checking, setChecking] = useState(false)
   const [error, setError] = useState(false)
-  const [confirm, setConfirm] = useState<ComputerAppGrant | null>(null)
   const generation = useRef(0)
   const inFlight = useRef(false)
 
   async function check(prompt: boolean) {
-    if (!local || inFlight.current) return
+    if (!client || inFlight.current) return
     const owner = generation.current
     inFlight.current = true
     setChecking(true)
@@ -107,12 +90,40 @@ export function ComputerSettingsPage({
     }
   }
   useEffect(() => {
-    void check(false)
+    setPermissions(null)
+    setChecking(false)
+    setError(false)
+    if (client) void check(false)
     return () => {
       generation.current++
       inFlight.current = false
     }
-  }, [client, local])
+  }, [client])
+
+  return { permissions, checking, error, generation, check }
+}
+
+export function ComputerSettingsPage({
+  probe,
+  local,
+  values,
+  rows,
+  searching,
+  pending,
+  failed,
+  update,
+}: {
+  probe: ReturnType<typeof useComputerPermissions>
+  local: boolean
+  values: ReturnType<typeof computerValues>
+  rows: ReturnType<typeof matchingComputerRows>
+  searching: boolean
+  pending: boolean
+  failed: boolean
+  update(edit?: ComputerEdit): Promise<boolean | undefined>
+}) {
+  const [confirm, setConfirm] = useState<ComputerAppGrant | null>(null)
+  const { permissions, checking, error, generation, check } = probe
 
   async function toggle() {
     const owner = generation.current
@@ -122,6 +133,8 @@ export function ComputerSettingsPage({
   }
 
   const selected =
+    !searching &&
+    rows.apps &&
     confirm &&
     values.apps.find((app) => app.bundleId === confirm.bundleId && app.appName === confirm.appName)
   useEffect(() => {
@@ -208,28 +221,29 @@ export function ComputerSettingsPage({
           <div className={styles.header}>
             <Label name="apps" />
           </div>
-          {values.apps.length === 0 && (
+          {!searching && values.apps.length === 0 && (
             <div className={styles.empty}>
               No apps are always allowed. Task-scoped grants stay in memory only
             </div>
           )}
-          {values.apps.map((app) => (
-            <div key={app.bundleId} className={styles.app}>
-              {local && <AppIcon bundleId={app.bundleId} />}
-              <div className={page.info}>
-                <div className={styles.name}>{app.appName}</div>
-                <div className={styles.identifier}>{app.bundleId}</div>
+          {!searching &&
+            values.apps.map((app) => (
+              <div key={app.bundleId} className={styles.app}>
+                {local && <AppIcon bundleId={app.bundleId} />}
+                <div className={page.info}>
+                  <div className={styles.name}>{app.appName}</div>
+                  <div className={styles.identifier}>{app.bundleId}</div>
+                </div>
+                <Action
+                  type="button"
+                  disabled={pending}
+                  aria-label={'Revoke access for ' + app.appName}
+                  onClick={() => setConfirm(app)}
+                >
+                  Revoke
+                </Action>
               </div>
-              <Action
-                type="button"
-                disabled={pending}
-                aria-label={'Revoke access for ' + app.appName}
-                onClick={() => setConfirm(app)}
-              >
-                Revoke
-              </Action>
-            </div>
-          ))}
+            ))}
         </section>
       )}
       {failed && (

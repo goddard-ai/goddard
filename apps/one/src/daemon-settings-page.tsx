@@ -31,8 +31,8 @@ import { BuildCard } from './build-card'
 import { buildLabel, debugBuildRows, type ListenerMode } from './daemon-settings'
 import { ListenerSettings, useListenerDraft } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
-import { ComputerSettingsPage } from './computer-settings-page'
-import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
+import { ComputerSettingsPage, useComputerPermissions } from './computer-settings-page'
+import { computerValues, editComputerSettings, computerResults, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
 import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -390,8 +390,8 @@ export function DaemonSettingsPage({
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
   const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
-  const computerRows = matchingComputerRows(query, !external)
-  const computerVisible = !!computer && Object.values(computerRows).some(Boolean)
+  const computerGroups = computer ? computerResults(query, !external) : []
+  const computerVisible = computerGroups.length > 0
   const locale = useContext(DesktopLanguage)
   const general = desktopText(locale, 'settings.general')
   const generalCards = generalGitCards(locale, query)
@@ -460,6 +460,7 @@ export function DaemonSettingsPage({
   }, [showProviders])
   useEffect(() => () => providerTerminals.dismissUnstarted(), [providerTerminals, client])
   const showComputerPage = shows('computer')
+  const probe = useComputerPermissions(showComputerPage && !external ? client : null)
   const showExperimentsPage = shows('experiments')
   useEffect(() => {
     // A palette link may arrive before this dialog's own settings read.
@@ -477,7 +478,7 @@ export function DaemonSettingsPage({
   const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
   function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
     // A single editor must retain its draft even when its rank changes.
-    const split = item === 'general' || item === 'terminal' || item === 'experiments'
+    const split = item === 'general' || item === 'terminal' || item === 'experiments' || item === 'computer'
     results.push({ page: item, source, body, key: split ? item + '-' + source : item })
   }
   const gitGroup = desktopText(locale, 'settings.group_git')
@@ -863,21 +864,26 @@ export function DaemonSettingsPage({
         query={query}
       />,
     )
-  if (showComputerPage && computer && client)
-    add(
-      'computer',
-      panelSource('computer'),
-      <ComputerSettingsPage
-        client={client}
-        local={!external}
-        values={computer}
-        rows={computerRows}
-        searching={!!query.trim()}
-        pending={switches.pending}
-        failed={switches.failed === 'computer'}
-        update={switches.update}
-      />,
-    )
+  if (showComputerPage && computer && client) {
+    const permissions = computerGroups.find(({ rows }) =>
+      rows.access || rows.screenRecording || rows.accessibility)
+    for (const { source, rows } of computerGroups) {
+      add(
+        'computer',
+        source,
+        <ComputerSettingsPage
+          probe={{ ...probe, error: probe.error && source === permissions?.source }}
+          local={!external}
+          values={computer}
+          rows={rows}
+          searching={searching}
+          pending={switches.pending}
+          failed={switches.failed === 'computer' && source === computerGroups[0]?.source}
+          update={switches.update}
+        />,
+      )
+    }
+  }
   if (shows('jev'))
     add(
       'jev',

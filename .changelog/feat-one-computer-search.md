@@ -1,0 +1,1 @@
+- In One, Computer Use search prioritizes matching controls and keeps app names and revoke actions on the full settings page.

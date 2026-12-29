@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import {
+  computerResults,
   computerValues,
   editComputerSettings,
   matchingComputerRows,
@@ -99,4 +100,35 @@ test('permission rechecks are passive and only explicit actions request access',
     { type: 'probeComputerPermissions', prompt: false },
     { type: 'probeComputerPermissions', prompt: true },
   ])
+})
+
+test('Computer Use search ranks direct hits ahead of controls matching only the page name', () => {
+  const results = computerResults('Computer Use', true)
+  expect(results.map((group) => group.source)).toEqual(['setting', 'page'])
+  const names = results.map(({ rows }) =>
+    Object.keys(rows).filter((key) => rows[key as keyof typeof rows]),
+  )
+  expect(names).toEqual([
+    ['enabled', 'access'],
+    ['screenRecording', 'accessibility', 'apps'],
+  ])
+  expect(computerResults('computer recording', true)).toEqual([
+    { source: 'setting', rows: matchingComputerRows('recording', true) },
+  ])
+  expect(computerResults('computer nonexistent', true)).toEqual([])
+})
+
+test('Computer Use search omits empty headings and unavailable permissions', () => {
+  expect(computerResults('', true)).toEqual([
+    { source: 'setting', rows: matchingComputerRows('', true) },
+  ])
+  expect(computerResults('computer recording', false)).toEqual([])
+  const remote = computerResults('computer', false)
+  expect(remote.map(({ rows }) => [rows.enabled, rows.apps])).toEqual([
+    [true, false],
+    [false, true],
+  ])
+  for (const { rows } of remote) {
+    expect(rows.access || rows.accessibility || rows.screenRecording).toBe(false)
+  }
 })

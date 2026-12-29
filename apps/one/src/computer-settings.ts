@@ -1,3 +1,4 @@
+import { settingSource, type MatchSource } from './settings-search'
 import type { ComputerAppGrant, DaemonSettings, WakuClient } from '@waku/client'
 
 export const monitorIcon =
@@ -31,12 +32,15 @@ export const computerRows = {
   },
 }
 
-export function matchingComputerRows(query: string, local: boolean) {
+export function matchingComputerRows(query: string, local: boolean, source?: MatchSource) {
   const terms = query.trim().toLowerCase().split(/\s+/)
   const matches = (key: keyof typeof computerRows) => {
     const { title, description } = computerRows[key]
-    const text = ('computer use ' + title + ' ' + description).toLowerCase()
-    return terms.every((term) => text.includes(term))
+    const text = (title + ' ' + description).toLowerCase()
+    return (
+      terms.every((term) => text.includes(term) || 'computer use'.includes(term)) &&
+      (!source || settingSource(terms, { label: title, description }) === source)
+    )
   }
   return {
     enabled: matches('enabled'),
@@ -45,6 +49,12 @@ export function matchingComputerRows(query: string, local: boolean) {
     accessibility: local && matches('accessibility'),
     apps: matches('apps'),
   }
+}
+
+export function computerResults(query: string, local: boolean) {
+  return (['setting', 'page'] as const)
+    .map((source) => ({ source, rows: matchingComputerRows(query, local, source) }))
+    .filter(({ rows }) => Object.values(rows).some(Boolean))
 }
 
 export type ComputerEdit = { enabled: boolean } | { revoke: ComputerAppGrant }
