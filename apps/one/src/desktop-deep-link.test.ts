@@ -156,6 +156,38 @@ test('overlapping workspace listeners deliver once and release the native subscr
   expect(listeners.size).toBe(0)
 })
 
+test('desktop app events survive either overlapping workspace closing and deliver once', async () => {
+  for (const closeFirst of [true, false]) {
+    const { listen, desktopCallback } = createDesktopLinkListener()
+    const events = new Set<(url?: string) => void>()
+    const links = { initialURL: async () => null, subscribe: () => () => {} }
+    const received: string[] = []
+    function mount(name: string) {
+      const receive = (url: string) => { received.push(name + url) }
+      const stop = listen(links, receive)
+      const callback = desktopCallback(receive)
+      events.add(callback)
+      return () => {
+        stop()
+        events.delete(callback)
+      }
+    }
+    const first = mount('first ')
+    const second = mount('second ')
+    await Promise.resolve()
+    events.forEach(send => send('A'))
+    if (closeFirst) first()
+    else second()
+    events.forEach(send => send('B'))
+    events.forEach(send => send('B'))
+    if (closeFirst) second()
+    else first()
+    const survivor = closeFirst ? 'second B' : 'first B'
+    expect(received).toEqual(['second A', survivor, survivor])
+    expect(events.size).toBe(0)
+  }
+})
+
 test('desktop callbacks do not hide the first live Apple event from launch deduplication', async () => {
   const { listen, openURL } = createDesktopLinkListener()
   const received: string[] = []

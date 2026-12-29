@@ -140,7 +140,15 @@ export function createDesktopLinkListener() {
     }
   }
 
-  return { listen, openURL }
+  // One stores app callbacks in a Set and deletes them by identity on cleanup.
+  // Each mount needs its own callback, but only the top workspace should enqueue.
+  function desktopCallback(handler: (url: string) => void) {
+    return (url?: string) => {
+      if (workspaces.at(-1)?.receive === handler) openURL(url)
+    }
+  }
+
+  return { listen, openURL, desktopCallback }
 }
 
 export const desktopLinks = createDesktopLinkListener()

@@ -4220,8 +4220,9 @@ function DesktopWorkspace() {
     const link = target && desktopDeepLink(target)
     if (link) setPendingDesktopLinks((pending) => enqueueDesktopLink(pending, link))
   }, [])
-  useAppEvent('openURL', desktopLinks.openURL)
   useEffect(() => desktopLinks.listen(One.Linking, handleDesktopURL), [handleDesktopURL])
+  const desktopOpenURL = useMemo(() => desktopLinks.desktopCallback(handleDesktopURL), [handleDesktopURL])
+  useAppEvent('openURL', desktopOpenURL)
   const pendingDesktopLink = pendingDesktopLinks[0]
   const processingDesktopLink = useRef<typeof pendingDesktopLink | null>(null)
   const desktopLookup = useRef<AbortController | null>(null)

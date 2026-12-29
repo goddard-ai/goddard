@@ -1,0 +1,1 @@
+- In the One desktop preview, task and draft links keep working when one workspace replaces another.
