@@ -1,0 +1,1 @@
+- Use Command-F in a rushed task to find messages and tool output. Escape closes search before dismissing the task.

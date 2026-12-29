@@ -7,6 +7,12 @@ import { desktopText, DesktopLanguage } from './desktop-language'
 import { type RushTarget } from './rush-attention'
 import { createLiveRuntimeStore, bindAttention } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
+import { TranscriptFind } from './transcript-find'
+import { selectedTranscriptQuery, type TranscriptSelection } from './transcript-annotation'
+import { transcriptLanding } from './transcript-landing'
+import type { OutputFind } from './transcript-output-find'
+import type { TurnNavigation } from './transcript-turn-navigation'
+import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
 import type { LiveTranscript } from './live-transcript'
@@ -82,7 +88,48 @@ export function RushModal({
       }),
     [],
   )
-  const transcript = useSnapshot(saved)
+  const search = useMemo(() => createRushSearch(client, task.id), [client, task.id])
+  const history = useSnapshot(search.history)
+  const historical = !!history.targetMessage
+  const tail = useSnapshot(saved)
+  const transcript = historical ? history : tail
+  const findInput = useRef<HTMLInputElement | null>(null)
+  const lastQuery = useRef('')
+  const [find, setFind] = useState<{
+    query: string
+    previous: HTMLElement | null
+    revision: number
+  } | null>(null)
+  const [outputFind, setOutputFind] = useState<OutputFind | null>(null)
+  const [liveMatch, setLiveMatch] = useState<RushLiveMatch | null>(null)
+  const turns = useMemo<TurnNavigation>(
+    () => ({ owner: target.key, handle: { current: null } }),
+    [target.key],
+  )
+  function openSearch(popup: Element) {
+    const selection = (
+      window as unknown as { getSelection?: () => TranscriptSelection | null }
+    ).getSelection?.()
+    const seed = selectedTranscriptQuery(
+      selection ?? null,
+      popup.querySelector('[data-annotation-transcript]'),
+    )
+    if (find && (!seed || seed === findInput.current?.value)) {
+      findInput.current?.focus()
+      findInput.current?.select()
+      return
+    }
+    setFind({
+      query: seed ?? lastQuery.current,
+      previous: find ? find.previous : (document.activeElement as HTMLElement | null),
+      revision: (find?.revision ?? 0) + 1,
+    })
+  }
+  function closeSearch() {
+    if (findInput.current) lastQuery.current = findInput.current.value
+    setFind(null)
+    find?.previous?.focus()
+  }
   const runtime = useSnapshot(live)
   useLayoutEffect(() => {
     const restore = covered.park(client)
@@ -92,15 +139,22 @@ export function RushModal({
     return () => {
       active.current = false
       live.clear()
+      search.history.clear()
       saved.clear()
       restore()
     }
-  }, [client, task.id, covered])
+  }, [client, task.id, covered, search])
   const session = runtime.live as LiveTranscript | null
-  const paging = session ? live : saved
-  const data: SavedTranscript | null = session
-    ? { kind: 'window', window: session.window }
-    : (transcript.data as SavedTranscript | null)
+  const paging = historical ? search.history : session ? live : saved
+  const data: SavedTranscript | null =
+    !historical && session
+      ? { kind: 'window', window: session.window }
+      : (transcript.data as SavedTranscript | null)
+  const { landingActivityId, landingRowKey } = transcriptLanding(
+    data,
+    history.targetMessage ?? undefined,
+  )
+  const retry = () => void (historical ? search.history : saved).retry(client)
   const attention = bindAttention(live, valid)
   const input = runtime.userInput as PendingUserInput | null
   const permission = (runtime.daemonRequest ?? runtime.permission) as PendingPermission | null
@@ -145,8 +199,12 @@ export function RushModal({
   return (
     <Dialog.Root
       open
-      onOpenChange={(open) => {
-        if (!open) dismiss()
+      onOpenChange={(open, details) => {
+        if (open) return
+        if (details.reason === 'escape-key' && find) {
+          details.cancel()
+          closeSearch()
+        } else dismiss()
       }}
     >
       <Dialog.Viewport className={styles.viewport}>
@@ -155,9 +213,12 @@ export function RushModal({
           className={styles.page}
           style={{ width: width || '100%' }}
           onKeyDown={(event) => {
-            if (event.key === 'Escape' && !event.defaultPrevented && !event.isComposing) {
+            const action = rushSearchKey(event.nativeEvent, !!find)
+            if (action) {
               event.preventDefault()
-              dismiss()
+              if (action === 'find') openSearch(event.currentTarget)
+              else if (action === 'close-search') closeSearch()
+              else dismiss()
             }
             event.stopPropagation()
           }}
@@ -190,20 +251,48 @@ export function RushModal({
             </Tooltip.Root>
             <Dismiss onClick={dismiss}>{desktopText(locale, 'rush.dismiss')}</Dismiss>
           </div>
+          {find && (
+            <TranscriptFind
+              key={find.revision}
+              taskId={task.id}
+              client={client}
+              initialQuery={find.query}
+              inputRef={findInput}
+              turnNavigation={turns}
+              loadedWindow={data?.kind === 'window' ? data.window : null}
+              liveChange={session}
+              onOutputFind={setOutputFind}
+              onClose={closeSearch}
+              onFind={(match) => search.reveal(match, live.live?.session.id, valid, setLiveMatch)}
+            />
+          )}
           {data ? (
             <TranscriptView
               client={client}
               task={task}
               data={data}
-              live={session ?? undefined}
-              loadingEarlier={session ? runtime.loadingEarlier : transcript.loadingEarlier}
-              loadingPayload={session ? runtime.loadingPayload : transcript.loadingPayload}
+              key={history.targetMessage ?? 'latest'}
+              live={historical ? undefined : (session ?? undefined)}
+              outputFind={outputFind}
+              liveFindLanding={liveMatch}
+              turnNavigation={turns}
+              onTurnPage={(entryId) => search.reveal({ entryId }, undefined, valid, setLiveMatch)}
+              onTurnTail={historical ? () => search.history.clear() : undefined}
+              revealActivityId={landingActivityId}
+              revealActivityRow={landingActivityId ? landingRowKey : undefined}
+              revealMessageRow={historical && !landingActivityId ? landingRowKey : undefined}
+              loadingEarlier={
+                !historical && session ? runtime.loadingEarlier : transcript.loadingEarlier
+              }
+              loadingPayload={
+                !historical && session ? runtime.loadingPayload : transcript.loadingPayload
+              }
               refreshing={transcript.loading}
               error={runtime.error ?? transcript.error}
               onEarlier={() => void paging.earlier(client)}
               onMoreMessage={(id) => void paging.moreMessage(client, id)}
               onMoreActivity={(id, field) => void paging.moreActivity(client, id, field)}
-              onRetry={() => void saved.retry(client)}
+              onRetry={retry}
               onSavePosition={noop}
               forking={false}
               onBeginRewind={noop}
@@ -215,7 +304,9 @@ export function RushModal({
               onRestoreRewind={noop}
             />
           ) : transcript.error ? (
-            <div role="alert">{transcript.error}</div>
+            <button type="button" className="retry-button" onClick={retry}>
+              {transcript.error}
+            </button>
           ) : (
             <TaskLoadingMark started={transcript.loadingSince} />
           )}
@@ -280,7 +371,7 @@ export function RushModal({
               onLand={() => setNotice('Open this task in the workspace to land its changes.')}
               onRename={rename}
               usageLive={session}
-              savedTranscript={data}
+              savedTranscript={tail.data as SavedTranscript | null}
               goalState={task.thread_goal}
             />
           </ModelOptions>
