@@ -1,0 +1,1 @@
+- One can file GitHub issues from the command palette using repository templates and reopen the last created issue with Command-Option-I.

@@ -1,3 +1,8 @@
+import { NSWorkspace } from 'one/macos/AppKit'
+import { appearanceIcons } from './appearance-icons'
+import { InboxIcon } from './github-inbox-icons'
+import { GithubIssueDialog } from './github-issue-dialog'
+import { IssueProjectRequired, issueTemplates, issueTemplateLink, type IssueForm, type IssueTarget, type CreatedIssue } from './github-new-issue'
 import type { WorkspaceCommand } from './workspace-keyboard-picker'
 import type { TaskIdentifier } from './task-identifiers'
 import { GitActionIcon } from './git-action-icon'
@@ -114,6 +119,7 @@ export function CommandPalette({
   onRestoreRecentPrompt,
   onAddRemoteHost,
   settings,
+  issues,
   onGoToProjects,
   onGoToInbox,
   identifiers,
@@ -170,6 +176,12 @@ export function CommandPalette({
   onRestoreRecentPrompt?: (draft: ComposerDraft) => void
   onAddRemoteHost?: () => void
   settings?: PaletteSettings
+  issues?: {
+    infer(): IssueTarget | undefined
+    choices(): IssueTarget[]
+    created(item: CreatedIssue): void
+    notify(message: string): void
+  }
   onGoToProjects?: () => void
   onGoToInbox?: () => void
   identifiers?: readonly TaskIdentifier[]
@@ -204,7 +216,7 @@ export function CommandPalette({
   const locale = useContext(DesktopLanguage)
   // Keep the exact host and checkout that were shown when entering the removal list.
   const [removals, setRemovals] = useState<SyncProject[]>([])
-  const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts'>('main')
+  const [mode, setMode] = useState<'main' | 'remove' | 'focus' | 'unarchive' | 'base' | 'recent-prompts' | 'issue-project' | 'issue-template'>('main')
   const [picker, setPicker] = useState<{
     command: PaletteGit
     choices?: Awaited<ReturnType<PaletteGit['load']>>
@@ -237,6 +249,35 @@ export function CommandPalette({
   }, [mode, picker?.command, git?.canChange, git?.id, git?.client])
   const [selected, setSelected] = useState(0)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [issueTarget, setIssueTarget] = useState<IssueTarget>()
+  const [templates, setTemplates] = useState<Awaited<ReturnType<typeof issueTemplates>>>()
+  const [issueForm, setIssueForm] = useState<IssueForm>()
+  function startIssue(target?: IssueTarget) {
+    setQuery('')
+    setSelected(0)
+    setSelectedId(null)
+    setTemplates(undefined)
+    setIssueTarget(target)
+    setMode(target ? 'issue-template' : 'issue-project')
+  }
+  useEffect(() => {
+    if (mode !== 'issue-template' || !issueTarget || !issues) return
+    let active = true
+    void issueTemplates(issueTarget, locale, () => active).then(result => {
+      if (!active || !result) return
+      if (result.entries.length) setTemplates(result)
+      else setIssueForm(result.form)
+    }, cause => {
+      if (!active) return
+      if (cause instanceof IssueProjectRequired) {
+        startIssue()
+        return
+      }
+      onClose()
+      issues.notify(cause instanceof Error ? cause.message : desktopText(locale, 'github.unavailable'))
+    })
+    return () => { active = false }
+  }, [mode, issueTarget])
   const [transcript, setTranscript] = useState<{
     key: string
     matches: SessionMessageMatch[]
@@ -350,6 +391,32 @@ export function CommandPalette({
       const needle = mode === 'main' ? parsed.text : query
       const rank = fuzzyScore(needle, label) ?? (keywords ? fuzzyScore(needle, keywords) : null)
       if (rank != null) entries.push({ id, label, detail, rank, recency, run, section, commandIcon })
+    }
+    if (mode === 'issue-project' || mode === 'issue-template') {
+      if (mode === 'issue-project') {
+        issues?.choices().forEach((target, index) => {
+          const project = target.project
+          if (project) add('issue-project-' + project.key, project.name || project.path,
+            abbreviateHomePath(project.path, project.remote ? null : sync.home), -index,
+            () => startIssue(target), project.path, undefined, 'folder')
+        })
+      } else if (templates) {
+        const { form } = templates
+        if (templates.blank) add('issue-blank', desktopText(locale, 'command_palette.blank_issue'),
+          undefined, 1, () => setIssueForm(form), desktopText(locale, 'command_palette.blank_issue_search'), undefined, 'file')
+        templates.entries.forEach((template, index) => {
+          const web = template.kind !== 'markdown'
+          const detail = [template.about, web && desktopText(locale, 'command_palette.opens_on_web')].filter(Boolean).join(' · ')
+          add((web ? 'issue-web-' : 'issue-template-') + index, template.name, detail, -index, () => {
+            if (!web) return setIssueForm({ ...form, template })
+            const url = issueTemplateLink(form.repo, template)
+            onClose()
+            if (url && form.target.current()) NSWorkspace.shared.open(url)
+            else issues?.notify(desktopText(locale, 'github.unavailable'))
+          }, [template.name, template.about, template.filename].join(' '), undefined, web ? undefined : 'file')
+        })
+      }
+      return entries.sort((a, b) => b.rank - a.rank || b.recency - a.recency)
     }
     if (mode === 'recent-prompts') {
       const needle = query.trim().toLowerCase()
@@ -738,6 +805,9 @@ export function CommandPalette({
           onCopyIdentifier(item)
         }, item.keywords)
       }
+      if (issues)
+        add('new-github-issue', desktopText(locale, 'command_palette.new_github_issue'), undefined, 0,
+          () => startIssue(issues.infer()), 'new create file github issue bug report ticket template')
       if (onGoToProjects)
         add(
           'go-to-projects',
@@ -974,6 +1044,8 @@ export function CommandPalette({
     commands,
     onAddRemoteHost,
     settings,
+    issues,
+    templates,
     onGoToProjects,
     onGoToInbox,
     identifiers,
@@ -985,6 +1057,8 @@ export function CommandPalette({
       : desktopText(locale, 'command_palette.rebase_base_placeholder_unknown')
     : desktopText(locale, ({
         main: 'command_palette.placeholder',
+        'issue-project': 'command_palette.issue_project_placeholder',
+        'issue-template': 'command_palette.issue_template_placeholder',
         remove: 'command_palette.remove_project_placeholder',
         focus: 'command_palette.focus_project_placeholder',
         unarchive: 'command_palette.unarchive_placeholder',
@@ -1036,6 +1110,8 @@ export function CommandPalette({
         back={startSync ? onClose : () => setSyncPicker(null)}
       />
     )
+  if (issueForm && issues)
+    return <GithubIssueDialog form={issueForm} close={onClose} created={issues.created} notify={issues.notify} />
   if (commit) return <GitCommitDialog context={commit} onClose={onClose} />
   return (
     <div className={styles.overlay} onClick={onClose}>
@@ -1057,7 +1133,8 @@ export function CommandPalette({
           event.preventDefault()
           event.stopPropagation()
           if (action === 'dismiss') {
-            if (mode !== 'main') {
+            if (mode === 'issue-template') startIssue()
+            else if (mode !== 'main') {
               setMode('main')
               setQuery('')
               setSelected(0)
@@ -1110,6 +1187,11 @@ export function CommandPalette({
             >
               {entry.commandIcon && commandIcons[entry.commandIcon] ? (
                 <span className={styles.removal}>{commandIcons[entry.commandIcon](14)}{entry.label}</span>
+              ) : entry.id === 'new-github-issue' || entry.id.startsWith('issue-web-') ? (
+                <span className={styles.removal}>
+                  {entry.id === 'new-github-issue' ? appearanceIcons.dirty(14) : <InboxIcon name="external" />}
+                  {entry.label}
+                </span>
               ) : entry.id.startsWith('copy-id:') ? (
                 <span className={styles.removal}><GitActionIcon name="copy" size={14} />{entry.label}</span>
               ) : mode === 'remove' || entry.id === 'remove-project' ? (
@@ -1136,7 +1218,9 @@ export function CommandPalette({
           )}
           {!results.length && !searching && !searchError && (
             <div className={styles.empty}>
-              {mode === 'base'
+              {mode === 'issue-template' && !templates ? desktopText(locale, 'command_palette.loading_issue_templates')
+                : mode === 'issue-project' && !query ? desktopText(locale, 'command_palette.no_issue_projects_hint')
+                : mode === 'base'
                 ? (picker?.error ??
                   desktopText(locale, picker?.choices ? 'command_palette.no_branches' : 'command_palette.loading_branches'))
                 : desktopText(locale, 'command_palette.no_results')}

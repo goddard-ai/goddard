@@ -244,10 +244,55 @@
     "ja": "プロジェクトのルートに package.json、makefile、justfile がありません",
     "zh-CN": "项目根目录下没有 package.json、makefile 或 justfile"
   },
+  "command_palette.new_github_issue": {
+    "en": "New GitHub issue",
+    "ja": "新規 GitHub Issue",
+    "zh-CN": "新建 GitHub Issue"
+  },
+  "command_palette.issue_project_placeholder": {
+    "en": "Select a project for the issue…",
+    "ja": "Issue を作成するプロジェクトを選択…",
+    "zh-CN": "选择要创建 Issue 的项目…"
+  },
+  "command_palette.issue_template_placeholder": {
+    "en": "Select an issue template…",
+    "ja": "Issue テンプレートを選択…",
+    "zh-CN": "选择 Issue 模板…"
+  },
+  "command_palette.loading_issue_templates": {
+    "en": "Loading issue templates…",
+    "ja": "Issue テンプレートを読み込み中…",
+    "zh-CN": "正在加载 Issue 模板…"
+  },
+  "command_palette.blank_issue": {
+    "en": "Blank issue",
+    "ja": "空の Issue",
+    "zh-CN": "空白 Issue"
+  },
+  "command_palette.blank_issue_search": {
+    "en": "blank issue new no template",
+    "ja": "blank issue new no template 空の Issue",
+    "zh-CN": "blank issue new no template 空白 issue"
+  },
+  "command_palette.opens_on_web": {
+    "en": "Opens on GitHub",
+    "ja": "GitHub で開く",
+    "zh-CN": "在 GitHub 上打开"
+  },
+  "command_palette.no_issue_projects_hint": {
+    "en": "Open a project to file an issue",
+    "ja": "プロジェクトを開くと Issue を作成できます",
+    "zh-CN": "打开项目即可创建 Issue"
+  },
   "command_palette.no_sync_projects_hint": {
     "en": "Open a project to sync a branch",
     "ja": "ブランチを同期するにはプロジェクトを開いてください",
     "zh-CN": "打开一个项目以同步分支"
+  },
+  "command_palette.no_issue_templates": {
+    "en": "No issue templates",
+    "ja": "Issue テンプレートがありません",
+    "zh-CN": "没有 Issue 模板"
   },
   "command_palette.rebase_base_placeholder": {
     "en": "Rebase off %{base} onto…",
@@ -3118,6 +3163,91 @@
     "en": "Loading media…",
     "ja": "メディアを読み込み中…",
     "zh-CN": "正在加载媒体…"
+  },
+  "issue.new": {
+    "en": "New issue",
+    "ja": "新規 Issue",
+    "zh-CN": "新建 Issue"
+  },
+  "issue.title": {
+    "en": "Title",
+    "ja": "タイトル",
+    "zh-CN": "标题"
+  },
+  "issue.title_placeholder": {
+    "en": "Issue title",
+    "ja": "Issue のタイトル",
+    "zh-CN": "Issue 标题"
+  },
+  "issue.title_required": {
+    "en": "Give the issue a title",
+    "ja": "Issue のタイトルを入力してください",
+    "zh-CN": "请填写 Issue 标题"
+  },
+  "issue.body": {
+    "en": "Body",
+    "ja": "本文",
+    "zh-CN": "正文"
+  },
+  "issue.body_placeholder": {
+    "en": "Markdown body — template text is already filled in",
+    "ja": "Markdown 本文 — テンプレートの内容は入力済みです",
+    "zh-CN": "Markdown 正文——模板内容已填入"
+  },
+  "issue.labels": {
+    "en": "Labels",
+    "ja": "ラベル",
+    "zh-CN": "标签"
+  },
+  "issue.labels_placeholder": {
+    "en": "bug, help wanted",
+    "ja": "bug, help wanted",
+    "zh-CN": "bug, help wanted"
+  },
+  "issue.assignees": {
+    "en": "Assignees",
+    "ja": "アサイン",
+    "zh-CN": "负责人"
+  },
+  "issue.assignees_placeholder": {
+    "en": "octocat, hubot",
+    "ja": "octocat, hubot",
+    "zh-CN": "octocat, hubot"
+  },
+  "issue.milestone": {
+    "en": "Milestone",
+    "ja": "マイルストーン",
+    "zh-CN": "里程碑"
+  },
+  "issue.milestone_placeholder": {
+    "en": "Milestone name or number",
+    "ja": "マイルストーン名または番号",
+    "zh-CN": "里程碑名称或编号"
+  },
+  "issue.create": {
+    "en": "Create issue",
+    "ja": "Issue を作成",
+    "zh-CN": "创建 Issue"
+  },
+  "issue.creating": {
+    "en": "Creating issue…",
+    "ja": "Issue を作成中…",
+    "zh-CN": "正在创建 Issue…"
+  },
+  "issue.created": {
+    "en": "Issue created",
+    "ja": "Issue を作成しました",
+    "zh-CN": "Issue 已创建"
+  },
+  "issue.created_numbered": {
+    "en": "Issue #%{number} created",
+    "ja": "Issue #%{number} を作成しました",
+    "zh-CN": "Issue #%{number} 已创建"
+  },
+  "issue.view": {
+    "en": "View",
+    "ja": "表示",
+    "zh-CN": "查看"
   },
   "project.new_project": {
     "en": "New project…",

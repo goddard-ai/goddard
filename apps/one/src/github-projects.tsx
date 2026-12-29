@@ -1,5 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IssueSummary, PullRequestSummary, WakuClient, WorkItemQueryState } from '@waku/client'
+import type { CreatedIssue } from './github-new-issue'
 import { ProjectsReviewPage, type ReviewKeys } from './projects-review-page'
 import { githubActivity } from './github-activity'
 import { GithubActivityPage } from './github-activity-page'
@@ -45,6 +46,8 @@ type Entry = Issue | PullRequestSummary
 type Props = {
   views: ReturnType<typeof createProjectsViews>
   openRun?(item: InboxDetail, run: number): void
+  requestedIssue?: CreatedIssue
+  consumeIssue(): void
   requestedRun?: { run: number; client: WakuClient }
   consumeRun(): void
   review: boolean
@@ -200,12 +203,34 @@ export function GithubProjects(props: Props) {
   }, [props.requestedRun])
   const browser =
     enabled && tab !== 'review' ? browsers(scope, project.path, client, view.query) : undefined
-  const [detail, setDetail] = useState<{ kind: InboxDetail['kind']; number: number }>()
+  const [detail, setDetail] = useState<Target>()
   useLayoutEffect(() => {
     setDetail(undefined)
     if (enabled && client) input.current?.focus()
     else picker.current?.focus()
   }, [scope, tab, client, enabled])
+  useLayoutEffect(() => {
+    const issue = props.requestedIssue
+    if (!issue) return
+    if (
+      !browsing ||
+      !issue.number ||
+      issue.target.project?.key !== project.key ||
+      client !== issue.target.client ||
+      !props.valid() ||
+      !issue.target.current()
+    ) {
+      props.consumeIssue()
+      NSWorkspace.shared.open(issue.url)
+      return
+    }
+    if (tab !== 'issues') {
+      view.filters.tab = 'issues'
+      return
+    }
+    props.consumeIssue()
+    setDetail({ kind: 'issue', number: issue.number, expectedUrl: issue.url })
+  }, [props.requestedIssue, tab, scope, browsing, client])
   useEffect(() => {
     if (browser && client?.connected && props.valid()) void browser.refresh(browsing)
     return () => browser?.cancel()
@@ -340,7 +365,7 @@ export function GithubProjects(props: Props) {
   )
 }
 
-type Target = { kind: InboxDetail['kind']; number: number }
+type Target = { kind: InboxDetail['kind']; number: number; expectedUrl?: string }
 function Repository(
   props: Props & {
     browser: ReturnType<typeof githubBrowser>
@@ -373,9 +398,21 @@ function Repository(
               : 'github.no_pull_requests'
           : null)
   const repo = state.repository?.repo
-  if (detail && repo && client)
+  const expected = detail?.expectedUrl
+  const mismatch =
+    expected &&
+    state.repository &&
+    (!repo || githubItemUrl(repo.webUrl, 'issue', detail.number) !== expected)
+  useEffect(() => {
+    if (mismatch && expected) {
+      props.back()
+      NSWorkspace.shared.open(expected)
+    }
+  }, [mismatch, expected])
+  if (detail && repo && client && !mismatch)
     return (
       <ProjectDetail
+        key={detail.kind + '-' + detail.number}
         {...props}
         client={client}
         target={detail}

@@ -1,3 +1,4 @@
+import { optionLetter } from './shortcut-sequence'
 import { removeSettingsPage, type SettingsHistory } from './settings-history'
 import { HistoryButtons } from './history-buttons'
 import { useEmployeePreviews } from './employee-preview'
@@ -298,6 +299,7 @@ import { readGitOverrides, saveGitOverride, type GitPreference } from './git-exp
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
+import type { IssueTarget, CreatedIssue } from './github-new-issue'
 import { createProjectsViews } from './projects-views'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
 import { githubProjects, workflowProject, remoteGithubDestination, type GithubDestination } from './github-project-owner'
@@ -621,7 +623,7 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
-    message: string; version: number; archive: boolean; remotePage?: string; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
+    message: string; version: number; archive: boolean; issue?: CreatedIssue; remotePage?: string; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
   }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
@@ -7308,6 +7310,64 @@ function DesktopWorkspace() {
       setGithubPage('projects')
     }
   }
+  const [requestedIssue, setRequestedIssue] = useState<CreatedIssue>()
+  const [lastIssue, setLastIssue] = useState<CreatedIssue>()
+  function issueTarget(project: (typeof browserProjects)[number], cwd = project.path): IssueTarget {
+    const destination = project.remote ? remoteGithubDestination(project, remoteWorkspace?.catalogs) : localGithub
+    return {
+      cwd, project, client: destination.client,
+      current: () => destination.current({ projectId: project.id, cwd: project.path }),
+    }
+  }
+  function inferIssueTarget(): IssueTarget | undefined {
+    if (terminalRoot) {
+      const catalog = terminalHost && remoteWorkspace?.remotes.state.hosts[terminalHost.hostId]?.catalog
+      const tasks = terminalHost ? catalog && 'type' in catalog ? catalog.sessions : [] : taskState?.sessions
+      const owner = terminalRoot.owner && tasks?.find(task => task.id === terminalRoot.owner)
+      const candidates = browserProjects.filter(item => item.remote?.hostId === terminalHost?.hostId)
+      const owned = owner && candidates.find(item => item.id === owner.project_id)
+      const workspace = owner && owned && remoteFileScope(owner as AgentSession, [owned])
+      const project = workspace ? owned || undefined : candidates
+        .filter(item => terminalRoot.path === item.path || terminalRoot.path.startsWith(item.path + '/'))
+        .sort((a, b) => b.path.length - a.path.length)[0]
+      return {
+        cwd: workspace ? workspace.cwd : terminalRoot.path, project, client: terminalFinderClient ?? null,
+        resolveRoot: !workspace || !terminalHost,
+        current: () => !!currentTerminalFinder(),
+      }
+    }
+    if (browserProject) return issueTarget(browserProject)
+    if (remoteSelected) {
+      const project = browserProjects.find(item => item.remote?.hostId === remoteFinderHostId &&
+        item.remote?.identity === (remoteRow?.target.identity ?? activeRemoteDraft?.identity) &&
+        item.id === (remoteRow?.target.projectId ?? activeRemoteDraft?.projectId))
+      return project && issueTarget(project, remoteTaskFileScope?.cwd ?? project.path)
+    }
+    const project = browserProjects.find(item => !item.remote && item.id === (selectedTask?.project_id ?? focusedProject?.id))
+    return project && { ...issueTarget(project, gitCwd ?? project.path), resolveRoot: true }
+  }
+  function issueCreated(issue: CreatedIssue) {
+    setLastIssue(issue)
+    const locale = desktopPreferences.locale
+    const message = issue.number ? desktopText(locale, 'issue.created_numbered', { number: issue.number })
+      : desktopText(locale, 'issue.created')
+    setTaskToast(({ version }) => ({ message, issue, version: version + 1, archive: false }))
+  }
+  function viewCreatedIssue(issue: CreatedIssue) {
+    setTaskToast(toast => toast.issue === issue ? { ...toast, message: '' } : toast)
+    const project = issue.target.project
+    if (!project || !issue.number || !desktopPreferences.projectsPage || !desktopPreferences.githubBrowser ||
+        !issue.target.current() || !restoreProjectsTarget(projectsLocation(project), true, browserProjects)) {
+      NSWorkspace.shared.open(issue.url)
+      return
+    }
+    if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+    setSelectedTerminalId(null)
+    setRequestedRun(undefined)
+    setRequestedIssue(issue)
+    chooseBrowserProject(project.key)
+    setGithubPage('projects')
+  }
   function chooseBrowserProject(key: string) {
     navigationVersion.current++
     setBrowserProjectId(key)
@@ -7339,13 +7399,15 @@ function DesktopWorkspace() {
     if (githubPage === 'projects' && (!desktopPreferences.projectsPage || !browserProject)) setGithubPage(null)
   }, [githubPage, desktopPreferences.projectsPage, browserProject])
   useEffect(() => {
-    if (!desktopPreferences.projectsPage || !browserProjects.length || daemonSettings) return
+    if (daemonSettings || commandPaletteOpen || (!lastIssue && (!desktopPreferences.projectsPage || !browserProjects.length))) return
     const keyDown = (raw: Event) => {
       const event = raw as KeyboardEvent
-      const action = projectsKeys.match(event, event.isComposing, false)
-      if (!action) return
+      const action = projectsKeys.match(optionLetter(event), event.isComposing, false)
+      if (!action || (action === 'viewIssue' && !lastIssue) ||
+        (action === 'toggleProjects' && (!desktopPreferences.projectsPage || !browserProjects.length))) return
       event.preventDefault()
       event.stopPropagation()
+      if (action === 'viewIssue' && lastIssue) viewCreatedIssue(lastIssue)
       if (action === 'toggleProjects') {
         if (browserProject) pageSwitcher.cycle(projectVisitOrder(undefined, switchTasks, recentTaskIds()).keys())
         else openProjects()
@@ -7357,7 +7419,7 @@ function DesktopWorkspace() {
       document.removeEventListener('keydown', keyDown)
       document.removeEventListener('focusout', projectsKeys.reset)
     }
-  }, [projectsKeys, desktopPreferences.projectsPage, browserProjects, browserProjectId, githubPage,
+  }, [projectsKeys, lastIssue, commandPaletteOpen, desktopPreferences.githubBrowser, desktopPreferences.projectsPage, browserProjects, browserProjectId, githubPage,
     switchTasks, daemonSettings, focusedProjectId, viewedTask?.project_id, remoteRow, selectionScope])
 
   const [, refreshHistory] = useState(0)
@@ -8135,6 +8197,7 @@ function DesktopWorkspace() {
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
         <GithubProjects views={projectsViews} review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+          requestedIssue={requestedIssue} consumeIssue={() => setRequestedIssue(undefined)}
           openRun={runLink(browserDestination)} requestedRun={requestedRun} consumeRun={() => setRequestedRun(undefined)}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={chooseBrowserProject}
@@ -10115,7 +10178,10 @@ function DesktopWorkspace() {
           pending={!!taskToast.runId}
           preview={taskToast.preview}
           error={!!taskToast.locate || !!taskToast.failedId}
-          action={taskToast.locate && {
+          action={taskToast.issue ? {
+            label: desktopText(desktopPreferences.locale, 'issue.view'),
+            run: () => { if (taskToast.issue) viewCreatedIssue(taskToast.issue) },
+          } : taskToast.locate && {
             label: desktopText(desktopPreferences.locale, 'project.locate'),
             run: () => { if (taskToast.locate) void projectLocations.locate(taskToast.locate) },
           }}
@@ -10213,6 +10279,12 @@ function DesktopWorkspace() {
             commands: !!connectedClient?.connected,
             sidebarDrafts: desktopPreferences.sidebarComposerDrafts,
           } : undefined}
+          issues={{
+            infer: inferIssueTarget,
+            choices: () => browserProjects.map(project => issueTarget(project)),
+            created: issueCreated,
+            notify: pushNotice,
+          }}
           onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? openProjects : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setGithubPage('inbox') : undefined}
           onUndoArchive={archive.undo}

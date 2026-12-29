@@ -13,6 +13,7 @@ const catalog = {
   confirmModal: ['dialog.git.confirm', 'GitPanelModal', ['enter']],
   dismissPanel: ['dialog.git.dismiss', 'GitPanel', ['escape']],
   dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
+  viewIssue: ['app.open_created_issue', '', ['secondary', 'alt', 'i']],
   toggleProjects: ['app.projects_page', '', ['secondary', 'shift', 'p']],
   issues: ['projects.tab.1', 'ProjectsPage', ['secondary', 'alt', '1']],
   pulls: ['projects.tab.2', 'ProjectsPage', ['secondary', 'alt', '2']],
