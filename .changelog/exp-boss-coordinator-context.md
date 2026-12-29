@@ -1,0 +1,1 @@
+- Switch between active Boss Chat requests without losing the recent prompts and pending work summary for each request.

@@ -2196,7 +2196,12 @@ fn boss_prompts_carry_the_header_and_a_pending_verdict_upgrades_to_the_digest() 
     let root = std::env::temp_dir().join(format!("waku-boss-header-{}", Uuid::new_v4()));
     let boss = crate::boss::BossService::open(root.join("boss")).unwrap();
     let boss_id = Uuid::new_v4();
-    boss.set_session_id(boss_id).unwrap();
+    let other = Uuid::new_v4();
+    boss.set_session_id(Uuid::new_v4()).unwrap();
+    for coordinator in [boss_id, other] {
+        boss.start_background_request(Uuid::new_v4(), "Research".into(), coordinator, None)
+            .unwrap();
+    }
 
     let mut state = PersistedState::empty();
     let project = Project::from_path(root.join("app"));
@@ -2224,7 +2229,15 @@ fn boss_prompts_carry_the_header_and_a_pending_verdict_upgrades_to_the_digest() 
 
     // A deferred attach upgrades the same block to the full digest —
     // once, then the header resumes.
+    boss.router_note_prompt(boss_id, "login");
     boss.router_defer_context(boss_id);
+    // An unrelated request must neither consume nor discard the first request's context.
+    boss.router_note_prompt(other, "settings");
+    let unrelated =
+        wrap_boss_outbound_prompt(&task_state, &automations, &boss, other, None, "hello".into());
+    assert!(!unrelated.contains("Fix login"));
+    assert_eq!(boss.router_snapshot(boss_id), ["login"]);
+    assert_eq!(boss.router_snapshot(other), ["settings"]);
     let wrapped =
         wrap_boss_outbound_prompt(&task_state, &automations, &boss, boss_id, None, "hello".into());
     assert!(wrapped.contains("## app — "));

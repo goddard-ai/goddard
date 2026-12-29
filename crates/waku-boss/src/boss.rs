@@ -69,12 +69,9 @@ const ROUTER_RECENT_PROMPTS: usize = 6;
 /// A stored prompt's budget inside the router's eval state.
 const ROUTER_PROMPT_CAP: usize = 300;
 
-/// The context router's memory of a boss conversation — session-scoped, so a
-/// reopened or replaced boss chat starts fresh rather than inheriting a
-/// predecessor's context state.
+/// Temporary context for one request coordinator.
 #[derive(Default)]
 struct BossRouter {
-    session: Option<Uuid>,
     /// Recent user prompts, oldest first, for attachment continuity.
     recent_prompts: VecDeque<String>,
     /// Jev asked for the work digest on a prompt that could not take it
@@ -137,7 +134,7 @@ pub struct BossService {
     interrupted: Mutex<Vec<Uuid>>,
     projects: Mutex<std::collections::HashMap<Uuid, PathBuf>>,
     injected: Mutex<std::collections::HashSet<Uuid>>,
-    router: Mutex<BossRouter>,
+    routers: Mutex<BTreeMap<Uuid, BossRouter>>,
     evals: Mutex<BossEval>,
     project_catalog: Mutex<Option<crate::ProjectCatalog>>,
     /// The PERSONA.md bytes each persona id last had `save` write — most
@@ -179,7 +176,7 @@ impl BossService {
             interrupted: Mutex::new(Vec::new()),
             projects: Mutex::new(std::collections::HashMap::new()),
             injected: Mutex::new(std::collections::HashSet::new()),
-            router: Mutex::new(BossRouter::default()),
+            routers: Mutex::new(BTreeMap::new()),
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
@@ -231,7 +228,7 @@ impl BossService {
         self.memory_proposals.lock().clear();
         self.projects.lock().clear();
         self.injected.lock().clear();
-        *self.router.lock() = BossRouter::default();
+        self.routers.lock().clear();
         *self.evals.lock() = BossEval::default();
         self.persona_writes.lock().clear();
         self.storage.clear();
@@ -314,7 +311,7 @@ impl BossService {
             archive_sessions: Mutex::new(None),
             projects: Mutex::new(std::collections::HashMap::new()),
             injected: Mutex::new(std::collections::HashSet::new()),
-            router: Mutex::new(BossRouter::default()),
+            routers: Mutex::new(BTreeMap::new()),
             evals: Mutex::new(BossEval::default()),
             project_catalog: Mutex::new(None),
             persona_writes: Mutex::new(std::collections::HashMap::new()),
@@ -1753,17 +1750,25 @@ impl BossService {
         self.injected.lock().remove(&session);
     }
 
-    /// The session-scoped router slot — a different boss session resets it
-    /// so a replaced chat never inherits its predecessor's context state.
-    fn router_entry(&self, session: Uuid) -> parking_lot::MutexGuard<'_, BossRouter> {
-        let mut router = self.router.lock();
-        if router.session != Some(session) {
-            *router = BossRouter {
-                session: Some(session),
-                ..Default::default()
-            };
+    /// Reclaim settled requests as new coordinators arrive. Blocked requests
+    /// can still resume with a deferred digest after a human decision.
+    fn router_entry(&self, session: Uuid) -> parking_lot::MappedMutexGuard<'_, BossRouter> {
+        use waku_protocol::boss_chat::RequestStatus;
+
+        let state = self.state.lock();
+        let mut routers = self.routers.lock();
+        if !routers.is_empty() && !routers.contains_key(&session) {
+            let active: HashSet<_> = state
+                .chat_requests
+                .iter()
+                .filter(|request| {
+                    matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+                })
+                .filter_map(|request| request.coordinator_session)
+                .collect();
+            routers.retain(|id, _| active.contains(id));
         }
-        router
+        parking_lot::MutexGuard::map(routers, |entries| entries.entry(session).or_default())
     }
 
     /// Remember a user prompt for the attachment question's continuity.
@@ -1782,11 +1787,11 @@ impl BossService {
 
     /// Recent prompts the next attachment evaluation judges against.
     pub fn router_snapshot(&self, session: Uuid) -> Vec<String> {
-        self.router_entry(session)
-            .recent_prompts
-            .iter()
-            .cloned()
-            .collect()
+        self.routers
+            .lock()
+            .get(&session)
+            .map(|router| router.recent_prompts.iter().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Defer an attachment the just-prompted turn could not take; the next
@@ -1798,7 +1803,10 @@ impl BossService {
     /// Consume the deferred-attachment flag — one prompt carries it, never
     /// more.
     pub fn router_take_pending(&self, session: Uuid) -> bool {
-        std::mem::take(&mut self.router_entry(session).pending_context)
+        self.routers
+            .lock()
+            .get_mut(&session)
+            .is_some_and(|router| std::mem::take(&mut router.pending_context))
     }
 
     /// Deliver the consolidated persona-defaults notice into the boss's
@@ -2570,8 +2578,7 @@ impl BossService {
                     state.counsel = Default::default();
                 }
                 if caller.is_some_and(|id| !self.can_manage_instruction_pins(id)) {
-                    // User obligations are private to the main Boss chat,
-                    // including when an employee has coordination authority.
+                    // Even employees with coordination authority cannot read the pin catalog.
                     state.instruction_pins.clear();
                 }
                 if let Some(caller) = caller.filter(|id| !self.has_boss_authority(*id)) {

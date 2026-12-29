@@ -427,9 +427,8 @@ pub fn work_context(
         }
     }
     if !boss.outcomes.is_empty() {
-        // Durable task records ride the digest so a rotated boss session
-        // still discovers the handoffs it owes decisions on — the record
-        // outlives whichever chat delivered the result.
+        // Include unresolved handoffs so coordinators can discover decisions
+        // that predate their own request.
         // Attention reads like the panel's: the stamped evidence set —
         // conflict, unresolved members, orphaned settled failures, a
         // paused chain's unhandled exception — minus whatever an active
