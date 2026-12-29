@@ -11,7 +11,11 @@ export type EmployeeExpiry = {
  * Durable completion identity, retained after outbox acknowledgement so
  * a repeated finish cannot recreate an already delivered report.
  */
-completionReportId?: string, cause: ExpiryCause,
+completionReportId?: string,
+/**
+ * Bounded provider diagnostic from the failed turn, when available.
+ */
+failureReason?: string, cause: ExpiryCause,
 /**
  * Whether reviving the job makes sense — `cause.resumable()`
  * copied onto the wire so clients never re-derive it.
