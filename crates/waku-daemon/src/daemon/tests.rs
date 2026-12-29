@@ -8578,7 +8578,8 @@ fn a_retired_employees_task_stays_boss_managed() {
         .boss
         .set_employee_expired_at(employee_id, 1)
         .unwrap();
-    assert_eq!(backend.boss.retire_expired(3_601).unwrap().len(), 1);
+    let retired_at = crate::model::unix_time();
+    assert_eq!(backend.boss.retire_expired(retired_at).unwrap().len(), 1);
     assert!(backend.boss.employee(employee_id).is_none());
     assert!(
         backend
@@ -8588,6 +8589,51 @@ fn a_retired_employees_task_stays_boss_managed() {
             .iter()
             .find(|session| session.id == employee_id)
             .is_some_and(|session| session.boss_managed)
+    );
+
+    const DAY: u64 = 24 * 60 * 60;
+    let archived = || {
+        backend
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id == employee_id)
+            .map(|s| s.archived_at.is_some())
+    };
+    backend.sweep_retired_employees(retired_at + 3 * DAY - 1);
+    assert_eq!(archived(), Some(false));
+    backend.sweep_retired_employees(retired_at + 3 * DAY);
+    assert_eq!(archived(), Some(true));
+    backend.sweep_retired_employees(retired_at + 30 * DAY - 1);
+    assert_eq!(archived(), Some(true));
+    backend.sweep_retired_employees(retired_at + 30 * DAY);
+    assert_eq!(archived(), None);
+    assert!(
+        backend
+            .boss
+            .employee_including_retired(employee_id)
+            .is_none()
+    );
+    drop(backend);
+    let backend = WakuBackend::new(
+        DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+        StateStore::daemon(root.join("app.db")),
+    )
+    .unwrap();
+    assert!(
+        backend
+            .boss
+            .employee_including_retired(employee_id)
+            .is_none()
+    );
+    assert!(
+        !backend
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .any(|s| s.id == employee_id)
     );
     let _ = std::fs::remove_dir_all(root);
 }
@@ -8660,6 +8706,23 @@ fn retained_unstarted_employee_task_stays_in_catalog_after_retirement() {
     };
     assert_eq!(session.id, employee_id);
     assert!(!session.has_started());
+
+    // Offline through both deadlines, with no intermediate archive sweep.
+    backend.sweep_retired_employees(now + 30 * 24 * 60 * 60);
+    assert!(
+        backend
+            .boss
+            .employee_including_retired(employee_id)
+            .is_none()
+    );
+    assert!(
+        !backend
+            .task_state
+            .lock()
+            .sessions
+            .iter()
+            .any(|s| s.id == employee_id)
+    );
     drop(backend);
     std::fs::remove_dir_all(root).unwrap();
 }

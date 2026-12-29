@@ -620,7 +620,7 @@ impl WakuBackend {
         let truncated = offset as u64 + returned < sources_matched;
         let mut notes = Vec::new();
         notes.push(
-            "archived records are purged about 30 days after archiving; purged or never-retained records cannot appear"
+            "Employee chats are normally purged 30 days after retirement. Other archived tasks are deleted about 30 days after archiving. Deleted or never-retained records cannot appear."
                 .to_owned(),
         );
         if terms_dropped {

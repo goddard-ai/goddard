@@ -808,6 +808,7 @@ mod tests {
             pinned_files: Vec::new(),
             workspace_transition: false,
             expired_at: expired.then(unix_time),
+            retired_at: None,
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,

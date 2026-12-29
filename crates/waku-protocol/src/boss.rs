@@ -1598,10 +1598,12 @@ pub struct BossEmployee {
     /// A daemon restart resolves an abandoned move as an interruption.
     #[serde(default)]
     pub workspace_transition: bool,
-    /// Unix timestamp when the employee finished. Retired after one hour
-    /// unless the boss assigns the employee another prompt first.
+    /// Unix timestamp when the employee finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expired_at: Option<u64>,
+    /// Unix timestamp when the employee left the roster. Cleared on revival.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<u64>,
     /// The summoner flagged this employee for the user's attention — a
     /// backstop for work that must not complete unnoticed. A flagged
     /// record wears the sidebar's unread marker once expired, stays out

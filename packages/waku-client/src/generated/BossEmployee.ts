@@ -59,10 +59,13 @@ pinnedFiles: Array<string>,
  */
 workspaceTransition: boolean,
 /**
- * Unix timestamp when the employee finished. Retired after one hour
- * unless the boss assigns the employee another prompt first.
+ * Unix timestamp when the employee finished.
  */
 expiredAt?: number | null,
+/**
+ * Unix timestamp when the employee left the roster. Cleared on revival.
+ */
+retiredAt?: number | null,
 /**
  * The summoner flagged this employee for the user's attention — a
  * backstop for work that must not complete unnoticed. A flagged

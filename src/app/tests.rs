@@ -13090,6 +13090,7 @@ mod live_employee_approvals {
             pinned_files: Vec::new(),
             workspace_transition: false,
             expired_at: None,
+            retired_at: None,
             needs_attention: false,
             attention_viewed_at: None,
             blocker: None,

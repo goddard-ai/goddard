@@ -1,0 +1,1 @@
+- Boss now archives employee chats 3 days after retirement and deletes them 30 days after retirement. Previously retired chats get a fresh countdown after the update.

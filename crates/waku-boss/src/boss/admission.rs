@@ -619,6 +619,7 @@ impl BossService {
             };
             employee.set_lifecycle(EmployeeLifecycle::Queued, now);
             employee.expired_at = None;
+            employee.retired_at = None;
             employee.blocker = None;
             employee.blocker_event_id = None;
             employee.plan_readiness = None;

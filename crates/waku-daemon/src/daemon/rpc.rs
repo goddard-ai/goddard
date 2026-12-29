@@ -388,6 +388,9 @@ impl Backend for WakuBackend {
                     if let Err(error) = boss.retire_expired(now) {
                         eprintln!("could not retire finished Boss employees: {error:#}");
                     }
+                    if let Some(backend) = backend.upgrade() {
+                        backend.sweep_retired_employees(now);
+                    }
                     if let Err(error) = boss.archive_graced_plans(now) {
                         eprintln!("could not archive graced Boss plans: {error:#}");
                     }

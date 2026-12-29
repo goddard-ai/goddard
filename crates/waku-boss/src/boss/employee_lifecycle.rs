@@ -123,6 +123,7 @@ impl BossService {
                     std::sync::Arc::make_mut(&mut state.retired_employees).remove(index);
                     entry.set_lifecycle(EmployeeLifecycle::Working, 0);
                     entry.expired_at = None;
+                    entry.retired_at = None;
                     entry.blocker = None;
                     entry.blocker_event_id = None;
                     entry.cancelled = false;
@@ -559,14 +560,28 @@ impl BossService {
                         EmployeeGoal::Goal => age > GOAL_RETIREMENT_SECONDS,
                     })
         };
-        if !self.state.lock().employees.iter().any(&retires) {
+        // Earlier versions recorded completion only. Give existing history
+        // a full retention window starting on the first upgraded sweep.
+        let migrate = self
+            .state
+            .lock()
+            .retired_employees
+            .iter()
+            .any(|e| e.retired_at.is_none());
+        if !migrate && !self.state.lock().employees.iter().any(&retires) {
             return Ok(Vec::new());
         }
         let mut retired = Vec::new();
         self.update(|state| {
             let mut keep = Vec::with_capacity(state.employees.len());
-            for employee in state.employees.drain(..) {
+            if migrate {
+                for entry in std::sync::Arc::make_mut(&mut state.retired_employees) {
+                    entry.retired_at.get_or_insert(now);
+                }
+            }
+            for mut employee in state.employees.drain(..) {
                 if retires(&employee) {
+                    employee.retired_at = Some(now);
                     retired.push(employee.clone());
                     std::sync::Arc::make_mut(&mut state.retired_employees).push(employee);
                 } else {
@@ -577,6 +592,19 @@ impl BossService {
             Ok(())
         })?;
         Ok(retired)
+    }
+
+    pub fn retired_employees(&self) -> std::sync::Arc<Vec<BossEmployee>> {
+        self.state.lock().retired_employees.clone()
+    }
+
+    /// Drop the retired identity only once its task has been removed.
+    pub fn forget_retired_employee(&self, session: Uuid, retired_at: u64) -> anyhow::Result<()> {
+        self.update(|state| {
+            std::sync::Arc::make_mut(&mut state.retired_employees)
+                .retain(|e| e.session_id != session || e.retired_at != Some(retired_at));
+            Ok(())
+        })
     }
 }
 
@@ -860,6 +888,29 @@ mod tests {
 
         let restored = BossService::open(root.clone()).unwrap();
         assert!(!restored.is_employee(session_id));
+        assert_eq!(
+            restored
+                .employee_including_retired(session_id)
+                .unwrap()
+                .retired_at,
+            Some(3_700)
+        );
+        // A legacy record has no trustworthy retirement timestamp.
+        restored
+            .update(|state| {
+                std::sync::Arc::make_mut(&mut state.retired_employees)[0].retired_at = None;
+                Ok(())
+            })
+            .unwrap();
+        restored.retire_expired(9_000).unwrap();
+        restored.retire_expired(9_001).unwrap();
+        assert_eq!(
+            restored
+                .employee_including_retired(session_id)
+                .unwrap()
+                .retired_at,
+            Some(9_000)
+        );
         let handle = restored
             .employee_including_retired(session_id)
             .unwrap()
@@ -877,6 +928,7 @@ mod tests {
             session_id
         );
         assert!(restored.is_employee(session_id));
+        assert_eq!(restored.employee(session_id).unwrap().retired_at, None);
         assert_eq!(restored.employee(session_id).unwrap().identity.name, name);
         fs::remove_dir_all(root).unwrap();
     }
