@@ -233,7 +233,7 @@ fn purpose(path: &str) -> &str {
         }
         "boss open" => "Human-only: open or configure the Boss session.",
         "create" => "Create a separate task only when the human requests it.",
-        "search" => "Search task transcripts in the credential's project scope.",
+        "search" => "Search readable task transcripts in the current project or an explicitly selected scope.",
         "boss search" | "history search" => {
             "Search retained tasks, employees and Boss chats, including archives."
         }

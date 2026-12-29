@@ -1018,21 +1018,19 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<usize>,
     },
-    /// Scoped agent credential only: search the transcripts of the tasks in
-    /// the caller's own project — the same corpus the command palette's
-    /// session search scans. The boss credential is the exception: its
-    /// search spans every project the daemon knows, and its `project:`
-    /// filters may name any of them. `query` is free text plus `field:value`
-    /// filters (`project:`, `status:`, `archived:`, `limit:`); see
-    /// [`crate::persistence::parse_session_message_search`]. `last_turns`
-    /// narrows each task's corpus to its most recent turns — the units
-    /// [`Self::AgentReadSession`] numbers — dropping messages outside a
-    /// turn entirely. Hits identify tasks for [`Self::AgentReadSession`]
-    /// to open.
+    /// Search readable task transcripts, defaulting to the caller's project
+    /// or its own transcript if projectless. Explicit scope is selected by
+    /// `project`, `all_projects`, or the `project:` query filter.
+    /// The query also accepts `status:`, `archived:`, and `limit:` filters.
+    /// `last_turns` restricts each task to its most recent numbered turns.
     AgentSearchSessions {
         query: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         last_turns: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_projects: bool,
     },
     /// Scoped agent credential only: search retained work history — the
     /// read-only discovery surface behind `goddard-agent history search`.
@@ -2083,6 +2081,8 @@ pub enum ResponsePayload {
     /// command palette ranks session matches.
     AgentSessionSearch {
         hits: Vec<AgentSessionSearchHit>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<crate::model::AgentSessionSearchScope>,
     },
     /// The hits and coverage an `agentHistorySearch` resolved — sources
     /// the caller may open, each carrying the excerpt that earned it.

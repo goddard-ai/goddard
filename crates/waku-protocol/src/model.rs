@@ -4569,6 +4569,19 @@ pub struct AgentTranscriptItem {
     pub content: String,
 }
 
+/// The resolved corpus requested by a task search, before transcript access checks.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum AgentSessionSearchScope {
+    Project { project_id: Uuid },
+    OwnTask { task_id: Uuid },
+    AllProjects,
+}
+
 /// One hit [`crate::Command::AgentSearchSessions`] returns to a scoped agent
 /// caller: enough of a matching task to decide whether its transcript is
 /// worth reading in full.
@@ -4578,9 +4591,10 @@ pub struct AgentSessionSearchHit {
     pub task_id: Uuid,
     pub title: String,
     /// The task's project name — the same value a `project:` filter
-    /// accepts. Boss searches span projects, so hits need it to be told
-    /// apart; project-scoped searches report it too.
+    /// accepts.
     pub project: String,
+    #[serde(default)]
+    pub project_id: Option<Uuid>,
     pub provider: ProviderKind,
     pub status: SessionStatus,
     pub updated_at: u64,

@@ -417,8 +417,8 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent create --project /abs/project --file prompt.md".to_owned(),
         ),
         "search" => (
-            json!({"QUERY":{"positional":true,"optional":true,"type":"literal UTF-8 query","notes":"supply one query either positionally or with --text; mutually exclusive with --text and --file"},"--text|--file":{"optional":true,"exactlyOne":true,"type":"literal UTF-8 query","notes":"required unless a positional query is supplied"},"--last-turns":{"type":"positive integer","optional":true}}),
-            json!({"json":{"results":"matching task/message records","session_link_hint":"how to format Goddard task links"}}),
+            json!({"QUERY":{"positional":true,"optional":true,"type":"literal UTF-8 query","notes":"supply one query either positionally or with --text; mutually exclusive with --text and --file"},"--text|--file":{"optional":true,"exactlyOne":true,"type":"literal UTF-8 query","notes":"required unless a positional query is supplied"},"--last-turns":{"type":"positive integer","optional":true},"--project":{"type":"project name, absolute path, or UUID","optional":true},"--all-projects":{"type":"boolean flag","optional":true,"notes":"search across readable tasks. Choose at most one of --project, --all-projects, or project:. Defaults to the current project or the calling task if projectless."}}),
+            json!({"json":{"results":"matching task/message records with project identity","scope":"resolved search scope","session_link_hint":"how to format Goddard task links"}}),
             "goddard-agent search 'status:idle retry logic'".to_owned(),
         ),
         "history search" => (
@@ -1614,11 +1614,12 @@ fn run() -> anyhow::Result<()> {
                 ResponsePayload::AgentSessionTranscript { transcript } => {
                     println!("{}", serde_json::to_string_pretty(&transcript)?);
                 }
-                ResponsePayload::AgentSessionSearch { hits } => {
+                ResponsePayload::AgentSessionSearch { scope, hits } => {
                     println!(
                         "{}",
                         serde_json::to_string_pretty(&json!({
                             "results": hits,
+                            "scope": scope,
                             "session_link_hint": session_link_hint(),
                         }))?
                     );
@@ -3263,17 +3264,13 @@ fn history_send(command: Command) -> anyhow::Result<()> {
 }
 
 fn task_search(args: Vec<String>) -> anyhow::Result<()> {
-    let (query, last_turns) = search_arguments(args)?;
-    match connect()?.request(
-        request_session_id(),
-        Uuid::nil(),
-        Command::AgentSearchSessions { query, last_turns },
-    )? {
-        ResponsePayload::AgentSessionSearch { hits } => {
+    let command = search_arguments(args)?;
+    match connect()?.request(request_session_id(), Uuid::nil(), command)? {
+        ResponsePayload::AgentSessionSearch { scope, hits } => {
             println!(
                 "{}",
                 serde_json::to_string_pretty(
-                    &json!({"results":hits,"session_link_hint":session_link_hint()})
+                    &json!({"results":hits,"scope":scope,"session_link_hint":session_link_hint()})
                 )?
             );
             Ok(())
@@ -3282,8 +3279,12 @@ fn task_search(args: Vec<String>) -> anyhow::Result<()> {
     }
 }
 
-fn search_arguments(args: Vec<String>) -> anyhow::Result<(String, Option<usize>)> {
-    let (positionals, mut opts) = flags(args, &["text", "file", "last-turns"], true)?;
+fn search_arguments(args: Vec<String>) -> anyhow::Result<Command> {
+    let (positionals, mut opts) = flags(
+        args,
+        &["text", "file", "last-turns", "project", "all-projects"],
+        true,
+    )?;
     if positionals.len() > 1 {
         bail!("search accepts at most one positional query");
     }
@@ -3301,7 +3302,18 @@ fn search_arguments(args: Vec<String>) -> anyhow::Result<(String, Option<usize>)
         .get("last-turns")
         .map(|v| v.parse().context("--last-turns must be a positive integer"))
         .transpose()?;
-    Ok((query, last_turns))
+    let project = opts.remove("project");
+    let all_projects = opts.contains_key("all-projects");
+    let parsed = waku_protocol::persistence::parse_session_message_search(&query);
+    if usize::from(project.is_some()) + usize::from(all_projects) + parsed.projects.len() > 1 {
+        bail!("choose one search scope using --project, --all-projects, or project:");
+    }
+    Ok(Command::AgentSearchSessions {
+        query,
+        last_turns,
+        project,
+        all_projects,
+    })
 }
 
 /// `goddard-agent memory` — the session-scoped bucket surface for ordinary
@@ -3733,6 +3745,8 @@ fn build_command(subcommand: &str, payload: &str) -> anyhow::Result<Command> {
             Ok(Command::AgentSearchSessions {
                 query: payload.query,
                 last_turns: payload.last_turns,
+                project: None,
+                all_projects: false,
             })
         }
         "map" => {
@@ -4135,7 +4149,9 @@ mod tests {
             .expect("a query payload parses");
 
         match command {
-            Command::AgentSearchSessions { query, last_turns } => {
+            Command::AgentSearchSessions {
+                query, last_turns, ..
+            } => {
                 assert_eq!(query, "status:idle retry logic");
                 assert_eq!(last_turns, None);
             }
@@ -4146,13 +4162,21 @@ mod tests {
 
     #[test]
     fn search_accepts_one_positional_query_and_rejects_ambiguous_queries() {
-        assert_eq!(
-            search_arguments(vec!["jsxImportSource".into()]).unwrap(),
-            ("jsxImportSource".into(), None)
-        );
-        assert_eq!(
-            search_arguments(vec!["--text".into(), "jsxImportSource".into()]).unwrap(),
-            ("jsxImportSource".into(), None)
+        for args in [
+            vec!["jsxImportSource".into()],
+            vec!["--text".into(), "jsxImportSource".into()],
+        ] {
+            assert!(
+                matches!(search_arguments(args).unwrap(), Command::AgentSearchSessions { query, last_turns: None, project: None, all_projects: false } if query == "jsxImportSource")
+            );
+        }
+        assert!(matches!(
+            search_arguments(vec!["--project".into(), "/my repo".into(), "query".into()]).unwrap(),
+            Command::AgentSearchSessions { project: Some(project), all_projects: false, .. }
+                if project == "/my repo"
+        ));
+        assert!(
+            search_arguments(vec!["--all-projects".into(), "project:repo query".into(),]).is_err()
         );
         assert!(
             search_arguments(vec!["one".into(), "two".into()])
@@ -4209,7 +4233,9 @@ mod tests {
             .expect("a last_turns payload parses");
 
         match command {
-            Command::AgentSearchSessions { query, last_turns } => {
+            Command::AgentSearchSessions {
+                query, last_turns, ..
+            } => {
                 assert_eq!(query, "retry logic");
                 assert_eq!(last_turns, Some(2));
             }

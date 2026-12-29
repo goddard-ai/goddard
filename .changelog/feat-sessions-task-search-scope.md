@@ -1,0 +1,1 @@
+- Use `goddard-agent search --project` or `--all-projects` to find readable transcripts across projects. Bare search stays in the current project or searches only the calling transcript for a projectless task.

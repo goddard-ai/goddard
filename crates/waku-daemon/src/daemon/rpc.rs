@@ -3273,9 +3273,19 @@ impl Backend for WakuBackend {
                 provider,
                 turn,
             } => self.agent_read_session(agent, task_id, thread_id, provider, turn),
-            Command::AgentSearchSessions { query, last_turns } => {
-                self.agent_search_sessions(agent, session_id, &query, last_turns)
-            }
+            Command::AgentSearchSessions {
+                query,
+                last_turns,
+                project,
+                all_projects,
+            } => self.agent_search_sessions(
+                agent,
+                session_id,
+                &query,
+                last_turns,
+                project.as_deref(),
+                all_projects,
+            ),
             Command::AgentHistorySearch {
                 query,
                 project,

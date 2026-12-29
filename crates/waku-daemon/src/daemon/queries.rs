@@ -140,74 +140,120 @@ impl WakuBackend {
         })
     }
 
-    /// The scoped credential's transcript search: the same corpus and
-    /// filters as `SearchSessionMessages`, confined to the calling task's
-    /// project — for an employee, the project its assignment registered on
-    /// its session, so the reach covers sibling tasks and earlier employee
-    /// runs there and nowhere else. A scoped caller may still write
-    /// `project:` — it just has to name that project. The boss is the
-    /// exception: its own project holds only its session, so it searches
-    /// every project the daemon knows and `project:` may name any of them.
+    /// Search only transcripts the authenticated caller can open.
     pub(super) fn agent_search_sessions(
         &self,
         agent: Option<Uuid>,
         session_id: Uuid,
         query: &str,
         last_turns: Option<usize>,
+        project: Option<&str>,
+        all_projects: bool,
     ) -> anyhow::Result<ResponsePayload> {
+        use waku_protocol::model::AgentSessionSearchScope as Scope;
         if !agent.is_some_and(|id| self.boss.is_counsel(id)) {
             self.require_agent_tools()?;
         }
-        // A scoped token names its owning session; a master-token request may
-        // scope the search to `session_id` when it is a known task.
-        let caller = agent.or_else(|| {
-            (!session_id.is_nil() && self.known_session(session_id)).then_some(session_id)
+        let parsed = parse_session_message_search(query);
+        anyhow::ensure!(
+            usize::from(project.is_some()) + usize::from(all_projects) + parsed.projects.len() <= 1,
+            "choose one search scope using --project, --all-projects, or project:"
+        );
+        let project = project.or_else(|| parsed.projects.first().map(String::as_str));
+        let caller = agent.unwrap_or(session_id);
+        let boss_document = self.boss.document();
+        let restricted = agent.is_some_and(|id| {
+            (self.boss.is_managed(id)
+                || boss_document
+                    .retired_employees
+                    .iter()
+                    .any(|employee| employee.session_id == id))
+                && !self.boss.is_counsel(id)
+                && !self.boss.has_boss_authority(id)
         });
-        let Some(caller) = caller else {
-            bail!("task search needs a calling task to scope to");
-        };
-        let project_id = self
-            .task_state
-            .lock()
-            .sessions
-            .iter()
-            .find(|session| session.id == caller)
-            .map(|session| session.project_id)
-            .ok_or_else(|| anyhow!("task {caller} is unknown to the daemon"))?;
-        // Resolve the boss's `project:` filters up front so a misspelling
-        // errors like the scoped branch instead of silently scanning
-        // nothing.
-        let project_scope = if self.boss.is_counsel(caller) || self.boss.has_boss_authority(caller)
-        {
-            let parsed = parse_session_message_search(query);
+        let can_read_boss = self.can_read_boss_conversation(agent);
+        let boss_scope = BossConversationScope::new(&boss_document);
+        let (scope, allowed) = {
             let state = self.task_state.lock();
-            for value in &parsed.projects {
-                if resolve_named_search_project(&state.projects, value).is_none() {
-                    bail!("project `{value}` is unknown to the daemon");
+            let own = state.sessions.iter().find(|session| session.id == caller);
+            anyhow::ensure!(
+                agent.is_none() || own.is_some(),
+                "calling task is unknown to the daemon"
+            );
+            let own_project = own.map(|session| session.project_id);
+            let scope = if let Some(value) = project {
+                let path = std::path::Path::new(value);
+                let uuid = Uuid::parse_str(value).ok();
+                let mut matches = state.projects.iter().filter(|candidate| {
+                    !candidate.is_projectless()
+                        && (!restricted || Some(candidate.id) == own_project)
+                        && if let Some(id) = uuid {
+                            candidate.id == id
+                        } else if path.is_absolute() {
+                            candidate.path == path
+                        } else {
+                            candidate.name.eq_ignore_ascii_case(value)
+                        }
+                });
+                let project = matches
+                    .next()
+                    .ok_or_else(|| anyhow!("unknown or inaccessible project `{value}`"))?;
+                anyhow::ensure!(
+                    matches.next().is_none(),
+                    "ambiguous project `{value}`; use its absolute path or UUID"
+                );
+                Scope::Project {
+                    project_id: project.id,
                 }
-            }
-            None
-        } else {
-            Some(project_id)
-        };
-        let allowed = (!self.can_read_boss_conversation(agent)).then(|| {
-            let scope = BossConversationScope::new(&self.boss.document());
-            self.task_state
-                .lock()
+            } else if all_projects {
+                Scope::AllProjects
+            } else {
+                let own =
+                    own.ok_or_else(|| anyhow!("task search needs a calling task to scope to"))?;
+                if state
+                    .projects
+                    .iter()
+                    .any(|project| project.id == own.project_id && !project.is_projectless())
+                {
+                    Scope::Project {
+                        project_id: own.project_id,
+                    }
+                } else {
+                    Scope::OwnTask { task_id: caller }
+                }
+            };
+            let allowed = state
                 .sessions
                 .iter()
-                .filter(|session| !scope.contains(session))
+                .filter(|session| {
+                    match scope {
+                        Scope::Project { project_id } if session.project_id != project_id => {
+                            return false;
+                        }
+                        Scope::OwnTask { task_id } if session.id != task_id => return false,
+                        _ => {}
+                    }
+                    (!restricted || Some(session.project_id) == own_project)
+                        && (parsed.statuses.is_empty() || parsed.statuses.contains(&session.status))
+                        && (can_read_boss || !boss_scope.contains(session))
+                        && (!(restricted || self.boss.is_managed(session.id))
+                            || self.boss.authorize_transcript(agent, session.id).is_ok())
+                })
                 .map(|session| session.id)
-                .collect::<Vec<_>>()
-        });
-        let matches = self.search_session_messages(
-            query,
-            AGENT_SEARCH_DEFAULT_LIMIT,
-            SessionMessageSearchScope::Active,
-            project_scope,
-            last_turns,
-            allowed.as_deref(),
-        )?;
+                .collect();
+            (scope, allowed)
+        };
+        let matches = if parsed.is_blank() {
+            Vec::new()
+        } else {
+            self.task_store.session_message_search(
+                query.to_owned(),
+                parsed.limit.unwrap_or(AGENT_SEARCH_DEFAULT_LIMIT),
+                parsed.scope.unwrap_or(SessionMessageSearchScope::Active),
+                Some(allowed),
+                last_turns,
+            )()?
+        };
         let state = self.task_state.lock();
         let hits = matches
             .into_iter()
@@ -225,6 +271,13 @@ impl WakuBackend {
                             .find(|project| project.id == session.project_id)
                             .map(|project| project.name.clone())
                             .unwrap_or_default(),
+                        project_id: state
+                            .projects
+                            .iter()
+                            .find(|project| {
+                                project.id == session.project_id && !project.is_projectless()
+                            })
+                            .map(|project| project.id),
                         provider: session.provider,
                         status: session.status,
                         updated_at: session.updated_at,
@@ -234,7 +287,10 @@ impl WakuBackend {
                     })
             })
             .collect();
-        Ok(ResponsePayload::AgentSessionSearch { hits })
+        Ok(ResponsePayload::AgentSessionSearch {
+            scope: Some(scope),
+            hits,
+        })
     }
 
     /// The scoped credential's history search — the read-only discovery

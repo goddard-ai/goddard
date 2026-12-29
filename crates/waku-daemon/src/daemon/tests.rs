@@ -5752,6 +5752,27 @@ fn agent_search_stays_inside_the_callers_project() {
     let other_id = other.id;
     state.projects.push(other_project.clone());
     state.push_session(other);
+    let duplicate = Project::from_path(root.join("nested").join("other"));
+    state.projects.push(duplicate);
+    let private = Project::from_path(
+        waku_protocol::projectless::workspace_root()
+            .unwrap()
+            .join(format!("task-search-test-{caller_id}")),
+    );
+    assert!(private.is_projectless());
+    let private_id = private.id;
+    state.projects.push(private);
+    let mut projectless = AgentSession::new(private_id, ProviderKind::Codex);
+    projectless.begin_turn("the rare needle phrase");
+    projectless.finish_active_turn(crate::model::TurnStatus::Completed);
+    let projectless_id = projectless.id;
+    state.push_session(projectless);
+    let mut archived = AgentSession::new(private_id, ProviderKind::Codex);
+    archived.begin_turn("the rare needle phrase");
+    archived.finish_active_turn(crate::model::TurnStatus::Completed);
+    archived.archived_at = Some(crate::model::unix_time());
+    let archived_id = archived.id;
+    state.push_session(archived);
     store.save(&mut state).unwrap();
 
     let settings = DaemonSettingsStore::open(root.join("settings.json")).unwrap();
@@ -5761,10 +5782,10 @@ fn agent_search_stays_inside_the_callers_project() {
     let backend = WakuBackend::new(settings, store).unwrap();
 
     let hits = |query: &str, agent: Uuid| match backend
-        .agent_search_sessions(Some(agent), Uuid::nil(), query, None)
+        .agent_search_sessions(Some(agent), Uuid::nil(), query, None, None, false)
         .unwrap()
     {
-        ResponsePayload::AgentSessionSearch { hits } => hits,
+        ResponsePayload::AgentSessionSearch { hits, .. } => hits,
         other => panic!("unexpected payload {other:?}"),
     };
 
@@ -5785,25 +5806,55 @@ fn agent_search_stays_inside_the_callers_project() {
             .collect::<Vec<_>>(),
         vec![other_id]
     );
-    // Naming the caller's own project is accepted; naming a foreign
-    // one is an error, not a silent empty result.
-    assert_eq!(
-        hits(&format!("project:{project_name} rare needle"), caller_id)
-            .iter()
-            .map(|hit| hit.task_id)
-            .collect::<Vec<_>>(),
-        vec![sibling_id]
+    let foreign = backend
+        .agent_search_sessions(
+            Some(caller_id),
+            Uuid::nil(),
+            "rare needle",
+            None,
+            Some(other_project.path.to_str().unwrap()),
+            false,
+        )
+        .unwrap();
+    assert!(
+        matches!(foreign, ResponsePayload::AgentSessionSearch { scope: Some(waku_protocol::model::AgentSessionSearchScope::Project { project_id }), hits }
+        if project_id == other_project.id && hits.len() == 1 && hits[0].task_id == other_id && hits[0].project_id == Some(project_id))
     );
     assert!(
         backend
             .agent_search_sessions(
                 Some(caller_id),
                 Uuid::nil(),
-                "project:other rare needle",
-                None
+                &format!("project:{project_name} rare needle"),
+                None,
+                None,
+                true,
             )
             .is_err()
     );
+    assert!(
+        backend
+            .agent_search_sessions(
+                Some(caller_id),
+                Uuid::nil(),
+                "rare needle",
+                None,
+                Some("other"),
+                false,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("ambiguous project")
+    );
+    assert!(matches!(backend.agent_search_sessions(
+        Some(projectless_id), caller_id, "rare needle", None, None, false,
+    ).unwrap(), ResponsePayload::AgentSessionSearch {
+        scope: Some(waku_protocol::model::AgentSessionSearchScope::OwnTask { task_id }), hits
+    } if task_id == projectless_id && hits.len() == 1 && hits[0].task_id == projectless_id));
+    assert!(matches!(backend.agent_search_sessions(
+        Some(caller_id), Uuid::nil(), "rare needle archived:true", None, None, true,
+    ).unwrap(), ResponsePayload::AgentSessionSearch { hits, .. }
+        if hits.len() == 1 && hits[0].task_id == archived_id));
     // `status:` intersects the project allowlist: every task here is
     // idle, so `busy` finds nothing and an idle-only query lists both.
     assert!(hits("status:busy rare needle", caller_id).is_empty());
@@ -5818,8 +5869,26 @@ fn agent_search_stays_inside_the_callers_project() {
     // An anonymous request has nothing to scope to.
     assert!(
         backend
-            .agent_search_sessions(None, Uuid::nil(), "rare needle", None)
+            .agent_search_sessions(None, Uuid::nil(), "rare needle", None, None, false)
             .is_err()
+    );
+
+    let mut daemon_settings = backend.settings.get();
+    daemon_settings.agent_tools_enabled = false;
+    backend.settings.replace(daemon_settings).unwrap();
+    assert!(
+        backend
+            .agent_search_sessions(
+                Some(caller_id),
+                Uuid::nil(),
+                "rare needle",
+                None,
+                None,
+                true,
+            )
+            .unwrap_err()
+            .to_string()
+            .contains("agent session commands are disabled")
     );
 
     std::fs::remove_dir_all(root).ok();
@@ -5857,16 +5926,23 @@ fn boss_search_spans_every_project() {
     let backend = WakuBackend::new(settings, store).unwrap();
     backend.boss.set_session_id(boss_id).unwrap();
 
-    let search = |query: &str| match backend
-        .agent_search_sessions(Some(boss_id), Uuid::nil(), query, None)
+    let search = |query: &str, all_projects| match backend
+        .agent_search_sessions(Some(boss_id), Uuid::nil(), query, None, None, all_projects)
         .unwrap()
     {
-        ResponsePayload::AgentSessionSearch { hits } => hits,
+        ResponsePayload::AgentSessionSearch { hits, .. } => hits,
         other => panic!("unexpected payload {other:?}"),
     };
 
     // One query reaches both projects, and each hit names its project.
-    let hits = search("rare needle");
+    assert_eq!(
+        search("rare needle", false)
+            .iter()
+            .map(|hit| hit.task_id)
+            .collect::<Vec<_>>(),
+        vec![sibling_id]
+    );
+    let hits = search("rare needle", true);
     let mut found = hits.iter().map(|hit| hit.task_id).collect::<Vec<_>>();
     found.sort();
     let mut expected = vec![sibling_id, other_id];
@@ -5880,7 +5956,7 @@ fn boss_search_spans_every_project() {
     );
     // `project:` may name any registered project, not just the boss's.
     assert_eq!(
-        search("project:other rare needle")
+        search("project:other rare needle", false)
             .iter()
             .map(|hit| hit.task_id)
             .collect::<Vec<_>>(),
@@ -5893,7 +5969,9 @@ fn boss_search_spans_every_project() {
                 Some(boss_id),
                 Uuid::nil(),
                 "project:ghost rare needle",
-                None
+                None,
+                None,
+                false
             )
             .is_err()
     );
@@ -5962,44 +6040,27 @@ fn employee_search_stays_inside_its_assigned_project() {
     }
 
     let hits = |query: &str, agent: Uuid| match backend
-        .agent_search_sessions(Some(agent), Uuid::nil(), query, None)
+        .agent_search_sessions(Some(agent), Uuid::nil(), query, None, None, false)
         .unwrap()
     {
-        ResponsePayload::AgentSessionSearch { hits } => hits,
+        ResponsePayload::AgentSessionSearch { hits, .. } => hits,
         other => panic!("unexpected payload {other:?}"),
     };
 
-    // A plain query returns only the sibling: neither the boss's project nor
-    // the foreign project leaks a hit, a snippet, or a task id.
-    let found = hits("rare needle", employee_id);
+    assert!(hits("rare needle", employee_id).is_empty());
     assert_eq!(
-        found.iter().map(|hit| hit.task_id).collect::<Vec<_>>(),
-        vec![sibling_id]
+        hits("status:idle", employee_id)
+            .iter()
+            .map(|hit| hit.task_id)
+            .collect::<Vec<_>>(),
+        vec![employee_id]
     );
-    assert_eq!(found[0].project, assigned.name);
-    assert!(found[0].snippet.contains("rare needle"));
-    // A filters-only query lists every task in the assigned project — the
-    // employee's own included — and nothing outside it.
-    let mut listed = hits("status:idle", employee_id)
-        .iter()
-        .map(|hit| hit.task_id)
-        .collect::<Vec<_>>();
-    listed.sort();
-    let mut expected = vec![employee_id, sibling_id];
-    expected.sort();
-    assert_eq!(listed, expected);
-    // The boundary is derived server-side: naming the assigned project is
-    // accepted, naming any other project — the boss's included — is an
-    // error, and no token widens the scan beyond the caller's project.
-    assert_eq!(
+    assert!(
         hits(
             &format!("project:{} rare needle", assigned.name),
             employee_id
         )
-        .iter()
-        .map(|hit| hit.task_id)
-        .collect::<Vec<_>>(),
-        vec![sibling_id]
+        .is_empty()
     );
     for query in [
         format!("project:{boss_project_name} rare needle"),
@@ -6008,16 +6069,44 @@ fn employee_search_stays_inside_its_assigned_project() {
     ] {
         assert!(
             backend
-                .agent_search_sessions(Some(employee_id), Uuid::nil(), &query, None)
+                .agent_search_sessions(Some(employee_id), Uuid::nil(), &query, None, None, false)
                 .is_err(),
             "{query} should fail"
         );
     }
-    // Over the same fixture the boss keeps its daemon-wide search.
-    let mut reached = hits("rare needle", boss_id)
-        .iter()
-        .map(|hit| hit.task_id)
-        .collect::<Vec<_>>();
+    let ResponsePayload::AgentSessionSearch {
+        hits: employee_hits,
+        ..
+    } = backend
+        .agent_search_sessions(
+            Some(employee_id),
+            Uuid::nil(),
+            "status:idle",
+            None,
+            None,
+            true,
+        )
+        .unwrap()
+    else {
+        panic!("expected task search result");
+    };
+    assert_eq!(
+        employee_hits
+            .iter()
+            .map(|hit| hit.task_id)
+            .collect::<Vec<_>>(),
+        vec![employee_id]
+    );
+
+    let ResponsePayload::AgentSessionSearch {
+        hits: boss_hits, ..
+    } = backend
+        .agent_search_sessions(Some(boss_id), Uuid::nil(), "rare needle", None, None, true)
+        .unwrap()
+    else {
+        panic!("expected task search result");
+    };
+    let mut reached = boss_hits.iter().map(|hit| hit.task_id).collect::<Vec<_>>();
     reached.sort();
     let mut expected = vec![boss_id, sibling_id, outsider_id];
     expected.sort();
@@ -20446,8 +20535,8 @@ fn boss_operation_history_search_protects_conversation_content() {
                 .agent_read_session(Some(caller), Some(boss_id), None, None, None)
                 .is_err()
         );
-        let ResponsePayload::AgentSessionSearch { hits } = backend
-            .agent_search_sessions(Some(caller), boss_id, "highlights", None)
+        let ResponsePayload::AgentSessionSearch { hits, .. } = backend
+            .agent_search_sessions(Some(caller), boss_id, "highlights", None, None, false)
             .unwrap()
         else {
             panic!("expected task search result");
