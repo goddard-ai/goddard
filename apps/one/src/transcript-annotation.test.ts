@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  annotationShortcutBlocked,
   selectedPassage,
   selectedTranscriptQuery,
   pinPassage,
@@ -168,4 +169,52 @@ test('file annotations for a new task save under the project draft target', asyn
     store.drafts['new-private:private-project:other-temporary-id']?.draft.annotations,
   ).toHaveLength(1)
   expect(writes).toHaveLength(beforePrivate)
+})
+
+test('Rush owns annotation shortcuts unless another dialog, menu or listbox is open', () => {
+  const covered = {} as Element
+  const rush = {} as Element
+  const dialogs = [{ contains: (owner: Element) => owner === rush }]
+  let menu = false
+  const root = {
+    querySelector: () => (menu ? {} : null),
+    querySelectorAll: () => dialogs,
+  } as unknown as Document
+  expect(annotationShortcutBlocked(covered, root)).toBe(true)
+  expect(annotationShortcutBlocked(rush, root)).toBe(false)
+  menu = true
+  expect(annotationShortcutBlocked(rush, root)).toBe(true)
+  menu = false
+  dialogs.push({ contains: () => false })
+  expect(annotationShortcutBlocked(rush, root)).toBe(true)
+  dialogs.length = 0
+  expect(annotationShortcutBlocked(covered, root)).toBe(false)
+  expect(annotationShortcutBlocked(null, root)).toBe(true)
+})
+
+test('matching message IDs in the workspace and Rush cannot share a selected passage', () => {
+  const row = () => ({ getAttribute: () => 'same-id' })
+  const covered = row()
+  const rush = row()
+  const endpoint = (target: unknown) => ({ nodeType: 3, parentElement: { closest: () => target } })
+  const owner = (row: unknown) =>
+    ({ contains: (target: unknown) => target === row }) as unknown as HTMLElement
+  const selection = {
+    anchorNode: endpoint(rush),
+    focusNode: endpoint(rush),
+    rangeCount: 1,
+    isCollapsed: false,
+    toString: () => 'Rush only',
+  } as unknown as TranscriptSelection
+  expect(selectedPassage(selection, owner(rush))).toMatchObject({
+    messageId: 'same-id',
+    text: 'Rush only',
+  })
+  expect(selectedPassage(selection, owner(covered))).toBeNull()
+  expect(
+    selectedPassage(
+      { ...selection, focusNode: endpoint(covered) } as unknown as TranscriptSelection,
+      owner(rush),
+    ),
+  ).toBeNull()
 })

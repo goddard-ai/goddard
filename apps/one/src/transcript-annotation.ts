@@ -58,6 +58,18 @@ export function annotationWorkspacePath(
     ? path.slice(filePrefix.length) || null
     : null
 }
+
+// A modal may own the active transcript. Ignore only that enclosing dialog.
+export function annotationShortcutBlocked(
+  owner: Element | null,
+  document: Pick<Document, 'querySelector' | 'querySelectorAll'>,
+) {
+  if (!owner || document.querySelector('[role="menu"], [role="listbox"]')) return true
+  return Array.from(document.querySelectorAll('dialog[open], [role="dialog"]')).some(
+    (dialog) => !dialog.contains(owner),
+  )
+}
+
 export type TranscriptSelection = {
   anchorNode: Endpoint | null
   anchorOffset?: number

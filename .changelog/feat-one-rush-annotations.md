@@ -1,0 +1,1 @@
+- Select and annotate a passage in Rush, then edit or remove the quote from the task’s draft.

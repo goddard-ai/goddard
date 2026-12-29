@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { TextArea } from 'one/ui'
 import {
+  annotationShortcutBlocked,
   selectedPassage,
   type AnnotationPassage,
   type TranscriptSelection,
@@ -92,13 +93,14 @@ export function AnnotationOffer({
   const press = useRef<{ target: EventTarget; x: number; y: number; option: boolean } | null>(null)
   const card = useRef<HTMLDivElement>(null)
   const context = read ? 'FileEditorPane' : 'Transcript'
+  const focusOwner = useRef(focus)
+  focusOwner.current = focus
   const shortcut = useRef<ReturnType<typeof composerMatcher> | null>(null)
   useEffect(() => {
     if (editor) return
     function reset() {
-      shortcut.current = composerMatcher(
-        desktopAnnotationShortcuts(context),
-        () => !!document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]'),
+      shortcut.current = composerMatcher(desktopAnnotationShortcuts(context), () =>
+        annotationShortcutBlocked(owner.current, document),
       )
     }
     reset()
@@ -202,7 +204,12 @@ export function AnnotationOffer({
         e.stopPropagation()
       } else if (match === 'focus') {
         update(event)
-        if (!e.defaultPrevented) forwardFocus.add(event)
+        if (e.defaultPrevented) return
+        if (root.closest('dialog, [role="dialog"]')) {
+          e.preventDefault()
+          e.stopPropagation()
+          focusOwner.current()
+        } else forwardFocus.add(event)
       }
     }
     const hide = () => setOffer(null)
@@ -221,12 +228,15 @@ export function AnnotationOffer({
     if (!editor) return
     const outside = (event: Event) => {
       if (card.current?.contains(event.target as Node)) return
+      // Interacting with a modal must not submit an editor underneath it.
+      const dialog = (event.target as Element | null)?.closest?.('dialog, [role="dialog"]')
+      if (dialog && !dialog.contains(owner.current)) return
       commit(editor.passage, comment)
       setEditor(null)
     }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
-  }, [editor, comment, commit])
+  }, [editor, comment, commit, owner])
   if (editor)
     return (
       <div

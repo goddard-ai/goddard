@@ -11,6 +11,7 @@ import { desktopText, DesktopLanguage } from './desktop-language'
 import { type RushTarget } from './rush-attention'
 import { createLiveRuntimeStore, bindAttention } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
+import { TranscriptAnnotationOffer } from './annotation-offer'
 import { TranscriptFind } from './transcript-find'
 import { selectedTranscriptQuery, type TranscriptSelection } from './transcript-annotation'
 import { transcriptLanding } from './transcript-landing'
@@ -131,6 +132,8 @@ export function RushModal({
   const pendingDraft = useRef<AbortController | null>(null)
   const active = useRef(false)
   const valid = () => active.current && current() && client.connected
+  const popup = useRef<HTMLDivElement | null>(null)
+  const [annotationError, setAnnotationError] = useState<string | null>(null)
   const [focusRequest, setFocusRequest] = useState<number>()
   const [notice, setNotice] = useState('')
   const saved = useMemo(createTranscriptStore, [])
@@ -341,6 +344,7 @@ export function RushModal({
       <Dialog.Viewport className={styles.viewport}>
         <Dialog.Backdrop className={styles.backdrop} />
         <Dialog.Popup
+          ref={popup}
           className={styles.page}
           style={{ width: width || '100%' }}
           onKeyDown={(event) => {
@@ -506,6 +510,16 @@ export function RushModal({
           ) : (
             <TaskLoadingMark started={transcript.loadingSince} />
           )}
+          <TranscriptAnnotationOffer
+            key={JSON.stringify([task.id, !!task.incognito, task.history_generation ?? 0])}
+            owner={popup}
+            store={drafts}
+            task={task}
+            current={currentTask}
+            focus={() => setFocusRequest((value) => (value ?? 0) + 1)}
+            fail={setAnnotationError}
+          />
+          {annotationError && <div role="alert">{annotationError}</div>}
           {input ? (
             <UserInputCard
               key={runtime.userInputRevision}
