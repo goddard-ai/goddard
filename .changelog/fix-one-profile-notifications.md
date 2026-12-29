@@ -1,0 +1,1 @@
+- Fixed task and GitHub notifications replacing each other across separate One preview profiles.

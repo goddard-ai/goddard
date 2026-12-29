@@ -1,3 +1,4 @@
+import { notificationId, type NotificationProfile } from './notification-profile'
 import type { One } from 'one'
 import type { NotificationThread } from '@waku/client'
 import { githubNotificationReasons } from './github-inbox-reasons'
@@ -5,7 +6,7 @@ import { githubNotificationReasons } from './github-inbox-reasons'
 /** Ask only when a new eligible inbox event needs a banner. */
 export function createGithubInboxDelivery(
   notifications: typeof One.Notifications,
-  daemonIdentity: string,
+  profile: NotificationProfile,
 ) {
   let permission: Promise<boolean> | undefined
   function ensurePermission() {
@@ -27,9 +28,10 @@ export function createGithubInboxDelivery(
     return pending
   }
   return async (thread: NotificationThread, current: () => boolean) => {
-    if (!current() || !(await ensurePermission()) || !current()) return
+    const daemonIdentity = await profile
+    if (!daemonIdentity || !current() || !(await ensurePermission()) || !current()) return
     await notifications.schedule({
-      identifier: `github-notification-${thread.id}`,
+      identifier: notificationId('github-notification', thread.id, daemonIdentity),
       content: {
         title: thread.title,
         body: `${thread.repo} · ${githubNotificationReasons[thread.reason] ?? 'Activity'}`,

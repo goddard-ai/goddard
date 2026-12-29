@@ -1,3 +1,4 @@
+import { notificationId, type NotificationProfile } from './notification-profile'
 import { remoteTaskNotificationId } from './task-notification-target'
 import type { One } from 'one'
 import type { AgentSession, Project, SequencedEvent, WakuClient } from '@waku/client'
@@ -22,7 +23,7 @@ export function createTaskNotificationObserver(
     playSound: (sound: string, volume: number) => Promise<void>
   },
   preferences: () => TaskNotificationPreferences,
-  daemonIdentity?: string,
+  profile?: NotificationProfile,
   remote?: { hostId: string; scope: () => Promise<string | null> },
 ) {
   let previous: Map<string, AgentSession['status']> | undefined
@@ -141,7 +142,7 @@ export function createTaskNotificationObserver(
     }
   }
   function postBanner(task: TaskSummary, body: string, waiting: boolean, current: () => boolean) {
-    if (!daemonIdentity && !remote) return
+    if (!profile && !remote) return
     function eligible() {
       return current() && (waiting
         ? preferences().notifyWaitingInput && (focusedProject === null || task.project_id === focusedProject)
@@ -150,10 +151,15 @@ export function createTaskNotificationObserver(
     void (async () => {
       if ((await delivery.isActive()) || !eligible()) return
       const remoteScope = await remote?.scope()
-      if ((remote && !remoteScope) || !eligible()) return
+      const daemonIdentity = await profile
+      if (!eligible()) return
+      const identifier = remote
+        ? remoteScope && remoteTaskNotificationId(remoteScope, task.id)
+        : daemonIdentity && notificationId('task', task.id, daemonIdentity)
+      if (!identifier) return
       if (!(await ensurePermission()) || (await delivery.isActive()) || !eligible()) return
       await delivery.notifications.schedule({
-        identifier: remoteScope ? remoteTaskNotificationId(remoteScope, task.id) : `task-${task.id}`,
+        identifier,
         content: {
           title: task.title.trim() || task.auto_title?.trim() || 'New task',
           body,

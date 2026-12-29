@@ -73,3 +73,18 @@ test('does not deliver when permission is denied or the event becomes stale', as
   await denied(item, () => true)
   expect(count).toBe(0)
 })
+
+test('the same inbox thread has independent banners across preview profiles', async () => {
+  const identifiers: string[] = []
+  const host = {
+    getPermissions: async () => ({ granted: true }),
+    schedule: async ({ identifier }: { identifier: string }) => identifiers.push(identifier),
+  } as unknown as typeof One.Notifications
+  for (const profile of ['first', 'second', null]) {
+    await createGithubInboxDelivery(host, Promise.resolve(profile))(item, () => true)
+  }
+  expect(identifiers).toEqual([
+    'profile-first-github-notification-23',
+    'profile-second-github-notification-23',
+  ])
+})

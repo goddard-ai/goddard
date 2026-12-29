@@ -95,6 +95,7 @@ import {
   readDesktopTaskProject, writeDesktopTaskProject,
   readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
 } from './desktop-task-selection'
+import { notificationId, notificationProfile } from './notification-profile'
 import { taskNotificationTarget } from './task-notification-target'
 import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
@@ -383,6 +384,7 @@ const desktopPreferencesOwner = desktopPreferencesIdentity(
   daemonConfig,
   ProcessInfo.processInfo.environment.GODDARD_DEV_DATA_DIR,
 )
+const bannerProfile = notificationProfile(daemonConfig, desktopPreferencesOwner).catch(() => null)
 const remoteFinderScopes = new WeakMap<object, string>()
 function remoteFinderScope(identity: object, hostId: string): string {
   let scope = remoteFinderScopes.get(identity)
@@ -574,8 +576,8 @@ function DesktopWorkspace() {
     [defaults, desktopPreferences.routing, desktopPreferences.favorites, modelWindows, recentUses, recentKey, favoriteKey],
   )
   const githubInboxDelivery = useMemo(
-    () => createMacGithubInboxDelivery(daemonIdentity),
-    [daemonIdentity],
+    () => createMacGithubInboxDelivery(bannerProfile),
+    [],
   )
   const imageViewerOpen = useImageViewerOpen()
   const sidebarContent = useRef<HTMLDivElement>(null)
@@ -616,7 +618,7 @@ function DesktopWorkspace() {
   const notificationPreferences = useRef(desktopPreferences)
   notificationPreferences.current = desktopPreferences
   const taskNotifications = useMemo(
-    () => createTaskNotifications(() => notificationPreferences.current, daemonIdentity),
+    () => createTaskNotifications(() => notificationPreferences.current, bannerProfile),
     [],
   )
   const [retryCount, setRetryCount] = useState(0)
@@ -1081,25 +1083,33 @@ function DesktopWorkspace() {
   const [pendingPins, setPendingPins] = useState<Set<string>>(() => new Set())
 
   useEffect(() => {
-    const handle = (response: ReturnType<typeof One.Notifications.getPendingResponses>[number]) => {
+    let active = true
+    const handle = async (response: ReturnType<typeof One.Notifications.getPendingResponses>[number]) => {
+      const version = navigationVersion.current
+      const profile = await bannerProfile
+      if (!active) return
       const request = response.notification.request
       const threadId = request.content.data.githubThreadId
       if (
         typeof threadId === 'string' &&
         threadId.length > 0 &&
         threadId.length <= 512 &&
-        request.identifier === `github-notification-${threadId}` &&
-        request.content.data.daemonIdentity === daemonIdentity
+        profile &&
+        request.identifier === notificationId('github-notification', threadId, profile) &&
+        request.content.data.daemonIdentity === profile
       ) {
         One.Notifications.acknowledgeResponse(request.identifier)
         return
       }
-      const target = taskNotificationTarget(request.identifier, request.content.data, daemonIdentity)
-      if (target) setNotificationTarget({ ...target, navigationVersion: navigationVersion.current })
+      const target = taskNotificationTarget(request.identifier, request.content.data, profile)
+      if (target) setNotificationTarget({ ...target, navigationVersion: version })
     }
     const subscription = One.Notifications.addResponseReceivedListener(handle)
-    for (const response of One.Notifications.getPendingResponses()) handle(response)
-    return () => subscription.remove()
+    for (const response of One.Notifications.getPendingResponses()) void handle(response)
+    return () => {
+      active = false
+      subscription.remove()
+    }
   }, [])
 
   useEffect(() => {
