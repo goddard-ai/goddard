@@ -1,41 +1,51 @@
-import type { AgentSession, WakuClient } from '@waku/client'
+import type { AgentSession, CustomCommand, Message, WakuClient } from '@waku/client'
 import type { RushTarget } from './rush-attention'
 import type { rushCheckout } from './rush-checkout'
 import { matchesTaskReview, type TurnReviewRequest } from './workspace-review-data'
 
+export type RushTranscriptAction =
+  | { kind: 'review'; request: TurnReviewRequest }
+  | { kind: 'run'; command: CustomCommand; code: string; message: Message }
+
 // Selection can change while a remote task opens. Resolve the request only
 // against the actual panel owner after navigation and layout restoration.
-export function prepareRushReview(
+export function prepareRushAction(
   { task, client, key }: RushTarget,
   checkout: ReturnType<typeof rushCheckout>,
-  request: TurnReviewRequest,
+  action: RushTranscriptAction,
 ) {
   if (
     !checkout ||
     !client.connected ||
     !checkout.current() ||
-    !matchesTaskReview(request, client, checkout.target.cwd, task.id)
+    (action.kind === 'review' &&
+      !matchesTaskReview(action.request, client, checkout.target.cwd, task.id))
   )
     return null
   const generation = task.history_generation ?? 0
+  let consumed = false
   return {
-    resolve(
+    take(
       selection: string | null | undefined,
       owner: WakuClient | null | undefined,
       selected: Pick<AgentSession, 'id' | 'history_generation'> | null | undefined,
       cwd: string | null | undefined,
     ) {
+      if (consumed) return null
+      consumed = true
       if (
         selection !== key ||
         !owner?.connected ||
         !selected ||
         !cwd ||
         (selected.history_generation ?? 0) !== generation ||
-        !matchesTaskReview(request, owner, cwd, selected.id) ||
+        owner !== client ||
+        selected.id !== task.id ||
+        cwd !== checkout.target.cwd ||
         !checkout.current()
       )
         return null
-      return request
+      return action
     },
   }
 }

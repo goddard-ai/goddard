@@ -334,7 +334,7 @@ import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
-import { prepareRushReview } from './rush-review'
+import { prepareRushAction } from './rush-transcript-action'
 import { rushCheckout } from './rush-checkout'
 import { fenceRemoteRewind, unfenceRemoteRewind } from './remote-rewind-fence'
 import { remoteGitTarget } from './remote-git'
@@ -350,7 +350,7 @@ import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } 
 import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
-import type { RemoteTerminalCommand } from './remote-terminals'
+import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
 import { reconcileTerminalOwnership } from './terminal-ownership'
@@ -6678,6 +6678,9 @@ function DesktopWorkspace() {
       : null
 
   const [rushPage, setRushPage] = useState<RushTarget | null>(null)
+  // Explicit dismissal cancels remote navigation. A successful selection also
+  // unmounts Rush, so unmount alone must not cancel the requested action.
+  const rushVisit = useMemo(() => new AbortController(), [rushPage])
   const rushAttention = useMemo(() => createRushAttention(setRushPage), [])
   useEffect(() => () => rushAttention.clear(), [rushAttention])
   const rushBlocked = !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
@@ -6718,17 +6721,24 @@ function DesktopWorkspace() {
     if (queue) setRushQueue({ page: rushPage, queue })
     return () => setRushQueue(null)
   }, [rushPage, rushRemote?.target.identity, remoteWorkspace])
-  const [rushReview, setRushReview] = useState<{
-    review: NonNullable<ReturnType<typeof prepareRushReview>>
+  const [rushAction, setRushAction] = useState<{
+    pending: NonNullable<ReturnType<typeof prepareRushAction>>
     navigation: number
   } | null>(null)
   useEffect(() => {
-    if (!rushReview) return
-    setRushReview(null)
-    if (rushReview.navigation !== navigationVersion.current || !taskPanelAvailable) return
-    const request = rushReview.review.resolve(rushSelection, panelClient, panelTask, panelCwd)
-    if (request) openTaskReview(request)
-  }, [rushReview, rushSelection, panelClient, panelTask, panelCwd, taskPanelAvailable])
+    if (!rushAction) return
+    setRushAction(null)
+    if (rushAction.navigation !== navigationVersion.current || !taskPanelAvailable) return
+    const action = rushAction.pending.take(rushSelection, panelClient, panelTask, panelCwd)
+    if (!action || !panelTask || !panelClient || !panelCwd) return
+    if (action.kind === 'review') return openTaskReview(action.request)
+    if (remoteSelected) {
+      if (panelIdentity && remoteRow?.target.identity === panelIdentity && !panelTask.boss_managed)
+        remoteDock(panelIdentity, panelTask.id, panelCwd).runCommand(action.command)
+    } else if (selectedTask && daemonConfig.kind === 'unconfigured') {
+      void runTranscriptBlock(selectedTask, panelClient, action.command, action.code, action.message)
+    }
+  }, [rushAction, rushSelection, panelClient, panelTask, panelCwd, taskPanelAvailable])
   function renderRushPage() {
     if (!rushPage || !rushTarget || rushSelection === rushTarget.key) return null
     const { task, client } = rushTarget
@@ -6753,7 +6763,9 @@ function DesktopWorkspace() {
       const live = remoteWorkspace?.remotes.state.hosts[host.hostId]
       return live?.phase === 'connected' && live.catalog && 'type' in live.catalog ? live.catalog : null
     })
-    const visitTask = () => host ? openRemoteTask(host) : openTaskVisit(task.id, undefined, undefined, 'inspect')
+    const visitTask = () => host
+      ? openRemoteTask(host, undefined, rushVisit.signal)
+      : openTaskVisit(task.id, undefined, rushVisit.signal, 'inspect')
     function reviewLanding() {
       if (!current()) return
       const scope = host ? `remote:${remoteFinderEditorOwner(host.identity)}:${remoteRushKey(host)}` : `task:${task.id}`
@@ -6770,14 +6782,15 @@ function DesktopWorkspace() {
       recovery={host ? { workspace: remoteWorkspace!, identity: host.identity, hostId: host.hostId } : { flow: rewindFlow }}
       checkout={checkout}
       checkpoints={host ? catalogs!.followUps.checkpointsFor(host.hostId, host.identity) : checkpoints}
-      reviewTurn={request => {
-        const review = prepareRushReview(rushTarget, checkout, request)
-        if (!review) return
+      canRun={host ? !task.boss_managed : daemonConfig.kind === 'unconfigured'}
+      transcriptAction={action => {
+        const pending = prepareRushAction(rushTarget, checkout, action)
+        if (!pending) return
         const opened = visitTask()
         const navigation = navigationVersion.current
         void opened.then(success => {
-          if (success && current() && navigation === navigationVersion.current)
-            setRushReview({ review, navigation })
+          if (success && !rushVisit.signal.aborted && current() && navigation === navigationVersion.current)
+            setRushAction({ pending, navigation })
         })
       }}
       covered={host ? catalogs!.selection.live : live$}
@@ -6820,7 +6833,10 @@ function DesktopWorkspace() {
         if (host) remoteRushFor(task, host, null)?.toggle()
         else toggleRush(task)
       }}
-      dismiss={() => rushAttention.dismiss(rushPage)} />
+      dismiss={() => {
+        rushVisit.abort()
+        rushAttention.dismiss(rushPage)
+      }} />
   }
 
   const desktopWindow = useWindow()

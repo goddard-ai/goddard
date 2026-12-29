@@ -1,0 +1,82 @@
+import { expect, test } from 'bun:test'
+import type { AgentSession, WakuClient } from '@waku/client'
+import { codeBlockCommand } from './code-block-command'
+import type { Message } from '@waku/client'
+import { rushCheckout } from './rush-checkout'
+import { prepareRushAction } from './rush-transcript-action'
+
+function fixture(remote: boolean) {
+  const task = {
+    id: 'rush',
+    project_id: 'p',
+    history_generation: 4,
+    workspace: { kind: 'worktree', path: '/work', baseBranch: 'main' },
+  } as AgentSession
+  const client = { connected: true } as WakuClient
+  const key = remote ? JSON.stringify(['east', task.id]) : task.id
+  const target = { key, task, client, identity: client, enabled: true }
+  const catalog = { sessions: [task], projects: [{ id: 'p', path: '/repo' }] }
+  const checkout = rushCheckout(
+    task,
+    remote ? { hostId: 'east' } : { daemon: 'local' },
+    () => catalog,
+  )
+  const request = {
+    id: 'review',
+    client,
+    cwd: '/work',
+    path: 'src/file with spaces.ts',
+    source: { lastTurn: { session_id: task.id, turn_id: 'older', turn_count: 3 } },
+  }
+  return { target, task, client, checkout, catalog, request, key }
+}
+
+test('Rush opens the chosen historical turn and file only on its own local or remote task', () => {
+  for (const remote of [false, true]) {
+    const { target, checkout, client, task, request, key } = fixture(remote)
+    for (const path of [request.path, undefined]) {
+      const action = { kind: 'review' as const, request: { ...request, path } }
+      const pending = () => prepareRushAction(target, checkout, action)!
+      expect(pending().take(key, client, task, '/work')).toBe(action)
+      expect(pending().take('covered', client, task, '/work')).toBeNull()
+      expect(pending().take(key, client, { ...task, id: 'covered' }, '/work')).toBeNull()
+    }
+  }
+})
+
+test('Rush rejects replaced hosts, stale history, and moved checkouts before review', () => {
+  const { target, checkout, client, task, request, key, catalog } = fixture(true)
+  const other = { connected: true } as WakuClient
+  const prepare = (click = request) =>
+    prepareRushAction(target, checkout, { kind: 'review', request: click })
+  expect(prepare({ ...request, client: other })).toBeNull()
+  expect(prepare({ ...request, cwd: '/other' })).toBeNull()
+  expect(prepare()!.take(key, other, task, '/work')).toBeNull()
+  expect(prepare()!.take(key, client, { ...task, history_generation: 5 }, '/work')).toBeNull()
+  expect(prepare()!.take(key, client, task, '/other')).toBeNull()
+  const pending = prepare()!
+  catalog.projects[0]!.path = '/new'
+  expect(pending.take(key, client, task, '/work')).toBeNull()
+  expect(prepare()).toBeNull()
+})
+
+test('Rush Run carries the original command once and never replays a missed selection', () => {
+  for (const remote of [false, true]) {
+    const { target, checkout, client, task, key } = fixture(remote)
+    const code = 'echo hello'
+    const action = {
+      kind: 'run' as const,
+      command: codeBlockCommand('bash', code)!,
+      code,
+      message: { id: 'message' } as Message,
+    }
+    const pending = prepareRushAction(target, checkout, action)!
+    expect(pending.take(key, client, task, '/work')).toBe(action)
+    expect(pending.take(key, client, task, '/work')).toBeNull()
+    const stale = prepareRushAction(target, checkout, action)!
+    expect(stale.take(key, client, task, '/other')).toBeNull()
+    expect(stale.take(key, client, task, '/work')).toBeNull()
+    const rewound = prepareRushAction(target, checkout, action)!
+    expect(rewound.take(key, client, { ...task, history_generation: 8 }, '/work')).toBeNull()
+  }
+})

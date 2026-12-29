@@ -19,7 +19,7 @@ import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transc
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
 import { useTranscriptCheckpoint } from './checkpoint-alert'
-import type { TurnReviewRequest } from './workspace-review-data'
+import type { RushTranscriptAction } from './rush-transcript-action'
 import { rushLanding } from './rush-landing'
 import { dispatchComposerLand } from './landing-submission'
 import { landCandidate } from './land-suggestion'
@@ -55,7 +55,8 @@ export function RushModal({
   covered,
   recovery,
   checkout,
-  reviewTurn,
+  transcriptAction,
+  canRun,
   checkpoints,
   reviewLanding,
   resolveLanding,
@@ -79,7 +80,8 @@ export function RushModal({
 }: {
   recovery: RewindOwner
   checkout: ReturnType<typeof rushCheckout>
-  reviewTurn: (request: TurnReviewRequest) => void
+  transcriptAction: (action: RushTranscriptAction) => void
+  canRun: boolean
   checkpoints: Parameters<typeof useTranscriptCheckpoint>[0]
   reviewLanding: () => void
   resolveLanding?: (conflict: AutomaticConflict) => void
@@ -339,7 +341,14 @@ export function RushModal({
               onReviewTurn={
                 checkout
                   ? (request) => {
-                      if (valid()) reviewTurn(request)
+                      if (valid()) transcriptAction({ kind: 'review', request })
+                    }
+                  : undefined
+              }
+              onRunCodeBlock={
+                checkout && canRun
+                  ? (command, code, message) => {
+                      if (valid()) transcriptAction({ kind: 'run', command, code, message })
                     }
                   : undefined
               }
