@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import { useState, useEffect, useContext, useRef } from 'react'
 import { Input, TextArea } from 'one/ui'
 import { Slider } from 'onyxia/controls'
@@ -5,7 +6,7 @@ import { createButton } from 'onyxia/pandacss'
 import type { AutoPromptRule, WakuClient } from '@waku/client'
 import { DesktopLanguage, desktopText } from './desktop-language'
 import { Zap } from './zap-icon'
-import type { JevEdit } from './jev-settings'
+import type { JevEdit, jevTabLink } from './jev-settings'
 import {
   newQuestion,
   collectPrompt,
@@ -33,8 +34,13 @@ export function AutoPrompts({
   pending,
   change,
   rules,
+  link,
   visible,
-}: PromptProps & { visible: boolean; rules: AutoPromptRule[] }) {
+}: PromptProps & {
+  visible: boolean
+  rules: AutoPromptRule[]
+  link: ReturnType<typeof jevTabLink>
+}) {
   const locale = useContext(DesktopLanguage)
   const [draft, setDraft] = useState<Draft>()
   const [advanced, setAdvanced] = useState(false)
@@ -125,7 +131,11 @@ export function AutoPrompts({
           <div className={page.row}>
             <Zap />
             <div className={shared.info}>
-              <h3 className={shared.label}>{desktopText(locale, 'auto_prompts.title')}</h3>
+              <h3 className={shared.label}>
+                <SettingTitle {...link('empty')}>
+                  {desktopText(locale, 'auto_prompts.title')}
+                </SettingTitle>
+              </h3>
               <div className={shared.description}>
                 {desktopText(locale, 'auto_prompts.description')}
               </div>
@@ -136,7 +146,9 @@ export function AutoPrompts({
           <div className={page.row} key={rule.id}>
             <Zap />
             <div className={shared.info}>
-              <h3 className={shared.label}>{rule.name}</h3>
+              <h3 className={shared.label}>
+                <SettingTitle {...link('prompt/' + rule.id)}>{rule.name}</SettingTitle>
+              </h3>
               <div className={shared.description}>{rule.prompt}</div>
             </div>
             <div className={styles.controls} role="group" aria-label={rule.name}>

@@ -1,3 +1,5 @@
+import { jevTabLink, jevTabs as tabs } from './jev-settings'
+import { SettingTitle } from './setting-title'
 import { useContext, useEffect, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
@@ -21,7 +23,6 @@ import page from './jev-settings-page.style'
 
 const Tab = createButton(() => styles.tab)
 const Button = createButton(() => page.button)
-const tabs = ['suggestions', 'automation', 'usage'] as const
 export function useJevUsage(client?: WakuClient | null) {
   const [result, setResult] = useState<{ client: WakuClient; stats: EvalUsageStats }>()
   useEffect(() => {
@@ -148,6 +149,9 @@ export function JevTabs({
 }: PromptProps & { sections: ReturnType<typeof jevSections>; searching: boolean }) {
   const locale = useContext(DesktopLanguage)
   const [tab, setTab] = useState<(typeof tabs)[number]>('suggestions')
+  const suggestion = jevTabLink(setTab, 'suggestions')
+  const automation = jevTabLink(setTab, 'automation')
+  const usage = jevTabLink(setTab, 'usage')
   const choices = useSnapshot(suggestions.state)
   const [failed, setFailed] = useState(false)
   const toggle = (id?: (typeof actions)[number][0] | 'fast' | 'markers') => {
@@ -176,7 +180,9 @@ export function JevTabs({
               <circle cx="12" cy="12" r="3" />
             </svg>
             <div className={shared.info}>
-              <h2 className={shared.label}>{desktopText(locale, 'jev.status_markers_title')}</h2>
+              <h2 className={shared.label}>
+                <SettingTitle>{desktopText(locale, 'jev.status_markers_title')}</SettingTitle>
+              </h2>
               <div className={shared.description}>
                 {desktopText(locale, 'jev.status_markers_description')}
               </div>
@@ -195,7 +201,9 @@ export function JevTabs({
           <div className={page.row}>
             <Zap />
             <div className={shared.info}>
-              <h2 className={shared.label}>{desktopText(locale, 'jev.suggested_actions_title')}</h2>
+              <h2 className={shared.label}>
+                <SettingTitle>{desktopText(locale, 'jev.suggested_actions_title')}</SettingTitle>
+              </h2>
               <div className={shared.description}>
                 {desktopText(locale, 'jev.suggested_actions_description')}
               </div>
@@ -235,7 +243,11 @@ export function JevTabs({
               <path d="m12 14 4-4M3.34 19a10 10 0 1 1 17.32 0" />
             </svg>
             <div className={shared.info}>
-              <h3 className={shared.label}>{desktopText(locale, 'suggestions.move_fast_title')}</h3>
+              <h3 className={shared.label}>
+                <SettingTitle {...suggestion('fast')}>
+                  {desktopText(locale, 'suggestions.move_fast_title')}
+                </SettingTitle>
+              </h3>
               <div className={shared.description}>
                 {desktopText(locale, 'suggestions.move_fast_description')}
               </div>
@@ -252,6 +264,7 @@ export function JevTabs({
         </div>
       )}
       <SuggestedPromptSettings
+        link={suggestion}
         visible={searching || tab === 'suggestions'}
         rows={sections.canned}
       />
@@ -263,7 +276,9 @@ export function JevTabs({
               <Zap />
               <div className={shared.info}>
                 <h3 className={shared.label}>
-                  {desktopText(locale, 'suggestions.actions_enabled_count', { enabled, total })}
+                  <SettingTitle {...suggestion('count')}>
+                    {desktopText(locale, 'suggestions.actions_enabled_count', { enabled, total })}
+                  </SettingTitle>
                 </h3>
                 <div className={shared.description}>
                   {desktopText(locale, 'suggestions.actions_description')}
@@ -276,7 +291,9 @@ export function JevTabs({
                 <div key={row.id} className={page.row}>
                   <Zap />
                   <div className={shared.info}>
-                    <h3 className={row.enabled ? shared.label : styles.value}>{row.title}</h3>
+                    <h3 className={row.enabled ? shared.label : styles.value}>
+                      <SettingTitle {...suggestion('action/' + row.id)}>{row.title}</SettingTitle>
+                    </h3>
                     <div className={shared.description}>{row.description}</div>
                   </div>
                   <span className={styles.value}>
@@ -301,6 +318,7 @@ export function JevTabs({
         </>
       )}
       <AutoPrompts
+        link={automation}
         {...props}
         visible={(searching || tab === 'automation') && sections.automation}
         rules={sections.prompts}
@@ -322,7 +340,9 @@ export function JevTabs({
                 <div key={id} className={page.row}>
                   <Zap />
                   <div className={shared.info}>
-                    <h3 className={shared.label}>{title}</h3>
+                    <h3 className={shared.label}>
+                      <SettingTitle {...automation('action/' + id)}>{title}</SettingTitle>
+                    </h3>
                     <div className={shared.description}>
                       {desktopText(locale, 'suggestions.automatic_action_description')}
                     </div>
@@ -402,7 +422,9 @@ export function JevTabs({
                 <path d="M3 3v18h18M9 17V9M13 17V5M17 17v-3" />
               </svg>
               <div className={shared.info}>
-                <h3 className={shared.label}>{row.title}</h3>
+                <h3 className={shared.label}>
+                  <SettingTitle {...usage(row.key)}>{row.title}</SettingTitle>
+                </h3>
                 <div className={shared.description}>{row.description}</div>
               </div>
               {row.calls && <span className={styles.detail}>{row.calls}</span>}

@@ -7,19 +7,31 @@ import styles from './setting-title.style'
 export const SettingNavigation = createContext<{
   page: SettingsPage
   searching: boolean
-  visit(page: SettingsPage, title: string): void
+  visit(page: SettingsPage, target: string): void
   jump: RefObject<ReturnType<typeof settingJump> | null>
 } | null>(null)
 
-export function SettingTitle({ children: title }: { children: string }) {
+export function SettingTitle({
+  children: title,
+  target = title,
+  onVisit,
+}: {
+  children: string
+  target?: string
+  onVisit?(): void
+}) {
   const navigation = useContext(SettingNavigation)
   if (!navigation) return title
   const { page, searching, visit, jump } = navigation
+  function activate() {
+    onVisit?.()
+    visit(page, target)
+  }
   if (!searching) {
     return (
       <span
         ref={(element) => {
-          jump.current?.bind(page, title, element)
+          jump.current?.bind(page, target, element)
         }}
       >
         {title}
@@ -34,13 +46,13 @@ export function SettingTitle({ children: title }: { children: string }) {
       onClick={(event) => {
         event.stopPropagation()
         if (event.detail !== 0) void One.Clipboard.setString(title).catch(() => {})
-        visit(page, title)
+        activate()
       }}
       onKeyDown={(event) => {
         if (!settingJumpKey(event)) return
         event.preventDefault()
         event.stopPropagation()
-        visit(page, title)
+        activate()
       }}
     >
       {title}

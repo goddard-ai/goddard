@@ -1,6 +1,17 @@
 import { expect, test } from 'bun:test'
 import type { Command, DaemonSettings, ProviderModel, WakuClient } from '@waku/client'
-import { jevMatches, jevValues, routeChoices, routeEntry, saveJev, testJev } from './jev-settings'
+import { settingJump } from './settings-search'
+import {
+  jevTabs,
+  jevTabLink,
+  routingTarget,
+  jevMatches,
+  jevValues,
+  routeChoices,
+  routeEntry,
+  saveJev,
+  testJev,
+} from './jev-settings'
 import { routingDefaults } from './routing-defaults'
 import type { PickerCatalog } from './model-picker'
 
@@ -159,4 +170,38 @@ test('desktop routing mode overrides import, clears pending Auto when disabled a
   expect(restarted.mode(store, 'disabled')).toBe('default_model')
   expect(routingDefaults('other').mode(store, 'show_in_model_picker')).toBe('show_in_model_picker')
   expect(defaults.setMode(null, 'disabled')).toBe(false)
+})
+
+test('Jev result titles select their owning tab only on activation', () => {
+  const visited: string[] = []
+  const links = jevTabs.map((tab) => jevTabLink((next) => visited.push(next), tab)('action/retry'))
+  expect(visited).toEqual([])
+  expect(new Set(links.map((link) => link.target)).size).toBe(3)
+  for (const link of links) link.onVisit()
+  expect(visited).toEqual(['suggestions', 'automation', 'usage'])
+})
+
+test('Jev jumps distinguish duplicate rule names and repeated routing labels', () => {
+  const prompt = jevTabLink(() => {}, 'automation')
+  const destinations = [
+    prompt('prompt/first').target,
+    prompt('prompt/second').target,
+    routingTarget(undefined, 'easy'),
+    routingTarget('codex', 'easy'),
+    routingTarget('claude', 'easy'),
+    routingTarget('claude', 'hard'),
+  ]
+  for (const target of destinations) {
+    const jump = settingJump('jev', target)
+    const revealed: string[] = []
+    for (const id of destinations) {
+      jump.bind('jev', id, {
+        scrollIntoView: () => {
+          revealed.push(id)
+        },
+      })
+    }
+    jump.reveal('jev')
+    expect(revealed).toEqual([target])
+  }
 })

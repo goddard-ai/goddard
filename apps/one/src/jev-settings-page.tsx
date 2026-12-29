@@ -1,3 +1,4 @@
+import { SettingTitle } from './setting-title'
 import { useSnapshot } from 'onyxia/valtio'
 import { browserComposerPreferenceStorage } from '@waku/client'
 import { JevTabs, type jevSections } from './jev-tabs'
@@ -25,6 +26,7 @@ import {
   routeChoices,
   routeEntry,
   routeId,
+  routingTarget,
   testJev,
   type Backend,
   type JevEdit,
@@ -214,7 +216,9 @@ export function JevSettingsPage({
           return (
             <div key={tier} className={styles.row}>
               <div className={shared.info}>
-                <h2 className={shared.label}>{label}</h2>
+                <h2 className={shared.label}>
+                  <SettingTitle target={routingTarget(scope, tier)}>{label}</SettingTitle>
+                </h2>
                 <div className={shared.description}>
                   {desktopText(locale, `routing.class_${tier}_description`)}
                 </div>
@@ -253,7 +257,9 @@ export function JevSettingsPage({
             <div className={styles.row}>
               <AccessIcon icon="server" size={16} />
               <div className={shared.info}>
-                <h2 className={shared.label}>{backend}</h2>
+                <h2 className={shared.label}>
+                  <SettingTitle>{backend}</SettingTitle>
+                </h2>
                 <div className={shared.description}>
                   {desktopText(locale, 'routing.backend_description')}
                 </div>
@@ -269,7 +275,9 @@ export function JevSettingsPage({
             <div className={styles.row}>
               <AccessIcon icon="key-round" size={16} />
               <div className={shared.info}>
-                <h2 className={shared.label}>{desktopText(locale, 'routing.credential')}</h2>
+                <h2 className={shared.label}>
+                  <SettingTitle>{desktopText(locale, 'routing.credential')}</SettingTitle>
+                </h2>
                 <div className={shared.description}>
                   {desktopText(
                     locale,
@@ -299,7 +307,9 @@ export function JevSettingsPage({
             <div className={styles.row}>
               <AccessIcon icon="fork" size={16} />
               <div className={shared.info}>
-                <h2 className={shared.label}>{routing}</h2>
+                <h2 className={shared.label}>
+                  <SettingTitle>{routing}</SettingTitle>
+                </h2>
                 <div className={shared.description}>
                   {desktopText(locale, 'jev.auto_model_routing_description')}
                 </div>
@@ -333,7 +343,9 @@ export function JevSettingsPage({
                 <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2" />
               </svg>
               <div className={shared.info}>
-                <h2 className={shared.label}>{desktopText(locale, 'jev.title_rewrites_title')}</h2>
+                <h2 className={shared.label}>
+                  <SettingTitle>{desktopText(locale, 'jev.title_rewrites_title')}</SettingTitle>
+                </h2>
                 <div className={shared.description}>
                   {desktopText(locale, 'jev.title_rewrites_description')}
                 </div>

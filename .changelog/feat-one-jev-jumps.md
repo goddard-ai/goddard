@@ -1,0 +1,1 @@
+- In One, selecting a Jev search result opens its tab and scrolls to the matching prompt, action, usage entry, or routing control.

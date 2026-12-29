@@ -187,3 +187,19 @@ export function routeChoices(
   }
   return choices
 }
+
+export const jevTabs = ['suggestions', 'automation', 'usage'] as const
+type JevTab = (typeof jevTabs)[number]
+
+// A suggested action can also have a threshold on Automation. Keep its
+// destination independent of translated titles and the filtered row order.
+export function jevTabLink(select: (tab: JevTab) => void, tab: JevTab) {
+  return (row: string) => ({
+    target: tab + '/' + row,
+    onVisit: () => select(tab),
+  })
+}
+
+export function routingTarget(scope: ProviderKind | undefined, tier: TaskClass) {
+  return 'routing/' + (scope ?? 'global') + '/' + tier
+}

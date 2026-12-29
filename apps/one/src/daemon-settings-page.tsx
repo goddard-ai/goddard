@@ -338,8 +338,8 @@ export function DaemonSettingsPage({
     keys.current = taskNavigationMatcher(desktopTaskNavigation())
   }, [])
   const jump = useRef<ReturnType<typeof settingJump> | null>(null)
-  function visit(next: SettingsPage, title?: string) {
-    jump.current = title ? settingJump(next, title) : null
+  function visit(next: SettingsPage, destination?: string) {
+    jump.current = destination ? settingJump(next, destination) : null
     const offset = query.trim() ? beforeSearch.current : content.current?.scrollTop ?? 0
     setHistory(previous => visitSettings(previous, next, offset))
     setQuery('')

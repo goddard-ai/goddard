@@ -1,3 +1,5 @@
+import type { jevTabLink } from './jev-settings'
+import { SettingTitle } from './setting-title'
 import { Fragment, useContext, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
 import { Input, TextArea } from 'one/ui'
@@ -10,7 +12,15 @@ import styles from './suggested-prompt-settings.style'
 
 type Row = ReturnType<typeof promptRows>[number]
 const Button = createButton(() => page.button)
-export function SuggestedPromptSettings({ rows, visible }: { rows: Row[]; visible: boolean }) {
+export function SuggestedPromptSettings({
+  rows,
+  visible,
+  link,
+}: {
+  rows: Row[]
+  visible: boolean
+  link: ReturnType<typeof jevTabLink>
+}) {
   const locale = useContext(DesktopLanguage)
   const [edit, setEdit] = useState<{ id: Row['id']; value: PromptText }>()
   const [error, setError] = useState<{ id: Row['id']; message: string }>()
@@ -35,7 +45,9 @@ export function SuggestedPromptSettings({ rows, visible }: { rows: Row[]; visibl
               <div className={page.row}>
                 <img className={styles.icon} src="/sparkle.svg" alt="" />
                 <div className={shared.info}>
-                  <h3 className={shared.label}>{title}</h3>
+                  <h3 className={shared.label}>
+                    <SettingTitle {...link('prompt/' + id)}>{title}</SettingTitle>
+                  </h3>
                   <div className={shared.description}>{description}</div>
                 </div>
                 <div className={styles.controls} role="group" aria-label={title}>
