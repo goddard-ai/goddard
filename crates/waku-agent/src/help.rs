@@ -102,7 +102,7 @@ fn authority(path: &str) -> &str {
             "Counsel chat or the human only; approving, deferring, and dismissing require the client’s human controls, and delivering an approval is Counsel’s alone"
         }
         p if p.starts_with("boss instructions ") => {
-            "Only the live Boss chat or a human; employees and planning sessions cannot modify user obligations"
+            "Only active Boss request coordinators and humans can manage instruction pins"
         }
         "steer-supervisor" | "merge submit" | "boss report-blocker" => {
             "Employee-only; assigned scope and grants apply"

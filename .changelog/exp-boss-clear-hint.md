@@ -1,0 +1,1 @@
+- The Boss Chat `/clear` hint now explains that earlier messages disappear while ongoing work continues.

@@ -178,8 +178,9 @@ export function bossChat(state: BossState): BossChat {
 
 /** Open the boss chat — creates its managed session on first call,
  * reattaches it afterward. Human-only on the daemon; a paired client has
- * that authority. The returned session attaches through the ordinary
- * `attachSession` + `subscribe` path like any other task. */
+ * that authority. The returned session identifies the conversation and its settings.
+ * Send the `submitChatPrompt` operation through `bossRequest` and use
+ * `loadBossState` for the timeline. */
 export async function openBossSession(
   client: BossClient,
   options: { provider: ProviderKind; model?: string | null; mode: RuntimeMode },
@@ -474,10 +475,10 @@ export function bossAttention(
   return attention
 }
 
-/** The `WireDriverEvent.kind` a daemon emits on the boss session's event
+/** The `WireDriverEvent.kind` a daemon emits on the calling session's event
  * stream when the boss asks the client to open a pinned, standalone
  * terminal. Arrives through the ordinary `subscribe(sessionId, runtimeId)`
- * stream — subscribe to the boss session the way any runtime is followed. */
+ * stream of the coordinator or planning session that requested it. */
 export const BOSS_TERMINAL_INTENT_KIND = 'bossTerminalIntent'
 
 export interface BossTerminalIntent {
@@ -501,8 +502,8 @@ export function bossTerminalIntent(event: WireDriverEvent): BossTerminalIntent |
   }
 }
 
-/** Terminal intents emitted on one session stream — subscribe to the boss
- * chat's `sessionId`/`runtimeId` (from `bossChat` + `attachSession`). */
+/** Subscribe with the requesting session's ID and live runtime ID.
+ * The Boss Chat catalog entry has no runtime of its own. */
 export function subscribeBossTerminalIntents(
   client: Pick<WakuClient, 'subscribe'>,
   sessionId: string,

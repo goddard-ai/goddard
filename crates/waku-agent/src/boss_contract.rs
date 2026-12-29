@@ -22,7 +22,7 @@ pub(super) fn availability(path: &str) -> Value {
             json!({"roles":["counsel","human"],"conditions":["Boss experiment enabled","Counsel drafts, delivers human-approved instructions, and records reported completion; only the human client can approve, defer, or dismiss recommendations","send is Counsel-only and carries the record's stored instruction at the approved revision — never a freshly worded message"]})
         }
         path if path.starts_with("boss instructions ") => {
-            json!({"roles":["boss","human"],"conditions":["Only the live Boss chat can use scoped credentials","Employee and planning credentials cannot read or modify user obligations","Boss-created pins must cite a visible original human message"]})
+            json!({"roles":["boss","human"],"conditions":["Only active Boss request coordinators can use scoped credentials for pins","Employee and planning credentials cannot read or modify user obligations","Boss-created pins must cite a visible original human message"]})
         }
         "boss open" | "boss plan finalize" | "boss persona keep" | "boss persona adopt" => {
             json!({"roles":["human"],"scopedAgentCallable":false,"humanRoute":if path == "boss plan finalize" {"Approve control in the app"} else if path == "boss open" {"Open Boss in the app"} else {"Settings > Boss > Personas"},"notes":"Every scoped agent credential is rejected; listing this contract grants no authority."})

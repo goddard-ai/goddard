@@ -1,4 +1,4 @@
-# Keep Boss instructions through chat refreshes
+# Keep Boss instructions across requests
 
 Use instruction pins for obligations that must remain visible until a condition
 is met: a paused workflow, a temporary restriction, or a decision awaiting your
@@ -7,7 +7,7 @@ confirmation. Enable the Boss experiment, then open **Boss → Pinned instructio
 Pins complement personas and memory buckets. Personas supply standing methods;
 memory stores durable knowledge. Pins carry active obligations with a release
 condition. Boss receives active pins and a compact current work brief on each
-new prompt, including after a chat refresh or provider switch. Detailed past
+new prompt, including after a provider switch. Detailed past
 conversations remain available through targeted history search and transcript
 reads.
 
@@ -48,13 +48,13 @@ For the example above, completing the repair alone would not prove your restart
 confirmation; keep the release method manual. Editing the condition resets an
 automatic release link to manual evidence.
 
-Pins survive daemon restarts, Boss chat refreshes, provider switches, and
-clearing Boss chat. Clearing chat removes transcripts; the pin retains its
-saved source excerpt. Use **Retire with evidence** to end an active obligation.
+Pins survive daemon restarts, provider switches and `/clear`. Clearing Boss Chat
+hides earlier messages while ongoing work continues. Each pin keeps its saved
+source excerpt. Use **Retire with evidence** to end an active obligation.
 
 ## Manage pins from the Boss CLI
 
-The main Boss chat and a human can use these commands. Planning chats and
+You and active Boss request coordinators can use these commands. Planning chats and
 employees cannot read or manage the pin catalog, including employees granted
 Boss coordination authority. Boss should carry applicable constraints when
 delegating work.

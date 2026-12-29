@@ -922,9 +922,6 @@ impl WakuBackend {
                 if !duo && caller.is_some_and(|id| !self.boss.has_boss_authority(id)) {
                     bail!("only the boss, Duo, or a human can eval boss scripts");
                 }
-                // The scope keys on the boss session, so a human client and
-                // the boss itself share it; a replaced boss chat gets a
-                // fresh one.
                 let session = caller
                     .or_else(|| self.boss.document().session_id)
                     .unwrap_or_else(Uuid::nil);
