@@ -31,14 +31,15 @@ async function allocatePort(signal: AbortSignal): Promise<number> {
   })
 }
 
-// Leave a live shell behind the SSH master and produce output only after its
-// socket closes. A fresh shell with the same ID cannot reproduce the variable.
-async function startSshTerminal(client: WakuClient, owner: string, cwd: string) {
+// Both shells wait for the replacement connection. One exits before reclaim
+// while the other retains a variable a fresh shell cannot reproduce.
+async function startSshTerminal(client: WakuClient, owner: string, cwd: string, exitWhileAway = false) {
   const id = crypto.randomUUID()
   const encoder = new TextEncoder()
   let failure: string | undefined
   let screen = ''
   let replay = ''
+  let exits = 0
   function attach(link: WakuClient, resume: boolean) {
     const decoder = new TextDecoder()
     return new TerminalSession(link, id, owner, cwd, {
@@ -47,7 +48,11 @@ async function startSshTerminal(client: WakuClient, owner: string, cwd: string) 
         screen += text
         if (restored) replay += text
       },
-      exit() { failure = 'The SSH shell exited before recovery.' },
+      exit() {
+        if (!resume || !exitWhileAway) failure = 'The SSH shell exited before recovery.'
+        else if (!replay.includes('\nmissed-output\r\n')) failure = 'Exit arrived before final SSH output.'
+        exits++
+      },
       error(message) { failure = message },
     }, resume)
   }
@@ -64,23 +69,28 @@ async function startSshTerminal(client: WakuClient, owner: string, cwd: string) 
     "saved=original; printf '\\n%s%s\\n' 'ssh-' 'ready'; " +
     'tries=0; while [ ! -f release-shell ]; do tries=$((tries+1)); ' +
     '[ "$tries" -lt 600 ] || exit 1; sleep 0.05; done; ' +
-    "printf '\\n%s%s\\n' 'missed-' 'output'; touch shell-output\n",
+    "printf '\\n%s%s\\n' 'missed-' 'output'; " +
+    (exitWhileAway ? 'touch shell-final; exit\n' : 'touch shell-output\n'),
   ))
   await waitFor(() => screen.includes('\nssh-ready\r\n'), 'The SSH terminal did not start.')
   return async (next: WakuClient) => {
     if (shell.inputEpoch !== null) throw new Error('The previous SSH shell still accepts input.')
     shell.detach()
     screen = ''
-    await writeFile(join(cwd, 'release-shell'), '')
-    await waitFor(() => existsSync(join(cwd, 'shell-output')), 'The SSH shell did not survive disconnect.')
+    const marker = join(cwd, exitWhileAway ? 'shell-final' : 'shell-output')
+    await waitFor(() => existsSync(marker), 'The SSH shell did not survive disconnect.')
     const resumed = attach(next, true)
     try {
       await resumed.open(96, 32)
-      await resumed.write(encoder.encode('saved=stale\n'), epoch)
-      await resumed.write(encoder.encode("printf '\\nkept-%s\\n' \"$saved\"; stty size\n"))
-      await waitFor(() => screen.includes('\n32 96\r\n'), 'The resumed SSH terminal did not resize.')
-      if (!screen.includes('\nkept-original\r\n'))
-        throw new Error('The resumed SSH shell lost its variable or accepted stale input.')
+      if (exitWhileAway) {
+        await waitFor(() => exits === 1, 'The SSH shell lost its exit during reconnect.')
+      } else {
+        await resumed.write(encoder.encode('saved=stale\n'), epoch)
+        await resumed.write(encoder.encode("printf '\\nkept-%s\\n' \"$saved\"; stty size\n"))
+        await waitFor(() => screen.includes('\n32 96\r\n'), 'The resumed SSH terminal did not resize.')
+        if (!screen.includes('\nkept-original\r\n'))
+          throw new Error('The resumed SSH shell lost its variable or accepted stale input.')
+      }
       const count = screen.split('\nmissed-output\r\n').length - 1
       if (count !== 1) throw new Error('Missed output replay count: ' + count)
       if (!replay.includes('\nmissed-output\r\n'))
@@ -438,6 +448,7 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         const scope = identity && await registry.terminalScopeFor(host.id, identity)
         if (!identity || !scope) throw new Error('Missing SSH terminal identity.')
         const resume = await startSshTerminal(original, task.id, directory)
+        const resumeExited = await startSshTerminal(original, task.id, directory, true)
         const stopped = await system.run('/usr/bin/ssh', [
           '-S', join(control, 'control'), '-O', 'exit', host.transport.destination,
         ], null, connectionDeadline())
@@ -458,7 +469,9 @@ exec /usr/bin/env -i PATH=/usr/bin:/bin HOME=${directory} GODDARD_DATA_DIR=${rem
         if (registry.identityFor(host.id) !== identity ||
             await registry.terminalScopeFor(host.id, identity) !== scope)
           throw new Error('The replacement SSH connection lost its terminal identity.')
+        await writeFile(join(directory, 'release-shell'), '')
         await resume(next)
+        await resumeExited(next)
       } finally {
         await registry.stop()
       }

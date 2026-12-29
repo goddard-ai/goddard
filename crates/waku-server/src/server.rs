@@ -1235,6 +1235,10 @@ impl waku_drivers::integrations::IntegrationEventSink for EventSink {
 }
 
 impl waku_exec::terminal::TerminalEventSink for EventSink {
+    fn claim_terminal_channel(&self, tail: Vec<u8>) {
+        EventSink::claim_terminal_channel(self, tail);
+    }
+
     fn send_ephemeral(&self, event: WireDriverEvent) -> anyhow::Result<()> {
         EventSink::send_ephemeral(self, event)
     }
@@ -1943,9 +1947,13 @@ impl Hub {
         if state.active_runtimes.get(&session_id) != Some(&runtime_id) {
             return;
         }
-        // While disconnected, only the PTY tail should retain these bytes.
-        // Broadcasting would expose them to other clients and duplicate replay.
-        if event.kind == "terminalOutput" && !state.terminal_owners.contains_key(&session_id) {
+        // While disconnected, only the PTY tail should retain output and
+        // completion. Neither belongs to another subscriber.
+        if matches!(
+            event.kind.as_str(),
+            "terminalOutput" | "terminalExited" | "terminalError"
+        ) && !state.terminal_owners.contains_key(&session_id)
+        {
             return;
         }
         state
@@ -6401,6 +6409,10 @@ mod tests {
             .unwrap();
         };
         output("YWJj");
+        for kind in ["terminalExited", "terminalError"] {
+            sink.send_ephemeral(WireDriverEvent::new(kind, serde_json::Value::Null))
+                .unwrap();
+        }
         assert!(messages.is_empty());
         hub.claim_terminal(session, runtime, replacement, b"abc".to_vec());
         output("ZGVm");

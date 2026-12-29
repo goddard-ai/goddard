@@ -6,6 +6,7 @@
 
 /// Receives live terminal events without retaining them in a replay journal.
 pub trait TerminalEventSink: Send + 'static {
+    fn claim_terminal_channel(&self, tail: Vec<u8>);
     fn send_ephemeral(&self, event: waku_protocol::WireDriverEvent) -> anyhow::Result<()>;
 }
 
@@ -43,11 +44,24 @@ mod platform {
     /// memory — the same reason output events are ephemeral, not journaled.
     const OUTPUT_TAIL_BYTES: usize = 256 * 1024;
 
+    #[derive(Default)]
+    struct TerminalTail {
+        bytes: Vec<u8>,
+        completion: Option<WireDriverEvent>,
+    }
+
+    impl TerminalTail {
+        fn finish(&mut self, events: &impl TerminalEventSink, event: WireDriverEvent) {
+            self.completion = Some(event.clone());
+            let _ = events.send_ephemeral(event);
+        }
+    }
+
     pub struct DaemonTerminal {
         pty: Arc<Mutex<tty::Pty>>,
         stopped: Arc<AtomicBool>,
         reader: Option<JoinHandle<()>>,
-        tail: Arc<Mutex<Vec<u8>>>,
+        tail: Arc<Mutex<TerminalTail>>,
     }
 
     impl DaemonTerminal {
@@ -158,7 +172,7 @@ mod platform {
             let mut output = pty.file().try_clone().context("clone terminal output")?;
             let pty = Arc::new(Mutex::new(pty));
             let stopped = Arc::new(AtomicBool::new(false));
-            let tail = Arc::new(Mutex::new(Vec::new()));
+            let tail = Arc::new(Mutex::new(TerminalTail::default()));
             let reader_pty = pty.clone();
             let reader_stopped = stopped.clone();
             let reader_tail = tail.clone();
@@ -169,10 +183,10 @@ mod platform {
                     while !reader_stopped.load(Ordering::Acquire) {
                         match output.read(&mut buffer) {
                             Ok(0) => {
-                                let _ = events.send_ephemeral(WireDriverEvent::new(
-                                    "terminalExited",
-                                    serde_json::Value::Null,
-                                ));
+                                reader_tail.lock().finish(
+                                    &events,
+                                    WireDriverEvent::new("terminalExited", serde_json::Value::Null),
+                                );
                                 break;
                             }
                             Ok(read) => {
@@ -181,9 +195,9 @@ mod platform {
                                 // Keep tail updates and live delivery on the same side
                                 // of a reclaim. The sink only queues the event.
                                 let mut tail = reader_tail.lock();
-                                tail.extend_from_slice(&buffer[..read]);
-                                let excess = tail.len().saturating_sub(OUTPUT_TAIL_BYTES);
-                                tail.drain(..excess);
+                                tail.bytes.extend_from_slice(&buffer[..read]);
+                                let excess = tail.bytes.len().saturating_sub(OUTPUT_TAIL_BYTES);
+                                tail.bytes.drain(..excess);
                                 let _ = events.send_ephemeral(WireDriverEvent::new(
                                     "terminalOutput",
                                     json!({ "data": data }),
@@ -205,19 +219,25 @@ mod platform {
                                 // Only treat it as EOF after Alacritty's SIGCHLD
                                 // channel confirms the child actually exited.
                                 if reader_pty.lock().next_child_event().is_some() {
-                                    let _ = events.send_ephemeral(WireDriverEvent::new(
-                                        "terminalExited",
-                                        serde_json::Value::Null,
-                                    ));
+                                    reader_tail.lock().finish(
+                                        &events,
+                                        WireDriverEvent::new(
+                                            "terminalExited",
+                                            serde_json::Value::Null,
+                                        ),
+                                    );
                                     break;
                                 }
                                 std::thread::sleep(Duration::from_millis(4));
                             }
                             Err(error) => {
-                                let _ = events.send_ephemeral(WireDriverEvent::new(
-                                    "terminalError",
-                                    serde_json::Value::String(error.to_string()),
-                                ));
+                                reader_tail.lock().finish(
+                                    &events,
+                                    WireDriverEvent::new(
+                                        "terminalError",
+                                        serde_json::Value::String(error.to_string()),
+                                    ),
+                                );
                                 break;
                             }
                         }
@@ -256,9 +276,14 @@ mod platform {
 
         /// Drain the retained output tail — replayed to a client claiming
         /// the channel after a reconnect so its fresh emulator repaints.
-        pub fn claim_output(&self, claim: impl FnOnce(Vec<u8>)) {
+        pub fn claim_output(&self, events: &impl TerminalEventSink) {
             let mut tail = self.tail.lock();
-            claim(std::mem::take(&mut *tail));
+            events.claim_terminal_channel(std::mem::take(&mut tail.bytes));
+            // A client can disconnect after the last byte and before the
+            // exit reaches it. Every new owner needs the final state.
+            if let Some(completion) = &tail.completion {
+                let _ = events.send_ephemeral(completion.clone());
+            }
         }
     }
 
@@ -363,8 +388,8 @@ impl DaemonTerminal {
 
     pub fn resize(&self, _cols: u16, _rows: u16) {}
 
-    pub fn claim_output(&self, claim: impl FnOnce(Vec<u8>)) {
-        claim(Vec::new());
+    pub fn claim_output(&self, events: &impl TerminalEventSink) {
+        events.claim_terminal_channel(Vec::new());
     }
 
     pub fn child_pid(&self) -> u32 {

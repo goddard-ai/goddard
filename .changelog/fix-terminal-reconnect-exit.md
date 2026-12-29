@@ -1,0 +1,1 @@
+- Fixed terminals appearing active after the shell exited during a connection loss.
