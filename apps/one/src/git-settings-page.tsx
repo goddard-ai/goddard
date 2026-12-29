@@ -1,3 +1,5 @@
+import { gitSettingsKey } from './git-shortcuts'
+import { useGitShortcuts } from './use-git-shortcuts'
 import { GitCleanupDialog } from './git-cleanup-dialog'
 import {
   applyGitCleanup,
@@ -23,7 +25,16 @@ import { GitColumnHeader } from './git-column-header'
 import { gitColumnWidths, gitColumns, type ColumnWidths, type GitColumn } from './git-columns'
 import { useSnapshot } from 'onyxia/valtio'
 import { repositoryRemotes } from './git-settings-remotes'
-import { useState, useMemo, useEffect, useContext, useRef, useLayoutEffect, type ReactNode } from 'react'
+import {
+  useCallback,
+  useState,
+  useMemo,
+  useEffect,
+  useContext,
+  useRef,
+  useLayoutEffect,
+  type ReactNode,
+} from 'react'
 import { One } from 'one'
 import { Tooltip, VirtualList } from 'one/ui'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -41,6 +52,8 @@ import {
   readGitSettings,
   visibleGitRows,
   selectGitRow,
+  retainGitSelection,
+  selectedGitRows,
   type GitRow,
   type GitSelection,
   type GitTab,
@@ -85,6 +98,18 @@ export function GitSettingsPage({
   const [sizes, setSizes] = useState<Record<string, ColumnWidths>>({})
   const [filters, setFilters] = useState<Record<string, string>>({})
   const focusFilter = useRef(false)
+  const tab = project ? (tabById[project.id] ?? 'worktrees') : 'worktrees'
+  const scope = JSON.stringify([context.daemon, project?.id, project?.path, tab])
+  const [selections, setSelections] = useState<Record<string, GitSelection>>({})
+  useLayoutEffect(() => setSelections({}), [client, client?.connected])
+  const select = useCallback<React.Dispatch<React.SetStateAction<GitSelection>>>(
+    (next) =>
+      setSelections((previous) => ({
+        ...previous,
+        [scope]: typeof next === 'function' ? next(previous[scope] ?? { keys: new Set() }) : next,
+      })),
+    [scope],
+  )
   if (!project)
     return (
       <div className={styles.empty}>
@@ -92,8 +117,6 @@ export function GitSettingsPage({
         {desktopText(locale, 'settings.git_no_projects')}
       </div>
     )
-  const tab = tabById[project.id] ?? 'worktrees'
-  const scope = JSON.stringify([project.id, project.path, tab])
   const header = (
     <div className={styles.toolbar}>
       <select
@@ -126,6 +149,8 @@ export function GitSettingsPage({
     <RepositoryRows
       key={scope}
       header={header}
+      selection={selections[scope] ?? { keys: new Set() }}
+      select={select}
       context={context}
       widths={gitColumnWidths(tab, sizes[scope])}
       resize={(column, width) =>
@@ -146,6 +171,8 @@ export function GitSettingsPage({
 function RepositoryRows({
   context,
   header,
+  selection,
+  select,
   widths,
   resize,
   focusFilter,
@@ -159,6 +186,8 @@ function RepositoryRows({
 }: {
   context: GitContext
   header: ReactNode
+  selection: GitSelection
+  select: React.Dispatch<React.SetStateAction<GitSelection>>
   widths: ColumnWidths
   resize(column: GitColumn, width: number): void
   focusFilter: { current: boolean }
@@ -195,7 +224,7 @@ function RepositoryRows({
   const remoteState = useSnapshot(remotes.state)
   const expanded = useMemo(() => new Set(remoteState.expanded), [remoteState.expanded])
   const remoteRevision = remoteState.revision
-  const [selection, select] = useState<GitSelection>({ keys: new Set() })
+  const shortcuts = useGitShortcuts('GitSettingsPage', client)
   const [revision, refresh] = useState(0)
   const [result, update] = useState<{
     client: WakuClient
@@ -232,11 +261,7 @@ function RepositoryRows({
       (rows) => {
         if (!current) return
         update({ client, revision, rows })
-        const present = new Set(rows?.map((row) => row.key))
-        select((previous) => ({
-          keys: new Set([...previous.keys].filter((key) => present.has(key))),
-          anchor: previous.anchor && present.has(previous.anchor) ? previous.anchor : undefined,
-        }))
+        select((previous) => retainGitSelection(previous, rows ?? []))
       },
       () => {
         if (current) update({ client, revision, rows: 'failed' })
@@ -245,7 +270,7 @@ function RepositoryRows({
     return () => {
       current = false
     }
-  }, [client, connected, cwd, tab, revision, remoteRevision])
+  }, [client, connected, cwd, tab, revision, remoteRevision, select])
   const rows = !connected
     ? 'failed'
     : result?.client === client && result?.revision === revision
@@ -260,11 +285,8 @@ function RepositoryRows({
     [visible],
   )
   const chosen = useMemo(
-    () =>
-      visible.filter(
-        (row): row is RepositoryEntry => row.kind !== 'remote' && selection.keys.has(row.key),
-      ),
-    [visible, selection],
+    () => (Array.isArray(rows) ? selectedGitRows(rows, selection) : []),
+    [rows, selection],
   )
   const counts = useMemo(() => {
     const counts = new Map<string, number>()
@@ -440,19 +462,26 @@ function RepositoryRows({
   return (
     <div
       className={styles.page}
+      onBlur={shortcuts.reset}
       onKeyDown={(event) => {
-        if (confirm || event.isComposing || event.altKey) return
-        const command = event.metaKey || event.ctrlKey
-        const key = event.key.toLowerCase()
-        if (command && key === 'f') {
+        if (confirm) return
+        const action = gitSettingsKey(
+          shortcuts,
+          event,
+          event.nativeEvent.isComposing,
+          event.target === input.current,
+          !!filter,
+          selection.keys.size > 0,
+        )
+        if (!action) return
+        if (action === 'focusFilter') {
           input.current?.focus()
           input.current?.select()
-        } else if (key === 'escape' && event.target === input.current && filter) setFilter('')
-        else if (key === 'escape' && selection.keys.size) clear()
-        else if (command && key === 'a' && event.target !== input.current)
+        } else if (action === 'clearFilter') setFilter('')
+        else if (action === 'dismissSelection') clear()
+        else if (action === 'selectRows')
           select((previous) => ({ ...previous, keys: new Set([...previous.keys, ...keys]) }))
-        else if (command && key === 'c' && event.target !== input.current && chosen.length) void copy()
-        else return
+        else if (action === 'copy') void copy()
         event.preventDefault()
         event.stopPropagation()
       }}

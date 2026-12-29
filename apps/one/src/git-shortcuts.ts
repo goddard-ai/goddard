@@ -1,4 +1,4 @@
-import { shortcutLabel, shortcutSequence } from './shortcut-sequence'
+import { optionLetter, shortcutLabel, shortcutSequence } from './shortcut-sequence'
 import { resolveShortcut, type ShortcutKey, type Stroke } from './composer-shortcuts'
 
 const catalog = {
@@ -13,6 +13,9 @@ const catalog = {
   confirmModal: ['dialog.git.confirm', 'GitPanelModal', ['enter']],
   dismissPanel: ['dialog.git.dismiss', 'GitPanel', ['escape']],
   dismissModal: ['dialog.git.dismiss', 'GitPanelModal', ['escape']],
+  selectRows: ['projects.select_all', 'GitSettingsPage', ['secondary', 'a']],
+  focusFilter: ['projects.focus_filter', 'GitSettingsPage', ['secondary', 'f']],
+  dismissSelection: ['projects.dismiss_layer', 'GitSettingsPage', ['escape']],
   search: ['git.search_commits', 'GitPanel', ['secondary', 'f']],
 } as const
 
@@ -84,4 +87,30 @@ export function gitModalKey(
     return event.repeat ? 'prefix' : null
   }
   return shortcuts.match(event, composing, false)
+}
+
+export function gitSettingsKey(
+  shortcuts: ReturnType<typeof gitShortcuts>,
+  event: ShortcutKey & { code?: string; repeat?: boolean; defaultPrevented?: boolean },
+  composing: boolean,
+  input: boolean,
+  filtered: boolean,
+  selected: boolean,
+) {
+  const key = event.key.toLowerCase()
+  const plain = !event.altKey && !event.shiftKey && !event.ctrlKey
+  const command = plain && event.metaKey
+  if (composing || event.defaultPrevented || (input && command && (key === 'a' || key === 'c'))) {
+    shortcuts.reset()
+    return null
+  }
+  if (input && filtered && plain && !event.metaKey && key === 'escape') {
+    shortcuts.reset()
+    return event.repeat ? 'prefix' : 'clearFilter'
+  }
+  const action = shortcuts.match(optionLetter(event), false, input)
+  if (action === 'dismissSelection' && !selected) return null
+  if (action) return action
+  if (!input && selected && command && key === 'c') return event.repeat ? 'prefix' : 'copy'
+  return null
 }

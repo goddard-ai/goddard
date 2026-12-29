@@ -84,3 +84,20 @@ export function selectGitRow(
   } else if (current.keys.size === 1 && current.keys.has(key)) return { anchor: key, keys: new Set() }
   return { anchor: key, keys: new Set([key]) }
 }
+
+// Filters and collapsed remotes affect range selection, but the bulk bar
+// represents the entire tab. Only a repository refresh can invalidate keys.
+export function selectedGitRows(rows: readonly GitRow[], selection: GitSelection) {
+  return rows.filter(
+    (row): row is Exclude<GitRow, { kind: 'remote' }> =>
+      row.kind !== 'remote' && selection.keys.has(row.key),
+  )
+}
+
+export function retainGitSelection(previous: GitSelection, rows: readonly GitRow[]): GitSelection {
+  const present = new Set(rows.map((row) => row.key))
+  return {
+    keys: new Set([...previous.keys].filter((key) => present.has(key))),
+    anchor: previous.anchor && present.has(previous.anchor) ? previous.anchor : undefined,
+  }
+}

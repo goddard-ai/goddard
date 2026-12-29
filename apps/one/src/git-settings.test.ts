@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
-import { readGitSettings, visibleGitRows, selectGitRow } from './git-settings'
+import {
+  selectedGitRows,
+  retainGitSelection,
+  readGitSettings,
+  visibleGitRows,
+  selectGitRow,
+} from './git-settings'
 import { gitExperiments } from './daemon-settings'
 import { desktopText } from './desktop-language'
 
@@ -91,4 +97,20 @@ test('worktree management is separately gated and searchable by localized title'
     expect(gitExperiments(title, true, locale)).toEqual(['worktreeManagement'])
     expect(gitExperiments(title, false, locale)).toEqual([])
   }
+})
+
+test('Git selection survives filtering and collapsed remotes until refresh removes an entry', async () => {
+  const { client } = fixture({
+    type: 'repoBranches',
+    entries: [{ name: 'dev' }, { name: 'topic', remote: 'origin' }, { name: 'other' }],
+  })
+  const rows = (await readGitSettings(client, '/repo', 'branches'))!
+  const selection = { keys: new Set(['heads/dev', 'remotes/origin/topic']), anchor: 'heads/dev' }
+  expect(visibleGitRows(rows, 'other', new Set())).toEqual([rows[2]!])
+  expect(selectedGitRows(rows, selection)).toEqual(rows.slice(0, 2))
+  expect(retainGitSelection(selection, rows)).toEqual(selection)
+  const refreshed = retainGitSelection(selection, rows.slice(1))
+  expect(refreshed.keys).toEqual(new Set(['remotes/origin/topic']))
+  expect(refreshed.anchor).toBeUndefined()
+  expect(selectedGitRows(rows, refreshed)).toEqual([rows[1]!])
 })

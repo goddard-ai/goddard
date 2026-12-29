@@ -1,0 +1,1 @@
+- One honors custom Git settings shortcuts and keeps each project’s worktree and branch selections when switching tabs or filtering rows.

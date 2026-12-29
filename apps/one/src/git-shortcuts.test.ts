@@ -1,9 +1,8 @@
 import { expect, test } from 'bun:test'
-import { gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
+import { gitSettingsKey, gitModalKey, gitShortcutProfile, gitShortcuts } from './git-shortcuts'
 
 function profile(...overrides: unknown[]) {
-  return new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides }))
-    .buffer as ArrayBuffer
+  return new TextEncoder().encode(JSON.stringify({ schema_version: 1, overrides })).buffer as ArrayBuffer
 }
 function cmd(key: string) {
   return { key, metaKey: true, ctrlKey: false, altKey: false, shiftKey: false }
@@ -163,4 +162,46 @@ test('Git panel dismissal respects custom shortcuts without changing modal dismi
   expect(gitShortcuts(gitShortcutProfile('GitPanelModal', data)).match(escape, false, false)).toBe(
     'dismissModal',
   )
+})
+
+test('Git settings leaves filter editing native and dismisses one layer at a time', () => {
+  const shortcuts = gitShortcuts(gitShortcutProfile('GitSettingsPage'))
+  const esc = { ...cmd('Escape'), metaKey: false }
+  for (const key of ['a', 'c'])
+    expect(gitSettingsKey(shortcuts, cmd(key), false, true, true, true)).toBeNull()
+  expect(gitSettingsKey(shortcuts, cmd('a'), false, false, false, false)).toBe('selectRows')
+  expect(gitSettingsKey(shortcuts, cmd('c'), false, false, false, true)).toBe('copy')
+  expect(gitSettingsKey(shortcuts, cmd('f'), false, true, false, false)).toBe('focusFilter')
+  expect(gitSettingsKey(shortcuts, esc, true, true, true, true)).toBeNull()
+  expect(gitSettingsKey(shortcuts, esc, false, true, true, true)).toBe('clearFilter')
+  expect(gitSettingsKey(shortcuts, esc, false, true, false, true)).toBe('dismissSelection')
+  expect(gitSettingsKey(shortcuts, esc, false, true, false, false)).toBeNull()
+  expect(
+    gitSettingsKey(shortcuts, { ...cmd('c'), shiftKey: true }, false, false, false, true),
+  ).toBeNull()
+})
+
+test('Git settings honors scoped chords, Option letters and unbinding', () => {
+  const context = 'GitSettingsPage'
+  const shortcuts = gitShortcuts(
+    gitShortcutProfile(
+      context,
+      profile(
+        { ...confirm, context, command_id: 'projects.select_all' },
+        { context, command_id: 'projects.focus_filter', operation: 'replace', sequence: [['alt', 'p']] },
+        { context, command_id: 'projects.dismiss_layer', operation: 'unbind' },
+      ),
+    ),
+  )
+  const match = (event: Parameters<typeof gitSettingsKey>[1]) =>
+    gitSettingsKey(shortcuts, event, false, false, false, true)
+  expect(match(cmd('a'))).toBeNull()
+  expect(match(cmd('k'))).toBe('prefix')
+  expect(match(cmd('c'))).toBe('selectRows')
+  expect(match(cmd('k'))).toBe('prefix')
+  shortcuts.reset()
+  expect(match(cmd('c'))).toBe('copy')
+  expect(match(cmd('f'))).toBeNull()
+  expect(match({ ...cmd('π'), code: 'KeyP', metaKey: false, altKey: true })).toBe('focusFilter')
+  expect(match({ ...cmd('Escape'), metaKey: false })).toBeNull()
 })
