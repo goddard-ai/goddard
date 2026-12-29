@@ -501,7 +501,6 @@ pub(super) const SETTINGS_SEARCH_TITLES: &[(SettingsPage, &[&str])] = &[
             "experiments.github_inbox_title",
             "experiments.github_activity_title",
             "experiments.projects_page_title",
-            "experiments.review_queue_title",
             "daemon.qa_branch_title",
             "experiments.big_picture_title",
             "experiments.friends_title",
@@ -6288,17 +6287,6 @@ impl Waku {
                 tuning: None,
             },
             ExperimentDef {
-                group: ExperimentGroup::Git,
-                id: "review-queue-experiment-toggle",
-                icon: "icons/queue.svg",
-                title_key: "experiments.review_queue_title",
-                description_key: "experiments.review_queue_description",
-                enabled: self.state.review_queue_enabled,
-                set: Self::set_review_queue_enabled,
-                eval_backed: false,
-                tuning: None,
-            },
-            ExperimentDef {
                 group: ExperimentGroup::Surfaces,
                 id: "big-picture-experiment-toggle",
                 icon: "icons/map.svg",
@@ -6350,7 +6338,7 @@ impl Waku {
                 .filter(|experiment| experiment.group == group)
                 .flat_map(|experiment| {
                     let card = self.experiment_card(experiment, theme, search, cx);
-                    let qa_branch = (experiment.id == "review-queue-experiment-toggle")
+                    let qa_branch = (experiment.id == "projects-page-experiment-toggle")
                         .then(|| self.qa_branch_card(theme, search))
                         .flatten();
                     card.into_iter().chain(qa_branch)
@@ -8521,22 +8509,6 @@ impl Waku {
             self.close_projects_page(cx);
         }
         self.state.projects_page_enabled = enabled;
-        self.save();
-        cx.notify();
-    }
-
-    /// The Review tab's opt-in sits under the Projects page's: disabling
-    /// folds any open Review tab back to Issues so the surface is never
-    /// reachable-but-dead.
-    fn set_review_queue_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if !enabled {
-            for state in self.projects_page_states.values_mut() {
-                if state.tab == projects::ProjectsTab::Review {
-                    state.tab = projects::ProjectsTab::Issues;
-                }
-            }
-        }
-        self.state.review_queue_enabled = enabled;
         self.save();
         cx.notify();
     }
