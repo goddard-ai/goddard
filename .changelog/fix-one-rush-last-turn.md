@@ -1,0 +1,1 @@
+- Open Rush at the latest visible prompt, including when a long reply fills the entire transcript page.

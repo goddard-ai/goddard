@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
+import type { SavedTranscript } from './transcript-data'
 import type { WakuClient } from '@waku/client'
-import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
+import {
+  createRushSearch,
+  rushOpeningPrompt,
+  rushSearchKey,
+  type RushLiveMatch,
+} from './rush-search'
 import { transcriptLanding } from './transcript-landing'
 
 test('Rush scopes Find and Escape to the open search before dismissal', () => {
@@ -97,4 +103,43 @@ test('a live reveal invalidates pending history without accepting a different ta
   reveal('newer', 'rushed', false)
   expect(requests).toHaveLength(1)
   expect(live).toHaveLength(2)
+})
+
+test('Rush starts at the newest visible prompt even when live messages outpace the index', () => {
+  const messages = [
+    { role: 'user', id: 'first' },
+    { role: 'user', id: 'steer' },
+    { role: 'user', id: 'private', hidden: true },
+    { role: 'assistant', id: 'reply' },
+  ]
+  const legacy = { kind: 'legacy', session: { messages } } as SavedTranscript
+  const page = {
+    kind: 'window',
+    window: {
+      entries: messages.map((message) => ({ data: { kind: 'message', message } })),
+      messageBase: 10,
+      hasMoreBefore: true,
+      navigation: [{ messageIndex: 9, messageId: 'earlier' }],
+    },
+  } as SavedTranscript
+  for (const data of [legacy, page])
+    expect(rushOpeningPrompt(data)).toEqual({ id: 'steer', around: false })
+})
+
+test('Rush requests only a preceding indexed prompt for a reply longer than the tail page', () => {
+  const window = {
+    entries: [{ data: { kind: 'message', message: { role: 'assistant', id: 'reply' } } }],
+    hasMoreBefore: true,
+    messageBase: 8,
+    navigation: [
+      { messageIndex: 1, messageId: 'old' },
+      { messageIndex: 7, messageId: 'latest' },
+      { messageIndex: 12, messageId: 'stale' },
+    ],
+  }
+  const open = (page: unknown) =>
+    rushOpeningPrompt({ kind: 'window', window: page } as SavedTranscript)
+  expect(open(window)).toEqual({ id: 'latest', around: true })
+  expect(open({ ...window, navigation: undefined })).toBeUndefined()
+  expect(open({ ...window, hasMoreBefore: false })).toBeUndefined()
 })

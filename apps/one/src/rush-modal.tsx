@@ -20,7 +20,12 @@ import type { TurnNavigation } from './transcript-turn-navigation'
 import { useRushFork, type RushForkOwner } from './rush-fork'
 import { rushDraftDirectory } from './rush-drafts'
 import type { DraftDirectory } from './saved-drafts'
-import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
+import {
+  createRushSearch,
+  rushOpeningPrompt,
+  rushSearchKey,
+  type RushLiveMatch,
+} from './rush-search'
 import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
@@ -214,6 +219,20 @@ export function RushModal({
     data,
     history.targetMessage ?? undefined,
   )
+  // Consume the opening destination once. Returning from search or jumping to
+  // the bottom must follow the live tail, even after a new turn arrives.
+  const [opening, setOpening] = useState(true)
+  const prompt = opening && data && !historical && !liveMatch ? rushOpeningPrompt(data) : undefined
+  const around = prompt?.around ? prompt.id : undefined
+  useLayoutEffect(() => {
+    if (!opening || (!data && !historical)) return
+    setOpening(false)
+    if (around && valid() && !search.history.targetMessage)
+      void search.history.open(client, task.id, around, () => {
+        // A rewind removed the prompt. The separate tail remains available.
+      })
+  }, [opening, data, historical, around, search, client, task.id])
+  const initialKey = landingRowKey ?? (prompt && !around ? 'message-' + prompt.id : undefined)
   const retry = () => void (historical ? search.history : saved).retry(client)
   const attention = bindAttention(live, valid)
   const input = runtime.userInput as PendingUserInput | null
@@ -473,6 +492,16 @@ export function RushModal({
               task={task}
               data={data}
               key={history.targetMessage ?? 'latest'}
+              initialPosition={
+                initialKey
+                  ? {
+                      kind: 'row',
+                      key: initialKey,
+                      viewOffset: 0,
+                      revision: data.kind === 'window' ? data.window.revision : undefined,
+                    }
+                  : undefined
+              }
               live={historical ? undefined : (session ?? undefined)}
               outputFind={outputFind}
               liveFindLanding={liveMatch}
