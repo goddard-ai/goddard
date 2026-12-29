@@ -1,5 +1,6 @@
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { fuzzyScore } from '@waku/client/fuzzy-search'
+import type { GithubProject } from './github-project-owner'
 import type { FinderProject } from './finder-project-switcher'
 import type { ProjectOption } from './project-switch'
 
@@ -9,6 +10,7 @@ export type SwitchRow = {
   path?: string
   option?: ProjectOption
   destination?: FinderProject
+  page?: GithubProject
 }
 export function recentProjectKeys(history: readonly string[], key: string) {
   return [key, ...history.filter((id) => id !== key)]
@@ -60,6 +62,25 @@ export function destinationChoices(
       destination,
     }))
   return projectChoices(all, history, [])
+}
+
+export function releasesPageSwitch(event: Pick<KeyboardEvent, 'metaKey' | 'key'>) {
+  return !event.metaKey && ['Meta', 'Shift', 'Control', 'Alt'].includes(event.key)
+}
+
+export function pageProjectChoices(
+  projects: readonly GithubProject[],
+  current: string,
+  recent: Iterable<string>,
+) {
+  const rows = projects.map((page) => ({
+    key: page.key,
+    label: page.name || page.path,
+    path: displayPath(page.path),
+    createdAt: page.createdAt ?? 0,
+    page,
+  }))
+  return projectChoices(rows, [current, ...recent], [])
 }
 
 function projectChoices(

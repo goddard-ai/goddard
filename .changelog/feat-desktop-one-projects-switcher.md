@@ -1,0 +1,1 @@
+- In One, pressing Command-Shift-P while Projects is open brings up recent projects. Press it again to cycle and release Command to switch.

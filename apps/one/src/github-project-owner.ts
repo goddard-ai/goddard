@@ -8,6 +8,7 @@ type Catalogs = Pick<RemoteWorkspace['catalogs'], 'hosts' | 'identityFor' | 'cli
 type ProjectInfo = Pick<Project, 'id' | 'path' | 'name'>
 export type GithubProject = ProjectInfo & {
   key: string
+  createdAt?: number
   remote?: Host
 }
 export type GithubDestination = {
@@ -18,7 +19,8 @@ export type GithubDestination = {
 
 // Match task-switch project IDs, while keeping the daemon's real ID for RPCs.
 export function githubProjects(
-  local: readonly Pick<Project, 'id' | 'path' | 'name' | 'kind'>[],
+  local: readonly (Pick<Project, 'id' | 'path' | 'name' | 'kind'> &
+    Partial<Pick<Project, 'created_at'>>)[],
   remote: readonly FinderProject[],
   catalogs: Catalogs | undefined,
   label: ProjectName,
@@ -27,6 +29,7 @@ export function githubProjects(
     .filter((p) => p.kind !== 'friends')
     .map((p) => ({
       key: p.id,
+      createdAt: p.created_at,
       id: p.id,
       path: p.path,
       name: label(p.id) ?? p.name,
@@ -39,6 +42,7 @@ export function githubProjects(
     if (!host || catalogs.identityFor(hostId) !== project.hostIdentity) continue
     projects.push({
       key: JSON.stringify([hostId, project.id]),
+      createdAt: project.createdAt,
       id: project.id,
       path: project.path,
       name: (label(project.id, hostId) || project.name || project.path) + ' · ' + host.name,

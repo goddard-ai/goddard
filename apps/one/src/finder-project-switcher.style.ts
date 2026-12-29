@@ -1,5 +1,12 @@
 import { css } from '../styled-system/css/index.mjs'
 
+const switchList = {
+  display: 'flex',
+  flexDirection: 'column',
+  overflowY: 'auto',
+  '& > div': { flexShrink: 0 },
+} as const
+
 export default {
   overlay: css({
     position: 'absolute',
@@ -32,11 +39,12 @@ export default {
     color: 'var(--text)',
   }),
   switchList: css({
-    display: 'flex',
-    flexDirection: 'column',
-    overflowY: 'auto',
+    ...switchList,
     maxHeight: 'max(34px, calc(100vh - 174px - min(16vh, 192px)))',
-    '& > div': { flexShrink: 0 },
+  }),
+  pageList: css({
+    ...switchList,
+    maxHeight: 'max(34px, calc(100vh - 130px - min(16vh, 192px)))',
   }),
   list: css({ display: 'flex', flexDirection: 'column', overflowY: 'auto', maxHeight: '60vh' }),
   heading: css({

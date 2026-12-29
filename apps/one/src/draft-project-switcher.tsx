@@ -1,4 +1,6 @@
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
+import { projectsLocation, restoreProjectsTarget } from './desktop-navigation-history'
+import type { GithubProject } from './github-project-owner'
 import type { FinderProject } from './finder-project-switcher'
 import { proxy, ref, useSnapshot } from 'onyxia/valtio'
 import { Input } from 'one/ui'
@@ -12,6 +14,8 @@ import {
   draftProjectChoices,
   filterCursor,
   projectCursor,
+  pageProjectChoices,
+  releasesPageSwitch,
   recentProjectKeys,
   type ProjectCursor,
   type SwitchChoices,
@@ -119,6 +123,7 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
   active: { current: T | null },
   update: (next: T | null) => void,
   finish: (row?: SwitchRow) => void,
+  page = false,
 ) {
   useEffect(() => {
     function keydown(raw: Event) {
@@ -127,6 +132,7 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
       if (!visit || event.defaultPrevented || event.isComposing) return
       const { choices, cursor } = visit
       const chord =
+        !page &&
         event.metaKey &&
         !event.altKey &&
         !event.ctrlKey &&
@@ -156,7 +162,9 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
     }
     function keyup(raw: Event) {
       const cursor = active.current?.cursor
-      if (cursor?.cycling && !(raw as KeyboardEvent).metaKey) finish(cursor.rows[cursor.index])
+      const event = raw as KeyboardEvent
+      if (cursor?.cycling && (page ? releasesPageSwitch(event) : !event.metaKey))
+        finish(cursor.rows[cursor.index])
     }
     const blur = () => {
       if (active.current) update(null)
@@ -170,6 +178,95 @@ function useProjectKeys<T extends { choices: SwitchChoices; cursor: ProjectCurso
       window.removeEventListener('blur', blur)
     }
   })
+}
+
+type PageVisit = {
+  origin: GithubProject
+  choices: SwitchChoices
+  cursor: ProjectCursor
+  previous: HTMLElement | null
+}
+
+function pageSwitcherState() {
+  return proxy<{ current: PageVisit | null }>({ current: null })
+}
+
+export function usePageProjectSwitcher(
+  project: GithubProject | undefined,
+  projects: readonly GithubProject[],
+  choose: (key: string) => void,
+) {
+  const [active] = useState(pageSwitcherState)
+  function update(next: PageVisit | null) {
+    active.current = next ? ref(next) : null
+  }
+  function current(visit: PageVisit) {
+    return project && restoreProjectsTarget(projectsLocation(visit.origin), true, [project])
+  }
+  useEffect(() => {
+    if (active.current && !current(active.current)) update(null)
+  }, [project])
+  function cycle(recent: Iterable<string>) {
+    if (!project) return
+    const visit = active.current
+    if (visit && current(visit)) {
+      update({ ...visit, cursor: advanceCursor(visit.choices, visit.cursor, false, true) })
+      return
+    }
+    const choices = pageProjectChoices(projects, project.key, recent)
+    update({
+      origin: project,
+      choices,
+      cursor: { ...projectCursor(choices), cycling: true },
+      previous: document.activeElement as HTMLElement | null,
+    })
+  }
+  function finish(row?: SwitchRow) {
+    const visit = active.current
+    if (!visit) return
+    update(null)
+    if (!current(visit)) return
+    const target = row?.page && restoreProjectsTarget(projectsLocation(row.page), true, projects)
+    if (target && target.key !== visit.origin.key) choose(target.key)
+    else visit.previous?.focus()
+  }
+  useProjectKeys(active, update, finish, true)
+  return {
+    cycle,
+    overlay: project && (
+      <PageSwitcherOverlay
+        active={active}
+        finish={finish}
+        highlight={(index) => {
+          const visit = active.current
+          if (visit && visit.cursor.index !== index)
+            update({ ...visit, cursor: { ...visit.cursor, index } })
+        }}
+      />
+    ),
+  }
+}
+
+function PageSwitcherOverlay({
+  active,
+  finish,
+  highlight,
+}: {
+  active: ReturnType<typeof pageSwitcherState>
+  finish(row?: SwitchRow): void
+  highlight(index: number): void
+}) {
+  const locale = useContext(DesktopLanguage)
+  const { current } = useSnapshot(active)
+  if (!current) return null
+  return (
+    <SwitcherList
+      label={desktopText(locale, 'sidebar.projects')}
+      cursor={current.cursor as ProjectCursor}
+      finish={finish}
+      highlight={highlight}
+    />
+  )
 }
 
 export function DestinationSwitcher({
@@ -267,7 +364,7 @@ function SwitcherList({
   error?: string | null
   connecting?: boolean
   cursor: ProjectCursor
-  edit: (query: string) => void
+  edit?: (query: string) => void
   finish: (row?: SwitchRow) => void
   highlight: (index: number) => void
 }) {
@@ -283,7 +380,7 @@ function SwitcherList({
   useEffect(() => {
     if (!cycling) input.current?.focus()
   }, [cycling])
-  const first = rows.findIndex((row) => row.option || row.destination)
+  const first = rows.findIndex((row) => row.option || row.destination || row.page)
   return (
     <div className={styles.overlay} onClick={() => finish()}>
       <section
@@ -293,23 +390,23 @@ function SwitcherList({
         aria-label={label}
         onClick={(event) => event.stopPropagation()}
       >
-        <Input
-          ref={input}
-          className={styles.input}
-          value={query}
-          onValueChange={edit}
-          placeholder={label}
-          aria-label={label}
-        />
+        {edit && (
+          <Input
+            ref={input}
+            className={styles.input}
+            value={query}
+            onValueChange={edit}
+            placeholder={label}
+            aria-label={label}
+          />
+        )}
         <div
-          className={styles.switchList}
+          className={edit ? styles.switchList : styles.pageList}
           role="listbox"
           aria-label={desktopText(locale, 'command_palette.projects')}
         >
           {!rows.length && (
-            <div className={styles.heading}>
-              {desktopText(locale, 'command_palette.no_results')}
-            </div>
+            <div className={styles.heading}>{desktopText(locale, 'command_palette.no_results')}</div>
           )}
           {rows.map((row, i) => (
             <div key={row.key}>
@@ -332,9 +429,9 @@ function SwitcherList({
                 onMouseMove={() => highlight(i)}
                 onClick={() => finish(row)}
               >
-                {row.key === 'temporary' ? (
+                {!row.page && row.key === 'temporary' ? (
                   <TemporaryChatIcon />
-                ) : row.key === 'chat' ? (
+                ) : !row.page && row.key === 'chat' ? (
                   <PickerIcon icon="plus" size={14} />
                 ) : null}
                 <span className={styles.name}>{row.label}</span>

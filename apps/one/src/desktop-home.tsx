@@ -36,7 +36,7 @@ import { currentDestination, reusableChat } from './draft-project-switch'
 import { useRemoteTaskSwitch } from './use-remote-task-switch'
 import { currentSwitchTarget } from './remote-task-switch'
 import { TaskSwitcher } from './task-switcher'
-import { useDraftProjectSwitcher } from './draft-project-switcher'
+import { useDraftProjectSwitcher, usePageProjectSwitcher } from './draft-project-switcher'
 import { ProjectMenuContext } from './composer-project'
 import type { ProjectSource, ProjectOption } from './project-switch'
 import { retargetDraft, transferProjectDraft, withDraftProjectSwitch, type ProjectDraftStore } from './project-draft'
@@ -7308,6 +7308,14 @@ function DesktopWorkspace() {
       setGithubPage('projects')
     }
   }
+  function chooseBrowserProject(key: string) {
+    navigationVersion.current++
+    setBrowserProjectId(key)
+  }
+  const pageSwitcher = usePageProjectSwitcher(
+    desktopPreferences.projectsPage && !daemonSettings ? browserProject : undefined,
+    browserProjects, chooseBrowserProject,
+  )
   const projectsKeys = useGitShortcuts('', daemonScope)
   function toggleProjects() {
     if (githubPage === 'projects') return closeGithubPage()
@@ -7338,7 +7346,10 @@ function DesktopWorkspace() {
       if (!action) return
       event.preventDefault()
       event.stopPropagation()
-      if (action === 'toggleProjects') toggleProjects()
+      if (action === 'toggleProjects') {
+        if (browserProject) pageSwitcher.cycle(projectVisitOrder(undefined, switchTasks, recentTaskIds()).keys())
+        else openProjects()
+      }
     }
     document.addEventListener('keydown', keyDown)
     document.addEventListener('focusout', projectsKeys.reset)
@@ -8126,10 +8137,7 @@ function DesktopWorkspace() {
         <GithubProjects views={projectsViews} review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
           openRun={runLink(browserDestination)} requestedRun={requestedRun} consumeRun={() => setRequestedRun(undefined)}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
-          projects={browserProjects} project={browserProject} choose={key => {
-            navigationVersion.current++
-            setBrowserProjectId(key)
-          }}
+          projects={browserProjects} project={browserProject} choose={chooseBrowserProject}
           close={closeGithubPage}
           startFromRow={prompt => openGithubDraft(
             { projectId: browserProject.id, cwd: browserProject.path }, browserDestination, { prompt },
@@ -9665,6 +9673,7 @@ function DesktopWorkspace() {
       </SurfaceActions.Provider>
       </PlanApprovalContext.Provider>
       </ProjectMenuContext.Provider>
+      {pageSwitcher.overlay}
       {draftSwitcher.overlay}
       <TaskSwitcher
         scope={desktopSelectionReady && connectedClient && taskState ? selectionScope : null}

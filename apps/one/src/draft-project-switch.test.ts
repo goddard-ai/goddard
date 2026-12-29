@@ -7,6 +7,8 @@ import {
   draftProjectChoices,
   filterCursor,
   projectCursor,
+  pageProjectChoices,
+  releasesPageSwitch,
   recentProjectKeys,
   reusableChat,
   searchDraftProjects,
@@ -178,4 +180,44 @@ test('project picker searches translated actions and retains the same keyboard t
       expect(result.rows[result.index]).toMatchObject({ key, label })
     }
   }
+})
+
+test('Projects cycles from the open checkout through recent then newest projects with no draft actions', () => {
+  const projects = Array.from({ length: 14 }, (_, index) => ({
+    key: String(index),
+    id: String(index),
+    name: 'Project ' + index,
+    path: '/Users/me/work/' + index,
+    createdAt: index,
+  }))
+  const choices = pageProjectChoices(projects, '0', ['2', 'unknown', '2', '0', '5'])
+  const cursor = projectCursor(choices)
+  expect(cursor.rows.map((row) => row.key)).toEqual([
+    '0',
+    '2',
+    '5',
+    '13',
+    '12',
+    '11',
+    '10',
+    '9',
+    '8',
+    '7',
+  ])
+  expect(cursor.rows[cursor.index]?.page).toBe(projects[0])
+  expect(cursor.rows[0]?.path).toBe('~/work/0')
+  expect(choices.leading).toEqual([])
+  const next = advanceCursor(choices, cursor, false, true)
+  expect(next.rows[next.index]?.page).toBe(projects[2])
+  expect(advanceCursor(choices, cursor, true, true).index).toBe(9)
+})
+
+test('Projects distinguishes identical checkout IDs by host and commits when Command lifts', () => {
+  const local = { key: 'same', id: 'same', path: '/work', name: 'Local' }
+  const remote = { ...local, key: 'remote', remote: { identity: {}, hostId: 'box' } }
+  const choices = pageProjectChoices([local, remote], remote.key, [local.key])
+  expect(choices.initial.map((row) => row.page)).toEqual([remote, local])
+  expect(releasesPageSwitch({ key: 'Shift', metaKey: true })).toBe(false)
+  expect(releasesPageSwitch({ key: 'p', metaKey: false })).toBe(false)
+  expect(releasesPageSwitch({ key: 'Meta', metaKey: false })).toBe(true)
 })
