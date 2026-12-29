@@ -1,5 +1,5 @@
 use super::*;
-use crate::ui::style::{DesktopStyle, TextRole};
+use crate::ui::style::{DesktopStyle, NavigationRow, TextRole};
 use gpui::{Role, Task};
 use waku_client::DaemonKey;
 use waku_protocol::landing::SubmittedCommit;
@@ -413,6 +413,7 @@ fn render_commit_row(
     let age = relative_submission_time(unix_time(), commit.submitted_at);
     let menu_waku = weak.clone();
     let menu_row = row.clone();
+    let spacing = NavigationRow::STANDARD;
     let element = div()
         .id(id.clone())
         .debug_selector(|| id.to_string())
@@ -425,11 +426,11 @@ fn render_commit_row(
         .track_focus(&row.focus)
         .tab_index(0)
         .w_full()
-        .px(px(10.0))
-        .py(px(6.0))
-        .when(index > 0, |row| {
-            row.border_t(hairline()).border_color(theme.border)
-        })
+        .px(px(sidebar::SIDEBAR_ROW_PADDING))
+        .py(px(spacing.inset))
+        .flex()
+        .flex_col()
+        .gap(px(spacing.line_gap))
         .hover(|row| row.bg(theme.overlay))
         .focus_visible(|row| row.bg(theme.focus_highlight()))
         .child(
@@ -442,7 +443,7 @@ fn render_commit_row(
                 .flex()
                 .items_center()
                 .gap(px(8.0))
-                .ui_text(TextRole::Compact)
+                .ui_text(TextRole::Detail)
                 .text_color(theme.text_secondary)
                 .child(
                     div()
@@ -500,9 +501,25 @@ fn render_commit_row(
             }
             cx.stop_propagation();
         });
-    context_menu(div().child(element), id, &row.menu, move |_| {
-        commit_menu(&menu_row, &menu_waku)
-    })
+    context_menu(
+        div()
+            .pb(px(spacing.after))
+            .child(element)
+            .when(index > 0, |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(sidebar::SIDEBAR_ROW_PADDING))
+                        .right(px(sidebar::SIDEBAR_ROW_PADDING))
+                        .h(hairline())
+                        .bg(theme.separator),
+                )
+            }),
+        id,
+        &row.menu,
+        move |_| commit_menu(&menu_row, &menu_waku),
+    )
 }
 
 fn commit_menu(row: &Rc<CommitRow>, weak: &WeakEntity<Waku>) -> Vec<MenuItem> {
