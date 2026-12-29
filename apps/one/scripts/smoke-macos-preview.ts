@@ -1,3 +1,4 @@
+import { previewDriver, previewExecutables } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
@@ -98,13 +99,8 @@ async function verifyPreview(archive: string) {
   ])
   if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== identity + '.computer-use')
     throw new Error('The Computer Use helper must use the preview app identity.')
-  const executables = [
-    'Resources/goddard_js_repl', helper + '/Contents/MacOS/One Computer Use',
-    helper + '/Contents/Frameworks/libcua_driver_sdk.dylib',
-    'MacOS/One', 'MacOS/goddard-daemon', 'MacOS/waku-runtime-host', 'Resources/goddard-agent',
-  ]
+  const executables = [...previewExecutables(app), previewDriver]
   const sandbox = join(app, 'Contents/Resources/shuru')
-  if (existsSync(sandbox)) executables.push('Resources/shuru')
   for (const executable of executables) {
     const path = join(app, 'Contents', executable)
     const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
