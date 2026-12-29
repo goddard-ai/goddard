@@ -737,10 +737,12 @@ impl Waku {
             })
             .children(scroll_to_bottom)
             .children(status_marker_float)
-            .child(scrollbar::vertical(
-                &scrollbar_handle,
-                &self.transcript_scrollbar,
-            ))
+            .child(if self.transcript_boss_chat_key().is_some() {
+                let bar = self.boss_ui.chat_reading.scrollbar(scrollbar_handle, end_space);
+                scrollbar::vertical(&bar, &self.transcript_scrollbar).into_any_element()
+            } else {
+                scrollbar::vertical(&scrollbar_handle, &self.transcript_scrollbar).into_any_element()
+            })
             .child(self.transcript_selection_input())
             // Paints after the selection's listener canvas so annotation hit
             // tests see this frame's registry. Bubble listeners run in reverse

@@ -20,6 +20,7 @@ use waku_protocol::chains::{
 };
 use waku_protocol::custom_commands::CustomCommandIcon;
 mod avatars;
+mod chat_scrollbar;
 mod deliverables;
 mod history_search;
 mod instruction_pins;
@@ -387,6 +388,7 @@ pub(super) struct BossChatReading {
     pub top: usize,
     pub wheel: Option<Instant>,
     pub scrollbar_input_revision: u64,
+    scrollbar_anchor: Rc<Cell<Option<chat_scrollbar::BossScrollbarAnchor>>>,
     pub indexed_state: Option<(DaemonKey, u64, usize)>,
     pub appearances: HashMap<Uuid, usize>,
     pub replies: HashMap<Uuid, usize>,

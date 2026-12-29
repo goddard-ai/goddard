@@ -16545,6 +16545,57 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_scrollbar_drag_stays_with_the_pointer_as_rows_are_measured(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::MouseButton;
+        use waku_protocol::boss_chat::{Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let request_id = Uuid::new_v4();
+        let events = (0..180).map(|index| Event {
+            id: Uuid::new_v4(),
+            request_id,
+            created_at: index,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.first),
+            outcome_id: None,
+            parent_id: None,
+            content: EventContent::Answer {
+                intent: None,
+                text: format!("Reply {index}.\n\n").repeat(8),
+            },
+        }).collect();
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
+        vcx.run_until_parked();
+        let list = read_app(vcx, &view, |waku| waku.active_transcript_rows().clone());
+        let viewport = list.viewport_bounds();
+        let start = point(viewport.right() - px(4.), viewport.top() + viewport.size.height * 0.25);
+        let before = list.max_offset_for_scrollbar();
+        vcx.simulate_mouse_down(start, MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_ne!(list.max_offset_for_scrollbar(), before);
+        let top = list.logical_scroll_top();
+
+        // The click laid out a new stretch of history. Moving sideways should
+        // keep the same message at the same pixel despite the new heights.
+        let sideways = point(start.x - px(12.), start.y);
+        vcx.simulate_mouse_move(sideways, Some(MouseButton::Left), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(list.logical_scroll_top(), top);
+        let down = point(sideways.x, sideways.y + px(1.));
+        vcx.simulate_mouse_move(down, Some(MouseButton::Left), gpui::Modifiers::none());
+        vcx.run_until_parked();
+        let moved = list.logical_scroll_top();
+        assert!((moved.item_ix, moved.offset_in_item) > (top.item_ix, top.offset_in_item));
+        let end = point(sideways.x, viewport.bottom());
+        vcx.simulate_mouse_move(end, Some(MouseButton::Left), gpui::Modifiers::none());
+        vcx.simulate_mouse_up(end, MouseButton::Left, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert_eq!(list.logical_scroll_top().item_ix, list.item_count());
+    }
+
+    #[gpui::test]
     fn boss_chat_fast_scroll_crosses_unmeasured_messages_without_skipping_history(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -16595,6 +16646,32 @@ mod live_employee_approvals {
         vcx.run_until_parked();
         let top = read_app(vcx, &view, |waku| waku.active_transcript_rows().logical_scroll_top());
         assert!((100..180).contains(&top.item_ix), "jumped from row 180 to {top:?}");
+
+        // Measuring taller replies above the viewport must not send the
+        // thumb backwards while the reader scrolls in one direction.
+        let progress = |vcx: &mut VisualTestContext| read_app(vcx, &view, |waku| {
+            use crate::ui::scrollbar::Scrollable;
+            let bar = waku.boss_ui.chat_reading.scrollbar(
+                waku.active_transcript_rows().clone(),
+                px(crate::app::transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE),
+            );
+            let maximum = bar.max_offset();
+            bar.scrolled() / maximum
+        });
+        let mut previous = progress(vcx);
+        for delta in [px(32.), px(-32.)] {
+            for _ in 0..40 {
+                vcx.simulate_event(ScrollEvent {
+                    position: center,
+                    delta: ScrollDelta::Pixels(point(Pixels::ZERO, delta)),
+                    ..Default::default()
+                });
+                vcx.run_until_parked();
+                let current = progress(vcx);
+                assert!((current - previous) * f32::from(delta) < 0., "{previous} to {current}");
+                previous = current;
+            }
+        }
     }
 
     #[gpui::test]
@@ -17220,6 +17297,72 @@ mod live_employee_approvals {
         assert!(!daemon.commands_for(ids.first).iter().any(|command| matches!(
             command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. } | Command::Steer { .. }
         )));
+    }
+
+    #[gpui::test]
+    fn boss_chat_scrolls_evenly_past_a_request_split_by_a_quote(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use gpui::{ScrollDelta, ScrollEvent};
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let (request, follow_up) = install_boss_chat_follow_up(&daemon, &view, vcx, &ids);
+        let list = update_app(vcx, &view, |waku, _, cx| {
+            let key = waku.transcript_boss_chat_key().unwrap();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            let id = Uuid::new_v4();
+            state.chat_events.push(Event {
+                id,
+                request_id: request,
+                created_at: 1,
+                project_id: Some(ids.project.id),
+                task_id: Some(ids.first),
+                outcome_id: None,
+                parent_id: None,
+                content: EventContent::Answer { intent: None, text: "Details.\n\n".repeat(50) },
+            });
+            state.chat_timeline.events.insert(id);
+            state.chat_appearances.push(Appearance {
+                id, event_id: id, group_id: id, repeated_context: false,
+                priority_after: None, priority_before: None,
+            });
+            state.revision += 1;
+            waku.state.boss_chat_seen_events.insert(id);
+            waku.index_boss_chat_rows();
+            waku.pin_transcript_for_disclosure();
+            let list = waku.active_transcript_rows().clone();
+            list.scroll_to(ListOffset { item_ix: 1, offset_in_item: Pixels::ZERO });
+            cx.notify();
+            list
+        });
+        vcx.run_until_parked();
+        assert!(list.measured_heights(0..1)[0].is_some());
+        update_app(vcx, &view, |waku, _, cx| {
+            assert!(waku.boss_chat_row_positions.borrow().hidden_request_cards.contains(&request));
+            let key = waku.transcript_boss_chat_key().unwrap();
+            let state = waku.boss_ui.states.get_mut(&key).unwrap();
+            // A quoted reply separates the two prompts, so the offscreen
+            // first prompt now has a request card of its own.
+            state.chat_appearances.insert(1, Appearance {
+                id: Uuid::new_v4(), event_id: request, group_id: follow_up,
+                repeated_context: true, priority_after: None, priority_before: None,
+            });
+            state.revision += 1;
+            cx.notify();
+        });
+        vcx.run_until_parked();
+        let before = list.bounds_for_item(2).unwrap().top();
+        let distance = list.measured_heights(1..2)[0].unwrap()
+            + list.logical_scroll_top().offset_in_item + px(1.);
+        vcx.simulate_event(ScrollEvent {
+            position: list.viewport_bounds().center(),
+            delta: ScrollDelta::Pixels(point(Pixels::ZERO, distance)),
+            ..Default::default()
+        });
+        vcx.run_until_parked();
+        let movement = list.bounds_for_item(2).unwrap().top() - before;
+        assert!((movement - distance).abs() < px(1.), "scrolled {distance:?}, moved {movement:?}");
     }
 
     #[gpui::test]

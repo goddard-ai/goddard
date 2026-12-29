@@ -1,1 +1,1 @@
-- Fixed a jump that could skip large sections of Boss Chat when scrolling quickly through a long conversation. Older messages load after you release the scrollbar.
+- Fixed jumps when scrolling quickly through Boss Chat, dragging the scrollbar, or scrolling back past a request that changed while offscreen. Older messages load after you release the scrollbar.

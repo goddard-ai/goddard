@@ -2815,8 +2815,9 @@ pub(super) fn update_chat_splice_measurements(rows: &ListState, start: usize, in
         // The first retained row now gets its gap from a different predecessor.
         rows.remeasure_items(next..next + 1);
     }
-    if start > 0 && next == count {
-        // The retained row before a tail edit can gain or lose the bottom inset.
+    if start > 0 {
+        // Adjacent prompts share a request card. Splitting or joining them
+        // changes the preceding row's height, even away from the tail.
         rows.remeasure_items(start - 1..start);
     }
 }
