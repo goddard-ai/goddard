@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { WakuClient, AgentSession } from '@waku/client'
 import { proxy } from 'onyxia/valtio'
 import { createRemoteTaskSelection } from './remote-task-selection'
+import { startReleaseSession } from './review-release-task'
 import { startRemoteTask } from './remote-new-task'
 import { newTask } from './new-task'
 import { PromptDeliveryUncertainError } from './send-prompt'
@@ -148,6 +149,7 @@ function fixture(
   if (worktree) task.workspace = { kind: 'newWorktree', baseBranch: 'topic' }
   return {
     task,
+    client,
     calls,
     send: (path = '/repo', worktreeCreated?: (path: string) => void) =>
       startRemoteTask(
@@ -313,4 +315,23 @@ test('remote Auto registers and prompts on the same route and abandons stale dec
   expect(stale.read().claimed).toBe(false)
   expect(stale.calls).not.toContain('saveTaskState')
   expect(stale.calls).not.toContain('promptWithConfiguration')
+})
+
+test('a confirmed release sends one fresh local-checkout task on the selected daemon', async () => {
+  const f = fixture()
+  const prompt = 'Cut a release for the approved range base..frontier.'
+  const task = await startReleaseSession(
+    { client: f.client, current: item => item.projectId === 'p' && item.cwd === '/repo' },
+    { id: 'p', path: '/repo' }, prompt, () => true,
+    { lastProvider: 'codex', lastModel: null, lastReasoningEffort: null,
+      lastServiceTier: null, lastContextWindow: null },
+    'autoAcceptEdits',
+  )
+  const { saved, prompt: sent } = f.read()
+  expect(task.id).not.toBe(f.task.id)
+  expect(saved?.id).toBe(task.id)
+  expect(saved?.workspace).toEqual({ kind: 'local' })
+  expect(sent?.prompt).toBe(prompt)
+  expect(sent?.messageId).toBe(saved?.messages[0]?.id)
+  expect(f.calls.filter(call => call === 'promptWithConfiguration')).toHaveLength(1)
 })

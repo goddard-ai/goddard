@@ -226,6 +226,7 @@ import { useRewindReplacement } from './use-rewind-replacement'
 import { restoreRewindDraft, rewindDraftNotice } from './restore-rewind-draft'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import { TaskFollowUps } from './task-follow-ups'
+import { startReleaseSession } from './review-release-task'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
@@ -559,6 +560,7 @@ function DesktopWorkspace() {
     gitPanel: false,
     worktreeManagement: false,
     projectsPage: false,
+    reviewQueue: false,
     friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
@@ -7265,6 +7267,28 @@ function DesktopWorkspace() {
     ? remoteGithubDestination(browserProject, remoteWorkspace?.catalogs) : localGithub
   const browserOwner = browserProject?.remote
     ? remoteFinderScope(browserProject.remote.identity, browserProject.remote.hostId) : daemonScope
+  async function startReleaseTask(prompt: string, current: () => boolean) {
+    const { client, remote } = browserDestination
+    if (!browserProject || !client || !current()) throw new Error('The project or daemon connection changed.')
+    const preferences = readComposerPreferences(browserComposerPreferenceStorage(), desktopPreferencesOwner)
+    const task = await startReleaseSession(
+      browserDestination, browserProject, prompt, current, preferences,
+      accessPreferences(selectionScope).initial(browserProject.id),
+    )
+    if (remote) {
+      if (!current()) return
+      await remoteWorkspace?.remotes.connect(remote.hostId)
+      if (current()) await openRemoteTask(remoteTaskVisit(remote.hostId, remote.identity, task))
+    } else {
+      if (current()) {
+        setTaskState(state => state && !state.sessions.some(row => row.id === task.id)
+          ? { ...state, sessions: [...state.sessions, task] } : state)
+        navigationVersion.current++
+        setSelectedTaskId(task.id)
+      }
+      refreshWorkspace.current?.()
+    }
+  }
   const [requestedRun, setRequestedRun] = useState<{ run: number; client: WakuClient }>()
   function runLink(destination: GithubDestination) {
     if (!desktopPreferences.projectsPage || !desktopPreferences.githubActivity) return
@@ -8082,7 +8106,7 @@ function DesktopWorkspace() {
       </SidebarOptionProvider>}
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
-        <GithubProjects activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+        <GithubProjects review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
           openRun={runLink(browserDestination)} requestedRun={requestedRun} consumeRun={() => setRequestedRun(undefined)}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={setBrowserProjectId}

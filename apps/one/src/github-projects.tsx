@@ -1,5 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { IssueSummary, PullRequestSummary, WakuClient, WorkItemQueryState } from '@waku/client'
+import { ProjectsReviewPage, type ReviewKeys } from './projects-review-page'
 import { githubActivity } from './github-activity'
 import { GithubActivityPage } from './github-activity-page'
 import type { GithubProject } from './github-project-owner'
@@ -34,7 +35,7 @@ import styles from './github-projects.style'
 const Row = createButton(() => styles.row)
 const Tab = createButton(() => styles.tab)
 const Refresh = createButton(() => common.action)
-const tabs = ['issues', 'pull_requests', 'activity'] as const
+const tabs = ['issues', 'pull_requests', 'activity', 'review'] as const
 type TabName = (typeof tabs)[number]
 type Issue = Omit<IssueSummary, 'labels' | 'assignees'> & { labels: readonly string[] }
 type Entry = Issue | PullRequestSummary
@@ -42,6 +43,8 @@ type Props = {
   openRun?(item: InboxDetail, run: number): void
   requestedRun?: { run: number; client: WakuClient }
   consumeRun(): void
+  review: boolean
+  release(prompt: string, current: () => boolean): Promise<void>
   activity: boolean
   browsing: boolean
   client: WakuClient | null
@@ -185,9 +188,14 @@ export function GithubProjects(props: Props) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const scope = JSON.stringify([owner, project.id, project.path])
   const [views, save] = useState<
-    Record<string, { tab?: TabName; issues?: string; pull_requests?: string; activity?: string }>
+    Record<
+      string,
+      { tab?: TabName; issues?: string; pull_requests?: string; activity?: string; review?: string }
+    >
   >({})
-  const available = tabs.filter((name) => (name === 'activity' ? activity : browsing))
+  const available = tabs.filter((name) =>
+    name === 'review' ? props.review : name === 'activity' ? activity : browsing,
+  )
   const previous = views[scope]?.tab
   const tab = previous && available.includes(previous) ? previous : (available[0] ?? 'issues')
   const enabled = available.length > 0
@@ -196,6 +204,7 @@ export function GithubProjects(props: Props) {
     save((previous) => ({ ...previous, [scope]: { ...previous[scope], ...patch } }))
   const picker = useRef<HTMLSelectElement>(null)
   const input = useRef<HTMLInputElement>(null)
+  const reviewKeys = useRef<ReviewKeys | null>(null)
   const shortcuts = useGitShortcuts('ProjectsPage', scope)
   const browsers = useMemo(projectBrowsers, [browsing, enabled])
   const activities = useMemo(() => new Map<string, ReturnType<typeof githubActivity>>(), [activity])
@@ -217,7 +226,7 @@ export function GithubProjects(props: Props) {
     setDetail(undefined)
     update({ tab: 'activity' })
   }, [props.requestedRun])
-  const browser = enabled ? browsers(scope, project.path, client) : undefined
+  const browser = enabled && tab !== 'review' ? browsers(scope, project.path, client) : undefined
   const [detail, setDetail] = useState<{ kind: InboxDetail['kind']; number: number }>()
   useLayoutEffect(() => {
     setDetail(undefined)
@@ -264,10 +273,12 @@ export function GithubProjects(props: Props) {
         if (!action || (!enabled && action !== 'dismissProjects')) return
         if (action === 'dismissProjects') {
           if (editing && filter) update({ [tab]: '' })
-          else close()
+          else if (!reviewKeys.current?.('dismissProjects')) close()
         } else if (action === 'issues') change('issues')
         else if (action === 'pulls') change('pull_requests')
         else if (action === 'activity') change('activity')
+        else if (action === 'review') change('review')
+        else if (action === 'selectReview' && (editing || !reviewKeys.current?.('selectReview'))) return
         else if (action === 'filterProjects') input.current?.focus()
         event.preventDefault()
         event.stopPropagation()
@@ -294,14 +305,30 @@ export function GithubProjects(props: Props) {
           <div className={styles.tabs}>
             {available.map((name) => (
               <Tab key={name} aria-pressed={name === tab} onClick={() => change(name)}>
-                {name === 'activity' ? t('activity.tab') : t(`github.tab_${name}`)}
+                {name === 'review'
+                  ? t('projects.tab_review')
+                  : name === 'activity'
+                    ? t('activity.tab')
+                    : t(`github.tab_${name}`)}
               </Tab>
             ))}
           </div>
         )}
       </div>
       <div className={common.content}>
-        {browser && feed ? (
+        {tab === 'review' ? (
+          <ProjectsReviewPage
+            key={scope}
+            client={client}
+            cwd={project.path}
+            valid={props.valid}
+            keys={reviewKeys}
+            search={search}
+            filter={filter}
+            release={props.release}
+            notify={props.notify}
+          />
+        ) : browser && feed ? (
           <GithubActivityPage
             key={scope}
             activity={feed}
@@ -338,7 +365,7 @@ type Target = { kind: InboxDetail['kind']; number: number }
 function Repository(
   props: Props & {
     browser: ReturnType<typeof githubBrowser>
-    tab: Exclude<TabName, 'activity'>
+    tab: Exclude<TabName, 'activity' | 'review'>
     filter: string
     search: React.ReactNode
     detail?: Target

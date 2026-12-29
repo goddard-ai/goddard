@@ -1049,6 +1049,16 @@
     "ja": "⌘⇧P でプロジェクトごとのページを開き、ワークツリー、ブランチ、Issue、プルリクエストを一覧します。⌘⌥1–4 でタブに直接移動できます。",
     "zh-CN": "按 ⌘⇧P 打开每个项目的页面，列出其工作树、分支、issue 和拉取请求，⌘⌥1–4 可直接跳转到对应标签页。"
   },
+  "experiments.review_queue_title": {
+    "en": "Dev review",
+    "ja": "QA レビュー",
+    "zh-CN": "QA 审查"
+  },
+  "experiments.review_queue_description": {
+    "en": "Add a Review tab to the Projects page — the review branch's proposed commits listed oldest first, with per-commit approve, reject-and-revert, and a release task for the approved range. The branch is named in Settings → Daemon and defaults to dev.",
+    "ja": "プロジェクトページにレビュータブを追加します。レビュー用ブランチの提案コミットを古い順に表示し、コミットごとの承認、却下とリバート、承認済み範囲のリリースタスクを開始できます。ブランチ名は「設定 → デーモン」で変更でき、初期値は dev です。",
+    "zh-CN": "在项目页面新增“审查”标签页，按从旧到新列出审查分支的提议提交，支持逐个批准、拒绝并回退，以及为已批准的范围启动发布任务。分支名可在“设置 → 守护进程”中配置，默认为 dev。"
+  },
   "experiments.integrations_title": {
     "en": "MCP integrations",
     "ja": "MCP 連携",
@@ -3144,6 +3154,101 @@
     "ja": "ブランチ",
     "zh-CN": "分支"
   },
+  "projects.tab_review": {
+    "en": "Review",
+    "ja": "レビュー",
+    "zh-CN": "审查"
+  },
+  "projects.filter_review": {
+    "en": "Filter commits",
+    "ja": "コミットを絞り込み",
+    "zh-CN": "筛选提交"
+  },
+  "projects.review_no_queue": {
+    "en": "No %{branch} branch on origin",
+    "ja": "origin に %{branch} ブランチがありません",
+    "zh-CN": "origin 上没有 %{branch} 分支"
+  },
+  "projects.review_empty": {
+    "en": "Nothing proposed on %{branch}",
+    "ja": "%{branch} に提案されたコミットはありません",
+    "zh-CN": "%{branch} 分支上没有提议的提交"
+  },
+  "projects.review_train": {
+    "en": "%{approved} of %{total} commits ready for release",
+    "ja": "%{total} 件中 %{approved} 件のコミットをリリース可能",
+    "zh-CN": "%{approved}/%{total} 个提交可发布"
+  },
+  "projects.review_pending_count": {
+    "en": "%{count} awaiting review",
+    "ja": "%{count} 件がレビュー待ち",
+    "zh-CN": "%{count} 个待审查"
+  },
+  "projects.review_cut_release": {
+    "en": "Cut a release",
+    "ja": "リリースを作成",
+    "zh-CN": "创建发布"
+  },
+  "projects.review_release_confirm": {
+    "en": "Start a release task for %{branch}?",
+    "ja": "%{branch} のリリースタスクを開始しますか？",
+    "zh-CN": "要启动 %{branch} 的发布任务吗？"
+  },
+  "projects.review_release_range": {
+    "en": "The task will use the approved range %{range}. Commits in this range:",
+    "ja": "タスクは承認済みの範囲 %{range} を使用します。含まれるコミット:",
+    "zh-CN": "任务将使用已批准的范围 %{range}。包含的提交："
+  },
+  "projects.review_release_changed": {
+    "en": "The review range changed. Check the commits and try again.",
+    "ja": "レビュー対象の範囲が変わりました。コミットを確認してやり直してください。",
+    "zh-CN": "审查范围已更改。请检查提交后重试。"
+  },
+  "projects.review_truncated": {
+    "en": "More than 200 commits are awaiting review. The release range is unavailable.",
+    "ja": "レビュー待ちのコミットが 200 件を超えています。リリース範囲を確定できません。",
+    "zh-CN": "待审查的提交超过 200 个，无法确定发布范围。"
+  },
+  "projects.review_frontier": {
+    "en": "release frontier",
+    "ja": "昇格対象",
+    "zh-CN": "将提升"
+  },
+  "projects.review_approve": {
+    "en": "Approve",
+    "ja": "承認",
+    "zh-CN": "批准"
+  },
+  "projects.review_reject": {
+    "en": "Reject and revert",
+    "ja": "却下してリバート",
+    "zh-CN": "拒绝并回退"
+  },
+  "projects.review_needs_review": {
+    "en": "Needs review",
+    "ja": "レビューが必要",
+    "zh-CN": "待审查"
+  },
+  "projects.review_approved": {
+    "en": "Approved",
+    "ja": "承認済み",
+    "zh-CN": "已批准"
+  },
+  "projects.review_auto": {
+    "en": "Auto-approved",
+    "ja": "自動承認",
+    "zh-CN": "自动批准"
+  },
+  "projects.review_rejected": {
+    "en": "Rejected",
+    "ja": "却下",
+    "zh-CN": "已拒绝"
+  },
+  "projects.review_reverted": {
+    "en": "Reverted",
+    "ja": "リバート済み",
+    "zh-CN": "已回退"
+  },
   "projects.filter_worktrees": {
     "en": "Filter worktrees",
     "ja": "ワークツリーを絞り込み",
@@ -3288,6 +3393,16 @@
     "en": "Unmerged work on the branch will be lost.",
     "ja": "ブランチ上の未マージの作業は失われます。",
     "zh-CN": "分支上未合并的工作将丢失。"
+  },
+  "projects.confirm_reject": {
+    "en": "Reject and revert %{commit}?",
+    "ja": "%{commit} を却下してリバートしますか？",
+    "zh-CN": "拒绝并回退 %{commit}？"
+  },
+  "projects.confirm_reject_detail": {
+    "en": "A revert commit is pushed onto the shared %{branch} branch — anyone synced to it picks the revert up.",
+    "ja": "共有の %{branch} ブランチにリバートコミットがプッシュされます — 同期している全員がそのリバートを受け取ります。",
+    "zh-CN": "将向共享的 %{branch} 分支推送一个回退提交 — 所有已同步的人都会收到它。"
   },
   "projects.open_pull_request": {
     "en": "Open pull request",

@@ -17,6 +17,8 @@ const catalog = {
   issues: ['projects.tab.1', 'ProjectsPage', ['secondary', 'alt', '1']],
   pulls: ['projects.tab.2', 'ProjectsPage', ['secondary', 'alt', '2']],
   activity: ['projects.tab.3', 'ProjectsPage', ['secondary', 'alt', '3']],
+  selectReview: ['projects.select_all', 'ProjectsPage', ['secondary', 'a']],
+  review: ['projects.tab.4', 'ProjectsPage', []],
   filterProjects: ['projects.focus_filter', 'ProjectsPage', ['secondary', 'f']],
   dismissProjects: ['projects.dismiss_layer', 'ProjectsPage', ['escape']],
   selectRows: ['projects.select_all', 'GitSettingsPage', ['secondary', 'a']],
