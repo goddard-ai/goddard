@@ -1,0 +1,1 @@
+- The saved-draft picker in Rush can now reopen a draft in its original task or start a project draft if that task is gone.

@@ -12,6 +12,8 @@ import { selectedTranscriptQuery, type TranscriptSelection } from './transcript-
 import { transcriptLanding } from './transcript-landing'
 import type { OutputFind } from './transcript-output-find'
 import type { TurnNavigation } from './transcript-turn-navigation'
+import { rushDraftDirectory } from './rush-drafts'
+import type { DraftDirectory } from './saved-drafts'
 import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
 import { TranscriptView } from './transcript-view'
 import type { SavedTranscript } from './transcript-data'
@@ -40,7 +42,8 @@ export function RushModal({
   covered,
   owner,
   remote,
-  project,
+  directory,
+  visitDraft,
   path,
   width,
   queue,
@@ -58,7 +61,8 @@ export function RushModal({
   covered: ReturnType<typeof createLiveRuntimeStore>
   owner: string
   remote: boolean
-  project: string
+  directory: Omit<DraftDirectory, 'open'>
+  visitDraft: (id: string | null, signal: AbortSignal) => Promise<boolean>
   path: string
   width: number
   queue: RemoteQueue
@@ -74,6 +78,7 @@ export function RushModal({
 }) {
   const { task, client, enabled } = target
   const locale = useContext(DesktopLanguage)
+  const pendingDraft = useRef<AbortController | null>(null)
   const active = useRef(false)
   const valid = () => active.current && current() && client.connected
   const [notice, setNotice] = useState('')
@@ -138,6 +143,7 @@ export function RushModal({
     void live.open(client, task)
     return () => {
       active.current = false
+      pendingDraft.current?.abort()
       live.clear()
       search.history.clear()
       saved.clear()
@@ -359,12 +365,13 @@ export function RushModal({
               path={path}
               store={drafts}
               draftOwner={owner}
-              draftDirectory={{
-                name: project,
-                sessions: [task],
-                canStart: false,
-                open: async () => false,
-              }}
+              draftDirectory={rushDraftDirectory(
+                directory,
+                visitDraft,
+                valid,
+                dismiss,
+                pendingDraft,
+              )}
               enterSteers={steers}
               escapeBlocked
               compact={compact}

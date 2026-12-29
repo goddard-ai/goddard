@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
+import { rushDraftDirectory } from './rush-drafts'
 import { createComposerDraftStore } from './composer-draft-store'
 import {
   forgetProjectDrafts,
@@ -352,4 +353,68 @@ test('project removal consumes imported drafts only for the chosen owner and pro
   expect(readSaved(storage, key)).toEqual([])
   expect(readSaved(storage, other)).toEqual([legacy])
   expect(readSaved(storage, sibling)).toEqual([legacy])
+})
+
+test('Rush only dismisses for a confirmed draft switch on the same owner', async () => {
+  for (const outcome of ['opened', 'failed', 'closed', 'replaced']) {
+    const { storage, store } = await fixture()
+    await parkDraft(storage, key, store, target)
+    const entry = projectDrafts(storage, other)[0]!
+    const pending = { current: null as AbortController | null }
+    const result = Promise.withResolvers<boolean>()
+    let current = true
+    let dismissals = 0
+    const destinations = rushDraftDirectory(
+      directory,
+      async (id, signal) => {
+        expect(id).toBe(target.id)
+        expect(signal).toBe(pending.current?.signal)
+        return result.promise
+      },
+      () => current,
+      () => dismissals++,
+      pending,
+    )
+    const restore = restoreProjectDraft(storage, store, entry, destinations, other)
+    expect(await destinations.open('second')).toBe(false)
+    if (outcome === 'closed') pending.current!.abort()
+    if (outcome === 'replaced') current = false
+    result.resolve(outcome !== 'failed')
+    if (outcome === 'opened') {
+      expect(await restore).toBe(true)
+      expect(store.drafts.task?.draft.text).toBe('first')
+      expect(dismissals).toBe(1)
+    } else {
+      await expect(restore).rejects.toThrow('Could not open')
+      expect(projectDrafts(storage, other)).toEqual([entry])
+      expect(dismissals).toBe(0)
+    }
+    expect(pending.current).toBeNull()
+  }
+})
+
+test('Rush restores its own draft in place and switches an orphan to the project draft', async () => {
+  for (const same of [true, false]) {
+    const { storage, store } = await fixture()
+    await parkDraft(storage, key, store, target)
+    const entry = projectDrafts(storage, key)[0]!
+    const opened: Array<string | null> = []
+    let dismissals = 0
+    const destinations = rushDraftDirectory(
+      { ...directory, sessions: same ? directory.sessions : [] },
+      async (id) => {
+        opened.push(id)
+        return true
+      },
+      () => true,
+      () => dismissals++,
+      { current: null },
+    )
+    expect(await restoreProjectDraft(storage, store, entry, destinations, same ? key : other)).toBe(
+      true,
+    )
+    expect(opened).toEqual(same ? [] : [null])
+    expect(dismissals).toBe(same ? 0 : 1)
+    expect(store.drafts[same ? 'task' : 'new:project']?.draft.text).toBe('first')
+  }
 })

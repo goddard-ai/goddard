@@ -6716,6 +6716,11 @@ function DesktopWorkspace() {
     if (!queue) return null
     const project = host ? catalogs?.hosts[host.hostId]?.catalog?.projects.find(row => row.id === host.projectId)
       : projectsById.get(task.project_id)
+    const sessions = (() => {
+      if (!host) return taskState?.sessions
+      const catalog = remoteWorkspace?.remotes.state.hosts[host.hostId]?.catalog
+      return catalog && 'type' in catalog ? catalog.sessions : null
+    })()
     const current = () => host
       ? !!catalogs && workspaceCatalogs.current === catalogs &&
         catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
@@ -6724,7 +6729,24 @@ function DesktopWorkspace() {
       covered={host ? catalogs!.selection.live : live$}
       width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
       owner={host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity}
-      project={projectName(task.project_id, host?.hostId) ?? project?.name ?? 'No project'}
+      directory={{
+        name: projectName(task.project_id, host?.hostId) ?? project?.name ?? 'No project',
+        sessions: sessions ?? [task],
+        canStart: !!sessions && !!project,
+      }}
+      visitDraft={async (id, signal) => {
+        if (!sessions || !current() || signal.aborted) return false
+        if (id === null) {
+          if (!project) return false
+          if (host) return startRemoteProjectDraft(host.hostId, host.identity, host.projectId)
+          startDraft(task.project_id, true)
+          return true
+        }
+        const destination = sessions.find(item => item.id === id)
+        if (!destination || destination.incognito || destination.project_id !== task.project_id) return false
+        if (host) return openRemoteTask(remoteTaskVisit(host.hostId, host.identity, destination), undefined, signal)
+        return (await openTaskVisit(id, undefined, signal)) === true
+      }}
       path={project?.path ?? ''} current={current} queue={queue}
       drafts={host ? remoteDraftStore(host.identity) : drafts$}
       answers={host ? catalogs!.selection.answersFor(host.identity) : inputDrafts.current}
