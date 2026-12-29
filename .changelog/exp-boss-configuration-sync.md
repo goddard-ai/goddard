@@ -1,0 +1,1 @@
+- Boss Chat now checks your access mode and model before starting a request. If another client changed those settings, you can review them and resend without losing your draft.

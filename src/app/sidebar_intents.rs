@@ -230,6 +230,9 @@ impl SidebarIntents {
             }),
         };
         this.reindex();
+        if writable {
+            this.recover_configuration_conflicts();
+        }
         this.wake();
         this
     }
@@ -287,6 +290,33 @@ impl SidebarIntents {
         }
         operation_id
     }
+    pub(super) fn pending_configuration(&self, key: DaemonKey, id: Uuid) -> Option<SidebarIntent> {
+        let entry = self
+            .entries
+            .get(&(key, format!("task:{id}:configuration")))?;
+        (entry.unresolved() && !entry.adopting).then(|| entry.intent.clone())
+    }
+
+    pub(super) fn pending_changes(
+        &self,
+        key: DaemonKey,
+        id: Uuid,
+    ) -> Vec<waku_protocol::task_metadata::ConfigurationChange> {
+        if let Some(SidebarIntent {
+            edit:
+                SidebarEdit::Task {
+                    edit: waku_protocol::task_metadata::TaskMetadataEdit::Select { changes },
+                    ..
+                },
+            ..
+        }) = self.pending_configuration(key, id)
+        {
+            changes
+        } else {
+            Vec::new()
+        }
+    }
+
     pub(super) fn remember_task(&self, session: &AgentSession) {
         for field in [
             waku_protocol::task_metadata::TaskMetadataField::Title,
@@ -554,6 +584,86 @@ impl SidebarIntents {
     pub fn cleanup_deferred(&self, id: Uuid) -> bool {
         self.entries.values().any(|e| matches!(&e.intent.edit, SidebarEdit::Task { id: target, edit: waku_protocol::task_metadata::TaskMetadataEdit::Archive { archived_at: Some(_) } } if *target == id) && (e.unresolved() || unix_time() < e.at.saturating_add(10)))
     }
+    /// Old clients journaled every option when changing one picker. Replay
+    /// only the demonstrable differences, never infer a permission grant.
+    fn recover_configuration_conflicts(&mut self) {
+        use waku_protocol::task_metadata::{ConfigurationChange as Change, TaskMetadataEdit};
+        let mut recovered = Vec::new();
+        for entry in self.entries.values() {
+            if entry.phase != Phase::Blocked
+                || entry.adopting
+                || !entry
+                    .reason
+                    .as_deref()
+                    .is_some_and(|r| r.starts_with("This field changed elsewhere."))
+            {
+                continue;
+            }
+            let (
+                Some(SidebarEdit::Task {
+                    id: expected_id,
+                    edit:
+                        TaskMetadataEdit::Configuration {
+                            configuration: before,
+                            auto_route: old_auto,
+                            route_decision: old_route,
+                        },
+                }),
+                SidebarEdit::Task {
+                    id,
+                    edit:
+                        TaskMetadataEdit::Configuration {
+                            configuration: after,
+                            auto_route,
+                            route_decision,
+                        },
+                },
+            ) = (&entry.intent.expected, &entry.intent.edit)
+            else {
+                continue;
+            };
+            if id != expected_id
+                || before.provider != after.provider
+                || before.options.mode != after.options.mode
+                || old_auto != auto_route
+                || old_route != route_decision
+            {
+                continue;
+            }
+            let (old, new) = (&before.options, &after.options);
+            let mut changes = Vec::new();
+            if old.model != new.model {
+                changes.push(Change::Model {
+                    provider: after.provider,
+                    model: new.model.clone(),
+                    auto_route: *auto_route,
+                    route_decision: route_decision.clone(),
+                });
+            }
+            if old.reasoning_effort != new.reasoning_effort {
+                changes.push(Change::Effort(new.reasoning_effort.clone()));
+            }
+            if old.service_tier != new.service_tier {
+                changes.push(Change::Tier(new.service_tier.clone()));
+            }
+            if old.context_window != new.context_window {
+                changes.push(Change::Context(new.context_window.clone()));
+            }
+            if !changes.is_empty() {
+                recovered.push((
+                    entry.key,
+                    SidebarEdit::Task {
+                        id: *id,
+                        edit: TaskMetadataEdit::Select { changes },
+                    },
+                ));
+            }
+        }
+        for (key, edit) in recovered {
+            self.record(key, edit, None, false);
+        }
+    }
+
     fn recover(&mut self, adopt: bool) {
         let entries = self
             .entries
@@ -1364,6 +1474,38 @@ mod tests {
             error: None,
         }
     }
+    #[test]
+    fn blocked_model_recovery_does_not_grant_stale_full_access() {
+        let mut queue = queue();
+        let mut task = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
+        task.runtime_mode = RuntimeMode::FullAccess;
+        queue.remember_task(&task);
+        task.model = Some("new-model".into());
+        queue.record(
+            DaemonKey::Local,
+            SidebarEdit::Task {
+                id: task.id,
+                edit: TaskMetadataEdit::capture(TaskMetadataField::Configuration, &task),
+            },
+            None,
+            false,
+        );
+        let entry = queue.entries.values_mut().next().unwrap();
+        entry.phase = Phase::Blocked;
+        entry.reason = Some("This field changed elsewhere.".into());
+        let old = entry.intent.operation_id;
+        queue.recover_configuration_conflicts();
+        let intent = queue
+            .pending_configuration(DaemonKey::Local, task.id)
+            .unwrap();
+        assert_ne!(old, intent.operation_id);
+        task.runtime_mode = RuntimeMode::Ask;
+        task.model = None;
+        queue.overlay_task(&mut task);
+        assert_eq!(task.runtime_mode, RuntimeMode::Ask);
+        assert_eq!(task.model.as_deref(), Some("new-model"));
+    }
+
     #[test]
     fn sidebar_feedback_only_surfaces_actionable_failures() {
         let mut queue = queue();

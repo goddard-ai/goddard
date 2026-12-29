@@ -1,0 +1,1 @@
+- Changing a task’s model on one device now preserves the access mode you chose on another device.

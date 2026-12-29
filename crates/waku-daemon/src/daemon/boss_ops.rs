@@ -364,10 +364,10 @@ impl WakuBackend {
             BossOperation::ChatViewport { viewport } => {
                 self.boss.set_chat_viewport(caller, viewport, events.source_subscription())
             }
-            BossOperation::SubmitChatPrompt { prompt, presentation, attachments } => {
+            BossOperation::SubmitChatPrompt { prompt, presentation, attachments, configuration } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can submit Boss Chat prompts");
                 Ok(BossResult::ChatRouting {
-                    routing: self.submit_chat_prompt(prompt, presentation, attachments, events)?,
+                    routing: self.submit_configured_chat_prompt(prompt, presentation, attachments, configuration, events)?,
                 })
             }
             BossOperation::StopChatRequest { request_id, expected_version } => {

@@ -109,18 +109,28 @@ impl BossService {
         source: Uuid,
         message: waku_protocol::model::Message,
     ) -> anyhow::Result<()> {
+        self.accept_configured_chat_submission(prompt, source, message, None)
+    }
+
+    pub fn accept_configured_chat_submission(
+        &self,
+        prompt: Prompt,
+        source: Uuid,
+        message: waku_protocol::model::Message,
+        configuration: Option<waku_protocol::PromptConfiguration>,
+    ) -> anyhow::Result<()> {
         ensure!(
             message.id == prompt.id && message.content == prompt.text
                 && !message.hidden && message.role == waku_protocol::model::MessageRole::User,
             "Boss Chat submission payload does not match its prompt"
         );
-        self.register_chat_prompt_inner(prompt, Some((source, message)))
+        self.register_chat_prompt_inner(prompt, Some((source, message, configuration)))
     }
 
     fn register_chat_prompt_inner(
         &self,
         mut prompt: Prompt,
-        submission: Option<(Uuid, waku_protocol::model::Message)>,
+        submission: Option<(Uuid, waku_protocol::model::Message, Option<waku_protocol::PromptConfiguration>)>,
     ) -> anyhow::Result<()> {
         self.update(|state| {
             let existing = state.chat_prompts.iter().find(|row| row.id == prompt.id);
@@ -143,7 +153,7 @@ impl BossService {
                     "unknown Boss Chat request coordinator"
                 );
             }
-            if let Some((source, message)) = submission {
+            if let Some((source, message, configuration)) = submission {
                 if let Some(saved) = state
                     .chat_submissions
                     .iter()
@@ -206,6 +216,7 @@ impl BossService {
                     state.chat_timeline.messages.insert(prompt.id, message.clone());
                 }
                 state.chat_submissions.push(AcceptedSubmission {
+                    configuration,
                     id: prompt.id,
                     message,
                     quote,

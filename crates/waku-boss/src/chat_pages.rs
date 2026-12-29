@@ -313,6 +313,7 @@ mod tests {
             Some(source.id),
         ));
         state.chat_submissions.push(waku_protocol::boss_chat::AcceptedSubmission {
+            configuration: None,
             id: reply.id,
             message: waku_protocol::model::Message::new(
                 waku_protocol::model::MessageRole::User,

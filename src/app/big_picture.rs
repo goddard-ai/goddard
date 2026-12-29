@@ -2371,7 +2371,14 @@ impl Waku {
                     self.cancel_session_turn(session_id, cx);
                     self.big_picture.rush_resumes.insert(session_id, generation);
                 }
-                self.record_selected_configuration(session_id);
+                if let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) {
+                    self.record_selection(
+                        session_id,
+                        vec![waku_protocol::task_metadata::ConfigurationChange::Tier(
+                            session.service_tier.clone(),
+                        )],
+                    );
+                }
                 self.apply_session_options_with_rush_resume(session_id, resume, cx);
                 self.save();
             }

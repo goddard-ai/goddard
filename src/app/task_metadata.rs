@@ -154,6 +154,58 @@ impl PendingTaskMetadata {
 }
 
 impl Waku {
+    pub(super) fn record_selection(
+        &mut self,
+        id: Uuid,
+        changes: Vec<waku_protocol::task_metadata::ConfigurationChange>,
+    ) {
+        self.record_configuration_changes(id, changes, None);
+    }
+
+    pub(super) fn record_configuration_changes(
+        &mut self,
+        id: Uuid,
+        changes: Vec<waku_protocol::task_metadata::ConfigurationChange>,
+        expected_revision: Option<u64>,
+    ) {
+        let Some(session) = self.state.sessions.iter().find(|s| s.id == id) else {
+            return;
+        };
+        if !session.has_started() && !session.boss_managed {
+            return;
+        }
+        let key = self.daemons.session_owner(id);
+        // An automatic routing result must never supersede a user's pending pick.
+        if expected_revision.is_some()
+            && self
+                .sidebar_intents
+                .pending_configuration(key, id)
+                .is_some()
+        {
+            return;
+        }
+        let mut merged = self.sidebar_intents.pending_changes(key, id);
+        // The outbox replaces older generations for this task. Keep other
+        // unacknowledged picks, including a mode selected just before a model.
+        for change in changes {
+            merged.retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&change));
+            merged.push(change);
+        }
+        let edit = TaskMetadataEdit::Select { changes: merged };
+        let field = TaskMetadataField::Configuration;
+        let mut request = self.pending_task_metadata.record(session, field);
+        request.edit = edit.clone();
+        self.pending_task_metadata
+            .edits
+            .insert((id, field), request);
+        self.sidebar_intents.record(
+            key,
+            waku_protocol::sidebar_intent::SidebarEdit::Task { id, edit },
+            expected_revision,
+            false,
+        );
+    }
+
     pub(super) fn record_task_metadata(&mut self, id: Uuid, field: TaskMetadataField) {
         let Some(session) = self.state.sessions.iter().find(|session| session.id == id) else {
             return;

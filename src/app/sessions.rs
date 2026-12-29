@@ -6659,10 +6659,10 @@ impl Waku {
                 self.state.last_service_tier = service_tier;
                 self.state.last_context_window = context_window;
             }
+            self.record_model_configuration(session_id, false);
             // A different provider is a different binary and protocol; only a
             // model change within one provider can be applied in session.
             if provider_changed {
-                self.record_selected_configuration(session_id);
                 self.reset_session_runtime(session_id);
                 // A different provider is also a different command registry.
                 self.refresh_composer_sources(cx);
@@ -7610,6 +7610,7 @@ impl Waku {
                 .expect("composer session still exists");
             session.runtime_mode = mode;
             session.updated_at = session.updated_at.max(unix_time());
+            self.record_selection(session_id, vec![waku_protocol::task_metadata::ConfigurationChange::Mode(mode)]);
             // Retire the attachment before Resume can submit. An asynchronous
             // ApplyOptions response could otherwise close a newly begun turn
             // or let it run with the previous permission mode. The next send
@@ -7671,6 +7672,14 @@ impl Waku {
                 self.state.last_reasoning_effort = Some(effort);
             }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Effort(
+                        session.reasoning_effort.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7690,6 +7699,14 @@ impl Waku {
                 self.state.last_reasoning_effort = None;
             }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Effort(
+                        session.reasoning_effort.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7706,6 +7723,14 @@ impl Waku {
                 self.state.last_service_tier = Some(tier);
             }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Tier(
+                        session.service_tier.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();
@@ -7722,6 +7747,14 @@ impl Waku {
                 self.state.last_context_window = Some(window);
             }
             self.remember_selected_model_traits();
+            if let Some(session) = self.model_picker_session() {
+                self.record_selection(
+                    session_id,
+                    vec![waku_protocol::task_metadata::ConfigurationChange::Context(
+                        session.context_window.clone(),
+                    )],
+                );
+            }
             self.apply_session_options(session_id, cx);
             self.save();
             cx.notify();

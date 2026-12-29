@@ -243,6 +243,31 @@ pub(super) fn deliver_agent_prompt(
         }
         return Ok(true);
     }
+    // A completion event can drain this queue on the old driver. Leave a
+    // changed selection parked for the scheduler to replace that driver.
+    if let Some(id) = entry.queued_id
+        && boss.is_chat_coordinator(session_id)
+    {
+        let waiting = task_state
+            .lock()
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .is_some_and(|session| {
+                session
+                    .queued_messages
+                    .iter()
+                    .find(|m| m.id == id)
+                    .and_then(|m| m.configuration.as_ref())
+                    .is_some_and(|selected| {
+                        *selected != waku_protocol::PromptConfiguration::for_session(session)
+                    })
+            });
+        if waiting {
+            agent.requeue_front(session_id, entry);
+            return Ok(false);
+        }
+    }
     boss.require_active(session_id)?;
     let automation_prompt = entry
         .queued_id

@@ -6927,11 +6927,20 @@ impl Waku {
         }
     }
 
-    pub(super) fn record_selected_configuration(&mut self, session_id: Uuid) {
-        self.record_task_metadata(
-            session_id,
-            waku_protocol::task_metadata::TaskMetadataField::Configuration,
-        );
+    pub(super) fn record_model_configuration(&mut self, session_id: Uuid, automatic: bool) {
+        use waku_protocol::task_metadata::ConfigurationChange as Change;
+        if let Some(session) = self.state.sessions.iter().find(|s| s.id == session_id) {
+            self.record_configuration_changes(
+                session_id,
+                vec![
+                    Change::model(session),
+                    Change::Effort(session.reasoning_effort.clone()),
+                    Change::Tier(session.service_tier.clone()),
+                    Change::Context(session.context_window.clone()),
+                ],
+                automatic.then_some(session.metadata_revision),
+            );
+        }
     }
 
     fn capture_submission_configuration(
@@ -7013,7 +7022,6 @@ impl Waku {
     /// that carry these per turn absorb the change and keep running; the rest
     /// are torn down so the next prompt starts with the new options.
     pub(super) fn apply_session_options(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
-        self.record_selected_configuration(session_id);
         let resume = self.pending_rush_resume(session_id);
         self.apply_session_options_with_rush_resume(session_id, resume, cx);
     }
@@ -10457,7 +10465,7 @@ impl Waku {
             {
                 self.sidebar_intents.remember_task(registered);
             }
-            self.record_selected_configuration(session_id);
+            self.record_model_configuration(session_id, true);
             if provider_changed {
                 self.refresh_composer_sources(cx);
             }

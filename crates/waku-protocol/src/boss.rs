@@ -3496,6 +3496,9 @@ pub enum BossOperation {
     GetChatPage { cursor: Option<crate::boss_chat::ChatCursor> },
     GetChatChanges { cursor: crate::boss_chat::ChatCursor },
     SubmitChatPrompt {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        configuration: Option<crate::PromptConfiguration>,
         prompt: crate::boss_chat::Prompt,
         presentation: Option<crate::protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,

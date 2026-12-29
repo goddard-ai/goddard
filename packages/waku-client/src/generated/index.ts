@@ -129,6 +129,7 @@ export type { ComputerPermissions } from "./ComputerPermissions";
 export type { ComputerUseRunRequest } from "./ComputerUseRunRequest";
 export type { ComputerUseVerification } from "./ComputerUseVerification";
 export type { ConfigActivation } from "./ConfigActivation";
+export type { ConfigurationChange } from "./ConfigurationChange";
 export type { ContextUsage } from "./ContextUsage";
 export type { CostQuality } from "./CostQuality";
 export type { CounselDecision } from "./CounselDecision";

@@ -882,6 +882,70 @@ impl WakuBackend {
                 .load(std::sync::atomic::Ordering::Acquire),
             "daemon is shutting down"
         );
+        // Only the first parked coordinator input owns the next launch. A
+        // later follow-up must not retune the current turn or jump the queue.
+        if queued_id.is_some()
+            && self.boss.is_chat_coordinator(session_id)
+            && !self.agent.has_open_turn(session_id)
+            && !self.agent.is_working(session_id)
+        {
+            let next = {
+                let mut state = self.task_state.lock();
+                let session = state
+                    .session_mut(session_id)
+                    .context("missing coordinator")?;
+                self.task_store.hydrate(session)?;
+                session
+                    .queued_messages
+                    .iter()
+                    .find(|m| m.is_agent_owned())
+                    .and_then(|m| m.configuration.as_ref().map(|_| m.id))
+            };
+            // Only a human submission validated at intake can authorize a
+            // permission change. Never take the grant from a queue mirror.
+            if let Some(id) = next
+                && let Some(configuration) = self.boss.accepted_chat_submission(id)
+                    .and_then(|saved| saved.configuration)
+            {
+                let incompatible = self.sessions.lock().get(&session_id).is_some_and(|entry| {
+                    entry.mode != configuration.options.mode
+                        || entry.provider != configuration.provider
+                });
+                let changed = {
+                    let mut state = self.task_state.lock();
+                    let session = state
+                        .session_mut(session_id)
+                        .context("missing coordinator")?;
+                    let Some(first) = session.queued_messages.iter().find(|m| m.is_agent_owned()) else {
+                        anyhow::bail!("Queued request was cancelled");
+                    };
+                    anyhow::ensure!(
+                        first.id == id && first.configuration.as_ref() == Some(&configuration),
+                        "Queued request changed before launch"
+                    );
+                    let changed =
+                        waku_protocol::PromptConfiguration::for_session(session) != configuration;
+                    if changed {
+                        anyhow::ensure!(
+                            session.provider == configuration.provider,
+                            "Switch the request provider before continuing this conversation"
+                        );
+                        waku_protocol::task_metadata::TaskMetadataEdit::Configuration {
+                            configuration,
+                            auto_route: false,
+                            route_decision: None,
+                        }
+                        .apply(session);
+                        state.mark_session_dirty(session_id);
+                        self.task_store.save(&mut state)?;
+                    }
+                    changed
+                };
+                if changed || incompatible {
+                    self.remove_runtime(session_id, None, false);
+                }
+            }
+        }
         if let Some(entry) = self.sessions.lock().get_mut(&session_id) {
             entry.last_active = std::time::Instant::now();
             return Ok((entry.runtime_id, entry.driver.clone()));

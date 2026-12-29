@@ -485,7 +485,15 @@ impl Waku {
             reply_excerpt: None,
             routing: Routing::Pending,
         };
+        let pending = self.sidebar_intents.pending_configuration(key, session);
+        let configuration = self
+            .state
+            .sessions
+            .iter()
+            .find(|s| s.id == session)
+            .map(waku_protocol::PromptConfiguration::for_session);
         let operation = BossOperation::SubmitChatPrompt {
+            configuration,
             prompt,
             presentation: Some(waku_protocol::PromptPresentation {
                 boss_reply: submission.boss_reply,
@@ -503,11 +511,34 @@ impl Waku {
             let (result, approval_state) = cx
                 .background_executor()
                 .spawn(async move {
-                    let result = client.request(
-                        Uuid::nil(),
-                        Uuid::nil(),
-                        waku_client::Command::Boss { operation },
-                    );
+                    let result = (|| {
+                        // Reuse the journal identity so an immediate send can race the
+                        // background worker without applying a selection twice.
+                        if let Some(intent) = pending {
+                            let response = client.request(
+                                Uuid::nil(),
+                                Uuid::nil(),
+                                waku_client::Command::ApplySidebarIntent { intent },
+                            )?;
+                            use waku_protocol::sidebar_intent::SidebarIntentResult;
+                            match response {
+                                waku_client::ResponsePayload::SidebarIntent {
+                                    result: SidebarIntentResult::Task { .. },
+                                } => {}
+                                waku_client::ResponsePayload::SidebarIntent {
+                                    result: SidebarIntentResult::Blocked { reason },
+                                } => anyhow::bail!("{reason}"),
+                                _ => anyhow::bail!(
+                                    "Boss settings changed. Review the selection and resend."
+                                ),
+                            }
+                        }
+                        client.request(
+                            Uuid::nil(),
+                            Uuid::nil(),
+                            waku_client::Command::Boss { operation },
+                        )
+                    })();
                     // Keep the progress state through the first authoritative
                     // read so a routing ack cannot briefly restore the button.
                     let approval_state = if approval && matches!(
@@ -618,6 +649,7 @@ impl Waku {
         }
         prompt.routing = waku_protocol::boss_chat::Routing::Pending;
         let operation = BossOperation::SubmitChatPrompt {
+            configuration: None,
             prompt,
             presentation: Some(waku_protocol::PromptPresentation {
                 boss_reply: None,

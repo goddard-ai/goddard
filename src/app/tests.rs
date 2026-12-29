@@ -15710,6 +15710,66 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_immediate_send_waits_for_the_mode_pick(cx: &mut gpui::TestAppContext) {
+        use waku_protocol::sidebar_intent::{SidebarEdit, SidebarIntentResult};
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        let boss = ids.boss;
+        let saved = daemon
+            .sessions
+            .lock()
+            .iter()
+            .find(|s| s.id == boss)
+            .unwrap()
+            .clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            if let Command::ApplySidebarIntent { intent } = command
+                && let SidebarEdit::Task { id, edit } = &intent.edit
+                && *id == boss
+            {
+                let mut session = saved.clone();
+                edit.apply(&mut session);
+                return Some(ResponseOutcome::Ok {
+                    payload: ResponsePayload::SidebarIntent {
+                        result: SidebarIntentResult::Task {
+                            session: Box::new(session),
+                        },
+                    },
+                });
+            }
+            None
+        }));
+        update_app(vcx, &view, |waku, window, cx| {
+            let session = waku.state.session_mut(boss).unwrap();
+            session.finish_active_turn(crate::model::TurnStatus::Completed);
+            session.runtime_mode = RuntimeMode::Ask;
+            waku.state.full_access_acknowledged = true;
+            waku.set_runtime_mode(RuntimeMode::FullAccess, window, cx);
+            waku.submit_composer_submission(
+                ComposerSubmission::plain("Check the branch".into()),
+                cx,
+            );
+        });
+        let submitted = |command: &Command| {
+            matches!(command, Command::Boss {
+            operation: waku_client::boss::BossOperation::SubmitChatPrompt {
+                configuration: Some(config), ..
+            }
+        } if config.options.mode == RuntimeMode::FullAccess)
+        };
+        wait_for(vcx, &view, |_| {
+            daemon.commands_for(Uuid::nil()).iter().any(submitted)
+        });
+        let commands = daemon.commands_for(Uuid::nil());
+        let send = commands.iter().position(submitted).unwrap();
+        assert!(commands[..send].iter().any(|command| matches!(command,
+            Command::ApplySidebarIntent { intent } if matches!(&intent.edit,
+                SidebarEdit::Task { id, edit: waku_protocol::task_metadata::TaskMetadataEdit::Select { changes } }
+                    if *id == boss && changes == &[waku_protocol::task_metadata::ConfigurationChange::Mode(RuntimeMode::FullAccess)]
+            )
+        )));
+    }
+
+    #[gpui::test]
     fn boss_chat_failed_send_recovers_the_prompt(cx: &mut gpui::TestAppContext) {
         let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
         *daemon.response_hook.lock() = Some(Arc::new(|_, command| {

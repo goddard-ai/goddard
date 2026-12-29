@@ -18,6 +18,8 @@ pub enum TaskMetadataField {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum TaskMetadataEdit {
+    /// Only these picker values are user edits. Omitted values stay daemon-owned.
+    Select { changes: Vec<ConfigurationChange> },
     Configuration {
         configuration: crate::PromptConfiguration,
         auto_route: bool,
@@ -40,6 +42,47 @@ pub enum TaskMetadataEdit {
         dormant_exempt_until: Option<u64>,
         pinned_at: Option<u64>,
     },
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, TS)]
+#[serde(tag = "type", content = "value", rename_all = "camelCase")]
+pub enum ConfigurationChange {
+    Mode(crate::model::RuntimeMode),
+    Model {
+        provider: crate::model::ProviderKind,
+        model: Option<String>,
+        auto_route: bool,
+        route_decision: Option<crate::routing::RouteDecision>,
+    },
+    Effort(Option<String>),
+    Tier(Option<String>),
+    Context(Option<String>),
+}
+
+impl ConfigurationChange {
+    pub fn model(session: &AgentSession) -> Self {
+        Self::Model {
+            provider: session.provider,
+            model: session.model.clone(),
+            auto_route: session.auto_route,
+            route_decision: session.route_decision.clone(),
+        }
+    }
+
+    pub fn apply(&self, session: &mut AgentSession) {
+        match self {
+            Self::Mode(mode) => session.runtime_mode = *mode,
+            Self::Model { provider, model, auto_route, route_decision } => {
+                session.provider = *provider;
+                session.model.clone_from(model);
+                session.auto_route = *auto_route;
+                session.route_decision.clone_from(route_decision);
+            }
+            Self::Effort(value) => session.reasoning_effort.clone_from(value),
+            Self::Tier(value) => session.service_tier.clone_from(value),
+            Self::Context(value) => session.context_window.clone_from(value),
+        }
+    }
 }
 
 impl TaskMetadataEdit {
@@ -70,7 +113,7 @@ impl TaskMetadataEdit {
 
     pub fn field(&self) -> TaskMetadataField {
         match self {
-            Self::Configuration { .. } => TaskMetadataField::Configuration,
+            Self::Select { .. } | Self::Configuration { .. } => TaskMetadataField::Configuration,
             Self::Workspace { .. } => TaskMetadataField::Workspace,
             Self::Rename { .. } => TaskMetadataField::Title,
             Self::Archive { .. } => TaskMetadataField::Archive,
@@ -80,6 +123,11 @@ impl TaskMetadataEdit {
 
     pub fn apply(&self, session: &mut AgentSession) {
         match self {
+            Self::Select { changes } => {
+                for change in changes {
+                    change.apply(session);
+                }
+            }
             Self::Configuration {
                 configuration,
                 auto_route,

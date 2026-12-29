@@ -183,14 +183,31 @@ impl WakuBackend {
         self.stop_outcome_assignments(running, "Boss Chat request cancelled")
     }
 
+    #[cfg(test)]
     pub(super) fn submit_chat_prompt(
         &self,
-        mut prompt: Prompt,
+        prompt: Prompt,
         presentation: Option<waku_protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,
         events: &super::EventSink,
     ) -> anyhow::Result<Routing> {
-        let (source, message) = self.accept_chat_input(&mut prompt, presentation, attachments)?;
+        self.submit_configured_chat_prompt(prompt, presentation, attachments, None, events)
+    }
+
+    pub(super) fn submit_configured_chat_prompt(
+        &self,
+        mut prompt: Prompt,
+        presentation: Option<waku_protocol::PromptPresentation>,
+        attachments: Vec<crate::model::MessageAttachment>,
+        configuration: Option<waku_protocol::PromptConfiguration>,
+        events: &super::EventSink,
+    ) -> anyhow::Result<Routing> {
+        let (source, message) = self.accept_configured_chat_input(
+            &mut prompt,
+            presentation,
+            attachments,
+            configuration,
+        )?;
         let routing = self.classify_registered_chat_prompt(&prompt, true)?;
         let Routing::Classified { request_id, intent } = routing else {
             return Ok(routing);
@@ -324,6 +341,26 @@ impl WakuBackend {
         target: Uuid,
         message: &crate::model::QueuedMessage,
     ) -> anyhow::Result<bool> {
+        // Never steer a new selection into a turn running with different permissions.
+        if let Some(configuration) = &message.configuration {
+            let matches = self
+                .task_state
+                .lock()
+                .sessions
+                .iter()
+                .find(|s| s.id == target)
+                .is_some_and(|s| {
+                    waku_protocol::PromptConfiguration::for_session(s) == *configuration
+                });
+            if !matches
+                || self.sessions.lock().get(&target).is_none_or(|runtime| {
+                    runtime.mode != configuration.options.mode
+                        || runtime.provider != configuration.provider
+                })
+            {
+                return Ok(false);
+            }
+        }
         if self.agent.queued_steer_pending(target, message.id) {
             return Ok(true);
         }
@@ -360,11 +397,22 @@ impl WakuBackend {
         Ok(true)
     }
 
+    #[cfg(test)]
     fn accept_chat_input(
         &self,
         prompt: &mut Prompt,
         presentation: Option<waku_protocol::PromptPresentation>,
         attachments: Vec<crate::model::MessageAttachment>,
+    ) -> anyhow::Result<(Uuid, crate::model::Message)> {
+        self.accept_configured_chat_input(prompt, presentation, attachments, None)
+    }
+
+    fn accept_configured_chat_input(
+        &self,
+        prompt: &mut Prompt,
+        presentation: Option<waku_protocol::PromptPresentation>,
+        attachments: Vec<crate::model::MessageAttachment>,
+        configuration: Option<waku_protocol::PromptConfiguration>,
     ) -> anyhow::Result<(Uuid, crate::model::Message)> {
         use crate::model::{Message, MessageRole};
         let _delivery = self.boss.chat_delivery_guard();
@@ -424,9 +472,30 @@ impl WakuBackend {
             "new prompt must be pending"
         );
         prompt.submitted_at = unix_time_millis();
+        // Validate the desktop selection against the owning session. Recovery
+        // and duplicate sends use the original durable acceptance instead.
+        if saved.is_none()
+            && let Some(expected) = &configuration
+        {
+            let owner = prompt
+                .reply_to
+                .filter(|_| prompt.reply_appearance.is_none())
+                .and_then(|id| state.chat_requests.iter().find(|r| r.id == id))
+                .and_then(|r| r.coordinator_session)
+                .unwrap_or(source);
+            let mut tasks = self.task_state.lock();
+            let session = tasks
+                .session_mut(owner)
+                .context("Boss Chat session is unavailable")?;
+            self.task_store.hydrate(session)?;
+            ensure!(
+                expected == &waku_protocol::PromptConfiguration::for_session(session),
+                "Boss settings changed on another client. Review the model and access mode, then resend."
+            );
+        }
         let message = saved.unwrap_or(message);
         self.boss
-            .accept_chat_submission(prompt.clone(), source, message.clone())?;
+            .accept_configured_chat_submission(prompt.clone(), source, message.clone(), configuration)?;
         if registered.is_none() {
             self.capture_boss_instruction(&_operation, source, prompt.id, &prompt.text);
         }
@@ -464,7 +533,14 @@ impl WakuBackend {
                 return Ok(Some(queued.clone()));
             }
         }
-        let queued = self.chat_delivery_message(prompt, request_id, coordinator, attachments)?;
+        let mut queued =
+            self.chat_delivery_message(prompt, request_id, coordinator, attachments)?;
+        if coordinator {
+            queued.configuration = self
+                .boss
+                .accepted_chat_submission(prompt.id)
+                .and_then(|saved| saved.configuration);
+        }
         if coordinator || !self.boss.uses_database() {
             super::prompt_delivery::mirror_agent_queued_message(
                 &self.task_state,
@@ -1082,6 +1158,17 @@ impl WakuBackend {
         session.reasoning_effort = template.reasoning_effort.clone();
         session.service_tier = template.service_tier.clone();
         session.context_window = template.context_window.clone();
+        if let Some(configuration) = first_prompt
+            .and_then(|id| self.boss.accepted_chat_submission(id))
+            .and_then(|saved| saved.configuration)
+        {
+            waku_protocol::task_metadata::TaskMetadataEdit::Configuration {
+                configuration,
+                auto_route: false,
+                route_decision: None,
+            }
+            .apply(&mut session);
+        }
         let id = session.id;
         if let Some(message) = background {
             session.queued_messages.push(message.clone());
@@ -1876,6 +1963,123 @@ fn read_route(evaluation: &Evaluation, routes: &BTreeMap<String, (Uuid, Intent)>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_chat_rejects_stale_access_and_keeps_accepted_mode_through_routing() {
+        use super::super::tests::surface_test_backend;
+        use crate::model::RuntimeMode;
+        use waku_protocol::PromptConfiguration;
+        let root = std::env::temp_dir().join(format!("boss-selection-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let (mut backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
+        let mut prompt = Prompt {
+            id: Uuid::new_v4(),
+            text: "Inspect the project".into(),
+            submitted_at: 0,
+            project_id: None,
+            reply_to: None,
+            reply_appearance: None,
+            reply_excerpt: None,
+            routing: Routing::Pending,
+        };
+        let mut configuration = {
+            let mut state = backend.task_state.lock();
+            let session = state.session_mut(source).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            session.runtime_mode = RuntimeMode::Ask;
+            PromptConfiguration::for_session(session)
+        };
+        configuration.options.mode = RuntimeMode::FullAccess;
+        let accept = |prompt: &mut Prompt| {
+            backend.accept_configured_chat_input(
+                prompt,
+                None,
+                Vec::new(),
+                Some(configuration.clone()),
+            )
+        };
+        assert!(
+            accept(&mut prompt)
+                .unwrap_err()
+                .to_string()
+                .contains("settings changed")
+        );
+        assert!(!backend.boss.is_chat_submission(prompt.id));
+        backend
+            .task_state
+            .lock()
+            .session_mut(source)
+            .unwrap()
+            .runtime_mode = RuntimeMode::FullAccess;
+        accept(&mut prompt).unwrap();
+        backend
+            .task_state
+            .lock()
+            .session_mut(source)
+            .unwrap()
+            .runtime_mode = RuntimeMode::Ask;
+        accept(&mut prompt).unwrap();
+        backend
+            .boss
+            .route_chat_prompt(
+                prompt.id,
+                Routing::Classified {
+                    request_id: prompt.id,
+                    intent: Intent::Request,
+                },
+            )
+            .unwrap();
+        let id = backend
+            .chat_request_coordinator(prompt.id, source, Some(prompt.id))
+            .unwrap();
+        let mut state = backend.task_state.lock();
+        assert_eq!(
+            state.session_mut(id).unwrap().runtime_mode,
+            RuntimeMode::FullAccess
+        );
+        assert_eq!(
+            state.session_mut(source).unwrap().runtime_mode,
+            RuntimeMode::Ask
+        );
+        drop(state);
+        use super::super::{
+            EventSink,
+            tests::{CaptureDriver, runtime_generation_configure_launch},
+        };
+        use std::sync::Arc;
+        runtime_generation_configure_launch(&mut backend, &root);
+        let (tx, rx) = crossbeam_channel::unbounded();
+        backend.runtime_test_start = Some(Arc::new(move |_, options, _| {
+            tx.send(options.mode).unwrap();
+            Ok(crate::driver::DriverHandle::from_control(Arc::new(
+                CaptureDriver::default(),
+            )))
+        }));
+        backend
+            .ensure_agent_runtime(id, &EventSink::detached())
+            .unwrap();
+        assert_eq!(rx.try_recv().unwrap(), RuntimeMode::FullAccess);
+
+        // A follow-up sent from Supervised must not reuse the previous
+        // coordinator's Full Access driver, even with the same model.
+        let mut follow_up = Prompt {
+            id: Uuid::new_v4(),
+            text: "Continue under supervision".into(),
+            ..prompt.clone()
+        };
+        let mut restricted = configuration.clone();
+        restricted.options.mode = RuntimeMode::Ask;
+        backend.accept_configured_chat_input(
+            &mut follow_up, None, Vec::new(), Some(restricted),
+        ).unwrap();
+        backend.stage_chat_delivery(id, &follow_up, prompt.id, true, Vec::new()).unwrap();
+        backend.ensure_queued_runtime(id, &EventSink::detached(), Some(follow_up.id)).unwrap();
+        assert_eq!(rx.try_recv().unwrap(), RuntimeMode::Ask);
+        backend.remove_runtime(id, None, false);
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn accept_fixture(backend: &WakuBackend, source: Uuid, message: crate::model::Message) {
         let prompt = backend.boss.document().chat_prompts.into_iter()

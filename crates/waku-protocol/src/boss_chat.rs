@@ -84,6 +84,8 @@ pub enum RequestNotice {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcceptedSubmission {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub configuration: Option<crate::PromptConfiguration>,
     pub id: Uuid,
     pub message: crate::model::Message,
     pub quote: Option<String>,

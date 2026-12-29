@@ -4756,7 +4756,7 @@ fn runtime_generation_launch_fixture(root: &Path, managed: bool) -> (WakuBackend
     (backend, session_id)
 }
 
-fn runtime_generation_configure_launch(backend: &mut WakuBackend, root: &Path) {
+pub(super) fn runtime_generation_configure_launch(backend: &mut WakuBackend, root: &Path) {
     backend.set_daemon_address("http://127.0.0.1:1".into());
     // The controlled driver never executes the packaged CLI. Resolve only this
     // external dependency to a fixture path; credential creation stays real.

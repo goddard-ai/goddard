@@ -1654,6 +1654,7 @@ impl Backend for WakuBackend {
                         || !metadata_updates.iter().any(|update| matches!(
                             update.edit,
                             waku_protocol::task_metadata::TaskMetadataEdit::Configuration { .. }
+                                | waku_protocol::task_metadata::TaskMetadataEdit::Select { .. }
                         )),
                     "configuration edits require user authority"
                 );

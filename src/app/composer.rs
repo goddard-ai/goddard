@@ -4967,6 +4967,7 @@ impl Waku {
         if let Some(session) = self.state.session_mut(session_id) {
             session.service_tier = Some(next_tier.clone());
         }
+        self.record_selection(session_id, vec![waku_protocol::task_metadata::ConfigurationChange::Tier(Some(next_tier.clone()))]);
         self.state.last_service_tier = Some(next_tier);
         self.apply_session_options(session_id, cx);
         self.show_success_toast(tr!(if enabled {

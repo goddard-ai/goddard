@@ -128,6 +128,9 @@
             "type": {
               "const": "submitChatPrompt"
             },
+            "configuration": {
+              "$ref": "#/definitions/PromptConfiguration"
+            },
             "prompt": {
               "$ref": "#/definitions/BossChatPrompt"
             },
@@ -2958,6 +2961,9 @@
             }
           ]
         },
+        "replyExcerpt": {
+          "type": "string"
+        },
         "routing": {
           "$ref": "#/definitions/BossChatRouting"
         }
@@ -4308,6 +4314,9 @@
                 }
               ]
             },
+            "allProjects": {
+              "type": "boolean"
+            },
             "retireOn": {
               "anyOf": [
                 {
@@ -4379,6 +4388,61 @@
                   "type": "null"
                 }
               ]
+            },
+            "retireOn": {
+              "anyOf": [
+                {
+                  "$ref": "#/definitions/InstructionPinRetirement"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "type",
+            "id",
+            "expectedRevision",
+            "instruction",
+            "retireWhen"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "const": "activate"
+            },
+            "id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "expectedRevision": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 18446744073709551615
+            },
+            "instruction": {
+              "type": "string"
+            },
+            "retireWhen": {
+              "type": "string"
+            },
+            "projectId": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "allProjects": {
+              "type": "boolean"
             },
             "retireOn": {
               "anyOf": [
@@ -4865,6 +4929,22 @@
       "required": [],
       "additionalProperties": false
     },
+    "PromptConfiguration": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/definitions/ProviderKind"
+        },
+        "options": {
+          "$ref": "#/definitions/SessionOptions"
+        }
+      },
+      "required": [
+        "provider",
+        "options"
+      ],
+      "additionalProperties": true
+    },
     "PromptPresentation": {
       "type": "object",
       "properties": {
@@ -5094,6 +5174,58 @@
         }
       ]
     },
+    "SessionOptions": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "$ref": "#/definitions/RuntimeMode"
+        },
+        "model": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reasoningEffort": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "serviceTier": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contextWindow": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": true
+    },
     "BossResult": {
       "anyOf": [
         {
@@ -5115,6 +5247,12 @@
               "type": "array",
               "items": {
                 "type": "integer"
+              }
+            },
+            "live": {
+              "type": "array",
+              "items": {
+                "protocolType": "BossChatEvent"
               }
             }
           },
