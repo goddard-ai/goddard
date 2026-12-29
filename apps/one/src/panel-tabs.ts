@@ -1,7 +1,7 @@
 import { workId, type WorkItem } from './background-work'
 import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
-import type { MessageAttachment, WakuClient } from '@waku/client'
+import type { CustomCommandIcon, MessageAttachment, WakuClient } from '@waku/client'
 import type { WorkspaceReviewSource } from './workspace-review-data'
 import type { GitFileTarget } from './git-file-content'
 import type { PanelChoice } from './task-panel'
@@ -23,6 +23,7 @@ export type PanelTab = {
   scope: string
   label?: string
   members?: string[]
+  commandIcon?: CustomCommandIcon
   reviewSource?: SavedReviewSource
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
@@ -267,7 +268,7 @@ export function panelFile(tab: PanelTab | undefined, owner: string) {
   return tab?.kind === 'files' && tab.file?.owner === owner ? tab.file.target : null
 }
 
-export type TerminalTab = { id: string; label: string; members: string[] }
+export type TerminalTab = { id: string; label: string; members: string[]; commandIcon?: CustomCommandIcon }
 
 // A split group is one tab. The group anchor can change on close or reordering.
 export function syncTerminalTabs(
@@ -302,12 +303,13 @@ export function syncTerminalTabs(
     if (
       tab.id === row.id &&
       tab.label === row.label &&
+      tab.commandIcon === row.commandIcon &&
       tab.members?.length === row.members.length &&
       tab.members.every((member, index) => member === row.members[index])
     )
       continue
     result = {
-      tabs: result.tabs.map((item) => (item === tab ? { ...tab, ...row } : item)),
+      tabs: result.tabs.map((item) => (item === tab ? { ...tab, commandIcon: undefined, ...row } : item)),
       selected:
         result.selected[scope] === tab.id
           ? { ...result.selected, [scope]: row.id }

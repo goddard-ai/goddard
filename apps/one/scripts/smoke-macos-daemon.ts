@@ -31,7 +31,7 @@ import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type Age
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
-import { changeCustomCommand, loadCustomCommands } from '../src/custom-commands'
+import { changeCustomCommand, launchSavedCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
 import { removeCatalogProject } from '../src/project-removal'
 import { addProject, pickProjectFolder } from '../src/projects'
@@ -2599,6 +2599,43 @@ async function checkProjectScriptTerminal(client: WakuClient, repository: string
   }
 }
 
+async function checkSavedSshCommand(source: WakuClient, remote: WakuClient, owner: string, cwd: string) {
+  const command = codeBlockCommand('bash', 'pwd -P >> .command-cwd')
+  if (!command) throw new Error('Could not prepare a saved command.')
+  command.name = 'Remote checkout'
+  command.icon = 'git_branch'
+  const current = () => source.connected && remote.connected
+  await changeCustomCommand(source, command, null, current)
+  const dock = remoteDock({}, owner, cwd)
+  const proof = join(cwd, '.command-cwd')
+  try {
+    await launchSavedCommand(source, command, current, saved => dock.runSavedCommand(saved))
+    const pane = dock.state.panes[0]
+    if (dock.state.visible || !pane?.command || pane.command.icon !== command.icon)
+      throw new Error('The saved SSH command did not open in the background.')
+    if ((await loadCustomCommands(remote)).some(item => item.id === command.id))
+      throw new Error('The desktop command was copied into remote settings.')
+    let failure: string | undefined
+    const terminal = new TerminalSession(remote, pane.id, owner, pane.cwd, {
+      output() {},
+      error(message) { failure = message },
+      exit() { failure = 'The SSH command exited early.' },
+    }, false, pane.command)
+    try {
+      await terminal.open(80, 24)
+      const deadline = Date.now() + 10000
+      while (!failure && !existsSync(proof) && Date.now() < deadline) await Bun.sleep(25)
+      if (failure || (await readFile(proof, 'utf8')) !== (await realpath(cwd)) + '\n')
+        throw new Error(failure ?? 'The saved command ran outside the remote worktree.')
+    } finally {
+      await terminal.close()
+    }
+  } finally {
+    await rm(proof, { force: true })
+    await changeCustomCommand(source, null, command, current)
+  }
+}
+
 async function checkCommandTerminal(client: WakuClient, owner: string) {
   const id = crypto.randomUUID()
   const cwd = join(data, 'runnable-code')
@@ -3218,6 +3255,8 @@ async function runSmoke() {
         })
         if (seeded.type !== 'taskStateSaved')
           throw new Error('Could not seed the SSH rewind task.')
+        await checkSavedSshCommand(second, client, rewindTask.id, rewindCheckout)
+        console.log('Saved desktop command ran in the SSH worktree without changing remote settings.')
         const siblingHead = git(worktree, 'rev-parse', 'HEAD')
         await checkRetainedSearch(client, rewindTask)
         await checkRewind(client, rewindTask, rewindCheckout)

@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { subscribe } from 'onyxia/valtio'
 import { remoteDock } from './remote-terminals'
 import { paneGroup, paneIds } from './terminal-panes'
 
@@ -327,4 +328,51 @@ test('splitting a secondary pane uses its geometry and the anchor shell director
     second: { first: second.id, second: third.id, down: true },
   })
   expect(dock.state.selected).toBe(third.id)
+})
+
+test('background saved commands preserve focus, settle once, and reveal failures only in their own dock', () => {
+  const host = {}
+  const dock = remoteDock(host, 'task', '/worktree')
+  const sibling = remoteDock(host, 'task', '/other')
+  const command = {
+    id: 'cmd',
+    icon: 'zap' as const,
+    name: 'Build',
+    script: 'echo test',
+    close_on_success: true,
+  }
+  dock.open()
+  const selected = dock.state.selected
+  const success = dock.runSavedCommand(command)!
+  let layoutWrites = 0
+  const unsubscribe = subscribe(
+    dock.state,
+    () => {
+      layoutWrites++
+    },
+    true,
+  )
+  dock.commandPreview(success.id)!.text = 'running'
+  unsubscribe()
+  expect(layoutWrites).toBe(0)
+  expect(success.cwd).toBe('/worktree')
+  expect(dock.state.selected).toBe(selected)
+  expect(dock.finishCommand(success.id, 0)).toMatchObject({ close: true, reveal: false })
+  expect(dock.finishCommand(success.id, 1)).toBeUndefined()
+  expect(dock.state.selected).toBe(selected)
+  dock.close(success.id)
+  expect(dock.commandPreview(success.id)).toBeUndefined()
+  dock.state.visible = false
+  const failure = dock.runSavedCommand(command)!
+  expect(dock.state.visible).toBe(false)
+  expect(sibling.finishCommand(failure.id, 1)).toBeUndefined()
+  expect(dock.finishCommand(failure.id, 1)).toMatchObject({ close: false, reveal: true })
+  expect(dock.state.selected).toBe(failure.id)
+  expect(dock.state.visible).toBe(true)
+  const interrupted = dock.runSavedCommand(command)!
+  expect(dock.finishCommand(interrupted.id, null)).toMatchObject({ close: false, reveal: true })
+  const closed = dock.runSavedCommand(command)!
+  closed.closing = true
+  expect(dock.finishCommand(closed.id, 1)).toBeUndefined()
+  expect(dock.state.selected).toBe(interrupted.id)
 })

@@ -11,6 +11,9 @@ export const DesktopSidePanelLayout = createContext<{
   remoteTerminalSide: boolean
   hideSideTerminal: () => void
   activeRemoteTerminal: string | null
+  remoteCommandId?: string
+  remoteCommandFinished: (id: string, command: import('@waku/client').CustomCommand,
+    code: number | null, preview: import('./terminal-layout').DesktopTerminal['commandPreview']) => void
   syncRemoteTabs: (rows: TerminalTab[], selected: string | null, reveal?: boolean) => void
   showSideTerminal: boolean
   terminalWidth: number

@@ -353,6 +353,7 @@ import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } 
 import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
+import { commandLabel, commandResult, launchSavedCommand } from './custom-commands'
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
 import { TerminalToggle } from './terminal-toggle'
 import { TerminalView } from './terminal-view.macos'
@@ -595,7 +596,7 @@ function DesktopWorkspace() {
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
-    message: string; version: number; archive: boolean; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
+    message: string; version: number; archive: boolean; remotePage?: string; runId?: string; failedId?: string; preview?: DesktopTerminal['commandPreview']; locate?: TaskState['projects'][number]
   }>({ message: '', version: 0, archive: false })
   const [recoveryWarnings, setRecoveryWarnings] = useState<
     Array<{ message: string; dismiss?: () => void }>
@@ -5215,7 +5216,7 @@ function DesktopWorkspace() {
     }
     setTerminals((current) => [...current, terminal])
     if (background) {
-      const name = command?.name?.trim() || 'Command'
+      const name = command ? commandLabel(command) : 'Command'
       setTaskToast(({ version }) => ({
         version: version + 1, runId: terminal.id, preview: terminal.commandPreview, archive: false,
         message: desktopText(desktopPreferences.locale, 'commands.running', { name }),
@@ -5239,11 +5240,36 @@ function DesktopWorkspace() {
   }
 
   async function runSavedTerminalCommand(expected: CustomCommand) {
-    const task = selectedTask
     const client = connectedClient
-    const cwd = gitCwd
-    if (!client?.connected || !task || !cwd) return
+    if (!client?.connected) return
     const navigation = navigationVersion.current
+    if (remoteSelected) {
+      if (!taskPanelAvailable || !panelIdentity || !remoteRow || remoteRow.status ||
+          remoteRow.target.identity !== panelIdentity || remoteRow.task.boss_managed ||
+          !paletteRemoteTarget || paletteRemoteTarget.cwd !== remoteTaskFileScope?.cwd) return
+      const cwd = paletteRemoteTarget.cwd
+      const owner = remoteRow.task.id
+      const current = () => navigationVersion.current === navigation &&
+        connectedClientRef.current === client && remoteFinderCurrentVisit()
+      try {
+        await launchSavedCommand(client, expected, current, command => {
+          const dock = remoteDock(panelIdentity, owner, cwd)
+          const pane = dock.runSavedCommand(command)
+          if (!pane) return
+          setTaskToast(({ version }) => ({
+            version: version + 1, remotePage: pageScope, runId: pane.id, archive: false,
+            preview: dock.commandPreview(pane.id),
+            message: desktopText(desktopPreferences.locale, 'commands.running', { name: commandLabel(command) }),
+          }))
+        })
+      } catch (cause) {
+        if (current()) setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the saved command.')
+      }
+      return
+    }
+    const task = selectedTask
+    const cwd = gitCwd
+    if (!task || !cwd) return
     const checkout = paletteTaskCheckout(task, projectsById.get(task.project_id)?.path ?? null)
     if (!checkout) return
     const current = () => {
@@ -5254,15 +5280,8 @@ function DesktopWorkspace() {
         )
     }
     try {
-      const reply = await client.request({ type: 'getSettings' })
-      if (!current()) return
-      const command = reply.type === 'settings'
-        ? reply.settings.custom_commands?.find((item) => item.id === expected.id)
-        : undefined
-      if (!command || command.script !== expected.script || command.shell !== expected.shell ||
-          command.close_on_success !== expected.close_on_success)
-        throw new Error('The command changed. Reopen the command palette.')
-      createTerminal(cwd, task.id, false, { command, background: true })
+      await launchSavedCommand(client, expected, current, command =>
+        createTerminal(cwd, task.id, false, { command, background: true }))
     } catch (cause) {
       if (current())
         setWorkspaceError(cause instanceof Error ? cause.message : 'Could not run the saved command.')
@@ -5913,8 +5932,9 @@ function DesktopWorkspace() {
     })
   }, [terminals])
   const toastTerminal = taskToast.runId ?? taskToast.failedId
-  const taskToastVisible = !!taskToast.message && (!toastTerminal ||
-    (!remoteSelected && !selectedTerminalId && terminals.some(item =>
+  const taskToastVisible = !!taskToast.message && (taskToast.remotePage
+    ? taskToast.remotePage === pageScope
+    : !toastTerminal || (!remoteSelected && !selectedTerminalId && terminals.some(item =>
       item.id === toastTerminal && item.owner === selectedTask?.id && !item.detached &&
       (!!taskToast.failedId || (item.backgroundCommand && !item.error)),
     )))
@@ -6599,7 +6619,7 @@ function DesktopWorkspace() {
     const rows = sidebarTerminals.filter(({ anchor }) =>
       anchor.owner === selectedTaskId && !anchor.detached && anchor.cwd === gitCwd,
     ).map(({ anchor, members }) => ({
-      id: anchor.id, label: anchor.customTitle || anchor.title, members: members.map(item => item.id),
+      id: anchor.id, label: anchor.customTitle || anchor.title, commandIcon: anchor.command?.icon, members: members.map(item => item.id),
     }))
     const selected = terminalPanelVisible ? terminalByTask[selectedTaskId] : null
     const requested = terminalRequest.current === pageScope && !!selected
@@ -7485,6 +7505,16 @@ function DesktopWorkspace() {
         hideSideTerminal: () => setMode(null),
         activeRemoteTerminal: remoteSelected && activeTab?.kind === 'terminal' ? activeTab.id : null,
         syncRemoteTabs,
+        remoteCommandId: taskToastVisible && taskToast.remotePage ? taskToast.runId : undefined,
+        remoteCommandFinished: (id, command, code, preview) => {
+          if (!remoteFinderCurrentVisit()) return
+          setTaskToast(({ version }) => ({
+            version: version + 1, archive: false, remotePage: pageScope,
+            message: commandResult(desktopPreferences.locale, commandLabel(command), code),
+            failedId: code !== 0 ? id : undefined,
+            preview: code !== 0 ? preview : undefined,
+          }))
+        },
         showSideTerminal,
         terminalWidth,
         setRemoteDockVisible,
@@ -8378,14 +8408,10 @@ function DesktopWorkspace() {
                   previewVisible={taskToastVisible && taskToast.runId === terminal.id}
                   onCommandFinished={terminal.backgroundCommand ? (code) => {
                     if (terminalCloseIntents.current.has(terminal.id)) return
-                    const name = terminal.command?.name?.trim() || 'Command'
+                    const name = terminal.command ? commandLabel(terminal.command) : 'Command'
                     const locale = desktopPreferences.locale
                     if (!remoteSelected && !selectedTerminalId && !terminal.detached && selectedTaskRef.current?.id === terminal.owner) {
-                      const message = code === null
-                        ? desktopText(locale, 'commands.failed_no_code', { name })
-                        : code === 0
-                          ? desktopText(locale, 'commands.succeeded', { name })
-                          : desktopText(locale, 'commands.failed', { name, code })
+                      const message = commandResult(locale, name, code)
                       setTaskToast(({ version }) => ({
                         version: version + 1, message, archive: false,
                         failedId: code !== 0 ? terminal.id : undefined,
@@ -10106,7 +10132,12 @@ function DesktopWorkspace() {
             }
           } : undefined}
           onNewCustomCommand={connectedClient?.connected ? () => setDaemonSettings({ page: 'commands', add: true }) : undefined}
-          onRunCustomCommand={selectedTask && gitCwd && !remoteSelected
+          onRunCustomCommand={remoteSelected
+            ? taskPanelAvailable && remoteRow && !remoteRow.status && !remoteRow.task.boss_managed &&
+              remoteFinderClient?.connected && remoteTaskFileScope && remoteRow.target.identity === panelIdentity
+              ? (command) => void runSavedTerminalCommand(command)
+              : undefined
+            : selectedTask && gitCwd
             ? (command) => void runSavedTerminalCommand(command)
             : undefined}
         />

@@ -71,3 +71,33 @@ export function commandSettings(locale: DesktopLocale, query: string, commands: 
   const rows = commands.filter((command) => matches(commandLabel(command)))
   return { header, rows, visible: header || rows.length > 0, searching: !!query.trim() }
 }
+
+// The palette is populated by the desktop daemon. Re-read there, even when
+// the terminal belongs to a remote task. Never run a changed row by ID alone.
+export async function launchSavedCommand(
+  client: WakuClient,
+  expected: CustomCommand,
+  current: () => boolean,
+  launch: (command: CustomCommand) => void,
+) {
+  if (!client.connected || !current()) return
+  const commands = await loadCustomCommands(client)
+  if (!client.connected || !current()) return
+  const command = commands.find((item) => sameCommand(item, expected))
+  if (!command) throw new Error('The command changed. Reopen the command palette.')
+  launch(command)
+}
+
+export function commandDetail(script: string) {
+  const end = script.indexOf('\n')
+  if (end < 0) return script.trim()
+  return script.slice(0, end).trim() + (end + 1 < script.length ? '…' : '')
+}
+
+export function commandResult(locale: DesktopLocale, name: string, code: number | null) {
+  return code === null
+    ? desktopText(locale, 'commands.failed_no_code', { name })
+    : code === 0
+      ? desktopText(locale, 'commands.succeeded', { name })
+      : desktopText(locale, 'commands.failed', { name, code })
+}

@@ -9,7 +9,8 @@ import type { ProjectName } from './project-display-names'
 import { paletteLineJump } from './palette-file'
 import { recentPromptLabel } from './recent-prompts'
 import { discoverTaskCommands, expandCommandTemplate } from './command-submission'
-import { commandLabel, loadCustomCommands } from './custom-commands'
+import { commandIcons } from './command-icons'
+import { commandDetail, commandLabel, loadCustomCommands } from './custom-commands'
 import { draftCommands } from './palette-save'
 import { SyncPicker, type SyncPickerContext } from './palette-sync-picker'
 import { paletteKey } from './palette-navigation'
@@ -47,6 +48,7 @@ import styles from './command-palette.style'
 
 type Entry = {
   section?: CommandSection
+  commandIcon?: keyof typeof commandIcons
   id: string
   label: string
   detail?: string
@@ -340,11 +342,12 @@ export function CommandPalette({
       run: () => void,
       keywords?: string,
       section?: CommandSection,
+      commandIcon?: keyof typeof commandIcons,
     ) => {
       if (mode === 'main' && filtersOnly) return
       const needle = mode === 'main' ? parsed.text : query
       const rank = fuzzyScore(needle, label) ?? (keywords ? fuzzyScore(needle, keywords) : null)
-      if (rank != null) entries.push({ id, label, detail, rank, recency, run, section })
+      if (rank != null) entries.push({ id, label, detail, rank, recency, run, section, commandIcon })
     }
     if (mode === 'recent-prompts') {
       const needle = query.trim().toLowerCase()
@@ -709,14 +712,14 @@ export function CommandPalette({
           },
           'new create custom command terminal shell script settings',
           'custom',
+          'plus',
         )
       if (commands && commands.client === client && onRunCustomCommand)
         for (const command of commands.items) {
-          const [first, ...rest] = command.script.split('\n')
           add(
             'custom-command-' + command.id,
             commandLabel(command),
-            first?.trim() + (rest.length ? '…' : ''),
+            commandDetail(command.script),
             0,
             () => {
               onClose()
@@ -724,6 +727,7 @@ export function CommandPalette({
             },
             command.script + ' ' + (command.shell ?? '') + ' custom command terminal shell run script',
             'custom',
+            command.icon,
           )
         }
       for (const item of identifiers ?? []) {
@@ -1092,7 +1096,9 @@ export function CommandPalette({
               }}
               onClick={entry.run}
             >
-              {entry.id.startsWith('copy-id:') ? (
+              {entry.commandIcon && commandIcons[entry.commandIcon] ? (
+                <span className={styles.removal}>{commandIcons[entry.commandIcon](14)}{entry.label}</span>
+              ) : entry.id.startsWith('copy-id:') ? (
                 <span className={styles.removal}><GitActionIcon name="copy" size={14} />{entry.label}</span>
               ) : mode === 'remove' || entry.id === 'remove-project' ? (
                 <span className={styles.removal}>

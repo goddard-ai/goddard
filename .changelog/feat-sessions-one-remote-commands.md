@@ -1,0 +1,1 @@
+- In the One desktop preview, run saved commands in a remote task’s checkout and see their configured icons in the command palette and terminal tabs.

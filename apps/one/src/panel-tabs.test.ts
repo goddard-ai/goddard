@@ -135,3 +135,14 @@ test('dirty files and historical revisions survive navigation into another file'
   expect(preserved.tabs.find((item) => item.id === files.id)?.file?.target).toBe(a)
   expect(preserved.tabs.at(-1)?.file?.target).toBe(b)
 })
+
+test('terminal tabs follow command icons across anchor replacement without retaining the script', () => {
+  const named = { id: 'a', label: 'Build', members: ['a', 'b'], commandIcon: 'zap' as const }
+  const opened = syncTerminalTabs(state, scope, [named], 'a')
+  expect(opened.tabs.at(-1)?.commandIcon).toBe('zap')
+  const changed = syncTerminalTabs(opened, scope, [{ ...named, commandIcon: 'command' }], null)
+  expect(changed.tabs.at(-1)?.commandIcon).toBe('command')
+  const shell = syncTerminalTabs(changed, scope, [{ id: 'b', label: 'Shell', members: ['b'] }], null)
+  expect(shell.tabs.at(-1)?.commandIcon).toBeUndefined()
+  expect(shell.selected[scope]).toBe('b')
+})

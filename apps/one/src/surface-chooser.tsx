@@ -1,3 +1,4 @@
+import { commandIcons } from './command-icons'
 import { useWorkspaceShortcutHint } from './desktop-shortcuts.macos'
 import { editorKey, fileEditors, type FileEditorScope } from './git-file-editors'
 import { FileTypeIcon } from './file-type-icon-view'
@@ -130,7 +131,9 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                 aria-label={accessibleLabel}
                 onClick={() => actions.select(tab)}
               >
-                {tab.kind === 'plan' || tab.kind === 'planFile' ? (
+                {tab.kind === 'terminal' && tab.commandIcon && commandIcons[tab.commandIcon] ? (
+                  commandIcons[tab.commandIcon](13)
+                ) : tab.kind === 'plan' || tab.kind === 'planFile' ? (
                   <FileTypeIcon name={tab.path} size={13} />
                 ) : tab.file ? (
                   <FileTypeIcon name={tab.file.target.path} size={13} />

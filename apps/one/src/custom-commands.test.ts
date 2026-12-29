@@ -2,7 +2,13 @@ import { expect, test } from 'bun:test'
 import type { CustomCommand, WakuClient } from '@waku/client'
 import { commandIcons } from '../scripts/command-icons'
 
-import { changeCustomCommand, commandSettings } from './custom-commands'
+import {
+  changeCustomCommand,
+  commandSettings,
+  launchSavedCommand,
+  commandDetail,
+  commandResult,
+} from './custom-commands'
 import { desktopText } from './desktop-language'
 import { settingsPageOrder } from './settings-search'
 
@@ -62,4 +68,52 @@ test('editing preserves attribution, rejects changed originals and never removes
   expect(calls.slice(2)).toEqual([{ type: 'listCustomCommands' }, { type: 'listCustomCommands' }])
   expect(await changeCustomCommand(client, null, draft, () => true)).toEqual([])
   expect(calls.at(-1)).toEqual({ type: 'removeCustomCommand', id: 'a' })
+})
+
+test('saved command launches are fenced by the palette visit and exact desktop command', async () => {
+  const launched: string[] = []
+  const launch = (item: CustomCommand) => {
+    launched.push(item.id)
+  }
+  let current = true
+  let stored = command
+  const client = {
+    connected: true,
+    async request(request: { type: string }) {
+      expect(request.type).toBe('listCustomCommands')
+      return { type: 'customCommands', commands: [stored] }
+    },
+  } as unknown as WakuClient
+  const pending = launchSavedCommand(client, command, () => current, launch)
+  current = false
+  await pending
+  expect(launched).toEqual([])
+  current = true
+  for (const changes of [
+    { name: 'changed' },
+    { icon: 'terminal' as const },
+    { script: 'echo changed' },
+    { shell: 'bash' },
+    { close_on_success: true },
+    { created_by_task: null },
+  ]) {
+    stored = { ...command, ...changes }
+    await expect(launchSavedCommand(client, command, () => current, launch)).rejects.toThrow(
+      'command changed',
+    )
+  }
+  expect(launched).toEqual([])
+  stored = command
+  await launchSavedCommand(client, command, () => current, launch)
+  expect(launched).toEqual([command.id])
+})
+
+test('palette script details follow Rust line endings and command results retain exit status', () => {
+  expect(commandDetail('  echo ok\r\n')).toBe('echo ok')
+  expect(commandDetail('echo one\n\n')).toBe('echo one…')
+  expect(commandDetail('echo one\r\necho two')).toBe('echo one…')
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    expect(commandResult(locale, 'Build', 2)).toContain('2')
+    expect(commandResult(locale, 'Build', null)).not.toEqual(commandResult(locale, 'Build', 0))
+  }
 })

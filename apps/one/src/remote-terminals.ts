@@ -21,6 +21,7 @@ type Pane = {
   cwd: string
   scrollbackId?: string
   command?: CustomCommand
+  backgroundCommand?: boolean
   commandTerminal?: boolean
   title: string
   closing: boolean
@@ -31,6 +32,9 @@ type Pane = {
 }
 
 function createDock(owner: string, cwd: string) {
+  // Output tails change several times per second. Keep them outside the
+  // layout subscription so they never trigger session storage writes.
+  const previews = new Map<string, NonNullable<DesktopTerminal['commandPreview']>>()
   const state = proxy({
     panes: [] as Pane[],
     groups: [] as PaneTree[],
@@ -102,14 +106,17 @@ function createDock(owner: string, cwd: string) {
     directory: string,
     split?: { source: string; down: boolean; limit: number },
     command?: CustomCommand,
+    background = false,
   ) {
     const id = crypto.randomUUID()
     const groups = split ? splitPane(state.groups, split.source, id, split.down, split.limit) : null
     if (split && groups === state.groups) return
+    if (background) previews.set(id, proxy({ text: '' }))
     state.panes.push({
       id,
       cwd: directory,
       command,
+      backgroundCommand: background,
       title: command?.name || 'Terminal',
       closing: false,
       started: false,
@@ -118,7 +125,20 @@ function createDock(owner: string, cwd: string) {
       shell: initialTerminalShell(directory, !!command),
     })
     if (groups) state.groups = groups
-    select(id)
+    if (!background) select(id)
+    return state.panes.at(-1)
+  }
+  function finishCommand(id: string, code: number | null) {
+    const pane = state.panes.find(item => item.id === id)
+    if (!pane?.backgroundCommand || !pane.command || pane.closing) return
+    pane.backgroundCommand = false
+    if (code !== 0) select(id)
+    return {
+      command: pane.command,
+      preview: previews.get(id),
+      reveal: code !== 0,
+      close: code === 0 && pane.command.close_on_success,
+    }
   }
   function open(source?: string, down = false) {
     if (!source) return spawn(cwd)
@@ -141,6 +161,7 @@ function createDock(owner: string, cwd: string) {
     const remaining = paneIds(paneGroup(state.groups, id)).find((member) =>
       state.panes.some((item) => item.id === member && available(item)),
     )
+    previews.delete(id)
     state.groups = removePane(state.groups, id)
     state.panes = state.panes.filter((item) => item.id !== id)
     if (state.selected === id || state.zoom === id)
@@ -220,6 +241,9 @@ function createDock(owner: string, cwd: string) {
     saveLayout,
     open,
     newTerminal,
+    runSavedCommand: (command: CustomCommand) => spawn(cwd, undefined, command, true),
+    finishCommand,
+    commandPreview: (id: string) => previews.get(id),
     runCommand: (command: CustomCommand) => spawn(cwd, undefined, command),
     select,
     close,
