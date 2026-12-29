@@ -1849,6 +1849,56 @@
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
   },
+  "sidebar.options": {
+    "en": "Sidebar options",
+    "ja": "サイドバーオプション",
+    "zh-CN": "侧边栏选项"
+  },
+  "sidebar.grouping": {
+    "en": "Grouping",
+    "ja": "グループ化",
+    "zh-CN": "分组"
+  },
+  "sidebar.grouping_project": {
+    "en": "Project",
+    "ja": "プロジェクト",
+    "zh-CN": "项目"
+  },
+  "sidebar.grouping_date": {
+    "en": "Date",
+    "ja": "日付",
+    "zh-CN": "日期"
+  },
+  "sidebar.project_order": {
+    "en": "Project order",
+    "ja": "プロジェクトの順序",
+    "zh-CN": "项目排序"
+  },
+  "sidebar.project_order_recent": {
+    "en": "Recent tasks",
+    "ja": "最近のタスク",
+    "zh-CN": "最近的任务"
+  },
+  "sidebar.project_order_manual": {
+    "en": "Manual",
+    "ja": "手動",
+    "zh-CN": "手动"
+  },
+  "sidebar.ordering": {
+    "en": "Ordering",
+    "ja": "並び順",
+    "zh-CN": "排序"
+  },
+  "sidebar.ordering_last_updated": {
+    "en": "Last updated",
+    "ja": "最終更新",
+    "zh-CN": "最近更新"
+  },
+  "sidebar.ordering_last_created": {
+    "en": "Last created",
+    "ja": "作成日",
+    "zh-CN": "最近创建"
+  },
   "sidebar.just_now": {
     "en": "just now",
     "ja": "たった今",
@@ -1898,6 +1948,11 @@
     "en": "Couldn't reach GitHub — check `gh`",
     "ja": "GitHub に接続できません — `gh` を確認してください",
     "zh-CN": "无法访问 GitHub — 请检查 `gh`"
+  },
+  "project.new_project": {
+    "en": "New project…",
+    "ja": "新規プロジェクト…",
+    "zh-CN": "新建项目…"
   },
   "project.no_project": {
     "en": "Don't work in a project",

@@ -187,6 +187,11 @@ import {
   sidebarTaskVisible,
 } from './sidebar-tasks'
 import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
+import { SidebarHistoryMenu } from './sidebar-history-menu'
+import {
+  defaultHistory, readSidebarHistory, writeSidebarHistory, changeSidebarHistory, moveSidebarGroup,
+  type SidebarHistory,
+} from './sidebar-history'
 import { sidebarProjectGroups } from './sidebar-project-order'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './input-draft'
@@ -561,11 +566,12 @@ function DesktopWorkspace() {
     [daemonIdentity],
   )
   const imageViewerOpen = useImageViewerOpen()
-  const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
-    'last_updated',
-  )
-  const [sidebarProjectOrder, setSidebarProjectOrder] = useState<string[]>([])
-  const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
+  const sidebarContent = useRef<HTMLDivElement>(null)
+  const [sidebarHistory, setSidebarHistory] = useState(defaultHistory)
+  const { grouping: sidebarGrouping, ordering: sidebarOrdering } = sidebarHistory
+  const sidebarProjectOrder = sidebarHistory.projectOrdering === 'manual'
+    ? sidebarHistory.projectOrder
+    : defaultHistory.projectOrder
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(['dormant']))
   const dormantCollapsed = collapsedGroups.has('dormant')
   const [olderExpanded, setOlderExpanded] = useState({ pinned: false, dormant: false })
@@ -1233,11 +1239,9 @@ function DesktopWorkspace() {
     setGithubReferences(preferences.githubReferences)
     setDesktopPreferences(preferences)
     const disposeFonts = installFontShortcuts(preferences)
-    const sidebar = readMacSidebarPreferences()
-    setSidebarOrdering(sidebar.ordering)
-    setSidebarGrouping(sidebar.grouping)
-    setSidebarProjectOrder(sidebar.projectOrder)
-    setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, sidebar.collapsedGroups)))
+    const { collapsedGroups, ...history } = readMacSidebarPreferences()
+    setSidebarHistory(readSidebarHistory(desktopPreferencesOwner, history))
+    setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, collapsedGroups)))
     return disposeFonts
   }, [])
 
@@ -4522,14 +4526,47 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   })
 
+  function applySidebarHistory(next: SidebarHistory, resetScroll: boolean) {
+    if (next === sidebarHistory) return
+    setSidebarHistory(next)
+    writeSidebarHistory(desktopPreferencesOwner, next)
+    if (resetScroll && sidebarContent.current) sidebarContent.current.scrollTop = 0
+  }
+
+  const firstDate = displayedDates.findIndex(group => group.tasks.length > 0)
+  const firstProject = projectGroups.find(group => group !== 'remote')
+  const optionsGroup = displayedPins.length ? 'pinned'
+    : sidebarGrouping === 'date'
+      ? firstDate >= 0 ? 'date:' + firstDate : displayedDormant.length ? 'dormant' : null
+      : firstProject === 'chats' ? 'projectless' : firstProject ? 'project:' + firstProject.id : null
+  const sidebarOptions = phase === 'connected' && (
+    <SidebarHistoryMenu
+      history={sidebarHistory}
+      change={change => applySidebarHistory(changeSidebarHistory(sidebarHistory, change, projectGroups), true)}
+      add={() => openProjectPicker()}
+    />
+  )
+
   function renderGroupToggle(group: string, label: string, heading = true) {
     const collapsed = collapsedGroups.has(group)
     const dateHeading = heading && group.startsWith('date:')
+    const options = group === optionsGroup ? sidebarOptions : null
+    const movable = sidebarHistory.projectOrdering === 'manual' && sidebarGrouping === 'project' &&
+      (group === 'projectless' || group.startsWith('project:'))
     const toggle = (
       <button
         type="button"
         className={`${heading && !dateHeading ? 'project-name' : ''} ${styles.dormantHeader}`}
         aria-expanded={!collapsed}
+        onKeyDown={event => {
+          if (!movable || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
+          event.preventDefault()
+          event.stopPropagation()
+          const id = group === 'projectless' ? 'chats' : group.slice('project:'.length)
+          applySidebarHistory(moveSidebarGroup(sidebarHistory, projectGroups, id,
+            event.key === 'ArrowUp' ? -1 : 1), false)
+        }}
         onClick={() => setGroupCollapsed(group, !collapsed)}
       >
         <svg
@@ -4548,7 +4585,13 @@ function DesktopWorkspace() {
         {label}
       </button>
     )
-    return dateHeading ? <SidebarGroupHeading className="project-name">{toggle}</SidebarGroupHeading> : toggle
+    if (!heading) return options ? <>{toggle}{options}</> : toggle
+    if (dateHeading) return (
+      <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
+        {toggle}{options}
+      </SidebarGroupHeading>
+    )
+    return options ? <div className={styles.projectHeading}>{toggle}{options}</div> : toggle
   }
 
   function renderOlderButton(group: 'pinned' | 'dormant', hidden: number) {
@@ -7072,7 +7115,7 @@ function DesktopWorkspace() {
           </div>
           <span className="connection-state">{connectionLabel}</span>
         </header>
-        <div className="sidebar-content" data-testid="sidebar-content">
+        <div ref={sidebarContent} className="sidebar-content" data-testid="sidebar-content">
           <button
             type="button"
             className={styles.sidebarSearch}
@@ -7232,6 +7275,7 @@ function DesktopWorkspace() {
                 ))}
               </ContextMenu.Popup>
             </ContextMenu.Root>
+            {!optionsGroup && sidebarOptions}
             {phase === 'connected' && (
               <button
                 className={styles.newTaskButton}

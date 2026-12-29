@@ -25,7 +25,7 @@ test('GPUI manual order preserves Chats and orders starred projects within their
     sidebar_project_ordering: 'manual',
     sidebar_project_order: Object.freeze(['older', 'removed', 'chats', 'star', 'new']),
   })
-  expect(groups(savedProjectOrder(state))).toEqual([
+  expect(groups(savedProjectOrder(state).projectOrder)).toEqual([
     'star',
     'second-star',
     'older',
@@ -43,7 +43,8 @@ test('recent order ignores stale manual positions and keeps Chats below remote g
     { sidebar_project_ordering: 'recent', sidebar_project_order: ['older', 'chats'] },
     { sidebar_project_ordering: 'manual', sidebar_project_order: 'older' },
   ]) {
-    expect(groups(savedProjectOrder(state))).toEqual([
+    const saved = savedProjectOrder(state)
+    expect(groups(saved.projectOrdering === 'manual' ? saved.projectOrder : [])).toEqual([
       'second-star',
       'star',
       'new',
@@ -56,7 +57,7 @@ test('recent order ignores stale manual positions and keeps Chats below remote g
 })
 
 test('unknown, duplicate and host-scoped positions cannot add or hide sidebar groups', () => {
-  const order = savedProjectOrder({
+  const { projectOrder: order } = savedProjectOrder({
     sidebar_project_ordering: 'manual',
     sidebar_project_order: [
       'older',

@@ -1,20 +1,11 @@
 import { savedProjectOrder } from './sidebar-project-order'
+import { defaultHistory, type SidebarHistory } from './sidebar-history'
 import { desktopDirectory } from './desktop-directory.macos'
 import { FileManager } from 'one/macos/Foundation'
 
 /** Read the existing desktop's app-state ordering without modifying it. */
-export function readMacSidebarPreferences(): {
-  ordering: 'last_updated' | 'last_created'
-  grouping: 'date' | 'project'
-  projectOrder: string[]
-  collapsedGroups: string[]
-} {
-  const defaults = {
-    ordering: 'last_updated' as const,
-    grouping: 'date' as const,
-    projectOrder: [],
-    collapsedGroups: ['dormant'],
-  }
+export function readMacSidebarPreferences(): SidebarHistory & { collapsedGroups: string[] } {
+  const defaults = { ...defaultHistory, collapsedGroups: ['dormant'] }
   const directory = desktopDirectory()
   if (!directory) return defaults
   try {
@@ -30,7 +21,7 @@ export function readMacSidebarPreferences(): {
       sidebar_collapsed_groups?: unknown
     }
     return {
-      projectOrder: savedProjectOrder(state),
+      ...savedProjectOrder(state),
       ordering:
         state.sidebar_ordering === 'last_created' || state.sidebar_ordering === 'oldest'
           ? 'last_created'

@@ -3,10 +3,14 @@ import type { Project } from '@waku/client'
 export function savedProjectOrder(state: {
   sidebar_project_ordering?: unknown
   sidebar_project_order?: unknown
-}): string[] {
-  if (state.sidebar_project_ordering !== 'manual' || !Array.isArray(state.sidebar_project_order))
-    return []
-  return state.sidebar_project_order.filter((entry): entry is string => typeof entry === 'string')
+}) {
+  return {
+    projectOrdering:
+      state.sidebar_project_ordering === 'manual' ? ('manual' as const) : ('recent' as const),
+    projectOrder: Array.isArray(state.sidebar_project_order)
+      ? state.sidebar_project_order.filter((entry): entry is string => typeof entry === 'string')
+      : [],
+  }
 }
 
 // GPUI keeps starred projects in their own tier. Unknown projects retain

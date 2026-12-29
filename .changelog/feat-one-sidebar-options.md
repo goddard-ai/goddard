@@ -1,0 +1,1 @@
+- One now lets you group sidebar tasks by date or project, select the task ordering, and move project headings with Option and the arrow keys in manual mode.
