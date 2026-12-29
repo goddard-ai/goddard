@@ -171,18 +171,37 @@ export class TerminalBridge {
         )
     }
     // A slow Git lookup must not hold up PTY keystrokes or resize events.
-    const inputRevision = this.inputRevision
+    let revision = this.inputRevision
+    let sampled: Promise<void> | undefined
+    let pasteMode: unknown
     void this.checkout
       .prepare(
         target,
-        () => this.checkedMode(epoch, inputRevision, mode),
-        (data) => this.session.write(encodeUtf8(data), epoch),
+        async () => {
+          // Ctrl-C can cause a new prompt to change paste mode. Reuse the
+          // initial read only if no output arrived while sending it.
+          if (sampled !== this.output) {
+            sampled = this.output
+            pasteMode = await this.checkedMode(epoch, revision, mode)
+          }
+          return pasteMode
+        },
+        async (data) => {
+          // Echo from the inserted command is expected before the final Enter.
+          if (data !== '\r') {
+            if (revision !== this.inputRevision) throw new Error('terminal input changed; try again')
+            if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
+          }
+          revision = ++this.inputRevision
+          await this.session.write(encodeUtf8(data), epoch)
+        },
       )
       .then((apply) => this.enqueue(() => apply().catch(report)), report)
   }
 
   private async checkedMode(epoch: symbol | null, inputRevision: number, mode: () => Promise<unknown>) {
-    await this.output
+    const output = this.output
+    await output
     if (this.disposed || this.exited || this.session.inputEpoch !== epoch) return null
     const value = await mode()
     // A key or paste may already be in WebKit's queue, behind a frame
@@ -199,6 +218,7 @@ export class TerminalBridge {
     }
     if (inputRevision !== this.inputRevision)
       throw new Error('terminal input changed; try again')
+    if (output !== this.output) throw new Error('Terminal output changed. Try again.')
     return value
   }
 

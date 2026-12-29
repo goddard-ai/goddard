@@ -1,0 +1,1 @@
+- Fixed terminal checkout switches using stale paste settings when the shell redraws its prompt or enters a full-screen program.

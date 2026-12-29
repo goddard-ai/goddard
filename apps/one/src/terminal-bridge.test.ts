@@ -798,3 +798,67 @@ test('paste and reviewed commands reject output that overtakes the mode read or 
   expect(writes).toEqual(['fresh'])
   await bridge.close()
 })
+
+test('checkout rechecks prompt output before interrupt and before pasting the directory', async () => {
+  for (const change of ['during read', 'alternate', 'bracketed', 'plain']) {
+    let output!: (event: unknown) => void
+    const writes: string[] = []
+    const errors: string[] = []
+    const emit = (text: string) =>
+      output({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
+    const client = {
+      subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+        output = listener
+        return () => {}
+      },
+      async request({ operation }: { operation?: { type: string } }) {
+        if (!operation) return { type: 'ack' }
+        return {
+          type: 'workspace',
+          result: operation.type === 'inspectBranchMetadata'
+            ? { type: 'branchMetadata', snapshot: { repository: '/work' } }
+            : { type: 'repoWorktrees', entries: [{ isMain: true, path: '/main' }] },
+        }
+      },
+      async notify({ data }: { data: string }) {
+        const text = atob(data)
+        writes.push(text)
+        if (text === '\x03' && change !== 'plain')
+          emit(change === 'alternate' ? '\x1b[?1049h' : '\x1b[?2004h')
+      },
+    } as unknown as WakuClient
+    const bridge = new TerminalBridge(client, 'terminal', 'task', '/work', {
+      write: async () => {},
+      title() {},
+      exit() {},
+      error: message => errors.push(message),
+    })
+    bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+    await Bun.sleep(0)
+    const oldPrompt = bridge.commandTarget(bridge.inputEpoch)!
+    let reads = 0
+    bridge.navigate('primary', async () => {
+      if (change === 'during read') emit('\x1b[?1049h')
+      return ++reads === 1 ? 'plain' : change
+    })
+    await Bun.sleep(0)
+    if (change === 'during read') {
+      expect(writes).toEqual([])
+      expect(errors[0]).toContain('output changed')
+    } else {
+      expect(oldPrompt.current()).toBeFalse()
+      if (change === 'alternate') {
+        expect(writes).toEqual(['\x03'])
+        expect(errors[0]).toContain('full-screen')
+      } else {
+        const command = "cd -- '/main'"
+        expect(writes).toEqual([
+          '\x03', change === 'plain' ? command : '\x1b[200~' + command + '\x1b[201~', '\r',
+        ])
+        expect(errors).toEqual([])
+      }
+    }
+    expect(reads).toBe(change === 'plain' || change === 'during read' ? 1 : 2)
+    await bridge.close()
+  }
+})

@@ -130,20 +130,23 @@ export class TerminalCheckout {
     const revision = ++this.revision
     const cwd = this.shell.workingDirectory
     const checkout = await resolveCheckout(this.client, cwd, target, this.shell.previousCheckout)
-    return async () => {
+    const promptMode = async () => {
       const currentMode = await mode()
       if (revision !== this.revision) throw new Error('Terminal directory changed; try again')
       if (this.shell.running) throw new Error('terminal is not at an idle shell prompt')
       if (currentMode === 'alternate') throw new Error('terminal is running a full-screen program')
       if (currentMode !== 'plain' && currentMode !== 'bracketed')
         throw new Error('terminal is not connected')
+      return currentMode
+    }
+    return async () => {
+      await promptMode()
       const path = checkout.destination
       if (/\p{Cc}/u.test(path)) throw new Error('checkout path contains control characters')
       if (cwd === path) return
       const command = "cd -- '" + path.replaceAll("'", "'\\''") + "'"
       await write('\x03')
-      if (revision !== this.revision || this.shell.running)
-        throw new Error('terminal changed during navigation')
+      const currentMode = await promptMode()
       this.pending = checkout
       try {
         await write(currentMode === 'bracketed' ? '\x1b[200~' + command + '\x1b[201~' : command)
