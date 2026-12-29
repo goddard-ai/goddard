@@ -114,7 +114,7 @@ test('uncertain resolution retries independently of lists and confirmed missing 
 })
 
 test('Projects skips vanished targets and prefers the last visit, recent tasks, selection, then first project', () => {
-  const projects = [{ id: 'first' }, { id: 'selected' }, { id: 'recent' }, { id: 'last' }]
+  const projects = [{ key: 'first' }, { key: 'selected' }, { key: 'recent' }, { key: 'last' }]
   expect(projectsTarget(projects, 'last', ['recent'], 'selected')).toBe('last')
   expect(projectsTarget(projects, 'gone', ['removed', 'recent'], 'selected')).toBe('recent')
   expect(projectsTarget(projects, undefined, [], 'selected')).toBe('selected')

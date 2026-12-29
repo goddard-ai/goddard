@@ -1,11 +1,6 @@
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type {
-  IssueSummary,
-  Project,
-  PullRequestSummary,
-  WakuClient,
-  WorkItemQueryState,
-} from '@waku/client'
+import type { IssueSummary, PullRequestSummary, WakuClient, WorkItemQueryState } from '@waku/client'
+import type { GithubProject } from './github-project-owner'
 import { One } from 'one'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { GitRowMenu } from './git-row-menu'
@@ -18,7 +13,13 @@ import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
 import { appearanceIcons as icons } from './appearance-icons'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { githubBrowser, filterGithubRows, repositoryHint, githubItemUrl } from './github-browser'
+import {
+  projectBrowsers,
+  type githubBrowser,
+  filterGithubRows,
+  repositoryHint,
+  githubItemUrl,
+} from './github-browser'
 import { GithubInboxDetail } from './github-inbox-detail'
 import { readInboxDetail, type InboxDetail } from './github-inbox-detail-data'
 import { useGitShortcuts } from './use-git-shortcuts'
@@ -39,8 +40,9 @@ type Props = {
   browsing: boolean
   client: WakuClient | null
   owner: string | null
-  projects: readonly Project[]
-  project: Project
+  projects: readonly GithubProject[]
+  project: GithubProject
+  valid(): boolean
   choose(id: string): void
   close(): void
   startFromRow(prompt: string): void
@@ -186,15 +188,8 @@ export function GithubProjects(props: Props) {
   const picker = useRef<HTMLSelectElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const shortcuts = useGitShortcuts('ProjectsPage', scope)
-  const browsers = useMemo(() => new Map<string, ReturnType<typeof githubBrowser>>(), [client])
-  const browser = useMemo(() => {
-    if (!client || !browsing) return null
-    const existing = browsers.get(scope)
-    if (existing) return existing
-    const created = githubBrowser(client, project.path)
-    browsers.set(scope, created)
-    return created
-  }, [client, scope, browsers, browsing])
+  const browsers = useMemo(projectBrowsers, [browsing])
+  const browser = browsing ? browsers(scope, project.path, client) : undefined
   const [detail, setDetail] = useState<{ kind: InboxDetail['kind']; number: number }>()
   useLayoutEffect(() => {
     setDetail(undefined)
@@ -241,14 +236,14 @@ export function GithubProjects(props: Props) {
           className={styles.selector}
           ref={picker}
           aria-label={t('sidebar.projects')}
-          value={project.id}
+          value={project.key}
           onChange={(e) => {
             setDetail(undefined)
             choose(e.target.value)
           }}
         >
           {projects.map((p) => (
-            <option key={p.id} value={p.id}>
+            <option key={p.key} value={p.key}>
               {p.name || p.path}
             </option>
           ))}
@@ -264,11 +259,10 @@ export function GithubProjects(props: Props) {
         )}
       </div>
       <div className={common.content}>
-        {browser && client ? (
+        {browser ? (
           <Repository
             key={scope}
             {...props}
-            client={client}
             browser={browser}
             tab={tab}
             filter={filter}
@@ -302,7 +296,6 @@ export function GithubProjects(props: Props) {
 type Target = { kind: InboxDetail['kind']; number: number }
 function Repository(
   props: Props & {
-    client: WakuClient
     browser: ReturnType<typeof githubBrowser>
     tab: TabName
     filter: string
@@ -319,7 +312,7 @@ function Repository(
   const list: readonly Entry[] | null | undefined = tab === 'issues' ? state.issues : state.pulls
   const rows = useMemo(() => filterGithubRows<Entry>(list ?? [], filter), [list, filter])
   const hint =
-    repositoryHint(state.repository) ??
+    (!client && !state.repository ? 'github.unavailable' : repositoryHint(state.repository)) ??
     (list === undefined
       ? 'github.loading'
       : list === null
@@ -332,7 +325,7 @@ function Repository(
               : 'github.no_pull_requests'
           : null)
   const repo = state.repository?.repo
-  if (detail && repo)
+  if (detail && repo && client)
     return (
       <ProjectDetail
         {...props}
@@ -350,6 +343,7 @@ function Repository(
         <select
           className={styles.selector}
           aria-label={t(`github.state_${state.query}`)}
+          disabled={!client}
           value={state.query}
           onChange={(e) => void browser.setQuery(e.target.value as WorkItemQueryState)}
         >
@@ -359,7 +353,11 @@ function Repository(
             </option>
           ))}
         </select>
-        <Refresh aria-label={t('github.refresh')} onClick={() => void browser.refresh()}>
+        <Refresh
+          disabled={!client}
+          aria-label={t('github.refresh')}
+          onClick={() => void browser.refresh()}
+        >
           {icons.refresh(13)}
         </Refresh>
       </div>
@@ -380,9 +378,10 @@ function Repository(
               webUrl={repo?.webUrl ?? ''}
               startFromRow={props.startFromRow}
               notify={props.notify}
-              open={() =>
+              open={() => {
+                if (!client || !props.valid()) return props.notify(t('github.unavailable'))
                 open({ kind: tab === 'issues' ? 'issue' : 'pullRequest', number: entry.number })
-              }
+              }}
             />
           )}
         />
@@ -392,6 +391,7 @@ function Repository(
 }
 
 function ProjectDetail({
+  valid,
   client,
   project,
   owner,
@@ -413,7 +413,7 @@ function ProjectDetail({
   const [failed, setFailed] = useState(false)
   const [revision, refresh] = useState(0)
   const active = useRef(false)
-  const current = () => active.current && client.connected
+  const current = () => active.current && client.connected && valid()
   const url = githubItemUrl(webUrl, target.kind, target.number)
   useLayoutEffect(() => {
     active.current = true

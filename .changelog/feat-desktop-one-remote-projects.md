@@ -1,0 +1,1 @@
+- Projects in One lists remote checkouts and keeps GitHub reads, comments and task drafts on the selected host.

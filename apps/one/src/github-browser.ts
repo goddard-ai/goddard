@@ -47,8 +47,8 @@ async function resolveRepository(client: WakuClient, cwd: string): Promise<Repos
 
 // One instance per project and connection. The page invalidates pending reads
 // when the owner changes or the experiment is switched off.
-export function githubBrowser(client: WakuClient, cwd: string) {
-  const state = proxy<BrowserState>({ query: 'open', refreshing: false })
+export function githubBrowser(client: WakuClient, cwd: string, query: WorkItemQueryState = 'open') {
+  const state = proxy<BrowserState>({ query, refreshing: false })
   let generation = 0
   function cancel() {
     generation++
@@ -83,6 +83,19 @@ export function githubBrowser(client: WakuClient, cwd: string) {
   return { state, refresh, cancel, setQuery }
 }
 
+// Remember already loaded rows while a remote is offline. A replacement
+// connection gets a new resolver and fresh lists, retaining only the filter.
+export function projectBrowsers() {
+  const entries = new Map<string, { client: WakuClient; browser: ReturnType<typeof githubBrowser> }>()
+  return (scope: string, cwd: string, client: WakuClient | null) => {
+    const existing = entries.get(scope)
+    if (!client || client === existing?.client) return existing?.browser
+    const browser = githubBrowser(client, cwd, existing?.browser.state.query)
+    entries.set(scope, { client, browser })
+    return browser
+  }
+}
+
 type FilterRow = {
   number: number
   title: string
@@ -106,13 +119,13 @@ export function filterGithubRows<T extends FilterRow>(rows: readonly T[], filter
 }
 
 export function projectsTarget(
-  projects: readonly { id: string }[],
+  projects: readonly { key: string }[],
   last: string | undefined,
   recent: Iterable<string>,
   selected?: string | null,
 ) {
-  const available = new Set(projects.map((project) => project.id))
-  return [last, ...recent, selected].find((id) => id && available.has(id)) ?? projects[0]?.id
+  const available = new Set(projects.map((project) => project.key))
+  return [last, ...recent, selected].find((id) => id && available.has(id)) ?? projects[0]?.key
 }
 
 export function repositoryHint(repository: Repository | undefined) {

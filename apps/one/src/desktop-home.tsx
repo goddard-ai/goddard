@@ -298,6 +298,7 @@ import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
+import { githubProjects, remoteGithubDestination, type GithubDestination } from './github-project-owner'
 import { projectsTarget } from './github-browser'
 import { useGitShortcuts } from './use-git-shortcuts'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
@@ -6445,30 +6446,40 @@ function DesktopWorkspace() {
       <TaskPullRequest key={pageScope} task={panelTask as AgentSession} client={panelClient} cwd={pullProjectPath}
         open={entry => activateTab(taskPullRequestTab(pageScope, panelTask.project_id, pullProjectPath, entry))} />
     ) : null
-  function githubProjectCurrent(item: Pick<InboxDetail, 'projectId' | 'cwd'>, remote: boolean) {
-    if (remote) return remoteRow?.target.projectId === item.projectId && remoteFinderCurrentVisit() &&
-      remoteWorkspace?.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects.some(
+  const localGithub: GithubDestination = {
+    client: connectedClient,
+    current: item => !!connectedClient?.connected && connectedClientRef.current === connectedClient &&
+      !!localCatalog.current.taskState?.projects.some(project => project.id === item.projectId && project.path === item.cwd),
+  }
+  const panelGithub: GithubDestination = remoteSelected ? {
+    client: remoteFinderClient ?? null,
+    remote: remoteRow?.target,
+    current: item => remoteRow?.target.projectId === item.projectId && remoteFinderCurrentVisit() &&
+      !!remoteWorkspace?.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects.some(
         project => project.id === item.projectId && project.path === item.cwd,
-      )
-    return connectedClient?.connected && connectedClientRef.current === connectedClient &&
-      localCatalog.current.taskState?.projects.some(project => project.id === item.projectId && project.path === item.cwd)
-  }
-  function openGithubDraft(item: Pick<InboxDetail, 'projectId' | 'cwd'>, remote: boolean, github: { prompt: string; fixBranch?: string | null }) {
-    if (!githubProjectCurrent(item, remote)) throw new Error('The project or daemon connection changed.')
-    if (!remote) return startDraft(item.projectId, true, github)
-    const target = remoteRow?.target
-    if (!target || !startRemoteProjectDraft(target.hostId, target.identity, item.projectId, { github }))
+      ),
+  } : localGithub
+  function openGithubDraft(
+    item: Pick<InboxDetail, 'projectId' | 'cwd'>,
+    destination: GithubDestination,
+    github: { prompt: string; fixBranch?: string | null },
+  ) {
+    if (!destination.current(item)) throw new Error('The project or daemon connection changed.')
+    const target = destination.remote
+    if (!target) return startDraft(item.projectId, true, github)
+    if (!startRemoteProjectDraft(target.hostId, target.identity, item.projectId, { github }))
       throw new Error('Could not open the remote project draft.')
+    setGithubPage(null)
   }
-  function startGithubTask(item: InboxDetail, fixChecks: boolean, remote: boolean) {
-    openGithubDraft(item, remote, { prompt: githubTaskPrompt(item, fixChecks) })
+  function startGithubTask(item: InboxDetail, fixChecks: boolean, destination: GithubDestination) {
+    openGithubDraft(item, destination, { prompt: githubTaskPrompt(item, fixChecks) })
   }
-  async function fixGithubTask(item: InboxDetail, repo: string, current: () => boolean, remote: boolean) {
-    const client = remote ? remoteFinderClient : connectedClient
-    const projectCurrent = () => current() && !!githubProjectCurrent(item, remote)
+  async function fixGithubTask(item: InboxDetail, repo: string, current: () => boolean, destination: GithubDestination) {
+    const { client, remote } = destination
+    const projectCurrent = () => current() && destination.current(item)
     if (!client || !projectCurrent() || item.kind !== 'pullRequest')
       throw new Error('The project or daemon connection changed.')
-    const store = remote && remoteRow ? remoteDraftStore(remoteRow.target.identity) : drafts$
+    const store = remote ? remoteDraftStore(remote.identity) : drafts$
     if (!['ready', 'disabled'].includes(store.status)) throw new Error('The project draft is still loading.')
     const prompt = githubFixPrompt(item.detail)
     const fetched = await fetchGithubFixBranch(client, item, repo, projectCurrent)
@@ -6476,7 +6487,7 @@ function DesktopWorkspace() {
     const note = fetched.error
       ? `\n\nNote: ${fetched.error}; checking out the pull request branch was left to you (\`gh pr checkout ${item.detail.summary.number}\`).`
       : ''
-    openGithubDraft(item, remote, { prompt: prompt + note, fixBranch: fetched.branch })
+    openGithubDraft(item, destination, { prompt: prompt + note, fixBranch: fetched.branch })
   }
   const wireframeCwd = remoteSelected ? remoteTaskFileScope?.cwd : gitCwd
   const experiments = useDesktopExperiments(connectedClient)
@@ -7243,8 +7254,16 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [desktopPreferences.githubInbox, githubPage])
 
-  const browserProjects = useMemo(() => allOrdinaryProjects.filter(project => project.kind !== 'friends'), [allOrdinaryProjects])
-  const browserProject = browserProjects.find(project => project.id === browserProjectId) ?? browserProjects[0]
+  const browserProjects = useMemo(() => githubProjects(
+    allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
+  ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
+  const browserProject = useMemo(() => githubPage === 'projects'
+    ? browserProjects.find(project => project.key === browserProjectId)
+    : undefined, [githubPage, browserProjects, browserProjectId])
+  const browserDestination = browserProject?.remote
+    ? remoteGithubDestination(browserProject, remoteWorkspace?.catalogs) : localGithub
+  const browserOwner = browserProject?.remote
+    ? remoteFinderScope(browserProject.remote.identity, browserProject.remote.hostId) : daemonScope
   const projectsKeys = useGitShortcuts('', daemonScope)
   function toggleProjects() {
     if (githubPage === 'projects') return closeGithubPage()
@@ -7254,8 +7273,10 @@ function DesktopWorkspace() {
     if (githubPage === 'projects') return
     if (!desktopPreferences.projectsPage || !browserProjects.length) return
     const recent = projectVisitOrder(undefined, switchTasks, recentTaskIds())
-    setBrowserProjectId(projectsTarget(browserProjects, browserProjectId, recent.keys(),
-      focusedProjectId ?? viewedTask?.project_id))
+    const selected = remoteRow?.target
+      ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
+      : focusedProjectId ?? viewedTask?.project_id
+    setBrowserProjectId(projectsTarget(browserProjects, browserProjectId, recent.keys(), selected))
     githubReturnFocus.current = document.activeElement as HTMLElement | null
     setSelectedTerminalId(null)
     setGithubPage('projects')
@@ -7264,7 +7285,7 @@ function DesktopWorkspace() {
     if (githubPage === 'projects' && (!desktopPreferences.projectsPage || !browserProject)) setGithubPage(null)
   }, [githubPage, desktopPreferences.projectsPage, browserProject])
   useEffect(() => {
-    if (!desktopPreferences.projectsPage || !browserProject || daemonSettings) return
+    if (!desktopPreferences.projectsPage || !browserProjects.length || daemonSettings) return
     const keyDown = (raw: Event) => {
       const event = raw as KeyboardEvent
       const action = projectsKeys.match(event, event.isComposing, false)
@@ -7280,7 +7301,7 @@ function DesktopWorkspace() {
       document.removeEventListener('focusout', projectsKeys.reset)
     }
   }, [projectsKeys, desktopPreferences.projectsPage, browserProjects, browserProjectId, githubPage,
-    switchTasks, daemonSettings, focusedProjectId, viewedTask?.project_id, selectionScope])
+    switchTasks, daemonSettings, focusedProjectId, viewedTask?.project_id, remoteRow, selectionScope])
 
   const [, refreshHistory] = useState(0)
   const remoteHistorySelection = remoteWorkspace?.catalogs.selection.state
@@ -7634,7 +7655,7 @@ function DesktopWorkspace() {
             </svg>
             Search
           </button>
-          {desktopPreferences.projectsPage && browserProject && <ProjectsSidebar open={githubPage === 'projects'} toggle={toggleProjects} />}
+          {desktopPreferences.projectsPage && browserProjects.length > 0 && <ProjectsSidebar open={githubPage === 'projects'} toggle={toggleProjects} />}
           {desktopPreferences.githubInbox && <GithubInboxSidebar open={githubPage === 'inbox'} toggle={toggleInbox} />}
           {phase === 'connected' && (
             <section className="project-group">
@@ -8043,15 +8064,16 @@ function DesktopWorkspace() {
       </SidebarOptionProvider>}
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
-        <GithubProjects browsing={desktopPreferences.githubBrowser} client={connectedClient} owner={daemonScope}
+        <GithubProjects browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+          valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
           close={closeGithubPage}
           startFromRow={prompt => openGithubDraft(
-            { projectId: browserProject.id, cwd: browserProject.path }, false, { prompt },
+            { projectId: browserProject.id, cwd: browserProject.path }, browserDestination, { prompt },
           )}
           notify={pushNotice}
-          startTask={(item, checks) => startGithubTask(item, checks, false)}
-          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
+          startTask={(item, checks) => startGithubTask(item, checks, browserDestination)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, browserDestination)}
         />
       )}
       {githubPage === 'inbox' && desktopPreferences.githubInbox && (
@@ -8061,8 +8083,8 @@ function DesktopWorkspace() {
           projects={taskState?.projects ?? []}
           tasks={taskState?.sessions ?? []}
           owner={daemonScope}
-          startTask={(item, checks) => startGithubTask(item, checks, false)}
-          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
+          startTask={(item, checks) => startGithubTask(item, checks, localGithub)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, localGithub)}
           fixOwnedTask={(task, summary, projectPath) => {
             const latest = localCatalog.current.taskState?.sessions.find(
               (candidate) => candidate.id === task.id,
@@ -9389,8 +9411,8 @@ function DesktopWorkspace() {
           valid={() => remoteSelected
             ? !!remoteFinderVisit?.() && remoteWorkspace?.remotes.clientFor(remoteRow!.target.hostId) === panelClient
             : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === panelTask?.id}
-          startTask={(item, checks) => startGithubTask(item, checks, !!remoteSelected)}
-          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, !!remoteSelected)}
+          startTask={(item, checks) => startGithubTask(item, checks, panelGithub)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, panelGithub)}
           client={activeTab.projectId === panelTask?.project_id && activeTab.cwd === pullProjectPath
             ? panelClient : null} />
       )}
@@ -10118,7 +10140,7 @@ function DesktopWorkspace() {
             commands: !!connectedClient?.connected,
             sidebarDrafts: desktopPreferences.sidebarComposerDrafts,
           } : undefined}
-          onGoToProjects={desktopPreferences.projectsPage && browserProject ? openProjects : undefined}
+          onGoToProjects={desktopPreferences.projectsPage && browserProjects.length ? openProjects : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setGithubPage('inbox') : undefined}
           onUndoArchive={archive.undo}
           terminalBindings={terminalKeys.current?.bindings}
