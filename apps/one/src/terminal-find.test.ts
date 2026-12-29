@@ -18,6 +18,23 @@ test('literal terminal search spans occupied edges but stops at padded line endi
     { start: { row: 5, offset: 0 }, end: { row: 5, offset: 5 } },
   ])
 })
+test('terminal Find keeps Unicode spaces and offsets before a blank continuation row', () => {
+  for (const space of ['\u00a0', '\u2003', '\u3000']) {
+    const rows = ['abc' + space, '    ', 'abc' + space + '   ']
+    expect(findTerminalMatches(rows, 'abc').matches).toEqual([
+      { start: { row: 0, offset: 0 }, end: { row: 0, offset: 3 } },
+      { start: { row: 2, offset: 0 }, end: { row: 2, offset: 3 } },
+    ])
+    const result = searchTerminal({ rows, query: 'c' + space, revision: 1 })
+    expect(result.count).toBe(2)
+    expect(terminalMatchAt(result, 0)).toEqual({
+      start: { row: 0, offset: 2 },
+      end: { row: 0, offset: 4 },
+    })
+    expect(findTerminalMatches(rows, ' ').matches).toEqual([])
+  }
+})
+
 test('rightmost non-overlapping hits retain DOM offsets around wide and supplementary characters', () => {
   expect(findTerminalMatches(['二😀aaa  '], 'aa').matches).toEqual([
     { start: { row: 0, offset: 4 }, end: { row: 0, offset: 6 } },

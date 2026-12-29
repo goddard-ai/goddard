@@ -1,0 +1,1 @@
+- One’s terminal Find preserves nonbreaking and wide spaces and highlights the correct text before blank rows.

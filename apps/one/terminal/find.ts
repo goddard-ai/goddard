@@ -18,12 +18,13 @@ export function findTerminalMatches(rows: readonly string[], query: string) {
     // WTerm pads short rows with spaces and does not expose wrap flags.
     // Only join rows whose final display cell is occupied.
     while (first > 0 && rows[first - 1] && !rows[first - 1].endsWith(' ')) first--
-    const line = rows
-      .slice(first, last + 1)
-      .join('')
-      .trimEnd()
+    const joined = rows.slice(first, last + 1).join('')
     let row = last
-    let base = line.length - rows[last].trimEnd().length
+    let base = joined.length - rows[last].length
+    // Only ASCII spaces pad the final row. Unicode spaces occupy real cells.
+    let length = joined.length
+    while (length > base && joined[length - 1] === ' ') length--
+    const line = joined.slice(0, length)
     function point(index: number) {
       while (row > first && index < base) base -= rows[--row].length
       return { row, offset: index - base }
