@@ -1,0 +1,1 @@
+- In Rush, reuse an earlier prompt in the composer or fork a response into a new task. If a fork is interrupted, you can check its status before retrying.

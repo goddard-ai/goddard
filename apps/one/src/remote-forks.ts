@@ -33,12 +33,13 @@ export function createRemoteForks(
       taskId: string,
       marker: string,
       recovery: { matches(marker: string): boolean },
+      visiting?: () => boolean,
     ) {
       const client = remotes.clientFor(hostId)
       const source = key(identity, taskId)
       if (!client?.connected || state.pending[source] || state.checking[source] ||
           remotes.identityFor(hostId) !== identity) return
-      const visit = selection.captureVisit(hostId, taskId, client)
+      const visit = visiting ?? selection.captureVisit(hostId, taskId, client)
       let disconnected = false
       const unsubscribe = client.subscribeConnectionState((next) => {
         if (next !== 'connected') disconnected = true
@@ -74,11 +75,15 @@ export function createRemoteForks(
       taskId: string,
       target: Parameters<typeof forkResponse>[2],
       recovery: ForkRecoveryActions,
+      rush?: {
+        current: () => boolean
+        open: (task: { id: string; project_id: string }) => Promise<boolean>
+      },
     ) {
       const client = remotes.clientFor(hostId)
       const source = key(identity, taskId)
       if (!client || state.pending[source] || remotes.identityFor(hostId) !== identity) return
-      const visit = selection.captureVisit(hostId, taskId, client)
+      const visit = rush?.current ?? selection.captureVisit(hostId, taskId, client)
       const initial = remotes.state.hosts[hostId]?.catalog
       const initialTask =
         initial && 'type' in initial
@@ -92,7 +97,8 @@ export function createRemoteForks(
           catalog && 'type' in catalog
             ? catalog.sessions.find((item) => item.id === taskId)
             : undefined
-        return visit() && !!task && !!task.incognito === initialPrivate
+        return visit() && remotes.identityFor(hostId) === identity &&
+          remotes.clientFor(hostId) === client && !!task && !!task.incognito === initialPrivate
       }
       if (!current()) return
       const queue = followUps.watch(hostId, identity, taskId)
@@ -130,13 +136,18 @@ export function createRemoteForks(
             'Task forked, but its checkpoints could not all be copied: ' + warning
         if (remotes.clientFor(hostId) !== client) return
         await remotes.connect(hostId)
-        if (current())
+        if (!current()) return
+        if (rush) {
+          if (!(await rush.open(session)) && current())
+            state.notices[source] = 'Task forked, but it could not be opened. Check the task list.'
+        } else {
           await selection.select({
             hostId,
             identity,
             projectId: session.project_id,
             sessionId: session.id,
           })
+        }
       } catch {
         state.notices[source] = confirmed
           ? 'Task forked, but it could not be opened. Check the task list.'

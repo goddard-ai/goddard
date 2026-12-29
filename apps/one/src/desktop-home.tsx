@@ -334,6 +334,7 @@ import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
+import type { RushForkVisit } from './rush-fork'
 import { prepareRushAction } from './rush-transcript-action'
 import { rushCheckout } from './rush-checkout'
 import { fenceRemoteRewind, unfenceRemoteRewind } from './remote-rewind-fence'
@@ -4832,9 +4833,10 @@ function DesktopWorkspace() {
     )
   }
 
-  async function checkTaskFork(task: AgentSession) {
+  async function checkTaskFork(task: AgentSession, rush?: RushForkVisit) {
+    const recovery = rush?.recovery ?? forkRecovery
     const client = connectedClientRef.current
-    const marker = forkRecovery.pending
+    const marker = recovery.pending
     if (!client?.connected || !marker || checkingForks.current.has(task.id)) return
     const navigation = navigationVersion.current
     const privateAtStart = Boolean(task.incognito)
@@ -4847,14 +4849,18 @@ function DesktopWorkspace() {
     const current = () => {
       try {
         return !disconnected && client.connected && connectedClientRef.current === client &&
-          navigationVersion.current === navigation && selectedTaskRef.current?.id === task.id &&
-          Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
-          !selectedTerminalRef.current && forkRecovery.matches(marker)
+          navigationVersion.current === navigation &&
+          (rush ? rush.current() :
+            selectedTaskRef.current?.id === task.id &&
+            Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
+            !selectedTerminalRef.current) &&
+          recovery.matches(marker)
       } catch {
         return false
       }
     }
     try {
+      if (!current()) return
       const found = await findRecordedFork(client, task.id, marker)
       if (!current()) return
       setForkNotices((previous) => ({
@@ -4879,12 +4885,14 @@ function DesktopWorkspace() {
     turnCount: number,
     turnId: string,
     historyGeneration: number,
+    rush?: RushForkVisit,
   ) {
+    const recovery = rush?.recovery ?? forkRecovery
     const client = connectedClientRef.current
     if (
       !client?.connected ||
-      !forkRecovery.ready ||
-      forkRecovery.pending ||
+      !recovery.ready ||
+      recovery.pending ||
       forkingTasks.current.has(task.id) ||
       rewindRunning.current.has(task.id)
     )
@@ -4915,9 +4923,10 @@ function DesktopWorkspace() {
       connectedClientRef.current === client &&
       client.connected &&
       navigationVersion.current === navigation &&
-      selectedTaskRef.current?.id === task.id &&
-      Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
-      !selectedTerminalRef.current
+      (rush ? rush.current() :
+        selectedTaskRef.current?.id === task.id &&
+        Boolean(selectedTaskRef.current?.incognito) === privateAtStart &&
+        !selectedTerminalRef.current)
     let receipt: string | undefined
     try {
       const result = await forkResponse(
@@ -4928,9 +4937,9 @@ function DesktopWorkspace() {
         task.workspace?.kind === 'worktree'
           ? task.workspace.path
           : projects.find((project) => project.id === task.project_id)?.path,
-        () => (receipt = forkRecovery.begin()),
+        () => (receipt = recovery.begin()),
       )
-      if (receipt) forkRecovery.clear(receipt)
+      if (receipt) recovery.clear(receipt)
       if (connectedClientRef.current !== client) return
       setTaskState((current) =>
         current && current.sessions.some((item) => item.id === result.session.id)
@@ -4949,6 +4958,7 @@ function DesktopWorkspace() {
       if (currentVisit()) {
         navigationVersion.current++
         setSelectedTaskId(result.session.id)
+        rush?.dismiss()
       }
     } catch (cause) {
       setForkNotices((current) => ({
@@ -6757,12 +6767,13 @@ function DesktopWorkspace() {
       ? !!catalogs && workspaceCatalogs.current === catalogs &&
         catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
       : connectedClientRef.current === client
-    const checkout = rushCheckout(task, host ?? { daemon: daemonIdentity }, () => {
+    const rushCatalog = () => {
       if (!current()) return null
       if (!host) return localCatalog.current.taskState
       const live = remoteWorkspace?.remotes.state.hosts[host.hostId]
       return live?.phase === 'connected' && live.catalog && 'type' in live.catalog ? live.catalog : null
-    })
+    }
+    const checkout = rushCheckout(task, host ?? { daemon: daemonIdentity }, rushCatalog)
     const visitTask = () => host
       ? openRemoteTask(host, undefined, rushVisit.signal)
       : openTaskVisit(task.id, undefined, rushVisit.signal, 'inspect')
@@ -6776,6 +6787,30 @@ function DesktopWorkspace() {
       })
     }
     return <RushModal key={rushPage.key} target={rushTarget} remote={!!host}
+      taskCurrent={() => {
+        if (rushVisit.signal.aborted) return false
+        const row = rushCatalog()?.sessions.find(item => item.id === task.id)
+        return !!row && row.archived_at == null && row.project_id === task.project_id &&
+          !!row.incognito === !!task.incognito
+      }}
+      forkOwner={host ? {
+        kind: 'remote', workspace: remoteWorkspace!, hostId: host.hostId,
+        open: child => openRemoteTask({ hostId: host.hostId, identity: host.identity,
+          projectId: child.project_id, sessionId: child.id }, undefined, rushVisit.signal),
+      } : {
+        kind: 'local',
+        scope: primaryTreeScope ? JSON.stringify([terminalCloseScope, primaryTreeScope]) : null,
+        busy: forkingTaskIds.has(task.id),
+        checking: checkingForkIds.has(task.id),
+        notice: forkNotices[task.id],
+        check: visit => void checkTaskFork(task, visit),
+        fork: (turn, visit) => void forkTaskResponse(task, turn.turnCount, turn.turnId, turn.historyGeneration, visit),
+        clear: () => setForkNotices(previous => {
+          const next = { ...previous }
+          delete next[task.id]
+          return next
+        }),
+      }}
       reviewLanding={reviewLanding}
       resolveLanding={autoResolveWorktree ? conflict => void recoverSyncConflict(conflict, 'new', reviewLanding) : undefined}
       followUp={(offer, commands) => acceptLandingFollowUp(client, offer, { task, commands, host })}

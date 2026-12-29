@@ -205,3 +205,77 @@ test('remote fork waits while the task is fenced for rewind recovery', async () 
     await f.stop()
   }
 })
+
+test('Rush forks a remote response without selecting the source in the covered pane', async () => {
+  const f = await fixture(true)
+  f.catalogs.selection.clear()
+  const opened: string[] = []
+  const recovery = createForkRecovery('rush-remote', 'source', false)
+  const pending = f.catalogs.forks.fork('host', f.target.identity, 'source', turn, recovery, {
+    current: () => true,
+    open: async (child) => {
+      opened.push(child.id)
+      return true
+    },
+  })
+  f.release()
+  await pending
+  expect(f.count()).toBe(1)
+  expect(opened).toEqual(['child'])
+  expect(recovery.read()).toBeNull()
+  expect(f.catalogs.selection.state.sessionId).toBeFalsy()
+  expect(
+    f.catalogs.forks.state.notices[f.catalogs.forks.key(f.target.identity, 'child')],
+  ).toContain('partial')
+  await f.stop()
+})
+
+test('dismissing Rush during a fork leaves the confirmed child in the catalog without navigation', async () => {
+  const f = await fixture(true)
+  let active = true
+  const opened: string[] = []
+  const recovery = createForkRecovery('rush-remote', 'source', false)
+  const pending = f.catalogs.forks.fork('host', f.target.identity, 'source', turn, recovery, {
+    current: () => active,
+    open: async (child) => {
+      opened.push(child.id)
+      return true
+    },
+  })
+  await Promise.resolve()
+  expect(f.count()).toBe(1)
+  active = false
+  f.release()
+  await pending
+  expect(opened).toEqual([])
+  expect(recovery.read()).toBeNull()
+  expect(f.catalogs.selection.state.sessionId).toBe('source')
+  await f.stop()
+})
+
+test('Rush checks a lost remote fork response without starting a second fork', async () => {
+  const f = await fixture(true, true)
+  f.catalogs.selection.clear()
+  const recovery = createForkRecovery('rush-remote', 'source', false)
+  const current = () => true
+  await f.catalogs.forks.fork('host', f.target.identity, 'source', turn, recovery, {
+    current,
+    open: async () => false,
+  })
+  const marker = recovery.read()!
+  expect(marker).toBeTruthy()
+  await f.catalogs.forks.check(
+    'host',
+    f.target.identity,
+    'source',
+    marker,
+    { matches: (id) => recovery.read() === id },
+    current,
+  )
+  expect(f.count()).toBe(1)
+  expect(f.commands).toContainEqual({ type: 'findResponseFork', operationId: marker })
+  expect(recovery.read()).toBe(marker)
+  recovery.clear(marker)
+  f.release()
+  await f.stop()
+})

@@ -12,6 +12,7 @@ import { selectedTranscriptQuery, type TranscriptSelection } from './transcript-
 import { transcriptLanding } from './transcript-landing'
 import type { OutputFind } from './transcript-output-find'
 import type { TurnNavigation } from './transcript-turn-navigation'
+import { useRushFork, type RushForkOwner } from './rush-fork'
 import { rushDraftDirectory } from './rush-drafts'
 import type { DraftDirectory } from './saved-drafts'
 import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
@@ -55,6 +56,8 @@ export function RushModal({
   covered,
   recovery,
   checkout,
+  taskCurrent,
+  forkOwner,
   transcriptAction,
   canRun,
   checkpoints,
@@ -80,6 +83,8 @@ export function RushModal({
 }: {
   recovery: RewindOwner
   checkout: ReturnType<typeof rushCheckout>
+  taskCurrent: () => boolean
+  forkOwner: RushForkOwner
   transcriptAction: (action: RushTranscriptAction) => void
   canRun: boolean
   checkpoints: Parameters<typeof useTranscriptCheckpoint>[0]
@@ -232,6 +237,8 @@ export function RushModal({
   const key = checkout?.target.linked
     ? JSON.stringify([checkout.target.daemon, checkout.target.cwd])
     : null
+  const currentTask = () => valid() && taskCurrent()
+  const fork = useRushFork(target, forkOwner, scope, currentTask, checkout, dismiss)
   const gitOwner = useRemoteGitOwner(key, scope)
   const reminder = useContext(CommitReminder)
   const landing = rushLanding(
@@ -408,7 +415,13 @@ export function RushModal({
               onMoreActivity={(id, field) => void paging.moreActivity(client, id, field)}
               onRetry={retry}
               onSavePosition={noop}
-              forking={false}
+              {...fork}
+              onComposeMessage={(text) => {
+                if (!currentTask()) return
+                drafts.edit(task, text)
+                void drafts.save(task).catch(() => {})
+                setFocusRequest((value) => (value ?? 0) + 1)
+              }}
             />
           ) : transcript.error ? (
             <button type="button" className="retry-button" onClick={retry}>
