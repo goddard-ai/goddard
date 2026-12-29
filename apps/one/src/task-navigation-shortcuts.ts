@@ -6,7 +6,7 @@ export type TaskMovement = 'forward' | 'backward' | 'first' | 'last'
 export type TaskAction = TurnDirection | 'latest-unseen' | 'park' | 'unread' | 'pin' | 'archive'
 export type NavigationAction = 'back' | 'next' | `sidebar.${number}` | TaskAction
 type Action = NavigationAction | TaskMovement | 'confirm' | 'cancel'
-export type NavigationMode = 'terminal' | 'workspace' | 'sidebar' | 'cycle' | 'switcher'
+export type NavigationMode = 'history' | 'terminal' | 'workspace' | 'sidebar' | 'cycle' | 'switcher'
 
 export function taskNavigationProfile(bytes?: ArrayBuffer) {
   const resolve = shortcutResolver(bytes)
@@ -87,6 +87,7 @@ export function taskNavigationProfile(bytes?: ArrayBuffer) {
   const workspace = [...cycle, ...sidebar, ...history, ...tasks]
   return {
     cycle,
+    history,
     switcher: [...cycle, ...modal, ...held],
     sidebar: [...cycle, ...sidebar],
     workspace,

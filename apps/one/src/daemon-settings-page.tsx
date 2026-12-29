@@ -1,3 +1,7 @@
+import { HistoryButtons } from './history-buttons'
+import { desktopTaskNavigation } from './desktop-shortcuts.macos'
+import { taskNavigationMatcher } from './task-navigation-shortcuts'
+import { type SettingsHistory, moveSettings, removeSettingsPage, startSettings, visitSettings } from './settings-history'
 import type { SettingsVisit, SettingsPage } from './palette-settings'
 import { InferenceSettingsCard } from './inference-settings-card'
 import type { CodingTerminals } from './coding-terminal'
@@ -30,7 +34,7 @@ import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
@@ -279,6 +283,7 @@ export function DaemonSettingsPage({
   gitPreferences,
   changeGitPreference,
   initial,
+  leave,
   routingMode,
   changeRoutingMode,
   localFiles,
@@ -304,7 +309,8 @@ export function DaemonSettingsPage({
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
-  initial: SettingsVisit
+  initial: SettingsVisit & { history?: SettingsHistory }
+  leave(history: SettingsHistory): void
   routingMode: RoutingMode
   changeRoutingMode(mode: RoutingMode): boolean
   localFiles: boolean
@@ -319,7 +325,27 @@ export function DaemonSettingsPage({
   close(): void
 }) {
   const [query, setQuery] = useState(initial.page === 'experiments' ? '' : initial.query ?? '')
-  const [page, setPage] = useState<SettingsPage>(initial.page)
+  const [history, setHistory] = useState(() => initial.history ?? startSettings(initial.page))
+  const page = history.current.page
+  const content = useRef<HTMLDivElement>(null)
+  const keys = useRef<ReturnType<typeof taskNavigationMatcher> | null>(null)
+  useEffect(() => {
+    keys.current = taskNavigationMatcher(desktopTaskNavigation())
+  }, [])
+  function visit(next: SettingsPage) {
+    const offset = content.current?.scrollTop ?? 0
+    setHistory(previous => visitSettings(previous, next, offset))
+    setQuery('')
+  }
+  function move(direction: -1 | 1) {
+    const target = query.trim() ? null : moveSettings(
+      history, direction === -1 ? 'back' : 'forward', content.current?.scrollTop ?? 0,
+    )
+    if (target) setHistory(target)
+    else if (direction === -1) {
+      leave({ ...history, current: { page, offset: content.current?.scrollTop ?? 0 } })
+    }
+  }
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => {
     try {
@@ -409,6 +435,11 @@ export function DaemonSettingsPage({
     [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
   const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
+  const waitingForPage = !!client && !switches.values && !switches.failed &&
+    (page === 'computer' || page === 'providers' || page === 'jev')
+  useLayoutEffect(() => {
+    if (content.current && !waitingForPage) content.current.scrollTop = history.current.offset
+  }, [history.current, waitingForPage])
   const [visitedProviders, setVisitedProviders] = useState(false)
   useEffect(() => {
     if (active === 'providers') setVisitedProviders(true)
@@ -419,9 +450,13 @@ export function DaemonSettingsPage({
   useEffect(() => {
     // A palette link may arrive before this dialog's own settings read.
     const confirmed = switches.values || switches.failed === 'load' || !client
-    if ((page === 'computer' && confirmed && !computer) || (page === 'friends' && !friendsEnabled)) {
-      setPage('daemon')
-      setQuery('')
+    if (confirmed && !computer) {
+      setHistory(previous => removeSettingsPage(previous, 'computer'))
+      if (page === 'computer') setQuery('')
+    }
+    if (!friendsEnabled) {
+      setHistory(previous => removeSettingsPage(previous, 'friends'))
+      if (page === 'friends') setQuery('')
     }
   }, [page, computer, friendsEnabled, switches.values, switches.failed, client])
   return (
@@ -432,8 +467,30 @@ export function DaemonSettingsPage({
       }}
     >
       <AlertDialog.Viewport>
-        <AlertDialog.Popup className={styles.page}>
+        <AlertDialog.Popup
+          className={styles.page}
+          onKeyDown={event => {
+            if (event.defaultPrevented) return
+            const action = keys.current?.match(event, 'history')
+            if (action !== 'back' && action !== 'next' && action !== 'prefix') return
+            event.preventDefault()
+            event.stopPropagation()
+            if (action !== 'prefix') move(action === 'back' ? -1 : 1)
+          }}
+          onMouseDown={event => {
+            if (event.button !== 3 && event.button !== 4) return
+            event.preventDefault()
+            move(event.button === 3 ? -1 : 1)
+          }}
+        >
           <aside className={styles.sidebar}>
+            <div className={styles.history}>
+              <HistoryButtons
+                back={!query.trim() && history.back.length > 0}
+                forward={!query.trim() && history.forward.length > 0}
+                move={move}
+              />
+            </div>
             <AlertDialog.Close className={styles.back}>
               <svg
                 width="15"
@@ -458,7 +515,7 @@ export function DaemonSettingsPage({
             {pages.general && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'general' ? 'page' : undefined}
-                onClick={() => { setPage('general'); setQuery('') }}>
+                onClick={() => visit('general')}>
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
                 </svg>
@@ -468,7 +525,7 @@ export function DaemonSettingsPage({
             {pages.providers && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'providers' ? 'page' : undefined}
-                onClick={() => { setPage('providers'); setQuery('') }}>
+                onClick={() => visit('providers')}>
                 <AccessIcon icon="server" size={16}/>
                 {desktopText(locale, 'settings.providers')}
               </button>
@@ -476,7 +533,7 @@ export function DaemonSettingsPage({
             {pages.jev && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'jev' ? 'page' : undefined}
-                onClick={() => { setPage('jev'); setQuery('') }}>
+                onClick={() => visit('jev')}>
                 <AccessIcon icon="provider-typesafe" size={16}/>
                 {desktopText(locale, 'settings.jev')}
               </button>
@@ -484,7 +541,7 @@ export function DaemonSettingsPage({
             {pages.terminal && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'terminal' ? 'page' : undefined}
-                onClick={() => { setPage('terminal'); setQuery('') }}>
+                onClick={() => visit('terminal')}>
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2" />
                   <path d="m7 8 4 4-4 4m6 0h4" />
@@ -497,7 +554,7 @@ export function DaemonSettingsPage({
                 type="button"
                 aria-current={active === 'daemon' ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => { setPage('daemon'); setQuery('') }}
+                onClick={() => visit('daemon')}
               >
                 <svg
                   width="16"
@@ -520,7 +577,7 @@ export function DaemonSettingsPage({
                 type="button"
                 aria-current={showComputerPage ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => { setPage('computer'); setQuery('') }}
+                onClick={() => visit('computer')}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="none" aria-hidden="true">
                   <path d="m3 3 7 18 2-8 8-2ZM16 2v6m-3-3h6m-4 10 6 6" />
@@ -531,7 +588,7 @@ export function DaemonSettingsPage({
             {friendsVisible && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'friends' ? 'page' : undefined}
-                onClick={() => { setPage('friends'); setQuery('') }}>
+                onClick={() => visit('friends')}>
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d={friendsExperiment.icon} />
                 </svg>
@@ -543,7 +600,7 @@ export function DaemonSettingsPage({
                 type="button"
                 aria-current={showExperimentsPage ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => { setPage('experiments'); setQuery('') }}
+                onClick={() => visit('experiments')}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d="M4 3h16M6 3v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V3M6 14h12" />
@@ -552,7 +609,7 @@ export function DaemonSettingsPage({
               </button>
             )}
           </aside>
-          <div className={styles.content}>
+          <div ref={content} className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={styles.title}>
                 {active === 'providers' ? desktopText(locale, 'settings.providers') : active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}

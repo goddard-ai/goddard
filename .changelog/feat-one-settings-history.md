@@ -1,0 +1,1 @@
+- In One, use the Settings arrows or ⌘[ and ⌘] to revisit pages and restore your scroll position.

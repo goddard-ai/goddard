@@ -222,3 +222,15 @@ test('an archive binding cannot silently shadow a navigation command', () => {
   })
   expect(match(cmd('1'), 'workspace')).toBe('prefix')
 })
+
+test('settings history honors remaps without triggering task shortcuts', () => {
+  const { match } = keys({
+    command_id: 'workspace.navigate_back', operation: 'replace', context: 'Workspace',
+    sequence: [['cmd', 'g'], ['b']],
+  })
+  expect(match(cmd('1'), 'history')).toBeNull()
+  expect(match(cmd('['), 'history')).toBeNull()
+  expect(match(cmd(']'), 'history')).toBe('next')
+  expect(match(cmd('g'), 'history')).toBe('prefix')
+  expect(match(key('b'), 'history')).toBe('back')
+})

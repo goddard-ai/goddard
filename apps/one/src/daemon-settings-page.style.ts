@@ -49,9 +49,17 @@ export default {
     width: '252px',
     maxWidth: '40%',
     flexShrink: 0,
-    padding: '48px 12px 12px',
+    padding: '0 12px 12px',
     borderRight: '1px solid var(--hairline)',
     background: 'var(--sidebar)',
+  }),
+  history: css({
+    display: 'flex',
+    alignItems: 'center',
+    gap: '2px',
+    height: '48px',
+    flexShrink: 0,
+    paddingLeft: '74px',
   }),
   back: css({
     ...focus,
