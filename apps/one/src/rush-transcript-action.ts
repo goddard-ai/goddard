@@ -1,4 +1,5 @@
 import type { AgentSession, CustomCommand, Message, WakuClient } from '@waku/client'
+import type { WorkItem } from './background-work'
 import type { TranscriptFileLink } from './transcript-file-link'
 import type { RushTarget } from './rush-attention'
 import type { rushCheckout } from './rush-checkout'
@@ -6,6 +7,7 @@ import { matchesTaskReview, type TurnReviewRequest } from './workspace-review-da
 
 export type RushTranscriptAction =
   | TranscriptFileLink
+  | { kind: 'work'; runtimeId: string; item: WorkItem }
   | { kind: 'review'; request: TurnReviewRequest }
   | { kind: 'run'; command: CustomCommand; code: string; message: Message }
 

@@ -6758,6 +6758,7 @@ function DesktopWorkspace() {
     if (!action || !panelTask || !panelClient || !panelCwd) return
     if (action.kind === 'review') return openTaskReview(action.request)
     if (action.kind === 'file') return openTranscriptFile(action)
+    if (action.kind === 'work') return activateTab(backgroundTab(pageScope, action.runtimeId, action.item))
     if (remoteSelected) {
       if (panelIdentity && remoteRow?.target.identity === panelIdentity && !panelTask.boss_managed)
         remoteDock(panelIdentity, panelTask.id, panelCwd).runCommand(action.command)

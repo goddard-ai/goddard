@@ -99,3 +99,22 @@ test('Rush file requests cannot cross a checkout or a remote client with an iden
     }),
   ).toBeNull()
 })
+
+test('Rush background details keep the original task and runtime across a remote visit', () => {
+  const { target, checkout, client, task, key } = fixture(true)
+  const item = {
+    title: 'build',
+    key: { kind: 'process' as const, providerId: 'build-1' },
+    status: 'running' as const,
+    background: true,
+    canStop: true,
+    startedAtMs: 1,
+    updatedAtMs: 2,
+    outputTruncated: false,
+  }
+  const action = { kind: 'work' as const, runtimeId: 'original-runtime', item }
+  const pending = () => prepareRushAction(target, checkout, action)!
+  expect(pending().take(key, client, task, '/work')).toBe(action)
+  expect(pending().take('covered', client, task, '/work')).toBeNull()
+  expect(pending().take(key, { connected: true } as WakuClient, task, '/work')).toBeNull()
+})

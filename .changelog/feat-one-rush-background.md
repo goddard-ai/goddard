@@ -1,0 +1,1 @@
+- Open a background process from its activity badge in Rush to see its output in the task’s side panel.

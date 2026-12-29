@@ -377,6 +377,19 @@ export function RushModal({
           )}
           {data ? (
             <RemoteRewindTranscript
+              backgroundWork={runtime.taskId === task.id ? runtime.work : null}
+              onWork={
+                checkout
+                  ? (runtimeId, item) => {
+                      if (
+                        currentTask() &&
+                        live.work?.runtimeId === runtimeId &&
+                        live.work.taskId === task.id
+                      )
+                        transcriptAction({ kind: 'work', runtimeId, item })
+                    }
+                  : undefined
+              }
               onLinkPress={openLink}
               reportTasks={directory.sessions}
               revealLocalAttachments={localFiles}
