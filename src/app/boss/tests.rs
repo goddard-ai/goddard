@@ -839,6 +839,7 @@ fn ticket(
         adopt_worktree: None,
         resources: waku_protocol::resources::ResourceSet::default(),
         allow_burst: false,
+        internal_research: false,
         human_interaction: false,
         force_start: false,
         composer_receipts: Vec::new(),
