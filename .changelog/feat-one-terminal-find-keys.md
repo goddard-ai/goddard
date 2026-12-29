@@ -1,0 +1,1 @@
+- Use saved Find shortcuts in terminals and move between search matches with Command-G and Command-Shift-G from the grid or search bar.

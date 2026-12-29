@@ -1,0 +1,103 @@
+import { expect, test } from 'bun:test'
+import {
+  terminalFindMatcher,
+  terminalGridBindings,
+  terminalGridMatcher,
+} from './terminal-find-shortcuts'
+import { terminalHtmlWithFont } from './terminal-font'
+
+const plain = { key: 'Enter', metaKey: false, ctrlKey: false, altKey: false, shiftKey: false }
+const find = { ...plain, metaKey: true, key: 'f' }
+const next = { ...find, key: 'g' }
+const escape = { ...plain, key: 'Escape' }
+function profile(...overrides: unknown[]) {
+  return new TextEncoder().encode(JSON.stringify({ overrides })).buffer
+}
+
+test('terminal grid leaves shell controls, Enter and Escape alone even while highlighting results', () => {
+  const grid = terminalGridMatcher(terminalGridBindings())
+  for (const active of [true, false]) {
+    for (const event of [
+      plain,
+      escape,
+      { ...plain, shiftKey: true },
+      ...['f', 'g', 'c', 'v'].map((key) => ({ ...plain, key, ctrlKey: true })),
+    ])
+      expect(grid.match(event, active)).toBeNull()
+    expect(grid.match(find, active)).toBe('find')
+    expect(grid.match({ ...find, key: 't' }, active)).toBe('new')
+    expect(grid.match({ ...find, key: 'd', altKey: true }, active)).toBe('split')
+  }
+  expect(grid.match(next, false)).toBeNull()
+  expect(grid.match(next, true)).toBe('find-next')
+  expect(grid.match({ ...next, repeat: true, shiftKey: true }, true)).toBe('find-previous')
+  expect(grid.match({ ...next, isComposing: true }, true)).toBeNull()
+  expect(grid.match({ ...next, defaultPrevented: true }, true)).toBeNull()
+})
+
+test('terminal Find keeps button activation distinct from input navigation', () => {
+  const bar = terminalFindMatcher()
+  expect(bar.match(plain, false)).toBeNull()
+  expect(bar.match(plain, true)).toBe('find-next')
+  expect(bar.match({ ...plain, shiftKey: true }, true)).toBe('find-previous')
+  expect(bar.match({ ...plain, ctrlKey: true }, true)).toBeNull()
+  expect(bar.match({ ...plain, isComposing: true }, true)).toBeNull()
+  for (const editing of [true, false]) {
+    expect(bar.match(find, editing)).toBe('find')
+    expect(bar.match(next, editing)).toBe('find-next')
+    expect(bar.match({ ...next, shiftKey: true }, editing)).toBe('find-previous')
+    expect(bar.match(escape, editing)).toBe('close')
+  }
+})
+
+test('WebKit receives only applicable shortcuts, escaping overrides and cancelling partial chords on blur', () => {
+  const bytes = profile(
+    { command_id: 'find.open', operation: 'unbind' },
+    {
+      command_id: 'find.open',
+      operation: 'add',
+      context: 'Terminal',
+      sequence: [
+        ['secondary', 'u'],
+        ['secondary', 'o'],
+      ],
+    },
+    {
+      command_id: 'find.next',
+      operation: 'add',
+      context: 'Workspace',
+      sequence: [['secondary', '</script>$&']],
+    },
+    {
+      command_id: 'find.close',
+      operation: 'replace',
+      context: 'TerminalFind > TextInput',
+      sequence: [['ctrl', 'x']],
+    },
+  )
+  const html = terminalHtmlWithFont(
+    '<script type="module">start()</script>',
+    { family: null, size: 13 },
+    undefined,
+    terminalGridBindings(bytes),
+  )
+  expect(html).not.toContain('</script>$&')
+  const grid = terminalGridMatcher(
+    JSON.parse(html.split('window.terminalShortcuts=')[1]!.split(';start()')[0]!),
+  )
+  const start = { ...find, key: 'u' }
+  const end = { ...find, key: 'o' }
+  expect(grid.match(find, false)).toBeNull()
+  expect(grid.match(start, false)).toBe('prefix')
+  grid.reset()
+  expect(grid.match(end, false)).toBeNull()
+  expect(grid.match(start, false)).toBe('prefix')
+  expect(grid.match(end, false)).toBe('find')
+  const close = { ...plain, key: 'x', ctrlKey: true }
+  expect(grid.match(close, true)).toBeNull()
+  const bar = terminalFindMatcher(bytes)
+  expect(bar.match(close, true)).toBe('close')
+  expect(bar.match(escape, true)).toBeNull()
+  expect(bar.match(escape, false)).toBe('close')
+  expect(bar.match(start, true)).toBeNull()
+})

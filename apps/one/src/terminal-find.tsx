@@ -2,6 +2,8 @@ import { Input } from 'one/ui'
 import { DesktopLanguage, desktopText, findStatus, type FindResult } from './desktop-language'
 import { createButton } from 'onyxia/pandacss'
 import { useContext, useEffect, useRef } from 'react'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
+import { terminalFindMatcher } from './terminal-find-shortcuts'
 import styles from './terminal-find.style'
 
 const Button = createButton(styles.button)
@@ -20,6 +22,16 @@ export function TerminalFind({
 }) {
   const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLInputElement>(null)
+  const keys = useRef<ReturnType<typeof terminalFindMatcher> | null>(null)
+  useEffect(() => {
+    const matcher = terminalFindMatcher(desktopShortcutProfile())
+    keys.current = matcher
+    window.addEventListener('blur', matcher.reset)
+    return () => {
+      window.removeEventListener('blur', matcher.reset)
+      keys.current = null
+    }
+  }, [])
   useEffect(() => {
     input.current?.focus()
     input.current?.select?.()
@@ -29,17 +41,19 @@ export function TerminalFind({
       className={styles.bar}
       role="search"
       aria-label="Find in terminal"
+      onBlur={() => keys.current?.reset()}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        if (event.key === 'Escape') close()
-        else if (event.key === 'Enter' && event.target === input.current)
-          search(query, event.shiftKey ? -1 : 1)
-        else if (event.metaKey && event.key.toLowerCase() === 'f') {
-          input.current?.focus()
-          input.current?.select?.()
-        } else return
+        const action = keys.current?.match(event.nativeEvent, event.target === input.current)
+        if (!action) return
         event.stopPropagation()
         event.preventDefault()
+        if (action === 'close') close()
+        else if (action === 'find-next' || action === 'find-previous')
+          search(query, action === 'find-next' ? 1 : -1)
+        else if (action === 'find') {
+          input.current?.focus()
+          input.current?.select?.()
+        }
       }}
     >
       <Input

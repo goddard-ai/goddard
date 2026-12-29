@@ -1,6 +1,6 @@
 import { installTerminalMouse } from './mouse.web'
 import { installTerminalLinks } from "./links.web"
-import { terminalShortcutMatcher, terminalShortcuts } from '../src/terminal-shortcuts'
+import { terminalGridMatcher, terminalGridBindings } from '../src/terminal-find-shortcuts'
 import { ServerDetector, openServerKey } from '../src/terminal-localhost'
 import { fontAction } from '../src/desktop-font'
 import { installTerminalFind } from './find.web'
@@ -40,7 +40,7 @@ declare global {
     terminalWasm: string
     terminalSetFontSize?: (size: number) => void
     terminalFont?: { family: string | null; size: number }
-    terminalShortcuts?: ReturnType<typeof terminalShortcuts> | null
+    terminalShortcuts?: ReturnType<typeof terminalGridBindings> | null
     terminalTheme?: TerminalTheme | null
     terminalPalettes: Record<string, TerminalPalette>
   }
@@ -80,7 +80,8 @@ window.addEventListener('mousedown', (event) => {
     event.target instanceof Element &&
     !!event.target.closest('.term-grid')
 })
-const shortcuts = terminalShortcutMatcher(window.terminalShortcuts ?? terminalShortcuts())
+const shortcuts = terminalGridMatcher(window.terminalShortcuts ?? terminalGridBindings())
+let findQuery = ''
 window.addEventListener('blur', () => {
   shortcuts.reset()
   selecting = false
@@ -181,11 +182,14 @@ document.addEventListener(
       send({ type: 'fontSize', action: font })
       return
     }
-    const action = shortcuts.match(event, true)
+    const action = shortcuts.match(event, !!findQuery)
     if (action) {
       event.preventDefault()
       event.stopImmediatePropagation()
-      if (action !== 'prefix') send({ type: 'shortcut', shortcut: action })
+      if (action === 'find') send({ type: 'findOpen' })
+      else if (action === 'find-next' || action === 'find-previous')
+        window.terminalFind?.(findQuery, action === 'find-next' ? 1 : -1)
+      else if (action !== 'prefix') send({ type: 'shortcut', shortcut: action })
       return
     }
     const control = shellControlKey(event)
@@ -210,12 +214,6 @@ document.addEventListener(
       event.preventDefault()
       event.stopImmediatePropagation()
       if (!event.repeat) send({ type: 'commandOpen' })
-      return
-    }
-    if (!event.shiftKey && key === 'f') {
-      event.preventDefault()
-      event.stopImmediatePropagation()
-      send({ type: 'findOpen' })
       return
     }
     if (event.shiftKey && key === 'k') {
@@ -328,7 +326,11 @@ void (async () => {
       if (tracking() && !event.shiftKey) return
       openMenu(event.clientX, event.clientY)
     }, true)
-    window.terminalFind = installTerminalFind(container, send)
+    const find = installTerminalFind(container, send)
+    window.terminalFind = (text, step) => {
+      findQuery = text
+      find(text, step)
+    }
     window.terminalPreparePaste = () => {
       clearOutputSelection()
       return core.bracketedPaste()

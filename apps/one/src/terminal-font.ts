@@ -1,4 +1,4 @@
-import type { terminalShortcuts } from './terminal-shortcuts'
+import type { terminalGridBindings } from './terminal-find-shortcuts'
 
 export type TerminalFont = { family: string | null; size: number }
 
@@ -27,7 +27,7 @@ export function terminalHtmlWithFont(
   html: string,
   font: TerminalFont,
   theme?: { mode: 'system' | 'light' | 'dark'; light: string; dark: string },
-  shortcuts?: ReturnType<typeof terminalShortcuts>,
+  shortcuts?: ReturnType<typeof terminalGridBindings>,
 ): string {
   const marker = '<script type="module">'
   if (!html.includes(marker)) throw new Error('Terminal renderer assets are invalid.')

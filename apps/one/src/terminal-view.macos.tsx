@@ -8,7 +8,8 @@ import { TerminalMenuPopup } from './terminal-menu-popup'
 import { createTerminalCommand } from './terminal-command'
 import { TerminalCommandBar } from './terminal-command-bar'
 import commandStyles from './terminal-command-bar.style'
-import { desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { terminalGridBindings } from './terminal-find-shortcuts'
+import { desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
@@ -559,7 +560,7 @@ export function TerminalView({
           light: preferences.lightPalette,
           dark: preferences.darkPalette,
         },
-        desktopTerminalShortcuts(),
+        terminalGridBindings(desktopShortcutProfile(), desktopTerminalShortcuts()),
       )
       await webview.loadHTMLString(html, null)
     })().catch((cause) => {
