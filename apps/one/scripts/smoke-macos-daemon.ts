@@ -3209,16 +3209,24 @@ async function runSmoke() {
         parked.type !== 'session' || parked.session?.id !== parkedTask.id ||
         !parked.session.messages.some((message) => message.content === 'Saved response 100'))
       throw new Error('The GPUI daemon could not read the workspace after preview rollback.')
+    // Rollback must allow continued work. A read-only check can miss an
+    // older writer replacing newer drafts or discarding recovery metadata.
+    const rollbackDraft = updatedTaskDraft + '\nEdited after rolling back to GPUI.'
+    await saveTaskDraft(previous, legacy.task, { text: rollbackDraft })
+    await checkUpgradeDrafts(previous, legacy.task, rollbackDraft)
     previous.disconnect()
     await rollback.stop()
     const upgradedAgain = makeDaemon()
     const reopened = await connect(upgradedAgain)
     if (!reopened.checkedRewindAvailable || !reopened.responseForkReceiptsAvailable)
       throw new Error('The preview daemon did not negotiate recovery after rollback.')
+    await checkLegacyTask(reopened, legacy)
+    await checkUpgradeDrafts(reopened, legacy.task, rollbackDraft)
+    await checkLandingHistory(reopened)
     await verifyRecovery(reopened)
     reopened.disconnect()
     await upgradedAgain.stop()
-    console.log('The preview daemon confirmed the rewind generation and fork receipt after reopening the rolled-back store.')
+    console.log('The preview daemon recovered the GPUI rollback edit, attached rewind draft, landing history and fork receipt after reopening the store.')
     console.log('The GPUI daemon read the upgraded project, tasks, recovered rewind draft and fork history, landing history, parked transcript, draft setting, edited task draft and untouched new-task draft.')
   }
   // Keep the follow-up's task catalog separate from upgrade and rollback fixtures.

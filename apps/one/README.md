@@ -57,8 +57,11 @@ each linked task must show one landing notice and the canceled task must
 retain its cancellation message.
 The check also verifies that the daemon installs its Computer Use helper,
 that the generated skill matches its tool list, and that the JavaScript REPL
-retains state between calls. It runs without opening the desktop app,
-capturing the screen, sending input, or starting a provider session.
+retains state between calls. The checks run without opening the desktop app,
+capturing the screen, or sending desktop input. Local fixture providers
+handle prompts. After a simulated lost reply and daemon restart, the checks
+verify that the replacement prompt reached the fixture once, the transcript
+kept its attachment, and the unwanted worktree edit was reverted.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 
@@ -88,11 +91,19 @@ installed Rust desktop app:
 GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/smoke-macos-daemon.ts
 ```
 
-The Rust desktop's daemon first writes a task and a message to the
-temporary workspace. The One daemon reads them and runs the smoke
-workflows. After One stops, the older daemon reads the original task and
-message along with the project, tasks, saved transcript, and landing
-history from One.
+The check starts the installed daemon in a temporary profile and creates
+a task and two drafts. One edits the task draft and runs the smoke checks.
+The older daemon then opens the same profile, reads the transcript and
+landing history, and edits the draft again. On the final restart, One must
+read that edit, the untouched new-task draft, the saved rewind draft with
+its attachment, and the fork and landing history.
+
+To check an existing release-profile archive with the same rollback test,
+run this from the repository root with the path to your ZIP.
+
+```sh
+GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/smoke-macos-preview.ts --verify ./Goddard-One-release.zip --release
+```
 
 Every **One desktop** workflow run unpacks the macOS archive and checks
 the app signature, WebKit terminal, runtime host, and bundled daemon.

@@ -53,6 +53,18 @@ export async function checkResponseFork(
       },
     ]),
   }
+  // The third prompt will be rewound. Only its recovered draft should
+  // retain this attachment after the source and sibling histories diverge.
+  const question = source.messages[4]!
+  question.display_content = question.content
+  question.content += ' @staged.txt'
+  question.attachments = [{
+    path: join(cwd, 'staged.txt'),
+    name: 'staged.txt',
+    mention: 'staged.txt',
+    is_dir: false,
+    is_image: false,
+  }]
   const saved = await client.request({
     type: 'saveTaskState',
     projects: [],
@@ -304,6 +316,9 @@ async function checkProviderRewind(
   }
   const prompt = 'Revised question three'
   const version = rewindMessageVersion(message)
+  const attachment = message.attachments?.[0]
+  ok(attachment)
+  const original = await readFile(attachment.path, 'utf8')
   const flow = createRewindWorkflow(storage, cwd)
   let sends = 0
   async function failSend() {
@@ -368,6 +383,7 @@ async function checkProviderRewind(
   const resumed = createRewindWorkflow(storage, cwd)
   const pending = resumed.pending(task.id)
   ok(pending && pending.phase === 'sending')
+  deepEqual(pending.attachments, [attachment])
   equal(await inspectRewindReplacement(client, pending), 'not-observed')
   const drafts = createComposerDraftStore(client)
   try {
@@ -386,6 +402,9 @@ async function checkProviderRewind(
   return async (reader: WakuClient) => {
     await loadRewound(reader)
     const saved = await loadComposerDrafts(reader)
-    equal(saved.sessions?.[task.id]?.text, prompt)
+    const draft = saved.sessions?.[task.id]
+    equal(draft?.text, prompt)
+    deepEqual(draft?.attachments, [attachment])
+    equal(await readFile(attachment.path, 'utf8'), original)
   }
 }
