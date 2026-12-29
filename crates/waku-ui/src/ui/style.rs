@@ -212,7 +212,7 @@ impl SidebarRowStyle for Stateful<Div> {
                 .inset_0()
                 .with_animation(
                     "sidebar-selection",
-                    Animation::new(Duration::from_millis(100)),
+                    Animation::new(Duration::from_millis(300)),
                     |card, progress| card.opacity(progress),
                 );
             self.relative()
