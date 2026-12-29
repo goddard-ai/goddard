@@ -1,0 +1,1 @@
+- In One, the commit dialog now checks changes already shown in Review, including edits made before the dialog opened.

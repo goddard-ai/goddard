@@ -1,4 +1,4 @@
-import type { ReviewDiffData, WakuClient } from '@waku/client'
+import type { AgentSession, ReviewDiffData, WakuClient } from '@waku/client'
 import {
   readSelectedFileReview,
   readWorkspaceReview,
@@ -7,6 +7,47 @@ import {
 } from './workspace-review-data'
 
 export type ReviewedPatch = { data: ReviewDiffData; file?: ReviewTarget }
+
+type ReviewOwner = {
+  client: WakuClient
+  checkout: string
+  task: Pick<AgentSession, 'id' | 'incognito'> | null
+}
+type PanelReviews = { current: readonly ReviewedPatch[] }
+
+// Right-panel Review and the commit dialog are siblings. Register only the
+// mounted owner, including when the optional Git panel is disabled.
+const panels = new WeakMap<WakuClient, Map<string, PanelReviews>>()
+
+function reviewKey({ checkout, task }: ReviewOwner) {
+  return JSON.stringify([checkout, task?.id, !!task?.incognito])
+}
+
+export function registerCommitReviews(owner: ReviewOwner, reviews: PanelReviews) {
+  const key = reviewKey(owner)
+  const mounted = panels.get(owner.client) ?? new Map<string, PanelReviews>()
+  mounted.set(key, reviews)
+  panels.set(owner.client, mounted)
+  return () => {
+    if (mounted.get(key) === reviews) mounted.delete(key)
+  }
+}
+
+export function mountedCommitReviews(owner: ReviewOwner) {
+  return owner.task ? panels.get(owner.client)?.get(reviewKey(owner)) : undefined
+}
+
+// A staged-only commit leaves the working tree relative to the index intact.
+export function finishCommitReviews(
+  owner: PanelReviews,
+  checked: readonly ReviewedPatch[],
+  includeUnstaged: boolean,
+) {
+  if (owner.current === checked)
+    owner.current = includeUnstaged
+      ? []
+      : checked.filter((patch) => patch.data.source === 'unstaged')
+}
 
 // A full review replaces the whole range. A fallback updates only its path,
 // even when reopening Review after the previous view was unmounted.
@@ -17,28 +58,34 @@ export function rememberCommitReview(history: readonly ReviewedPatch[], review: 
   return [
     review,
     ...history.filter(
-      item => item.data.source !== source || (file && item.file?.path !== file.path),
+      (item) => item.data.source !== source || (file && item.file?.path !== file.path),
     ),
   ]
 }
 
-// The panel offers Commit All only when the index is empty. A combined
-// review covers a staged commit only when there are no other edits.
+// The Git panel only offers Commit All on an empty index. The dialog can
+// include both ranges, so a full staged review cannot replace a working one.
 export function commitReviewChecks(
   history: readonly ReviewedPatch[],
   includeUnstaged: boolean,
   hasUnstaged: boolean,
+  hasStaged = !includeUnstaged,
 ) {
   const checks: ReviewedPatch[] = []
+  let staged = hasStaged
+  let working = includeUnstaged && hasUnstaged
   for (const review of history) {
+    if (!staged && !working) break
     const { source } = review.data
     if (source === 'uncommitted') {
       if (!includeUnstaged && hasUnstaged) continue
-    } else if (source !== (includeUnstaged ? 'unstaged' : 'staged')) continue
-
+    } else if (source === 'staged') {
+      if (!staged) continue
+    } else if (source !== 'unstaged' || !working) continue
     checks.push(review)
-    // Older reviews are superseded only once the whole commit is covered.
-    if (!review.file) break
+    if (review.file) continue
+    if (source !== 'unstaged') staged = false
+    if (source !== 'staged') working = false
   }
   return checks
 }

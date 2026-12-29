@@ -22,7 +22,9 @@ import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import {
   commitReviewChecks,
+  finishCommitReviews,
   rememberCommitReview,
+  registerCommitReviews,
   verifyReviewedPatch,
   type ReviewedPatch,
 } from './git-reviewed-patch'
@@ -402,10 +404,17 @@ function ReadyGitPanel({
     }
     setFileTarget(target)
   }
-  const commitReviews = useRef<readonly ReviewedPatch[]>([])
+  const commitReviews = useMemo<{ current: readonly ReviewedPatch[] }>(
+    () => ({ current: [] }),
+    [client, checkout, task.id, task.incognito],
+  )
+  useLayoutEffect(
+    () => registerCommitReviews({ client, checkout, task }, commitReviews),
+    [commitReviews],
+  )
   const rememberReview = useCallback((reviewed: ReviewedPatch) => {
     commitReviews.current = rememberCommitReview(commitReviews.current, reviewed)
-  }, [])
+  }, [commitReviews])
   const requestedReview = reviewRequest && matchesTaskReview(reviewRequest, client, cwd, task.id)
     ? reviewRequest : null
   const [reviewOpen, setReviewOpen] = useState<{
@@ -735,7 +744,7 @@ function ReadyGitPanel({
       if (response.type !== 'workspace' || response.result.type !== 'ack')
         throw new Error('The daemon did not confirm the commit.')
       recordOperation(client, task, 'commit')
-      if (commitReviews.current === reviews) commitReviews.current = []
+      finishCommitReviews(commitReviews, reviews, includeUnstaged)
       setMessage('')
       if (!clearCommitIntent(localStorage, commitKey, receipt))
         throw new Error('Commit confirmed. Another pending commit needs review.')

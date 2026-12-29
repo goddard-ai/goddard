@@ -1,3 +1,4 @@
+import { mountedCommitReviews, registerCommitReviews } from './git-reviewed-patch'
 import { actionJournal } from './action-journal'
 import { suggestions } from './suggestion-settings'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
@@ -40,6 +41,7 @@ function fixture() {
     unborn: false,
     afterInspect: () => {},
     afterProbe: () => {},
+    afterGeneration: () => {},
     afterHead: () => {},
   }
   const calls: any[] = []
@@ -84,6 +86,7 @@ function fixture() {
           state.afterInspect()
           return reply({ type: 'gitPanel', snapshot: state.next })
         case 'generateCommitMessage':
+          state.afterGeneration()
           return reply({ type: 'commitMessage', message: ' generated subject ' })
         case 'listCommits':
           state.afterHead()
@@ -869,4 +872,110 @@ test('dialog refreshes task views after push, commit and a lost reply but skips 
   f.state.lost = true
   await expect(f.run('commit')).rejects.toThrow('Disconnected')
   expect(refreshes).toBe(3)
+})
+
+function panelPatch(source: 'staged' | 'unstaged' | 'uncommitted', patch = '-old\n+one\n') {
+  return { data: { source, patch, numstat: '1\t1\tworking', completeContext: true } }
+}
+
+test('the commit dialog rejects edits made after panel review but before opening the dialog', async () => {
+  for (const action of ['generate', 'commit', 'both'] as const) {
+    for (const source of ['staged', 'unstaged', 'uncommitted'] as const) {
+      const f = mixedChanges()
+      const owner = { current: [panelPatch(source, '-old\n+two\n')] }
+      const remove = registerCommitReviews(f.context, owner)
+      try {
+        const review = await loadCommitReview(f.context)
+        await expect(
+          runCommitAction(f.context, review, action, 'subject', true, f.storage),
+        ).rejects.toThrow('since review')
+        expect(f.values.size).toBe(0)
+        expect(
+          f.calls.some((op) => ['commit', 'push', 'generateCommitMessage'].includes(op.type)),
+        ).toBe(false)
+        expect(owner.current).toHaveLength(1)
+      } finally {
+        remove()
+      }
+    }
+  }
+})
+
+test('mixed dialog commits check both ranges and staged-only commits retain working reviews', async () => {
+  const f = mixedChanges()
+  const working = panelPatch('unstaged')
+  const owner = { current: [working, panelPatch('staged')] }
+  const remove = registerCommitReviews(f.context, owner)
+  try {
+    const review = await loadCommitReview(f.context)
+    await runCommitAction(f.context, review, 'commit', 'staged', false, f.storage)
+    expect(owner.current).toEqual([working])
+    owner.current = [working, panelPatch('staged', 'other')]
+    await expect(
+      runCommitAction(f.context, review, 'both', 'all', true, f.storage),
+    ).rejects.toThrow('since review')
+    owner.current = [working, panelPatch('staged')]
+    await runCommitAction(f.context, review, 'both', 'all', true, f.storage)
+    expect(owner.current).toEqual([])
+  } finally {
+    remove()
+  }
+})
+
+test('the dialog stops when the active review changes during the final checkout read', async () => {
+  const f = fixture()
+  const owner = { current: [panelPatch('staged')] }
+  const remove = registerCommitReviews(f.context, owner)
+  f.state.afterInspect = () => {
+    owner.current = [panelPatch('staged', 'different')]
+  }
+  try {
+    await expect(f.run('commit')).rejects.toThrow('review changed')
+    expect(f.values.size).toBe(0)
+    expect(f.calls.some((op) => op.type === 'commit')).toBe(false)
+  } finally {
+    remove()
+  }
+})
+
+test('panel review ownership is scoped to the client, checkout, task and privacy', () => {
+  const { context } = fixture()
+  context.task.id = 'task'
+  const owner = { current: [panelPatch('staged')] }
+  const remove = registerCommitReviews(context, owner)
+  expect(mountedCommitReviews(context)).toBe(owner)
+  expect(mountedCommitReviews({ ...context, client: fixture().context.client })).toBeUndefined()
+  expect(mountedCommitReviews({ ...context, checkout: 'elsewhere' })).toBeUndefined()
+  expect(mountedCommitReviews({ ...context, task: null })).toBeUndefined()
+  expect(
+    mountedCommitReviews({ ...context, task: { id: 'another', incognito: true } }),
+  ).toBeUndefined()
+  expect(
+    mountedCommitReviews({ ...context, task: { id: 'task', incognito: false } }),
+  ).toBeUndefined()
+  const next = { current: [] }
+  const close = registerCommitReviews(context, next)
+  remove()
+  expect(mountedCommitReviews(context)).toBe(next)
+  close()
+  expect(mountedCommitReviews(context)).toBeUndefined()
+})
+
+test('generation stops on review replacement and drops replies from an interrupted checkout', async () => {
+  const f = fixture()
+  const owner = { current: [panelPatch('staged')] }
+  const remove = registerCommitReviews(f.context, owner)
+  try {
+    f.state.afterProbe = () => {
+      owner.current = [panelPatch('staged')]
+    }
+    await expect(f.run('generate')).rejects.toThrow('review changed')
+    expect(f.calls.some((op) => op.type === 'generateCommitMessage')).toBe(false)
+    f.state.afterProbe = () => {}
+    f.state.afterGeneration = f.reconnect
+    await expect(f.run('generate')).rejects.toThrow('checkout changed')
+    expect(f.values.size).toBe(0)
+  } finally {
+    remove()
+  }
 })

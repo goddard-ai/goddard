@@ -13,7 +13,13 @@ import {
   recoverCommitDraft,
   saveCommitIntent,
 } from './git-commit-journal'
-import { verifyReviewedPatch, type ReviewedPatch } from './git-reviewed-patch'
+import {
+  commitReviewChecks,
+  finishCommitReviews,
+  mountedCommitReviews,
+  verifyReviewedPatch,
+  type ReviewedPatch,
+} from './git-reviewed-patch'
 import { readWorkspaceReview } from './workspace-review-data'
 import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
@@ -182,6 +188,7 @@ export async function generateSubject(
 ) {
   const unavailable = desktopText(locale, 'commit.agent_unavailable')
   const invocation = await generationInvocation(client, task, unavailable, current)
+  if (!current()) throw new Error('The selected checkout changed.')
   const reply = await client.request({
     type: 'workspace',
     operation: {
@@ -191,6 +198,7 @@ export async function generateSubject(
       invocation,
     },
   })
+  if (!current()) throw new Error('The selected checkout changed.')
   if (
     reply.type !== 'workspace' ||
     reply.result.type !== 'commitMessage' ||
@@ -252,6 +260,8 @@ export async function runCommitAction(
       recordOperation(client, task, 'push')
       return { notice: desktopText(locale, 'commit.pushed') }
     }
+    const owner = mountedCommitReviews(context)
+    const reviews = owner?.current
     const head = action === 'generate' && review.historyHead === undefined
       ? undefined : await readCommitHead(client, cwd)
     if (!current()) throw new Error('The selected checkout changed.')
@@ -263,17 +273,28 @@ export async function runCommitAction(
       await verifyReviewedPatch(client, cwd, workingPatch, true, true)
       if (!current()) throw new Error('The selected checkout changed.')
     }
+    const hasUnstaged = reviewed.unstaged.length > 0
+    const checks = commitReviewChecks(reviews ?? [], include, hasUnstaged, reviewed.staged.length > 0)
+    for (const patch of checks) {
+      await verifyReviewedPatch(client, cwd, patch, include, hasUnstaged)
+      if (!current()) throw new Error('The selected checkout changed.')
+    }
     const next = await panel(context)
     if (!current() || !matchesCommitScope(reviewed, next, include))
       throw new Error('The checkout changed after review. Reopen the dialog before committing.')
+    const reviewCurrent = () => {
+      if (mountedCommitReviews(context) !== owner || owner?.current !== reviews)
+        throw new Error('The review changed. Check the changes before committing.')
+      return current()
+    }
+    if (!reviewCurrent()) throw new Error('The selected checkout changed.')
     if (action === 'generate') {
-      const subject = await generateSubject(client, cwd, task, include, current, locale)
+      const subject = await generateSubject(client, cwd, task, include, reviewCurrent, locale)
       return { subject }
     }
     const push = action === 'both'
     if (push && !samePushTarget(reviewed, next))
       throw new Error('The push target changed. Review the branch and remote.')
-    if (!current()) throw new Error('The selected checkout changed.')
     const receipt = saveCommitIntent(
       storage,
       key,
@@ -291,6 +312,7 @@ export async function runCommitAction(
     })
     if (reply.type !== 'workspace' || reply.result.type !== 'ack')
       throw new Error('The daemon did not confirm the commit.')
+    if (owner && reviews) finishCommitReviews(owner, reviews, include)
     recordOperation(client, task, 'commit')
     if (push) recordOperation(client, task, 'push')
     if (!clearCommitIntent(storage, key, receipt))
