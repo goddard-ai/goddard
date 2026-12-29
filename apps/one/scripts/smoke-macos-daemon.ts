@@ -56,7 +56,8 @@ import { pushReviewedBranch } from '../src/git-push'
 import { retryBasePush } from '../src/base-push-recovery'
 import { BasePushFailure, pushLandedBase } from '../src/landed-push-action'
 import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
-import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
+import { archivedCatalog, searchArchive } from '../src/archived-settings'
+import { archiveTask, removeArchivedTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
 import { pushWorkspaceBranch } from '../src/workspace-push'
@@ -92,12 +93,14 @@ import { readTranscriptCommit, transcriptCommitCheckout } from '../src/transcrip
 
 if (process.platform !== 'darwin') throw new Error('The bundle smoke test requires macOS.')
 const data = await mkdtemp(join(tmpdir(), 'goddard-one-smoke-'))
+const archiveOnly = process.argv[2] === '--archive-only'
 const integrationsOnly = process.argv[2] === '--integrations-only'
 const gitOnly = process.argv[2] === '--git-only'
 const promptOnly = process.argv[2] === '--prompt-only'
 const attentionOnly = process.argv[2] === '--attention-only'
 const terminalOnly = process.argv[2] === '--terminal-only'
-const bundle = process.argv[integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly ? 3 : 2] ?? fileURLToPath(
+const focused = archiveOnly || integrationsOnly || gitOnly || promptOnly || attentionOnly || terminalOnly
+const bundle = process.argv[focused ? 3 : 2] ?? fileURLToPath(
   new URL('../.one/native/macos/Goddard.app', import.meta.url),
 )
 const executable = join(bundle, 'Contents/MacOS/One')
@@ -2823,6 +2826,43 @@ async function checkInterruptedUpgrade(
   console.log('The GPUI daemon recovered and edited the acknowledged draft after an interrupted preview upgrade.')
 }
 
+async function checkArchivedSettings(client: WakuClient, project: Project) {
+  const { task, messageId } = prepareNewTask(newTask(project.id), 'Archived transcript needle')
+  task.title = 'Fixture'
+  task.status = 'idle'
+  task.turns = task.turns.map(turn => ({ ...turn, status: 'completed' }))
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [project], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  if (saved.type !== 'taskStateSaved') throw new Error('Could not seed archived settings.')
+  let generation = 0
+  const context: ArchiveContext = {
+    client, clientId: crypto.randomUUID(), generation: () => ++generation,
+    current: () => client.connected, confirm: async () => false,
+  }
+  async function catalog() {
+    const state = await client.request({ type: 'loadTaskState' })
+    if (state.type !== 'taskState') throw new Error('No archive catalog.')
+    return state.sessions
+  }
+  const initial = (await catalog()).find(row => row.id === task.id)
+  if (!initial || !await archiveTask(context, initial)) throw new Error('Could not archive the settings task.')
+  const tasks = await catalog()
+  const { rows } = archivedCatalog([{ client, tasks, current: context.current, selected: () => null }], () => project.name)
+  const row = rows.find(item => item.task.id === task.id)
+  const { hits } = await searchArchive(rows, 'needle')
+  if (!row || hits.get(row.key)?.message_id !== messageId)
+    throw new Error('Archive search did not recover the saved transcript.')
+  const restored = await undoTaskArchive(context, row.task)
+  await rejects(removeArchivedTask(context, row.task), /changed elsewhere/)
+  const archived = await archiveTask(context, restored)
+  if (!archived) throw new Error('Could not archive the recovered settings task.')
+  await removeArchivedTask(context, archived)
+  if ((await catalog()).some(item => item.id === task.id))
+    throw new Error('Removed task remained in the archive.')
+  console.log('Bundled daemon passed archived transcript search, restore, stale removal rejection and removal.')
+}
+
 async function runSmoke() {
   const repository = join(data, 'repository')
   await createRepository(repository)
@@ -2835,7 +2875,17 @@ async function runSmoke() {
     starred: false,
     submissions_enabled: false,
   }
-  if (integrationsOnly || !(gitOnly || terminalOnly || promptOnly || attentionOnly)) {
+  if (archiveOnly || !focused) {
+    const home = join(data, 'archive-settings-home')
+    await mkdir(home)
+    const daemon = makeDaemon(home)
+    const client = await connect(daemon)
+    await checkArchivedSettings(client, project)
+    client.disconnect()
+    await daemon.stop()
+    if (archiveOnly) return
+  }
+  if (integrationsOnly || !focused) {
     const home = join(data, 'integration-home')
     await mkdir(home)
     const daemon = makeDaemon(home)

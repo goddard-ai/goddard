@@ -1,0 +1,1 @@
+- In the One desktop preview, search archived chats by project or transcript and restore or remove them from Settings.

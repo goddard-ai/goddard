@@ -316,7 +316,8 @@ import { SshPrompt } from './ssh-prompt'
 import { ArchiveDialog } from './archive-dialog'
 import { ReclaimSpaceDialog, type ReclaimSource } from './reclaim-space-dialog'
 import { reclaimCandidate } from './reclaim-space'
-import { archivableTask, undoTaskArchive } from './task-archive'
+import type { ArchivedSettings } from './archived-settings-page'
+import { archivableTask, removeArchivedTask, undoTaskArchive } from './task-archive'
 import { useArchiveCleanup } from './use-archive-cleanup'
 import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
@@ -4443,6 +4444,44 @@ function DesktopWorkspace() {
       if (!sweep) showTaskToast(saved.length, undo ? 'unarchived' : 'archived')
     },
   )
+
+  const archivedSources = useMemo(
+    () => daemonSettings ? connectedTaskCatalogs() : [],
+    [daemonSettings, connectedClient, taskState?.sessions, remoteWorkspace, allRemoteRows, remoteProjectCatalogs],
+  )
+  const changeArchived: ArchivedSettings['change'] = async ({ source, task }, action) => {
+    if (!source.current()) throw new Error('The archive connection changed.')
+    const host = source.hostId
+    const identity = host ? remoteWorkspace?.catalogs.identityFor(host) : undefined
+    if (host && !identity) throw new Error('The remote connection changed.')
+    if (action === 'restore') {
+      const remote = host && identity && remoteWorkspace
+        ? remoteWorkspace.catalogs.archives.forTask(remoteTaskVisit(host, identity, task)) : undefined
+      if (!await archive.restore(task, remote)) throw new Error('Could not restore the archived task.')
+      return
+    }
+    try {
+      await removeArchivedTask({
+        client: source.client, current: source.current,
+        clientId: sidebarClientId.current, generation: () => ++sidebarGeneration.current,
+      }, task)
+      if (!source.current()) return
+      archive.forgetRemoved(task, identity ?? undefined)
+      if (host) {
+        if (source.selected() === task.id) remoteWorkspace?.catalogs.selection.clear()
+      } else {
+        setTaskState(state => state && ({
+          ...state, sessions: state.sessions.filter(row => row.id !== task.id && row.side_chat_of !== task.id),
+        }))
+        if (source.selected() === task.id) setSelectedTask(null)
+      }
+    } finally {
+      if (source.current()) {
+        if (host) await remoteWorkspace?.remotes.connect(host)
+        else refreshWorkspace.current?.()
+      }
+    }
+  }
 
   function archiveRemoteTask(task: AgentSession, target: Parameters<WorkspaceCatalogs['archives']['forTask']>[0]) {
     retireRemoteTask(task, target, false)
@@ -9748,6 +9787,7 @@ function DesktopWorkspace() {
       {daemonSettings && workspaceCatalogs.current && (
         <WatchActions.Provider value={{ targets: watching?.targets ?? [], open: openWatch }}>
         <DaemonSettingsPage
+          archive={{ sources: archivedSources, working: archive.working, projectName, change: changeArchived }}
           previewTaskId={remoteSelected ? undefined : viewedTask?.id}
           projects={projects}
           friendsEnabled={desktopPreferences.friendsEnabled}

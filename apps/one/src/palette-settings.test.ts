@@ -17,6 +17,9 @@ const access: PaletteSettings = {
 
 test('settings pages and search results respect opt-ins and daemon ownership', () => {
   const hidden = paletteSettings('en', access, true)
+  expect(hidden.find(row => row.page === 'archived')).toMatchObject({
+    id: 'archived-settings', label: 'Archived chats', keywords: expect.stringContaining('unarchive'),
+  })
   expect(hidden.some((row) => ['friends', 'computer', 'integrations', 'commands'].includes(row.page))).toBe(false)
   expect(hidden.some((row) => row.label === 'Expose managed daemon')).toBe(true)
   expect(hidden.some((row) => row.label === 'External daemon')).toBe(false)

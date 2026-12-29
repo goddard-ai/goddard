@@ -284,6 +284,16 @@
     "ja": "現在",
     "zh-CN": "当前"
   },
+  "command_palette.you": {
+    "en": "You",
+    "ja": "あなた",
+    "zh-CN": "你"
+  },
+  "command_palette.agent": {
+    "en": "Agent",
+    "ja": "エージェント",
+    "zh-CN": "智能体"
+  },
   "command_palette.no_results": {
     "en": "No matching tasks or commands",
     "ja": "一致するタスクやコマンドはありません",
@@ -363,6 +373,21 @@
     "en": "Experiments",
     "ja": "実験的機能",
     "zh-CN": "实验"
+  },
+  "settings.archived": {
+    "en": "Archived chats",
+    "ja": "アーカイブ済みチャット",
+    "zh-CN": "已归档的聊天"
+  },
+  "settings.archived_keywords": {
+    "en": "archived chats conversations hidden history restore unarchive remove",
+    "ja": "アーカイブ チャット 会話 非表示 履歴 復元 削除",
+    "zh-CN": "已归档 聊天 对话 隐藏 历史 恢复 移除"
+  },
+  "settings.archived_description": {
+    "en": "Archived chats are hidden from the sidebar and search. Chats archived more than 30 days ago are permanently removed.",
+    "ja": "アーカイブされたチャットはサイドバーと検索から非表示になります。アーカイブから30日以上経過したチャットは完全に削除されます。",
+    "zh-CN": "已归档的聊天会从侧边栏和搜索中隐藏。归档超过 30 天的聊天将被永久移除。"
   },
   "settings.integrations": {
     "en": "Integrations",
@@ -623,6 +648,36 @@
     "en": "The server is removed from every provider and the proxy stops serving it.",
     "ja": "サーバーはすべてのプロバイダーから削除され、プロキシは提供を停止します。",
     "zh-CN": "该服务器将从所有服务商中移除，代理将停止提供它。"
+  },
+  "settings.archived_empty": {
+    "en": "No archived chats.",
+    "ja": "アーカイブ済みのチャットはありません。",
+    "zh-CN": "没有已归档的聊天。"
+  },
+  "settings.archived_search": {
+    "en": "Search archived chats",
+    "ja": "アーカイブ済みチャットを検索",
+    "zh-CN": "搜索已归档的聊天"
+  },
+  "settings.archived_all_projects": {
+    "en": "All projects",
+    "ja": "すべてのプロジェクト",
+    "zh-CN": "所有项目"
+  },
+  "settings.archived_no_match": {
+    "en": "No archived chats match the current filters.",
+    "ja": "現在の条件に一致するアーカイブ済みチャットはありません。",
+    "zh-CN": "没有符合当前条件的已归档聊天。"
+  },
+  "settings.archived_searching": {
+    "en": "Searching archived chats…",
+    "ja": "アーカイブ済みチャットを検索中…",
+    "zh-CN": "正在搜索已归档的聊天…"
+  },
+  "settings.archived_landed": {
+    "en": "Landed",
+    "ja": "取り込み済み",
+    "zh-CN": "已合入"
   },
   "commands.save": {
     "en": "Save",
@@ -2058,6 +2113,11 @@
     "en": "Remove",
     "ja": "削除",
     "zh-CN": "移除"
+  },
+  "common.unarchive": {
+    "en": "Unarchive",
+    "ja": "アーカイブ解除",
+    "zh-CN": "取消归档"
   },
   "common.rename": {
     "en": "Rename",

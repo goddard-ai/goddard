@@ -34,6 +34,8 @@ import { ListenerSettings, useListenerDraft } from './listener-settings'
 import type { ManagedListener } from './managed-listener-core'
 import { ComputerSettingsPage, useComputerPermissions } from './computer-settings-page'
 import { computerValues, editComputerSettings, computerResults, type ComputerEdit } from './computer-settings'
+import { ArchivedSettingsPage, type ArchivedSettings } from './archived-settings-page'
+import { GitActionIcon } from './git-action-icon'
 import { IntegrationSettingsPage } from './integration-settings-page'
 import type { DaemonSettings, ProviderKind, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
@@ -274,6 +276,7 @@ function SwitchCard({
 }
 
 export function DaemonSettingsPage({
+  archive,
   previewTaskId,
   resolveAlert,
   projects,
@@ -304,6 +307,7 @@ export function DaemonSettingsPage({
   close,
 }: {
   resolveAlert: ResolveSyncAlert
+  archive: ArchivedSettings
   projects: readonly ShareProject[]
   friendsEnabled: boolean
   changeFriends(enabled: boolean): boolean
@@ -450,7 +454,11 @@ export function DaemonSettingsPage({
   const integrationTerms = [integrationTitle, desktopText(locale, 'settings.integrations_keywords'),
     desktopText(locale, 'mcp_servers.title')].join(' ').toLowerCase()
   const integrationsVisible = !!integrations && query.trim().toLowerCase().split(/\s+/).every(term => integrationTerms.includes(term))
-  const pages = { integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const archived = desktopText(locale, 'settings.archived')
+  const archiveTerms = [archived, desktopText(locale, 'settings.archived_keywords'),
+    desktopText(locale, 'settings.archived_description')].join(' ').toLowerCase()
+  const archiveVisible = query.trim().toLowerCase().split(/\s+/).every(term => archiveTerms.includes(term))
+  const pages = { archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -460,7 +468,7 @@ export function DaemonSettingsPage({
   const labels: Record<SettingsPage, string> = {
     general, terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
-    integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
+    archived, integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
   }
   const showProviders = shows('providers')
   const waitingForPage = !!client && !switches.values && !switches.failed &&
@@ -884,6 +892,8 @@ export function DaemonSettingsPage({
     )
     results.push({ page: 'daemon', source, key, body })
   }
+  if (shows('archived'))
+    add('archived', panelSource('archived'), <ArchivedSettingsPage archive={archive} locale={locale} />)
   if (shows('integrations') && client && switches.values)
     add('integrations', panelSource('integrations'),
       <IntegrationSettingsPage client={client} locale={locale} coding={switches.values.coding} selected={selectedProvider} />)
@@ -969,6 +979,7 @@ export function DaemonSettingsPage({
         <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
       </svg>
     ),
+    archived: <GitActionIcon name="archive" size={16} />,
     providers: <AccessIcon icon="server" size={16} />,
     terminal: (
       <svg

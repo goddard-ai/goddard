@@ -3,7 +3,7 @@ import { clearLandingFollowUp } from './landing-follow-up'
 import { stopAttachedRuntime } from './stop-recovering-task'
 import { insideWorkspace } from './archive-cleanup'
 import type { RemoteQueue } from './remote-follow-ups'
-import { withWorkspaceUse } from './workspace-use'
+import { retireWorkspace, withWorkspaceUse } from './workspace-use'
 import {
   requireConnection,
   restoreTaskWorkspace,
@@ -296,6 +296,21 @@ export async function sweepTask(
   )
     throw new Error('The daemon returned a different task placement.')
   return saved
+}
+
+export async function removeArchivedTask(context: WorkspaceContext, expected: AgentSession) {
+  if (expected.archived_at == null) throw new Error('This task is no longer archived.')
+  const removed = await retireWorkspace([expected.id], async () => {
+    const { task } = await freshTask(context, expected)
+    if (task.boss_managed || task.friend_peer_id || task.side_chat_of ||
+        (task.status !== 'idle' && task.status !== 'failed') ||
+        task.updated_at !== expected.updated_at || task.history_generation !== expected.history_generation)
+      throw new Error('This archived task changed or is still in use.')
+    requireConnection(context)
+    const reply = await context.client.request({ type: 'removeSession' }, task.id)
+    if (reply.type !== 'ack') throw new Error('Could not remove the archived task.')
+  })
+  if (!removed) throw new Error('This task’s workspace is in use.')
 }
 
 export function undoTaskArchive(context: WorkspaceContext, receipt: AgentSession) {

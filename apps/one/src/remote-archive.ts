@@ -9,13 +9,15 @@ import { cleanupArchivedWorkspace, cleanupSweptWorkspace } from './archive-clean
 import { createArchiveCleanupJournal } from './archive-cleanup-journal'
 import { archiveTask, sweepTask, undoTaskArchive, type ArchiveContext } from './task-archive'
 
-export type RemoteArchive = (
+type RemoteOperation = (
   task: AgentSession,
   undo: boolean,
   confirm: ArchiveContext['confirm'],
   active: () => boolean,
   report: (message: string) => void,
 ) => Promise<AgentSession | null>
+
+export type RemoteArchive = RemoteOperation & { identity: object }
 
 export function createRemoteArchives(
   remotes: ReturnType<typeof createRemoteDaemons>,
@@ -215,7 +217,7 @@ export function createRemoteArchives(
     { hostId, identity, projectId, sessionId }: RemoteTaskTarget,
     sweep?: { days: number | null },
   ): RemoteArchive {
-    return async (task, undo, confirm, active, report) => {
+    const run: RemoteOperation = async (task, undo, confirm, active, report) => {
       const client = remotes.clientFor(hostId)
       const current = () =>
         !disposed &&
@@ -285,6 +287,7 @@ export function createRemoteArchives(
       if (!current()) throw new Error('The remote connection changed.')
       return result
     }
+    return Object.assign(run, { identity })
   }
   return {
     forTask,

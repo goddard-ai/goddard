@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import type { AgentSession, WakuClient, ArchivePreview } from '@waku/client'
 import {
   archiveTask,
+  removeArchivedTask,
   sweepTask,
   undoTaskArchive,
   type ArchiveContext,
@@ -155,6 +156,20 @@ test('local archive and undo only update metadata using successive receipts', as
   ])
   await expect(undoTaskArchive(context, saved!)).rejects.toThrow('changed elsewhere')
 })
+test('removal rechecks archive ownership, activity and transcript identity before sending a command', async () => {
+  for (const edit of [
+    { archived_at: null }, { metadata_revision: 6 }, { project_id: 'other' },
+    { status: 'working' as const }, { updated_at: 100 }, { history_generation: 2 },
+    { boss_managed: true }, { side_chat_of: 'parent' }, { friend_peer_id: 'peer' },
+  ]) {
+    const { state, calls, context } = fixture()
+    const archived = { ...state.task, archived_at: 9 }
+    state.task = { ...archived, ...edit }
+    await expect(removeArchivedTask(context, archived)).rejects.toThrow()
+    expect(calls).toEqual(['loadTaskState'])
+  }
+})
+
 test('worktree inspection failure and cancelled warnings never write', async () => {
   const { state, calls, context } = fixture(true)
   state.preview = null

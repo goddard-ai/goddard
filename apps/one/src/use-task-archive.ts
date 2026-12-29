@@ -115,7 +115,10 @@ export function useTaskArchive(
         pending.current = false
         if (!sweepDays) {
           if (saved.length && !undo) receiptOwner.current = remote
-          batch.finish(saved, undo)
+          // Settings can restore a task unrelated to the last sidebar batch.
+          // A matching UUID on another daemon must keep its undo receipt.
+          if (!undo || remote?.identity === receiptOwner.current?.identity)
+            batch.finish(saved, undo)
         }
         setWorking(false)
         setFailure([...new Set(failures)].join(' '))
@@ -132,6 +135,11 @@ export function useTaskArchive(
     respond,
     failure,
     dismissFailure: () => setFailure(''),
+    restore: (task: AgentSession, remote?: RemoteArchive) => run([task], true, remote),
+    forgetRemoved(task: AgentSession, identity?: object) {
+      if (receiptOwner.current?.identity === identity) batch.finish([task], true)
+      if (!identity) cleanup.record(task, true, false)
+    },
     archiveRemote: (task: AgentSession, remote: RemoteArchive) => run([task], false, remote),
     sweepRemote: (task: AgentSession, remote: RemoteArchive, days: number | null) =>
       run([task], false, remote, { days }),

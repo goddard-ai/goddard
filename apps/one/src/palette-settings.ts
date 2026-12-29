@@ -11,7 +11,7 @@ import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
 
 export type SettingsPage =
-  'general' | 'providers' | 'terminal' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'providers' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
@@ -50,6 +50,7 @@ const pages = [
     'settings.terminal',
     'settings preferences terminal shell font size link modifier click copy select',
   ],
+  ['archived', 'settings.archived', 'settings preferences archived chats restore unarchive'],
   [
     'daemon',
     'settings.daemon',
@@ -124,7 +125,8 @@ export function paletteSettings(
     )
       continue
     const group = desktopText(locale, key)
-    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
+    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
+      : page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
     if (!searching) continue
     function setting(field: string, label: string) {
       rows.push({

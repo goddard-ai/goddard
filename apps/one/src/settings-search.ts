@@ -6,6 +6,7 @@ export const settingsPageOrder: readonly SettingsPage[] = [
   'general',
   'providers',
   'terminal',
+  'archived',
   'daemon',
   'friends',
   'computer',
