@@ -6764,16 +6764,14 @@ impl Waku {
                     theme.text_secondary,
                 )
             }
-            EventContent::Outcome { .. } => (
-                "icons/check.svg",
-                tr!("boss.chat_completed"),
-                theme.success,
-            ),
-            _ => (
-                "icons/circle-check.svg",
-                tr!("boss.chat_completed"),
-                theme.success,
-            ),
+            EventContent::Outcome { .. } => {
+                background = theme.success.opacity(0.12);
+                ("icons/check.svg", tr!("boss.chat_completed"), theme.success)
+            }
+            _ => {
+                background = theme.success.opacity(0.12);
+                ("icons/circle-check.svg", tr!("boss.chat_completed"), theme.success)
+            }
         };
         let mut context =
             self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);
