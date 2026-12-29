@@ -1,1 +1,1 @@
-- Use `boss assist` for read-only answers and `boss act` for outcome work. Assistants can search, read, and inspect Git changes with `goddard-agent workspace`. Existing errands and goals can still finish or resume.
+- Use `boss assist` for read-only answers and `boss act` for outcome work. Assistants can search, read, and inspect Git changes with `goddard-agent workspace`. Existing errands and goals now load as Actors and retire an hour after finishing unless flagged for attention.

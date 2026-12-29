@@ -5897,7 +5897,7 @@ fn employee_search_stays_inside_its_assigned_project() {
             "Search audit".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Goal,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -6373,7 +6373,7 @@ fn a_clean_employee_finish_retires_runtime_revokes_token_and_stays_silent() {
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Goal,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -6435,9 +6435,7 @@ fn a_clean_employee_finish_retires_runtime_revokes_token_and_stays_silent() {
     assert!(backend.agent.resolve(&token).is_none());
     assert!(!backend.sessions.lock().contains_key(&employee_id));
     assert_eq!(*child_capture.shutdowns.lock(), 1);
-    // A goal's clean finish is silent: the employee's status and index
-    // stay in `view` and `context`, but no prompt burns a supervisor
-    // turn — the record lists on the client's Goals page instead.
+    // A clean Actor finish does not wake the supervisor.
     assert!(parent_capture.prompts.lock().is_empty());
     assert!(parent_capture.steers.lock().is_empty());
     assert!(backend.boss.require_active(employee_id).is_err());
@@ -6445,10 +6443,8 @@ fn a_clean_employee_finish_retires_runtime_revokes_token_and_stays_silent() {
 }
 
 /// Boss fixture shared by the report-gating tests: the boss session is
-/// live, one prepared goal employee sits on the roster with a finished
-/// transcript, and capture drivers stand in for both runtimes. The goal
-/// kind keeps a clean finish silent, so these tests only hear back when
-/// something besides the kind forces a report.
+/// live, one prepared actor sits on the roster with a finished
+/// transcript, and capture drivers stand in for both runtimes.
 fn employee_finish_fixture(
     root: &Path,
 ) -> (
@@ -6480,7 +6476,7 @@ fn employee_finish_backend(root: &Path, coordinator: bool) -> (WakuBackend, Uuid
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Goal,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -6572,7 +6568,7 @@ fn detach_boss_session(backend: &WakuBackend, supervisor: Uuid) -> Uuid {
             "Supervisor".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Goal,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -6720,7 +6716,7 @@ fn an_unanswered_ask_settles_with_its_question() {
 /// a clean finish silent: the cause, the resumable verdict, and the
 /// resume command land on the supervisor — marked `interrupted`.
 #[test]
-fn an_interrupted_goal_employee_reports_its_cause() {
+fn an_interrupted_actor_reports_its_cause() {
     use crate::model::ReportTriggerKind;
     use waku_protocol::boss::EmployeeSettle;
     let root = std::env::temp_dir().join(format!("boss-report-restart-{}", Uuid::new_v4()));
@@ -6732,7 +6728,7 @@ fn an_interrupted_goal_employee_reports_its_cause() {
     assert_eq!(
         prompts.len(),
         1,
-        "the interruption reports despite Goal kind"
+        "the interruption reports even for a normally silent finish"
     );
     assert!(prompts[0].contains("daemon restart"), "{}", prompts[0]);
     assert!(prompts[0].contains("resumable"), "{}", prompts[0]);
@@ -7115,13 +7111,13 @@ fn a_failed_employee_finish_delivers_the_index() {
 /// session document's hidden message carries the event-time snapshot
 /// and the turn it opened — the transcript's durable event→turn record.
 #[test]
-fn an_errand_finish_marks_the_turn_it_opened() {
+fn a_blocked_finish_marks_the_turn_it_opened() {
     use crate::model::{ReportTriggerBoundary, ReportTriggerKind};
     let root = std::env::temp_dir().join(format!("boss-trigger-{}", Uuid::new_v4()));
     let (backend, supervisor, employee_id, parent_capture, _child) = employee_finish_fixture(&root);
     backend
         .boss
-        .set_employee_goal(employee_id, waku_protocol::boss::EmployeeGoal::Errand)
+        .set_employee_blocker(employee_id, "Review needed".into())
         .unwrap();
     let employee = backend.boss.employee(employee_id).unwrap();
     backend
@@ -7150,7 +7146,7 @@ fn an_errand_finish_marks_the_turn_it_opened() {
     assert_eq!(report.sent_by_task, Some(employee_id));
     let trigger = report.report_trigger.as_ref().unwrap();
     assert_eq!(trigger.boundary, ReportTriggerBoundary::Opening);
-    assert_eq!(trigger.kind, ReportTriggerKind::Finished);
+    assert_eq!(trigger.kind, ReportTriggerKind::FinishedWithBlocker);
     assert_eq!(trigger.employee, employee_id);
     assert_eq!(trigger.employee_name, employee.identity.name);
     assert_eq!(trigger.job_title, employee.job_title);
@@ -7588,7 +7584,7 @@ fn a_parked_report_keeps_its_trigger_through_the_mirror() {
     let (backend, supervisor, employee_id, _parent, _child) = employee_finish_fixture(&root);
     backend
         .boss
-        .set_employee_goal(employee_id, waku_protocol::boss::EmployeeGoal::Errand)
+        .set_employee_blocker(employee_id, "Review needed".into())
         .unwrap();
     backend
         .agent
@@ -7747,11 +7743,15 @@ fn a_steered_report_delivers_once_through_mirror_and_restart() {
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// Approved plan work reports even when a clean goal would otherwise be silent.
+/// A blocked plan assignment includes the remaining queue in its report.
 #[test]
-fn a_plan_goal_finish_wakes_the_idle_boss_once_with_the_queue() {
+fn a_blocked_plan_actor_wakes_the_idle_boss_once_with_the_queue() {
     let root = std::env::temp_dir().join(format!("boss-plan-wake-{}", Uuid::new_v4()));
     let (backend, _supervisor, employee_id, parent, _child) = employee_finish_fixture(&root);
+    backend
+        .boss
+        .set_employee_blocker(employee_id, "Review needed".into())
+        .unwrap();
     let plan = boss_plan("plans/chain.md", &["Build", "Verify"]);
     let plan_id = plan.id;
     let item_id = plan.items[0].id;
@@ -7794,32 +7794,6 @@ fn a_plan_goal_finish_wakes_the_idle_boss_once_with_the_queue() {
         waku_protocol::boss::PlanItemState::ToDo
     );
     drop(prompts);
-    let _ = std::fs::remove_dir_all(root);
-}
-
-/// The kind fixed at summon — not any persona grant — is what makes a
-/// clean finish report: the same fixture, tagged `errand` instead of
-/// `goal`, delivers its transcript index to the supervisor.
-#[test]
-fn an_errand_employee_finish_delivers_the_index() {
-    let root = std::env::temp_dir().join(format!("boss-errand-{}", Uuid::new_v4()));
-    let (backend, _supervisor, employee_id, parent_capture, _child) =
-        employee_finish_fixture(&root);
-    backend
-        .boss
-        .set_employee_goal(employee_id, waku_protocol::boss::EmployeeGoal::Errand)
-        .unwrap();
-    backend
-        .finish_boss_employee(
-            employee_id,
-            false,
-            waku_protocol::boss::EmployeeSettle::TurnFinished,
-        )
-        .unwrap();
-    let prompts = parent_capture.prompts.lock();
-    assert_eq!(prompts.len(), 1);
-    assert!(prompts[0].contains(&employee_id.to_string()));
-    assert!(!prompts[0].contains("It flagged a blocker:"));
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -8056,7 +8030,7 @@ fn an_expiring_employee_notifies_attached_clients() {
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Goal,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -8285,7 +8259,7 @@ fn a_supervisor_prompt_resurrects_an_expired_employee() {
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -8441,7 +8415,7 @@ fn a_settle_expiry_drains_past_an_open_turn() {
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -8539,7 +8513,7 @@ fn a_retired_employees_task_stays_boss_managed() {
             "Release checks".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -8653,7 +8627,7 @@ fn retained_unstarted_employee_task_stays_in_catalog_after_retirement() {
             "Blocked before launch".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -8980,7 +8954,7 @@ fn boss_summon_runs_the_employee_in_a_managed_worktree() {
             adopt_worktree: None,
             permissions: None,
             boss_authority: false,
-            work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+            work_goal: waku_protocol::boss::EmployeeGoal::Actor,
             icon: None,
             resources: None,
             allow_burst: false,
@@ -9068,7 +9042,7 @@ fn boss_summon_marker_freezes_the_card_identity() {
             adopt_worktree: None,
             permissions: None,
             boss_authority: false,
-            work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+            work_goal: waku_protocol::boss::EmployeeGoal::Actor,
             icon: Some(waku_protocol::custom_commands::CustomCommandIcon::Beaker),
             resources: None,
             allow_burst: false,
@@ -9311,7 +9285,7 @@ impl AdoptFixture {
                 adopt_worktree,
                 permissions: None,
                 boss_authority: false,
-                work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+                work_goal: waku_protocol::boss::EmployeeGoal::Actor,
                 icon: None,
                 resources: None,
                 allow_burst: false,
@@ -9517,7 +9491,7 @@ fn boss_summon_rejects_unadoptable_worktrees() {
             "Live job".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -9616,7 +9590,18 @@ fn boss_summon_rejects_unadoptable_worktrees() {
             )
             .unwrap_err()
     );
-    assert!(error.contains("only applies"), "{error}");
+    assert!(error.contains("adoptWorktree requires workspace"), "{error}");
+}
+
+// Outside Git an Actor waits for local write approval before provider
+// launch. These fixtures need to reach the provider admission check.
+fn actor_test_project(root: &Path) -> PathBuf {
+    let project = root.join("project");
+    let repo = git2::Repository::init(&project).unwrap();
+    let author = git2::Signature::now("Goddard Tests", "waku@example.com").unwrap();
+    let tree = repo.find_tree(repo.index().unwrap().write_tree().unwrap()).unwrap();
+    repo.commit(Some("HEAD"), &author, &author, "Initial", &tree, &[]).unwrap();
+    project
 }
 
 /// A summon's `reasoningEffort` pins the employee's session effort like
@@ -9629,8 +9614,7 @@ fn boss_summon_rejects_unadoptable_worktrees() {
 fn boss_summon_validates_the_requested_reasoning_effort() {
     use waku_protocol::boss::BossOperation;
     let root = std::env::temp_dir().join(format!("boss-effort-{}", Uuid::new_v4()));
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = actor_test_project(&root);
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
     let mut daemon_settings = backend.settings.get();
@@ -9678,7 +9662,7 @@ fn boss_summon_validates_the_requested_reasoning_effort() {
                 adopt_worktree: None,
                 permissions: None,
                 boss_authority: false,
-                work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+                work_goal: waku_protocol::boss::EmployeeGoal::Actor,
                 icon: None,
                 resources: None,
                 allow_burst: false,
@@ -9821,7 +9805,7 @@ fn assert_blocked_launch(result: BossResult) {
         ..
     } = result
     else {
-        panic!("expected a blocked employee admission");
+        panic!("expected a blocked employee admission, got {result:?}");
     };
     let check = admission.checks.last().expect("persisted failure");
     assert!(check.verified.is_none());
@@ -10022,7 +10006,7 @@ pub(super) fn summon_op(
         adopt_worktree: None,
         permissions: None,
         boss_authority: false,
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         icon: None,
         resources: None,
         allow_burst: false,
@@ -12647,10 +12631,6 @@ fn queued_employees_take_prompts_and_expire_without_claims() {
         })
         .is_err()
     );
-    backend
-        .boss
-        .set_employee_goal(session_id, waku_protocol::boss::EmployeeGoal::Errand)
-        .unwrap();
     control(EmployeeControl::Stop).unwrap();
     let employee = backend.boss.employee(session_id).unwrap();
     assert!(employee.expired());
@@ -13086,7 +13066,7 @@ fn boss_employee_access_interrupts_only_after_validation_and_preserves_work() {
             "Inspect access".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -15770,7 +15750,7 @@ fn outcome_reminder_revalidates_parked_batches_after_restart() {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -15938,7 +15918,7 @@ fn outcome_reminder_stays_suppressed_while_wait_or_assignment_covers_it() {
             "Review the result".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -16471,7 +16451,7 @@ fn boss_set_workspace_moves_an_employee_between_workspaces() {
             "Move job".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -17781,7 +17761,7 @@ fn finalize_plan_freezes_the_document_then_the_grace_sweep_archives() {
             "Follow-up".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -17855,7 +17835,7 @@ fn finalize_plan_freezes_the_document_then_the_grace_sweep_archives() {
                 "Follow-up".into(),
                 None,
                 false,
-                waku_protocol::boss::EmployeeGoal::Errand,
+                waku_protocol::boss::EmployeeGoal::Actor,
                 None
             )
             .is_err()
@@ -18147,16 +18127,12 @@ fn a_prompt_to_an_idle_employee_starts_a_turn() {
 #[test]
 fn boss_decision_requires_opt_in_and_accepted_actor_delivery() {
     use crate::model::{Message, MessageRole, ReportTrigger, ReportTriggerKind, TranscriptNotice};
-    use waku_protocol::boss::{BossOperation, EmployeeControl, EmployeeGoal};
+    use waku_protocol::boss::{BossOperation, EmployeeControl};
 
     for finished in [false, true] {
         for summary in [None, Some("Keep the existing release format.")] {
             let root = std::env::temp_dir().join(format!("boss-decision-{}", Uuid::new_v4()));
             let (backend, boss, actor, _, child) = employee_finish_fixture(&root);
-            backend
-                .boss
-                .set_employee_goal(actor, EmployeeGoal::Actor)
-                .unwrap();
             if finished {
                 backend
                     .finish_boss_employee(
@@ -18502,7 +18478,7 @@ fn summon_with_tag(
         adopt_worktree: None,
         permissions: None,
         boss_authority: false,
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         icon: None,
         resources: None,
         allow_burst: false,
@@ -18563,8 +18539,7 @@ fn boss_plan(plan_file: &str, items: &[&str]) -> waku_protocol::boss::BossPlan {
 fn boss_summon_plan_tag_persists_and_validates_references() {
     use waku_protocol::boss::{BossResult, PlanFailureKind, PlanOutcome};
     let root = std::env::temp_dir().join(format!("boss-summon-plan-{}", Uuid::new_v4()));
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = actor_test_project(&root);
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
     let mut daemon_settings = backend.settings.get();
@@ -18672,8 +18647,7 @@ fn boss_summon_plan_tag_persists_and_validates_references() {
 #[test]
 fn boss_summon_request_id_fingerprint_covers_the_plan_tag() {
     let root = std::env::temp_dir().join(format!("boss-summon-fp-{}", Uuid::new_v4()));
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = actor_test_project(&root);
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
     let mut daemon_settings = backend.settings.get();
@@ -18746,8 +18720,7 @@ fn boss_summon_request_id_fingerprint_covers_the_plan_tag() {
 fn boss_control_set_plan_retags_an_admitted_employee() {
     use waku_protocol::boss::{BossOperation, EmployeeControl};
     let root = std::env::temp_dir().join(format!("boss-retag-{}", Uuid::new_v4()));
-    let project = root.join("project");
-    std::fs::create_dir_all(&project).unwrap();
+    let project = actor_test_project(&root);
     let (backend, boss) = surface_test_backend(&root);
     backend.boss.set_session_id(boss).unwrap();
     let mut daemon_settings = backend.settings.get();
@@ -19051,7 +19024,7 @@ fn employee_tool_outputs_survive_48_hours_after_expiry_and_retirement() {
             "Evidence".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -19209,7 +19182,7 @@ fn outcome_employee_fixture(
             "Repair transfers".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -19261,9 +19234,7 @@ fn outcome_employee_fixture(
     (backend, supervisor, employee_id, outcome.id, parent_capture)
 }
 
-/// The designated finishing assignment closes its outcome and wakes
-/// nobody — no prompt, no steer, no queued report — even on a work kind
-/// whose success would otherwise report to the supervisor.
+/// The designated finishing assignment closes its outcome silently.
 #[test]
 fn a_finishing_assignment_completes_its_outcome_silently() {
     use waku_protocol::boss::EmployeeSettle;
@@ -19301,9 +19272,9 @@ fn a_finishing_assignment_completes_its_outcome_silently() {
 }
 
 /// An ordinary success keeps the outcome open, leaves the durable
-/// handoff, and reports once with the captured intent.
+/// handoff with its captured intent, and leaves the supervisor idle.
 #[test]
-fn an_ordinary_assignment_success_reports_its_handoff() {
+fn an_actor_success_records_its_handoff_silently() {
     use waku_protocol::boss::EmployeeSettle;
     let root = std::env::temp_dir().join(format!("boss-finish-handoff-{}", Uuid::new_v4()));
     let (backend, _supervisor, employee_id, outcome, parent_capture) =
@@ -19320,18 +19291,9 @@ fn an_ordinary_assignment_success_reports_its_handoff() {
         .unwrap();
     assert_eq!(task.state, waku_protocol::boss::OutcomeState::Open);
     assert_eq!(task.handoffs.len(), 1);
-    let prompts = parent_capture.prompts.lock();
-    assert_eq!(prompts.len(), 1, "the handoff reports once");
-    assert!(
-        prompts[0].contains("Assign the repair next"),
-        "{}",
-        prompts[0]
-    );
-    assert!(
-        prompts[0].contains(&task.handoffs[0].id.to_string()),
-        "{}",
-        prompts[0]
-    );
+    assert_eq!(task.handoffs[0].assignment, employee_id);
+    assert_eq!(task.handoffs[0].intent, "Assign the repair next");
+    assert!(parent_capture.prompts.lock().is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
 
@@ -19360,7 +19322,7 @@ fn a_finishing_conflict_reports_and_leaves_the_outcome_open() {
             "Verify and land".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -19616,7 +19578,7 @@ fn boss_history_search_surfaces_paraphrased_archived_and_retired_sources() {
             "Editor sync".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -19633,7 +19595,7 @@ fn boss_history_search_surfaces_paraphrased_archived_and_retired_sources() {
             "Upgrade notes".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -19955,7 +19917,7 @@ fn task_history_search_stays_in_scope_and_discloses_exclusions() {
             "Editor sync".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -20115,7 +20077,7 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
             "Lead".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -20130,7 +20092,7 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
             "Assistant".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -20144,7 +20106,7 @@ fn employee_history_search_reaches_itself_and_supervised_only() {
             "Other team".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -20290,7 +20252,7 @@ fn boss_operation_history_search_protects_conversation_content() {
             "Sync notes".into(),
             None,
             true,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -21182,7 +21144,7 @@ fn reopen_backend(root: &Path) -> WakuBackend {
 }
 
 #[test]
-fn boss_submission_rejects_legacy_employee_kinds() {
+fn boss_submission_requires_a_current_role_and_actor_outcome() {
     use waku_protocol::boss::BossOperation;
 
     let root = std::env::temp_dir().join(format!("waku-legacy-summon-{}", Uuid::new_v4()));
@@ -21194,12 +21156,13 @@ fn boss_submission_rejects_legacy_employee_kinds() {
         if let Some(goal) = goal {
             request["workGoal"] = goal.into();
         }
-        let operation: BossOperation = serde_json::from_value(request).unwrap();
-        let error = backend
-            .submit_boss_operation(Some(boss), operation, &EventSink::detached())
-            .unwrap_err();
-        assert!(error.to_string().contains("Use boss assist or boss act."));
+        assert!(serde_json::from_value::<BossOperation>(request).is_err());
     }
+    let actor = summon_op(&backend, &root, "Build", ProviderKind::Codex, None);
+    let error = backend
+        .submit_boss_operation(Some(boss), actor, &EventSink::detached())
+        .unwrap_err();
+    assert!(error.to_string().contains("an Actor requires an outcome"));
     let script = r#"op(#{type:"summon", jobTitle:"Legacy job", prompt:"Do work", project:"/repo"})"#;
     let error = backend
         .submit_boss_operation(
@@ -21208,7 +21171,7 @@ fn boss_submission_rejects_legacy_employee_kinds() {
             &EventSink::detached(),
         )
         .unwrap_err();
-    assert!(error.to_string().contains("Use boss assist or boss act."));
+    assert!(error.to_string().contains("workGoal"), "{error:#}");
     assert!(backend.boss.document().employees.is_empty());
     remove_tree(root);
 }

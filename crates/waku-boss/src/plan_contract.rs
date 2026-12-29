@@ -655,7 +655,7 @@ mod tests {
                     "Contract fixture".into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap();

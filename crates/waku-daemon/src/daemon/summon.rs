@@ -1703,13 +1703,6 @@ impl WakuBackend {
                 "an Assistant cannot adopt a worktree or have Boss authority"
             );
         }
-        if work_goal == EmployeeGoal::Actor {
-            anyhow::ensure!(
-                outcome_id.is_some() || new_outcome.is_some(),
-                "an Actor requires an outcome"
-            );
-            anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
-        }
         let existing = workspace == Some(AgentWorkspace::Existing);
         anyhow::ensure!(
             !existing || assistant,

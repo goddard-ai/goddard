@@ -231,14 +231,19 @@ impl WakuBackend {
         events: &EventSink,
     ) -> anyhow::Result<waku_protocol::boss::BossResult> {
         use waku_protocol::boss::{BossOperation, EmployeeGoal};
-        if matches!(
-            &operation,
-            BossOperation::Summon {
-                work_goal: EmployeeGoal::Errand | EmployeeGoal::Goal,
-                ..
-            }
-        ) {
-            bail!("new errands and goals are retired. Use boss assist or boss act.");
+        if let BossOperation::Summon {
+            work_goal: EmployeeGoal::Actor,
+            outcome_id,
+            new_outcome,
+            group_id,
+            ..
+        } = &operation
+        {
+            anyhow::ensure!(
+                outcome_id.is_some() || new_outcome.is_some(),
+                "an Actor requires an outcome"
+            );
+            anyhow::ensure!(group_id.is_none(), "use an outcome chain to group Actors");
         }
         self.handle_boss_operation(caller, operation, events)
     }

@@ -562,14 +562,7 @@ impl WakuBackend {
                 return self.boss.completion_report_delivered(id);
             }
         }
-        // The work kind the summon fixed decides whether a clean finish
-        // reports: an errand's lands with the supervisor (escalating to
-        // the boss when the supervisor cannot take prompts), while a
-        // unlinked goal's stays silent — the record lists on the client's
-        // Goals page instead. Approved plan work always wakes its supervisor
-        // with the durable queue so it can review and advance the chain.
-        // An interruption reports for either kind, and so does a settle
-        // that left prompts parked or an ask unanswered.
+        // Include the remaining queue when an interruption or blocker wakes the supervisor.
         // A cancelled record expired on a supervisor's stop — intentional,
         // already visible on the record, and not a failure. It never wakes
         // the supervisor: whoever stopped it already knows.
@@ -583,17 +576,12 @@ impl WakuBackend {
         } else {
             false
         };
-        // A linked assignment's success semantics sit above the work-kind
-        // switch: an ordinary success always hands off with its intent, a
-        // completion conflict always reports, and an accepted finish is
-        // silent even when the kind or settings would report.
         let reports = !employee.cancelled
             && !matches!(assignment_finish, crate::boss::AssignmentFinish::Completed)
             && (matches!(
                 assignment_finish,
-                crate::boss::AssignmentFinish::Handoff { .. }
-                    | crate::boss::AssignmentFinish::Conflict { .. }
-            ) || employee.work_goal == waku_protocol::boss::EmployeeGoal::Errand
+                crate::boss::AssignmentFinish::Conflict { .. }
+            )
                 || continuation.is_some()
                 || blocker_needs_report
                 || failed
@@ -672,16 +660,6 @@ impl WakuBackend {
                 " Its transcript index follows. Read relevant turns using goddard-agent boss transcript {session_id} --turn N.\n\n{body}"
             ));
             match &assignment_finish {
-                crate::boss::AssignmentFinish::Handoff { id, intent } => {
-                    let outcome_id = employee
-                        .assignment
-                        .as_ref()
-                        .map(|assignment| assignment.outcome_id)
-                        .unwrap_or_default();
-                    prompt.push_str(&format!(
-                        "\n\nOutcome handoff {id} is pending — the assignment served outcome {outcome_id}. Planned after success: \"{intent}\" Resolve it explicitly with goddard-agent boss script --text 'op(#{{type:\"resolveHandoff\", outcome:\"{outcome_id}\", handoff:\"{id}\", decision:#{{type:\"assign\", assignment:\"<employee sessionId>\"}} | #{{type:\"dismiss\"}} | #{{type:\"completeOutcome\", evidence:\"...\"}})' — reading this report does not settle it."
-                    ));
-                }
                 crate::boss::AssignmentFinish::Conflict { reason } => {
                     let outcome_id = employee
                         .assignment

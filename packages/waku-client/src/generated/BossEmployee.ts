@@ -23,12 +23,11 @@ number?: number,
  */
 controllerId?: string, sessionId: string, supervisorId: string, identity: BossIdentity, jobTitle: string, personaId: string,
 /**
- * The work kind fixed at summon; records written before it existed
- * deserialize as `Errand`.
+ * The employee role fixed at summon.
  */
 workGoal: EmployeeGoal,
 /**
- * Unix timestamp of the summon — the Goals page's started time.
+ * Unix timestamp of the summon.
  * `None` on records older than the field.
  */
 createdAt?: number | null,

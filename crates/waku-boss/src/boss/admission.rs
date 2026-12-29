@@ -1032,7 +1032,7 @@ mod tests {
                     title.into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap()
@@ -1158,7 +1158,7 @@ mod tests {
                 "Job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -1261,7 +1261,7 @@ mod tests {
                 "Job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

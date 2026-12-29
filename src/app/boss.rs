@@ -864,8 +864,7 @@ struct WireBossBucket {
     purpose: String,
 }
 
-/// A Goals panel section, in display order. Only `EmployeeGoal::Goal`
-/// records reach these lists — errands never appear in the tab.
+/// A Tasks panel section in display order.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum BossGoalSection {
     Pending,
@@ -3676,9 +3675,7 @@ fn lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// 1-based admission order among the daemon's queued employees — errands
-/// included, so a goal's neutral wait detail accounts for the hidden work
-/// ahead of it without revealing a position number.
+/// Admission order includes all queued employees, even those hidden by filters.
 fn boss_queue_ranks(state: &BossState) -> HashMap<Uuid, usize> {
     let mut queued: Vec<&waku_protocol::boss::BossEmployee> = state
         .employees

@@ -2067,7 +2067,7 @@ mod tests {
                 title.into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -2240,7 +2240,7 @@ mod tests {
                 "Ledger audit".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -2276,7 +2276,7 @@ mod tests {
                 "Reconcile the books".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

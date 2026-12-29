@@ -30,8 +30,9 @@ The sidebar may use simpler labels, but must preserve that distinction.
   the runtime, settle any remaining turn, and clear queued prompts. Thus live
   `idle` after completion is normally a short handoff before expiry, not a
   durable employee waiting room. Prompting revives an expired record and
-  clears its blocker. Expired errands retire after one hour; goals are exempt.
-  Retirement removes the employee record but preserves the task transcript.
+  clears its blocker. Assistants and Actors retire an hour after expiry unless
+  flagged for attention. Retirement starts the three-day archive and 30-day
+  deletion windows. Older employee roles load as Actors.
 - The [`sidebar`](../../src/app/boss.rs) groups employees using expiry, but its
   row indicator uses client SessionStatus: spinner for Connecting/Working,
   hourglass for Background, alert for Waiting, failure icon for Failed, and
@@ -101,7 +102,7 @@ should convey wait reason and duration without requiring animation or hover.
 Acceptance checks for a future implementation: a silent foreground tool and
 a parked background command remain in-turn; permission/input is distinct;
 completion proceeds Ready → expired; a new prompt revives; late old-runtime
-events cannot resurrect activity; restart records interruption; errands retire
-after one hour while goals retain their records. Run these across provider
+events cannot resurrect activity; restart records interruption; both roles retire
+after one hour unless flagged for attention. Run these across provider
 event adapters and check matching `view`/roster results. This analysis makes
 no runtime or UI changes and does not reproduce the reported lock.

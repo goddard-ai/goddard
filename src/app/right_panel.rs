@@ -4507,7 +4507,7 @@ mod tests {
             },
             job_title: "Reviewer".into(),
             persona_id: Uuid::new_v4(),
-            work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+            work_goal: waku_protocol::boss::EmployeeGoal::Actor,
             created_at: Some(100),
             icon: None,
             permissions: Default::default(),

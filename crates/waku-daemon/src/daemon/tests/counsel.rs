@@ -1171,7 +1171,7 @@ fn counsel_clear_replaces_only_its_own_conversation_and_waits_for_resume() {
         "Disposable employee".into(),
         None,
         false,
-        waku_protocol::boss::EmployeeGoal::Errand,
+        waku_protocol::boss::EmployeeGoal::Actor,
         None,
     ).unwrap();
     let employee_id = employee.session_id;

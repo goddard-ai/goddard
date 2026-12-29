@@ -48,7 +48,7 @@ fn employee_names_reserve_leadership_names_across_restart_and_rename() {
             "Release checks".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -218,7 +218,7 @@ fn employee_summon_batch_names_are_distinct_across_a_restart() {
             "One".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -233,7 +233,7 @@ fn employee_summon_batch_names_are_distinct_across_a_restart() {
             "Two".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -248,7 +248,7 @@ fn employee_summon_batch_names_are_distinct_across_a_restart() {
                 format!("Job {index}"),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -340,7 +340,7 @@ fn boss_can_set_and_clear_employee_icon_override() {
                 },
                 job_title: "Research".into(),
                 persona_id: state.personas[0].id,
-                work_goal: EmployeeGoal::Errand,
+                work_goal: EmployeeGoal::Actor,
                 created_at: None,
                 icon: None,
                 permissions: PersonaPermissions::default(),
@@ -560,7 +560,7 @@ fn summon_icon_snapshots_the_resolved_explicit_choice() {
             "Research".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -574,7 +574,7 @@ fn summon_icon_snapshots_the_resolved_explicit_choice() {
             "Research".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             Some(CustomCommandIcon::FolderSearch),
         )
         .unwrap();
@@ -592,7 +592,7 @@ fn summon_icon_snapshots_the_resolved_explicit_choice() {
             "Research".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -613,7 +613,7 @@ fn summon_icon_snapshots_the_resolved_explicit_choice() {
                 "Research".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 Some(CustomCommandIcon::Bot),
             )
             .is_err()
@@ -674,7 +674,7 @@ fn deliverable_policy_reaches_existing_personas_and_supervisor_reports_stay_inte
             "Investigator".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -726,7 +726,7 @@ fn employees_can_read_only_pinned_documents_and_cannot_mutate_personas() {
                 },
                 job_title: "Release".into(),
                 persona_id: state.personas[0].id,
-                work_goal: EmployeeGoal::Errand,
+                work_goal: EmployeeGoal::Actor,
                 created_at: None,
                 icon: None,
                 permissions: PersonaPermissions {
@@ -880,7 +880,7 @@ fn every_employee_reads_plans_regardless_of_persona() {
                     },
                     job_title: "Employee".into(),
                     persona_id,
-                    work_goal: EmployeeGoal::Errand,
+                    work_goal: EmployeeGoal::Actor,
                     created_at: None,
                     icon: None,
                     permissions: PersonaPermissions::default(),
@@ -1039,7 +1039,7 @@ fn delegation_cannot_expand_grants_and_expired_employees_cannot_delegate() {
             "Release".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1069,7 +1069,7 @@ fn delegation_cannot_expand_grants_and_expired_employees_cannot_delegate() {
             "Child".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1109,7 +1109,7 @@ fn delegation_cannot_expand_grants_and_expired_employees_cannot_delegate() {
                 "Again".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None
             )
             .is_err()
@@ -1147,7 +1147,7 @@ fn summon_overrides_replace_persona_grants_and_stay_clamped_for_employees() {
                 ..Default::default()
             }),
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1173,7 +1173,7 @@ fn summon_overrides_replace_persona_grants_and_stay_clamped_for_employees() {
                 ..Default::default()
             }),
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1250,7 +1250,7 @@ fn boss_authority_is_summon_scoped_unclamped_and_nonpersistent() {
             "Plain".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1278,7 +1278,7 @@ fn boss_authority_is_summon_scoped_unclamped_and_nonpersistent() {
                 "Claim".into(),
                 None,
                 true,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .is_err()
@@ -1295,7 +1295,7 @@ fn boss_authority_is_summon_scoped_unclamped_and_nonpersistent() {
                 ..Default::default()
             }),
             true,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1331,7 +1331,7 @@ fn boss_authority_is_summon_scoped_unclamped_and_nonpersistent() {
                 ..Default::default()
             }),
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1346,7 +1346,7 @@ fn boss_authority_is_summon_scoped_unclamped_and_nonpersistent() {
                 "Heir".into(),
                 None,
                 true,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .is_err()
@@ -1403,7 +1403,7 @@ fn boss_authority_summon_reaches_the_employee_prompt() {
             "Deputy".into(),
             None,
             true,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1414,7 +1414,7 @@ fn boss_authority_summon_reaches_the_employee_prompt() {
             "Plain".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1451,7 +1451,7 @@ fn employee_job_titles_and_human_names_survive_legacy_migration() {
             "Release engineer".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1491,7 +1491,7 @@ fn employee_job_titles_and_human_names_survive_legacy_migration() {
         "migration draws a fresh name from the rotation: {migrated_name}"
     );
     let operation: BossOperation = serde_json::from_value(serde_json::json!({
-        "type": "summon", "personaId": persona, "name": "Release engineer",
+        "type": "summon", "workGoal": "actor", "personaId": persona, "name": "Release engineer",
         "prompt": "Check release", "project": "/project"
     }))
     .unwrap();
@@ -1603,7 +1603,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
                 },
                 job_title: "Release".into(),
                 persona_id: state.personas[0].id,
-                work_goal: EmployeeGoal::Errand,
+                work_goal: EmployeeGoal::Actor,
                 created_at: None,
                 icon: None,
                 permissions: PersonaPermissions::default(),
@@ -2300,7 +2300,7 @@ fn deliverable_copies_directories_while_reference_keeps_a_live_path() {
 #[test]
 fn summon_accepts_an_optional_worktree_workspace() {
     let operation: BossOperation = serde_json::from_value(serde_json::json!({
-        "type": "summon", "personaId": Uuid::nil(), "jobTitle": "Review",
+        "type": "summon", "workGoal": "actor", "personaId": Uuid::nil(), "jobTitle": "Review",
         "prompt": "Check the diff", "project": "/project",
         "workspace": "worktree", "baseBranch": "main"
     }))
@@ -2309,7 +2309,7 @@ fn summon_accepts_an_optional_worktree_workspace() {
         matches!(operation, BossOperation::Summon { workspace: Some(waku_protocol::AgentWorkspace::Worktree), base_branch: Some(branch), .. } if branch == "main")
     );
     let operation: BossOperation = serde_json::from_value(serde_json::json!({
-        "type": "summon", "personaId": Uuid::nil(), "jobTitle": "Review",
+        "type": "summon", "workGoal": "actor", "personaId": Uuid::nil(), "jobTitle": "Review",
         "prompt": "Check the diff", "project": "/project"
     }))
     .unwrap();
@@ -2328,7 +2328,7 @@ fn summon_icon_field_parses_and_rejects_unknown_identifiers() {
     // Omitted and null both mean "no override" on the wire.
     for extra in [serde_json::json!({}), serde_json::json!({ "icon": null })] {
         let mut payload = serde_json::json!({
-            "type": "summon", "personaId": Uuid::nil(), "jobTitle": "Review",
+            "type": "summon", "workGoal": "actor", "personaId": Uuid::nil(), "jobTitle": "Review",
             "prompt": "Check the diff", "project": "/project"
         });
         payload
@@ -2342,7 +2342,7 @@ fn summon_icon_field_parses_and_rejects_unknown_identifiers() {
         ));
     }
     let operation: BossOperation = serde_json::from_value(serde_json::json!({
-        "type": "summon", "personaId": Uuid::nil(), "jobTitle": "Review",
+        "type": "summon", "workGoal": "actor", "personaId": Uuid::nil(), "jobTitle": "Review",
         "prompt": "Check the diff", "project": "/project", "icon": "eye"
     }))
     .unwrap();
@@ -2356,7 +2356,7 @@ fn summon_icon_field_parses_and_rejects_unknown_identifiers() {
     // An unknown identifier fails deserialization, so no summon runs.
     assert!(
         serde_json::from_value::<BossOperation>(serde_json::json!({
-            "type": "summon", "personaId": Uuid::nil(), "jobTitle": "Review",
+            "type": "summon", "workGoal": "actor", "personaId": Uuid::nil(), "jobTitle": "Review",
             "prompt": "Check the diff", "project": "/project", "icon": "banana"
         }))
         .is_err()
@@ -2554,7 +2554,7 @@ fn employee_rename_and_avatar_regeneration_are_owner_only() {
                 },
                 job_title: "Release engineer".into(),
                 persona_id: state.personas[0].id,
-                work_goal: EmployeeGoal::Errand,
+                work_goal: EmployeeGoal::Actor,
                 created_at: None,
                 icon: None,
                 permissions: PersonaPermissions::default(),

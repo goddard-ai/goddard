@@ -50,4 +50,4 @@ Building and Helping reuse the former Outcomes and Errands disclosure tokens,
 respectively, so existing collapse choices survive. Employees has its own saved
 collapse state and finished-tail reveal counter. All three groups preserve
 row status, attention markers, archive filtering, and the existing finished-tail
-fold. `workGoal` continues to own legacy reporting and retention independently.
+fold. `workGoal` selects Assistant or Actor reporting. Both roles use the same retirement schedule.

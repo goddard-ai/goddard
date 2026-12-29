@@ -2807,7 +2807,7 @@ mod tests {
             "Release reviewer".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         ).unwrap();
         let employee_id = employee.session_id;

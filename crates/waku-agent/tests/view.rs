@@ -205,7 +205,7 @@ fn boss_view_defaults_to_a_digest_and_serves_named_slices() {
                 "Review the CLI".into(),
                 None,
                 false,
-                waku_protocol::boss::EmployeeGoal::Errand,
+                waku_protocol::boss::EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

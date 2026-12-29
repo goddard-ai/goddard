@@ -215,7 +215,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -312,7 +312,7 @@ mod tests {
                     },
                     job_title: "Super".into(),
                     persona_id: state.personas[0].id,
-                    work_goal: EmployeeGoal::Errand,
+                    work_goal: EmployeeGoal::Actor,
                     created_at: None,
                     icon: None,
                     permissions: PersonaPermissions::default(),

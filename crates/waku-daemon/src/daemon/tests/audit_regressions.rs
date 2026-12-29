@@ -40,7 +40,7 @@ fn audit_failed_resume_preserves_parked_prompts() {
             "replacement".into(),
             None,
             false,
-            waku_protocol::boss::EmployeeGoal::Errand,
+            waku_protocol::boss::EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -88,26 +88,22 @@ fn audit_completion_delivery_retries_with_the_same_message_identity() {
     let (backend, supervisor, employee_id, parent, _) = employee_finish_fixture(&root);
     backend
         .boss
-        .set_employee_goal(employee_id, waku_protocol::boss::EmployeeGoal::Errand)
-        .unwrap();
-    backend
-        .boss
         .begin_finishing(
             employee_id,
             false,
             false,
-            waku_protocol::boss::ExpiryCause::Finished,
+            waku_protocol::boss::ExpiryCause::Restarted,
         )
         .unwrap();
     let completion = backend
         .boss
         .complete_expiry_with_report(
             employee_id,
-            waku_protocol::boss::EmployeeExpiry::settle(waku_protocol::boss::ExpiryCause::Finished),
+            waku_protocol::boss::EmployeeExpiry::settle(waku_protocol::boss::ExpiryCause::Restarted),
             "transcript index".into(),
             false,
             "done".into(),
-            EmployeeSettle::TurnFinished,
+            EmployeeSettle::Restarted,
         )
         .unwrap();
     let report_id = completion.report_id.unwrap();

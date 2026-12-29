@@ -136,9 +136,6 @@ for name in ['BossOperation', 'EmployeeControl', 'MemoryOperation', 'PersonaDefa
                     depth -= 1
                 j += 1
             patch_obj(variant, enum_source[i:j - 1])
-for variant in defs['BossOperation']['anyOf']:
-    if variant['properties']['type']['const'] == 'summon':
-        variant['properties']['workGoal']['default'] = 'errand'
 for name, schema in defs.items():
     if schema.get('type') != 'object':
         continue

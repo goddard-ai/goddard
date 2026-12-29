@@ -91,8 +91,7 @@ permissions: PermissionOverrides | null,
  */
 bossAuthority: boolean,
 /**
- * New submissions must specify `assistant` or `actor`. The legacy
- * default remains decodable so the daemon can return migration guidance.
+ * New submissions must specify `assistant` or `actor`.
  */
 workGoal: EmployeeGoal,
 /**

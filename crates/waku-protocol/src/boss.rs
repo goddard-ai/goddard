@@ -868,19 +868,24 @@ impl PersonaInstructionLayer {
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum EmployeeGoal {
-    /// The supervisor needs the completion — it chains into the next job
-    /// or the human's attention — so the finish delivers the employee's
-    /// transcript index as a report.
-    #[default]
-    Errand,
-    /// Fire-and-forget work: the finish prompts nobody. The record stays
-    /// on the daemon's roster past the one-hour retirement window so the
-    /// client's Goals page can list it.
-    Goal,
     /// Read-only work that answers a human prompt in the Boss transcript.
     Assistant,
-    /// Outcome-bound work whose progress and completion are shown as events.
+    /// Work whose progress and completion are shown as events.
+    #[default]
     Actor,
+}
+
+/// Only stored employees and historical transcript cards accept the old
+/// role names. Both could perform work, unlike a question-only Assistant.
+pub(crate) fn stored_employee_goal<'de, D>(deserializer: D) -> Result<EmployeeGoal, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = String::deserialize(deserializer)?;
+    match value.as_str() {
+        "errand" | "goal" => Ok(EmployeeGoal::Actor),
+        _ => EmployeeGoal::deserialize(serde::de::value::StrDeserializer::new(&value)),
+    }
 }
 
 /// Where an employee sits in the summon queue's admission lifecycle.
@@ -1570,11 +1575,10 @@ pub struct BossEmployee {
     #[serde(default)]
     pub job_title: String,
     pub persona_id: Uuid,
-    /// The work kind fixed at summon; records written before it existed
-    /// deserialize as `Errand`.
-    #[serde(default)]
+    /// The employee role fixed at summon.
+    #[serde(default, deserialize_with = "stored_employee_goal")]
     pub work_goal: EmployeeGoal,
-    /// Unix timestamp of the summon — the Goals page's started time.
+    /// Unix timestamp of the summon.
     /// `None` on records older than the field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<u64>,
@@ -3679,9 +3683,7 @@ pub enum BossOperation {
         /// and does not survive re-admission.
         #[serde(default)]
         boss_authority: bool,
-        /// New submissions must specify `assistant` or `actor`. The legacy
-        /// default remains decodable so the daemon can return migration guidance.
-        #[serde(default)]
+        /// New submissions must specify `assistant` or `actor`.
         work_goal: EmployeeGoal,
         /// Icon for this employee — overrides the persona's icon for this
         /// summon only. `None` inherits the persona default; when neither
@@ -4706,7 +4708,7 @@ mod tests {
     #[test]
     fn summon_and_set_permissions_decode_grant_overrides() {
         let summon: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Verifier",
             "prompt": "Check the build",
@@ -4724,24 +4726,7 @@ mod tests {
                     && overrides.integration_ids.is_none()
                     && reasoning_effort.as_deref() == Some("high")
                     && boss_authority
-                    // An omitted kind is an assignment: its finish reports.
-                    && work_goal == super::EmployeeGoal::Errand
-        ));
-        let goal: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
-            "personaId": "00000000-0000-0000-0000-000000000001",
-            "jobTitle": "Watcher",
-            "prompt": "Watch the queue",
-            "project": "/project",
-            "workGoal": "goal"
-        }))
-        .unwrap();
-        assert!(matches!(
-            goal,
-            super::BossOperation::Summon {
-                work_goal: super::EmployeeGoal::Goal,
-                ..
-            }
+                    && work_goal == super::EmployeeGoal::Actor
         ));
         let action: EmployeeControl = serde_json::from_value(serde_json::json!({
             "type": "setPermissions",
@@ -4764,7 +4749,7 @@ mod tests {
         );
         assert!(
             serde_json::from_value::<super::BossOperation>(serde_json::json!({
-                "type": "summon",
+                "type": "summon", "workGoal": "actor",
                 "jobTitle": "T",
                 "prompt": "P",
                 "project": "/project",
@@ -4893,7 +4878,7 @@ mod tests {
     #[test]
     fn plan_tag_and_retag_operations_decode_camel_case_payloads() {
         let summon: super::BossOperation = serde_json::from_value(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Worker",
             "prompt": "Do work",
@@ -4996,7 +4981,7 @@ mod tests {
     #[test]
     fn boss_operations_reject_unknown_fields() {
         let error = serde_json::from_value::<super::BossOperation>(serde_json::json!({
-            "type": "summon",
+            "type": "summon", "workGoal": "actor",
             "personaId": "00000000-0000-0000-0000-000000000001",
             "jobTitle": "Worker",
             "prompt": "Do work",

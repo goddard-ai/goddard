@@ -6,7 +6,7 @@ use super::*;
 use anyhow::bail;
 use uuid::Uuid;
 use waku_protocol::boss::{
-    BossEmployee, EmployeeExpiry, EmployeeGoal, EmployeeLifecycle, EmployeeSettle, ExpiryCause,
+    BossEmployee, EmployeeExpiry, EmployeeLifecycle, EmployeeSettle, ExpiryCause,
     INTERRUPTION_HISTORY_CAP, InterruptionRecord, WaveMemberOutcome,
 };
 
@@ -19,7 +19,6 @@ pub struct EmployeeCompletion {
 }
 
 const EMPLOYEE_RETIREMENT_SECONDS: u64 = 60 * 60;
-const GOAL_RETIREMENT_SECONDS: u64 = 24 * 60 * 60;
 
 impl BossService {
     pub fn set_employee_expired_at(&self, session_id: Uuid, at: u64) -> anyhow::Result<()> {
@@ -539,7 +538,7 @@ impl BossService {
         })
     }
 
-    /// Remove expired errands after one hour and goals after 24 hours.
+    /// Retire expired employees after one hour.
     /// Their task sessions and retired roster records remain available,
     /// including full transcripts and supervisor-driven resurrection.
     pub fn retire_expired(&self, now: u64) -> anyhow::Result<Vec<BossEmployee>> {
@@ -553,12 +552,7 @@ impl BossService {
                 && employee
                     .expired_at
                     .and_then(|expired_at| now.checked_sub(expired_at))
-                    .is_some_and(|age| match employee.work_goal {
-                        EmployeeGoal::Errand | EmployeeGoal::Assistant | EmployeeGoal::Actor => {
-                            age >= EMPLOYEE_RETIREMENT_SECONDS
-                        }
-                        EmployeeGoal::Goal => age > GOAL_RETIREMENT_SECONDS,
-                    })
+                    .is_some_and(|age| age >= EMPLOYEE_RETIREMENT_SECONDS)
         };
         // Earlier versions recorded completion only. Give existing history
         // a full retention window starting on the first upgraded sweep.
@@ -625,8 +619,7 @@ pub(super) fn restart_interrupted(employee: &BossEmployee) -> bool {
 mod tests {
     use super::*;
     use std::fs;
-    use waku_protocol::boss::BossOperation;
-    use waku_protocol::boss::SummonTicket;
+    use waku_protocol::boss::{BossOperation, EmployeeGoal, SummonTicket};
     use waku_protocol::model::ProviderKind;
 
     /// The settle path drains rather than cutting a live turn: while the
@@ -654,7 +647,7 @@ mod tests {
                     title.into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap();
@@ -764,7 +757,7 @@ mod tests {
                     title.into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .unwrap()
@@ -847,7 +840,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -951,7 +944,7 @@ mod tests {
                 "Review".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -978,7 +971,7 @@ mod tests {
                 "New job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -994,70 +987,6 @@ mod tests {
             error.contains("name has been reused; summon a new employee"),
             "{error}"
         );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    /// Goals stay visible for a day, then retire durably without losing
-    /// the supervisor's ability to resume their task.
-    #[test]
-    fn finished_goals_retire_only_after_24_hours() {
-        let root = std::env::temp_dir().join(format!("boss-goal-{}", Uuid::new_v4()));
-        let service = BossService::open(root.clone()).unwrap();
-        let boss = Uuid::new_v4();
-        service
-            .update(|state| {
-                state.session_id = Some(boss);
-                Ok(())
-            })
-            .unwrap();
-        let state = service.document();
-        let employee = service
-            .prepare_employee(
-                boss,
-                Some(state.personas[0].id),
-                "Watch".into(),
-                None,
-                false,
-                EmployeeGoal::Goal,
-                None,
-            )
-            .unwrap();
-        let session_id = employee.session_id;
-        service
-            .update(|state| {
-                state.employees.push(employee);
-                Ok(())
-            })
-            .unwrap();
-        service.expire(session_id).unwrap();
-        service
-            .update(|state| {
-                state.employees[0].expired_at = Some(100);
-                Ok(())
-            })
-            .unwrap();
-
-        assert!(
-            service
-                .retire_expired(100 + 23 * 60 * 60)
-                .unwrap()
-                .is_empty()
-        );
-        assert!(service.is_employee(session_id));
-        assert!(
-            service
-                .retire_expired(100 + 24 * 60 * 60)
-                .unwrap()
-                .is_empty()
-        );
-        let retired = service.retire_expired(101 + 24 * 60 * 60).unwrap();
-        assert_eq!(retired.len(), 1);
-        assert_eq!(retired[0].session_id, session_id);
-        assert!(!service.is_employee(session_id));
-        let restored = BossService::open(root.clone()).unwrap();
-        assert!(!restored.is_employee(session_id));
-        assert!(restored.resurrect(session_id).unwrap());
-        assert!(restored.is_employee(session_id));
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -1079,7 +1008,7 @@ mod tests {
                 "Audit".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

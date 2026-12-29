@@ -555,19 +555,6 @@ impl BossService {
         })
     }
 
-    pub fn set_employee_goal(&self, session_id: Uuid, goal: EmployeeGoal) -> anyhow::Result<()> {
-        self.update(|state| {
-            if let Some(employee) = state
-                .employees
-                .iter_mut()
-                .find(|employee| employee.session_id == session_id)
-            {
-                employee.work_goal = goal;
-            }
-            Ok(())
-        })
-    }
-
     pub fn set_plan_finalized_at(&self, session_id: Uuid, at: u64) -> anyhow::Result<()> {
         self.update(|state| {
             if let Some(plan) = state
@@ -1951,13 +1938,7 @@ impl BossService {
             }
         }).unwrap_or_default();
         let role = if let Some(employee) = employee {
-            // The kind the summon fixed decides what the finish does —
-            // an assignment reports to its supervisor while a goal lands on
-            // the human's Goals page without prompting anyone.
             let finish = match employee.work_goal {
-                EmployeeGoal::Errand => {
-                    "Finishing delivers your transcript index to your supervisor — keep your final turns self-contained since that is what it reads — and do not expect a reply."
-                }
                 EmployeeGoal::Assistant if employee.assistant_full_access() => {
                     "Answer the human's request in your final response. Your answer appears in Boss Chat. \
                      The originating send selected Full access, so Codex can run commands without sandbox or approval prompts. \
@@ -1978,9 +1959,6 @@ impl BossService {
                 }
                 EmployeeGoal::Actor => {
                     "Advance your assigned outcome. Record substantive results and failures in your final response. Keep routine coordination in the employee transcript. Report actionable blockers that require supervisor or human intervention."
-                }
-                EmployeeGoal::Goal => {
-                    "Finishing is silent — your outcome lands on the human's Goals page without prompting anyone, so do not expect a reply."
                 }
             };
             let boss_authority = if employee.boss_authority {

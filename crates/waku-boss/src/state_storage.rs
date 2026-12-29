@@ -257,7 +257,7 @@ mod tests {
                 "Historical assignment".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -269,7 +269,9 @@ mod tests {
         let mut state = service.document();
         state.retired_employees = Arc::new(vec![employee]);
         drop(service);
-        fs::write(root.join("boss.json"), serde_json::to_vec(&state).unwrap()).unwrap();
+        let mut legacy = serde_json::to_value(&state).unwrap();
+        legacy["retiredEmployees"][0]["workGoal"] = "errand".into();
+        fs::write(root.join("boss.json"), serde_json::to_vec(&legacy).unwrap()).unwrap();
         id
     }
 
@@ -286,6 +288,9 @@ mod tests {
             fs::metadata(root.join("boss.json")).unwrap().len()
                 < fs::metadata(&history).unwrap().len()
         );
+        let migrated: serde_json::Value =
+            serde_json::from_slice(&fs::read(&history).unwrap()).unwrap();
+        assert_eq!(migrated[0]["workGoal"], "actor");
         let original_time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
         fs::File::options()
             .write(true)

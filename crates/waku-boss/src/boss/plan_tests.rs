@@ -389,7 +389,7 @@ fn a_planning_supervisor_takes_reports_while_active() {
             "Job".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -534,7 +534,7 @@ fn plan_continuation_preserves_order_and_requires_review_after_restart() {
             "Build".into(),
             None,
             false,
-            EmployeeGoal::Goal,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -904,7 +904,7 @@ fn set_employee_plan_retags_relinks_and_clears() {
             "Job".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1009,7 +1009,7 @@ fn plan_groups_list_open_plans_by_child_activity() {
                 "Job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -1038,7 +1038,7 @@ fn plan_groups_list_open_plans_by_child_activity() {
                 "Other".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

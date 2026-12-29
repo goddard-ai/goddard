@@ -800,7 +800,7 @@ mod tests {
             },
             job_title: "Engineer".into(),
             persona_id: Uuid::new_v4(),
-            work_goal: EmployeeGoal::Errand,
+            work_goal: EmployeeGoal::Actor,
             created_at: None,
             icon: None,
             permissions: PersonaPermissions::default(),

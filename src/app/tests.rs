@@ -13082,7 +13082,7 @@ mod live_employee_approvals {
             },
             job_title: job_title.into(),
             persona_id: Uuid::new_v4(),
-            work_goal: waku_client::boss::EmployeeGoal::Errand,
+            work_goal: waku_client::boss::EmployeeGoal::Actor,
             created_at: Some(1),
             icon: None,
             permissions: Default::default(),

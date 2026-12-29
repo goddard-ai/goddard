@@ -122,7 +122,7 @@ function employee(overrides: Partial<BossEmployee> = {}): BossEmployee {
     identity: { id: "emp-1", name: "Owen", avatarSeed: "seed", avatarStyle: "diceBear" as const },
     jobTitle: "U0",
     personaId: "persona-1",
-    workGoal: "errand",
+    workGoal: "actor",
     assignmentKind: "implementation",
     permissions: {
       bucketIds: [],

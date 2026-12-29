@@ -299,7 +299,7 @@ fn boss_employee_fixture(
         },
         job_title: job_title.into(),
         persona_id: Uuid::new_v4(),
-        work_goal: waku_protocol::boss::EmployeeGoal::Errand,
+        work_goal: waku_protocol::boss::EmployeeGoal::Actor,
         created_at: Some(unix_time()),
         icon: None,
         permissions: Default::default(),

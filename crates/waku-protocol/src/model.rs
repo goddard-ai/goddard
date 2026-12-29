@@ -3998,7 +3998,7 @@ pub const BOSS_SUMMON_TOOL_NAME: &str = "boss_summon";
 #[serde(rename_all = "camelCase")]
 pub struct BossSummonCard {
     pub session_id: Uuid,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::boss::stored_employee_goal")]
     pub work_goal: crate::boss::EmployeeGoal,
     pub name: String,
     pub avatar_seed: String,
@@ -7270,6 +7270,12 @@ mod tests {
             BossSummonCard::parse(&serde_json::to_string(&card).unwrap()),
             Some(card)
         );
+        let historical = serde_json::json!({
+            "sessionId": session_id, "workGoal": "goal", "name": "Alden", "avatarSeed": "seed-1"
+        });
+        let migrated = BossSummonCard::parse(&historical.to_string()).unwrap();
+        assert_eq!(migrated.session_id, session_id);
+        assert_eq!(migrated.work_goal, crate::boss::EmployeeGoal::Actor);
         // Older markers carried the bare session id, which also seeded the
         // summon-time avatar.
         let legacy = BossSummonCard::parse(&session_id.to_string()).unwrap();

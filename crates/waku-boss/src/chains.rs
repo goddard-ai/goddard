@@ -2723,7 +2723,7 @@ mod tests {
                 "job".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();
@@ -3321,7 +3321,7 @@ mod tests {
                 "Sibling qualification".into(),
                 None,
                 false,
-                EmployeeGoal::Errand,
+                EmployeeGoal::Actor,
                 None,
             )
             .unwrap();

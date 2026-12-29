@@ -48,7 +48,6 @@ pub(super) fn local_access_allowed(goal: EmployeeGoal, ticket: &SummonTicket) ->
             EmployeeGoal::Actor => {
                 ticket.local_write_approved == Some(true) && outside_git(project)
             }
-            _ => false,
         }
 }
 

@@ -698,8 +698,7 @@
               "default": false
             },
             "workGoal": {
-              "$ref": "#/definitions/EmployeeGoal",
-              "default": "errand"
+              "$ref": "#/definitions/EmployeeGoal"
             },
             "icon": {
               "$ref": "#/definitions/CustomCommandIcon"
@@ -768,7 +767,8 @@
             "type",
             "jobTitle",
             "prompt",
-            "project"
+            "project",
+            "workGoal"
           ],
           "additionalProperties": false
         },
@@ -4158,12 +4158,6 @@
     },
     "EmployeeGoal": {
       "anyOf": [
-        {
-          "const": "errand"
-        },
-        {
-          "const": "goal"
-        },
         {
           "const": "assistant"
         },

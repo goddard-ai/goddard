@@ -110,7 +110,7 @@ fn persona_delete_protects_defaults_and_assignment_references() {
             "Use role".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -262,7 +262,7 @@ fn persona_reconciliation_preserves_referenced_seeds_and_custom_settings() {
             "Research".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -521,7 +521,7 @@ fn employee_prompt_composes_specialist_role_over_base() {
             "Researcher".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -587,7 +587,7 @@ fn employee_prompt_composes_base_once_and_optional_custom_role() {
             "Worker".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -598,7 +598,7 @@ fn employee_prompt_composes_base_once_and_optional_custom_role() {
             "Worker".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -609,7 +609,7 @@ fn employee_prompt_composes_base_once_and_optional_custom_role() {
             "Reviewer".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -711,7 +711,7 @@ fn summon_validates_the_role_selection() {
                     "Worker".into(),
                     None,
                     false,
-                    EmployeeGoal::Errand,
+                    EmployeeGoal::Actor,
                     None,
                 )
                 .is_err()
@@ -971,7 +971,7 @@ fn ambiguous_legacy_employee_base_waits_for_the_humans_choice() {
             "Worker".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap_err();
@@ -1013,7 +1013,7 @@ fn ambiguous_legacy_employee_base_waits_for_the_humans_choice() {
             "Worker".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();
@@ -1578,7 +1578,7 @@ fn persona_instruction_layers_match_the_composed_prompt_order() {
             "Cite".into(),
             None,
             false,
-            EmployeeGoal::Errand,
+            EmployeeGoal::Actor,
             None,
         )
         .unwrap();

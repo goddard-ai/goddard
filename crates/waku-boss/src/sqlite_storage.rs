@@ -616,6 +616,60 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn opening_a_database_migrates_legacy_employee_roles_without_changing_grants() {
+        use waku_protocol::boss::EmployeeGoal;
+
+        let root = std::env::temp_dir().join(format!("boss-roles-{}", Uuid::new_v4()));
+        let database = root.join("app.db");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let boss = Uuid::new_v4();
+        service.set_session_id(boss).unwrap();
+        let mut employee = service
+            .prepare_employee(
+                boss,
+                None,
+                "Build".into(),
+                None,
+                false,
+                EmployeeGoal::Actor,
+                None,
+            )
+            .unwrap();
+        employee.permissions.computer_use = true;
+        let id = employee.session_id;
+        let grants = employee.permissions.clone();
+        service.add_employee(employee).unwrap();
+        drop(service);
+
+        let connection = Connection::open(&database).unwrap();
+        for legacy in [Some("goal"), Some("errand"), None] {
+            connection
+                .execute(
+                    "UPDATE boss_records SET data = CASE WHEN ?1 IS NULL
+                        THEN json_remove(data, '$.workGoal')
+                        ELSE json_set(data, '$.workGoal', ?1) END
+                     WHERE collection = 'employees'",
+                    [legacy],
+                )
+                .unwrap();
+            let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+            let migrated = service.employee(id).unwrap();
+            assert_eq!(migrated.work_goal, EmployeeGoal::Actor);
+            assert_eq!(migrated.permissions, grants);
+            let stored: String = connection
+                .query_row(
+                    "SELECT json_extract(data, '$.workGoal') FROM boss_records WHERE collection = 'employees'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(stored, "actor");
+        }
+        drop(connection);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn import_is_atomic_preserves_backup_and_database_is_authoritative() {
         let root = std::env::temp_dir().join(format!("boss-sqlite-{}", Uuid::new_v4()));
         let boss_root = root.join("boss");
