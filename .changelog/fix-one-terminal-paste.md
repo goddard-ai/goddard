@@ -1,0 +1,1 @@
+- Cancel terminal menu pastes and reviewed commands when output changes during the paste-mode check. Menu paste now returns to the live prompt.

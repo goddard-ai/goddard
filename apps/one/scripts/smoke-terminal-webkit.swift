@@ -102,7 +102,17 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                             );
                             const rows = grid.querySelectorAll('.term-scrollback-row').length;
                             const concealed = text.includes('hidden-history') || text.includes('concealed-fixture');
-                            const cleared = window.terminalPreparePaste() === false && window.getSelection().isCollapsed;
+                            const pane = document.getElementById('terminal');
+                            pane.scrollTop = 0;
+                            const untouched = window.terminalPreparePaste() === false &&
+                                !window.getSelection().isCollapsed && pane.scrollTop === 0;
+                            window.terminalInserted(false);
+                            const inserted = window.getSelection().isCollapsed && pane.scrollTop === 0;
+                            window.terminalSelectAll();
+                            window.terminalInserted(true);
+                            const cleared = untouched && inserted && window.getSelection().isCollapsed &&
+                                pane.scrollHeight > pane.clientHeight &&
+                                pane.scrollHeight - pane.scrollTop - pane.clientHeight <= 1;
                             if (window.failDecode) {
                                 // Overflow Ghostty's page budget in a wide pane between paints.
                                 for (let i = 0; i < 16; i++) {

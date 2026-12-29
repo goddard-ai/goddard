@@ -208,11 +208,23 @@ export class TerminalBridge {
     const current = () => this.ready && !this.disposed && !this.exited && epoch !== null &&
       this.inputEpoch === epoch && this.inputRevision === revision
     if (!current()) return null
+    // A PTY can disable bracketed paste without any user input. The renderer
+    // must have consumed the same output we sampled before accepting the text.
+    let sampled: Promise<void> | undefined
     return {
       current,
-      mode: (read: () => Promise<unknown>) => this.checkedMode(epoch, revision, read),
+      mode: async (read: () => Promise<unknown>) => {
+        sampled = undefined
+        const output = this.output
+        const value = await this.checkedMode(epoch, revision, read)
+        if (!current()) return null
+        if (output !== this.output) throw new Error('Terminal output changed. Try again.')
+        sampled = output
+        return value
+      },
       insert: (data: string) => {
         if (!current()) throw new Error('The terminal input changed.')
+        if (sampled !== this.output) throw new Error('Terminal output changed. Try again.')
         this.receive({ type: 'input', data }, epoch)
       },
     }

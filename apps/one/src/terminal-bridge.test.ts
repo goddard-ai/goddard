@@ -758,3 +758,43 @@ for (const scenario of ['success', 'failure', 'no status', 'rejected', 'disconne
     await bridge.close()
   })
 }
+
+test('paste and reviewed commands reject output that overtakes the mode read or insertion', async () => {
+  let output!: (event: unknown) => void
+  const writes: string[] = []
+  const client = {
+    subscribe: (_id: string, _runtime: string, listener: typeof output) => {
+      output = listener
+      return () => {}
+    },
+    request: async () => ({ type: 'ack' }),
+    notify: async ({ data }: { data?: string }) => {
+      if (data) writes.push(atob(data))
+    },
+  } as unknown as WakuClient
+  const bridge = new TerminalBridge(client, 'terminal', undefined, '/work', {
+    write: async () => {},
+    title() {},
+    exit() {},
+    error() {},
+  })
+  bridge.receive({ type: 'ready', cols: 80, rows: 24 })
+  await Bun.sleep(0)
+  const target = bridge.commandTarget(bridge.inputEpoch)!
+  const emit = (data: string) =>
+    output({ event: { kind: 'terminalOutput', payload: { data: btoa(data) } } })
+  await expect(target.mode(async () => {
+    emit('\x1b[?2004l')
+    return true
+  })).rejects.toThrow('output changed')
+  expect(() => target.insert('stale paste')).toThrow('output changed')
+  expect(await target.mode(async () => 'plain')).toBe('plain')
+  emit('\x1b[?1049h')
+  expect(() => target.insert('stale command')).toThrow('output changed')
+  emit('\x1b[?1049l')
+  expect(await target.mode(async () => 'plain')).toBe('plain')
+  target.insert('fresh')
+  await Bun.sleep(0)
+  expect(writes).toEqual(['fresh'])
+  await bridge.close()
+})

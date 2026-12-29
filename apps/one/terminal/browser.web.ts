@@ -27,6 +27,7 @@ declare global {
     terminalFind?: (text: string, step?: number) => void
     terminalSelectAll?: () => void
     terminalPreparePaste?: () => boolean
+    terminalInserted?: (paste: boolean) => void
     terminalMode?: () => string
     terminalCommandContext?: () => string
     terminalRestore?: (text: string) => void
@@ -331,9 +332,10 @@ void (async () => {
       findQuery = text
       find(text, step)
     }
-    window.terminalPreparePaste = () => {
+    window.terminalPreparePaste = () => core.bracketedPaste()
+    window.terminalInserted = (paste) => {
       clearOutputSelection()
-      return core.bracketedPaste()
+      if (paste) container.scrollTop = container.scrollHeight
     }
     window.terminalMode = () =>
       core.usingAltScreen() ? 'alternate' : core.bracketedPaste() ? 'bracketed' : 'plain'

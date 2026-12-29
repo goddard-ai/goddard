@@ -449,7 +449,14 @@ export function TerminalView({
                     return
                   }
                   if (body.type === 'commandOpen' || body.type === 'terminalMenu') {
-                    const input = bridge?.commandTarget(epoch) ?? null
+                    const target = bridge?.commandTarget(epoch)
+                    const input = target ? {
+                      ...target,
+                      insert: (data: string, paste = false) => {
+                        target.insert(data)
+                        void webview.evaluateJavaScript(`window.terminalInserted(${paste})`).catch(() => {})
+                      },
+                    } : null
                     const generate = () => {
                       const owner = commandOwner.current
                       if (!input || !owner.active) return
@@ -473,7 +480,7 @@ export function TerminalView({
                     if (body.type === 'commandOpen') generate()
                     else if (commandOwner.current.active) {
                       setMenu(terminalMenu(body, commandOwner.current.locale, {
-                        input,
+                        input: input && { ...input, insert: data => input.insert(data, true) },
                         active: () => !disposed && commandOwner.current.active,
                         clipboard: () => NSPasteboard.general.string(NSPasteboard_PasteboardType.string),
                         copy: text => One.Clipboard.setString(text),
