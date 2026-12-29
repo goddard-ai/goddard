@@ -4,6 +4,7 @@ import type { SettingsPage } from './palette-settings'
 // Keep keyboard navigation in the same order as the sidebar and result headings.
 export const settingsPageOrder: readonly SettingsPage[] = [
   'general',
+  'appearance',
   'providers',
   'commands',
   'terminal',

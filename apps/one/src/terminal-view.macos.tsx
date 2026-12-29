@@ -12,6 +12,7 @@ import { terminalGridBindings } from './terminal-find-shortcuts'
 import { desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { localServerURL } from './terminal-localhost'
 import { useSnapshot } from 'onyxia/valtio'
+import { desktopTheme, useDesktopTheme } from './appearance-settings'
 import { applyFontAction, desktopFonts } from './desktop-font-store'
 import { One } from 'one'
 import type { AgentSession, CustomCommand, WakuClient } from '@waku/client'
@@ -125,6 +126,12 @@ export function TerminalView({
     void view.evaluateJavaScript('window.terminalConfigureLinks?.(' + options + ',' + localFiles + ')')
       .catch(() => callbacks.current.onError('Could not configure terminal links.'))
   }, [view, rendererReady, modifier, openInMouseMode, localFiles])
+  const theme = useDesktopTheme()
+  useEffect(() => {
+    if (!view || !rendererReady) return
+    void view.evaluateJavaScript('window.terminalSetTheme?.(' + JSON.stringify(theme) + ')')
+      .catch(() => callbacks.current.onError('Could not update terminal colors.'))
+  }, [view, rendererReady, theme])
   const { terminalFontSize } = useSnapshot(desktopFonts)
   useEffect(() => {
     if (!view || !rendererReady) return
@@ -562,11 +569,7 @@ export function TerminalView({
       const html = terminalHtmlWithFont(
         new TextDecoder().decode(data),
         { family: preferences.codeFontFamily, size: desktopFonts.terminalFontSize },
-        {
-          mode: preferences.themeMode,
-          light: preferences.lightPalette,
-          dark: preferences.darkPalette,
-        },
+        desktopTheme.preview ?? desktopTheme.saved,
         terminalGridBindings(desktopShortcutProfile(), desktopTerminalShortcuts()),
       )
       await webview.loadHTMLString(html, null)

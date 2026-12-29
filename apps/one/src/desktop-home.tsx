@@ -117,6 +117,7 @@ import { paletteLineJump } from './palette-file'
 import { syncProjects, type PickerConflict, type SyncResolution } from './palette-sync'
 import { PickerConflictDialog } from './palette-sync-conflict'
 import { readTerminalPreferences, terminalPreferences } from './terminal-settings'
+import { restoreTheme, useDesktopTheme } from './appearance-settings'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
 import { TransferIndicator } from './transfer-indicator'
@@ -1213,6 +1214,7 @@ function DesktopWorkspace() {
     checkpoints,
     followUps: followUps$,
   } = services
+  const theme = useDesktopTheme()
   const fonts = useSnapshot(desktopFonts)
   const transcript = useSnapshot(transcript$)
   const live = useSnapshot(live$)
@@ -1226,6 +1228,9 @@ function DesktopWorkspace() {
   useEffect(() => {
     restoreActionJournal()
     const preferences = readMacDesktopPreferences()
+    restoreTheme(desktopPreferencesOwner, {
+      mode: preferences.themeMode, light: preferences.lightPalette, dark: preferences.darkPalette,
+    }, localStorage)
     suggestedPrompts.restore(desktopPreferencesOwner, preferences.prompts, browserComposerPreferenceStorage())
     suggestions.restore(desktopPreferencesOwner, preferences.suggestions, browserComposerPreferenceStorage())
     titleReviews.restore(desktopPreferencesOwner, preferences.titleRewrites, browserComposerPreferenceStorage())
@@ -1302,14 +1307,14 @@ function DesktopWorkspace() {
   useEffect(() => {
     const root = document.documentElement
     if (!root) return
-    if (desktopPreferences.themeMode === 'system') delete root.dataset.theme
-    else root.dataset.theme = desktopPreferences.themeMode
-    root.dataset.lightPalette = desktopPreferences.lightPalette
-    root.dataset.darkPalette = desktopPreferences.darkPalette
+    if (theme.mode === 'system') delete root.dataset.theme
+    else root.dataset.theme = theme.mode
+    root.dataset.lightPalette = theme.light
+    root.dataset.darkPalette = theme.dark
   }, [
-    desktopPreferences.themeMode,
-    desktopPreferences.lightPalette,
-    desktopPreferences.darkPalette,
+    theme.mode,
+    theme.light,
+    theme.dark,
   ])
 
   useEffect(() => {

@@ -11,9 +11,13 @@ import {
 const storageKey = 'goddard.one.font-sizes.v1'
 export const desktopFonts = proxy({ ...defaultFonts })
 
-export function setTerminalFontSize(size: number) {
-  localStorage.setItem(storageKey, JSON.stringify({ ...desktopFonts, terminalFontSize: size }))
-  desktopFonts.terminalFontSize = size
+export function setDesktopFontSize(
+  field: keyof FontSizes,
+  size: number,
+  storage: Pick<Storage, 'setItem'> = localStorage,
+) {
+  storage.setItem(storageKey, JSON.stringify({ ...desktopFonts, [field]: size }))
+  desktopFonts[field] = size
 }
 
 export function applyFontAction(action: FontAction) {

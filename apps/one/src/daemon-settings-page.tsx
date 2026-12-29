@@ -18,7 +18,10 @@ import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './
 import type { RoutingMode } from './routing-defaults'
 import { AccessIcon } from './workspace-keyboard-picker'
 import { useSnapshot } from 'onyxia/valtio'
-import { desktopFonts, setTerminalFontSize } from './desktop-font-store'
+import { AppearanceMenu } from './appearance-menu'
+import { appearanceIcons } from './appearance-icons'
+import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
+import { desktopFonts, setDesktopFontSize } from './desktop-font-store'
 import { saveTerminalPreference, terminalPreferences, terminalSettingsRows, type TerminalEdit } from './terminal-settings'
 import { NotificationSettingsGroup } from './notification-settings-group'
 import { notificationCards, type NotificationEdit } from './notification-settings'
@@ -211,7 +214,7 @@ function SwitchCard({
   options?: string[]
   label: string
   description: string
-  icon: string
+  icon: string | React.ReactElement
   enabled?: boolean
   pending?: boolean
   toggle?(): void
@@ -220,17 +223,19 @@ function SwitchCard({
 }) {
   return (
     <section className={styles.card}>
-      <svg
-        width="16"
-        height="16"
-        viewBox="0 0 24 24"
-        stroke="currentColor"
-        strokeWidth="2"
-        fill="none"
-        aria-hidden="true"
-      >
-        <path d={icon} />
-      </svg>
+      {typeof icon !== 'string' ? icon : (
+        <svg
+          width="16"
+          height="16"
+          viewBox="0 0 24 24"
+          stroke="currentColor"
+          strokeWidth="2"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path d={icon} />
+        </svg>
+      )}
       <div className={styles.info}>
         <h2 className={styles.label}>
           <SettingTitle>{label}</SettingTitle>
@@ -427,13 +432,29 @@ export function DaemonSettingsPage({
   const gitVisible = !!workspace.base || !!workspace.sync || generalCards.length > 0
   const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
   const terminal = useSnapshot(terminalPreferences)
-  const { terminalFontSize } = useSnapshot(desktopFonts)
+  const fonts = useSnapshot(desktopFonts)
+  const { terminalFontSize } = fonts
+  const { saved: theme } = useSnapshot(desktopTheme)
+  const appearance = appearanceRows(locale, query, fonts)
+  const [appearanceError, setAppearanceError] = useState<{ field: AppearanceField; value: string } | null>(null)
+  function changeAppearance(field: AppearanceField, value: string) {
+    try {
+      if (field === 'mode' || field === 'light' || field === 'dark')
+        saveTheme(preferencesOwner, field, value, localStorage)
+      else if (field === 'accent') {
+        if (!changeWorkspacePreference({ accent: value === 'true' })) throw new Error()
+      } else setDesktopFontSize(field, Number(value))
+      setAppearanceError(previous => previous?.field === field ? null : previous)
+    } catch {
+      setAppearanceError({ field, value })
+    }
+  }
   const terminalRows = terminalSettingsRows(locale, query, terminalFontSize)
   const terminalTitle = desktopText(locale, 'settings.terminal')
   const [terminalError, setTerminalError] = useState<TerminalEdit | null>(null)
   function changeTerminal(edit: TerminalEdit) {
     try {
-      if (edit.field === 'font') setTerminalFontSize(edit.value)
+      if (edit.field === 'font') setDesktopFontSize('terminalFontSize', edit.value)
       else saveTerminalPreference(preferencesOwner, edit, localStorage)
       setTerminalError(previous => previous?.field === edit.field ? null : previous)
     } catch {
@@ -459,7 +480,7 @@ export function DaemonSettingsPage({
   const archiveVisible = query.trim().toLowerCase().split(/\s+/).every(term => archiveTerms.includes(term))
   const commands = useCommandSettings(client?.connected && (page === 'commands' || !!query.trim()) ? client : null, locale, query,
     initial.page === 'commands' && initial.add ? close : undefined)
-  const pages = { commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -467,7 +488,7 @@ export function DaemonSettingsPage({
   const headings = useRef<Record<string, HTMLButtonElement | null>>({})
   const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
-    general, commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
+    general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
     archived, integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
   }
@@ -514,7 +535,7 @@ export function DaemonSettingsPage({
   const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
   function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
     // A single editor must retain its draft even when its rank changes.
-    const split = item === 'general' || item === 'terminal' || item === 'experiments' || item === 'computer'
+    const split = item === 'appearance' || item === 'general' || item === 'terminal' || item === 'experiments' || item === 'computer'
     results.push({ page: item, source, body, key: split ? item + '-' + source : item })
   }
   const gitGroup = desktopText(locale, 'settings.group_git')
@@ -648,6 +669,34 @@ export function DaemonSettingsPage({
             />
           )}
         </>,
+      )
+    const appearanceCards = appearance.filter(row => belongs(row))
+    if (shows('appearance') && appearanceCards.length)
+      add('appearance', source,
+        <div className={styles.cards}>
+          {appearanceCards.map(row => {
+            const { field, label, description, icon } = row
+            const failed = appearanceError?.field === field ? appearanceError : null
+            return <SwitchCard
+              key={field}
+              label={label}
+              description={description}
+              icon={appearanceIcons[icon](16)}
+              retry={failed ? () => changeAppearance(field, failed.value) : undefined}
+              error={desktopText(locale, 'common.retry')}
+              enabled={workspacePreferences.accent}
+              toggle={() => changeAppearance('accent', String(!workspacePreferences.accent))}
+              control={field === 'accent' ? undefined : (
+                <AppearanceMenu
+                  row={row}
+                  value={field === 'mode' || field === 'light' || field === 'dark'
+                    ? theme[field] : String(fonts[field])}
+                  change={value => changeAppearance(field, value)}
+                />
+              )}
+            />
+          })}
+        </div>,
       )
     const terminalCards = terminalRows.filter((row) => belongs(row))
     if (shows('terminal') && terminalCards.length)
@@ -972,6 +1021,7 @@ export function DaemonSettingsPage({
     ),
     commands: <CommandIcon name="terminal" size={16} />,
     archived: <GitActionIcon name="archive" size={16} />,
+    appearance: appearanceIcons.appearance(16),
     providers: <AccessIcon icon="server" size={16} />,
     terminal: (
       <svg

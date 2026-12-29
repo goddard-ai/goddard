@@ -10,8 +10,10 @@ import { desktopText, type DesktopLocale } from './desktop-language'
 import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
 
+import { appearanceTitles } from './appearance-settings'
+
 export type SettingsPage =
-  'general' | 'providers' | 'commands' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'appearance' | 'providers' | 'commands' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
@@ -38,6 +40,7 @@ type Setting = {
 
 const pages = [
   ['general', 'settings.general', 'settings preferences general local privacy updates'],
+  ['appearance', 'settings.appearance', 'settings preferences appearance theme fonts'],
   ['providers', 'settings.providers', 'settings preferences providers agents models cli'],
   [
     'commands',
@@ -81,6 +84,7 @@ const pages = [
 // Use the same title as the destination's search field. Only include settings
 // backed by a rendered control in One.
 const titles = {
+  appearance: Object.values(appearanceTitles),
   general: [
     'settings.default_workspace',
     'settings.new_worktree_base',
@@ -124,7 +128,8 @@ export function paletteSettings(
     )
       continue
     const group = desktopText(locale, key)
-    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
+    rows.push({ id: page + '-settings', page, label: group, keywords: page === 'appearance' ? desktopText(locale, 'settings.appearance_keywords')
+      : page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
       : page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
       : page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
     if (!searching) continue
@@ -138,7 +143,7 @@ export function paletteSettings(
         keywords: label + ' settings preferences ' + group,
       })
     }
-    if (page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
+    if (page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
       for (const field of titles[page])
         setting(field, desktopText(locale, field, { modifier: '⌘' }))
       if (page === 'general' && access.sound) {

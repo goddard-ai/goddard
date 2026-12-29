@@ -334,6 +334,11 @@
     "ja": "一般",
     "zh-CN": "通用"
   },
+  "settings.appearance": {
+    "en": "Appearance",
+    "ja": "外観",
+    "zh-CN": "外观"
+  },
   "settings.providers": {
     "en": "Providers",
     "ja": "プロバイダー",
@@ -358,6 +363,11 @@
     "en": "Terminal",
     "ja": "ターミナル",
     "zh-CN": "终端"
+  },
+  "settings.appearance_keywords": {
+    "en": "appearance theme system light dark language english chinese simplified font family typeface monospace size text editor sidebar transparency vibrancy blur opaque solid border outline separator hairline thick thin pixel preview math latex formula expression markdown file rendered source transcript content token speed tokens per second rate footer guided reading fixation saccade opacity",
+    "ja": "外観 テーマ システム ライト ダーク 言語 英語 中国語 簡体字 日本語 フォント 等幅 サイズ 文字 エディタ サイドバー 透明 境界線 区切り線 太い 細い プレビュー preview 数学 数式 math latex markdown ファイル レンダリング ソース トランスクリプト トークン 速度 token speed footer ガイデッドリーディング 注視 サッカード 不透明度",
+    "zh-CN": "外观 主题 系统 浅色 深色 语言 英语 中文 简体 字号 字体 等宽 大小 编辑器 侧边栏 透明 边框 分隔线 粗 细 预览 preview 数学 公式 表达式 math latex markdown 文件 渲染 源码 转录 令牌 速度 token speed footer 引导式阅读 注视 眼跳 不透明度"
   },
   "settings.terminal_keywords": {
     "en": "terminal shell console font size text monospace link modifier command option alt ctrl click open mouse mode program vim htop copy select selection clipboard paste",
@@ -1714,6 +1724,51 @@
     "ja": "接続中",
     "zh-CN": "正在连接"
   },
+  "settings.appearance_mode_description": {
+    "en": "Follow the OS appearance, or always use the light or dark theme",
+    "ja": "OS の外観に合わせるか、常にライトまたはダークテーマを使います",
+    "zh-CN": "跟随系统外观，或始终使用浅色或深色主题"
+  },
+  "settings.light_theme": {
+    "en": "Light theme",
+    "ja": "ライトテーマ",
+    "zh-CN": "浅色主题"
+  },
+  "settings.light_theme_description": {
+    "en": "Palette used while in light appearance",
+    "ja": "ライトの外観で使うテーマ",
+    "zh-CN": "浅色外观下使用的主题"
+  },
+  "settings.dark_theme": {
+    "en": "Dark theme",
+    "ja": "ダークテーマ",
+    "zh-CN": "深色主题"
+  },
+  "settings.dark_theme_description": {
+    "en": "Palette used while in dark appearance",
+    "ja": "ダークの外観で使うテーマ",
+    "zh-CN": "深色外观下使用的主题"
+  },
+  "settings.ui_font_size": {
+    "en": "UI font size",
+    "ja": "UI のフォントサイズ",
+    "zh-CN": "界面字号"
+  },
+  "settings.ui_font_size_description": {
+    "en": "Text size across the interface and messages",
+    "ja": "インターフェース全体とメッセージの文字サイズ",
+    "zh-CN": "整个界面与消息的文字大小"
+  },
+  "settings.code_font_size": {
+    "en": "Code font size",
+    "ja": "コードのフォントサイズ",
+    "zh-CN": "代码字号"
+  },
+  "settings.code_font_size_description": {
+    "en": "Text size in the file editor, diffs, code blocks, and tool output",
+    "ja": "ファイルエディタ、差分表示、コードブロック、ツール出力の文字サイズ",
+    "zh-CN": "文件编辑器、差分视图、代码块与工具输出的文字大小"
+  },
   "settings.terminal_font_size": {
     "en": "Terminal font size",
     "ja": "ターミナルのフォントサイズ",
@@ -1813,6 +1868,16 @@
     "en": "Last used workspace",
     "ja": "前回使用したワークスペース",
     "zh-CN": "上次使用的工作区"
+  },
+  "settings.local_workspace_accent": {
+    "en": "Local workspace accent",
+    "ja": "ローカルワークスペースのアクセント",
+    "zh-CN": "本地工作区强调色"
+  },
+  "settings.local_workspace_accent_description": {
+    "en": "Tint the workspace chip's icon and label with the theme's accent color when a new task targets the local checkout instead of a worktree",
+    "ja": "新しいタスクがワークツリーではなくローカルのチェックアウトを対象にするとき、ワークスペースチップのアイコンとラベルをテーマのアクセントカラーで染めます",
+    "zh-CN": "当新任务面向本地检出而非工作树时，用主题强调色渲染工作区标签的图标和文字"
   },
   "settings.new_worktree_base": {
     "en": "Base for new worktrees",
@@ -1943,6 +2008,21 @@
     "en": "Play a different sound when a task in a starred project finishes its turn",
     "ja": "スター付きプロジェクトのタスクがターンを完了したときに、別のサウンドを再生します",
     "zh-CN": "星标项目中的任务完成回合时播放不同的提示音"
+  },
+  "settings.theme_system": {
+    "en": "System",
+    "ja": "システム",
+    "zh-CN": "跟随系统"
+  },
+  "settings.theme_light": {
+    "en": "Light",
+    "ja": "ライト",
+    "zh-CN": "浅色"
+  },
+  "settings.theme_dark": {
+    "en": "Dark",
+    "ja": "ダーク",
+    "zh-CN": "深色"
   },
   "input.search_models": {
     "en": "Search models…",

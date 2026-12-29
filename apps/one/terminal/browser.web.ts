@@ -43,6 +43,7 @@ declare global {
     terminalFont?: { family: string | null; size: number }
     terminalShortcuts?: ReturnType<typeof terminalGridBindings> | null
     terminalTheme?: TerminalTheme | null
+    terminalSetTheme?: (next: TerminalTheme) => void
     terminalPalettes: Record<string, TerminalPalette>
   }
 }
@@ -266,7 +267,7 @@ void (async () => {
       if (family)
         container.style.setProperty('--term-font-family', `${JSON.stringify(family)}, monospace`)
     }
-    const theme = window.terminalTheme ?? { mode: 'system', light: 'light', dark: 'dark' }
+    let theme = window.terminalTheme ?? { mode: 'system', light: 'light', dark: 'dark' }
     const systemAppearance = window.matchMedia('(prefers-color-scheme: dark)')
     const applyPalette = () => {
       const palette = activeTerminalPalette(
@@ -369,7 +370,14 @@ void (async () => {
       }
     }
     applyPalette()
-    if (theme.mode === 'system') systemAppearance.addEventListener('change', applyPalette)
+    window.terminalSetTheme = (next) => {
+      if (theme.mode === next.mode && theme.light === next.light && theme.dark === next.dark) return
+      theme = next
+      applyPalette()
+    }
+    systemAppearance.addEventListener('change', () => {
+      if (theme.mode === 'system') applyPalette()
+    })
     window.terminalFocus = () => terminal.focus()
     window.terminalReset = () => {
       resetMouse()

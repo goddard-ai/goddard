@@ -1,0 +1,1 @@
+- In the One desktop preview, choose light and dark themes, adjust interface, code and terminal text sizes, and toggle the local workspace accent in Appearance settings.

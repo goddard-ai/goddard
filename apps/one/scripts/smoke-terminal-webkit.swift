@@ -229,6 +229,20 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     window.terminalWrite(btoa('\\x1b[?2004h'));
                     if (window.terminalMode() !== 'bracketed')
                         return 'The renderer did not report bracketed paste mode.';
+                    const colors = document.getElementById('terminal').style;
+                    const before = window.terminalScrollback();
+                    for (const mode of ['dark', 'light', 'system']) {
+                        window.terminalSetTheme({mode, light:'github_light', dark:'dracula_dark'});
+                        const dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+                        const palette = window.terminalPalettes[dark ? 'dracula_dark' : 'github_light'];
+                        if (colors.getPropertyValue('--term-bg') !== palette.background ||
+                            colors.getPropertyValue('--term-fg') !== palette.foreground ||
+                            palette.ansi.some((color, i) => colors.getPropertyValue('--term-color-' + i) !== color))
+                            return 'Terminal palette did not update for ' + mode;
+                        if (window.terminalScrollback() !== before || window.terminalMode() !== 'bracketed')
+                            return 'A theme change reset terminal content or input state.';
+                    }
+                    window.terminalSetTheme({mode:'system', light:'light', dark:'dark'});
                     window.writeHistory = count => window.terminalWrite(btoa(
                         '\\r\\nfirst-history-row\\r\\n\\x1b[8mhidden-history\\x1b[0m' +
                         '\\r\\nnext'.repeat(count) +
@@ -404,5 +418,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed keyboard input, mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed live appearance changes, keyboard input, mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }

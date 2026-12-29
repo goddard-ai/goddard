@@ -6,6 +6,7 @@ type Mode = (typeof workspaceModes)[number]
 export type WorkspaceEdit =
   | { defaultWorkspace: Mode }
   | { defaultBase: boolean }
+  | { accent: boolean }
   | { syncDefault: boolean }
   | { syncBranches: string[] }
 
@@ -36,7 +37,7 @@ export function saveWorkspaceEdit(
 
 export function readWorkspaceOverrides(owner: string, storage: Pick<Storage, 'getItem'>) {
   const result: Partial<WorkspacePreferences> = {}
-  for (const field of ['defaultWorkspace', 'defaultBase', 'syncDefault', 'syncBranches'] as const) {
+  for (const field of ['defaultWorkspace', 'defaultBase', 'accent', 'syncDefault', 'syncBranches'] as const) {
     try {
       const value: unknown = JSON.parse(storage.getItem(key(owner, field)) ?? 'null')
       if (field === 'defaultWorkspace') {
