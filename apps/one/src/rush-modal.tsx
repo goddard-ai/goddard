@@ -12,8 +12,13 @@ import { type RushTarget } from './rush-attention'
 import { createLiveRuntimeStore, bindAttention } from './live-runtime-store'
 import { createTranscriptStore } from './transcript-store'
 import { TranscriptAnnotationOffer } from './annotation-offer'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { TranscriptFind } from './transcript-find'
-import { selectedTranscriptQuery, type TranscriptSelection } from './transcript-annotation'
+import {
+  annotationShortcutBlocked,
+  selectedTranscriptQuery,
+  type TranscriptSelection,
+} from './transcript-annotation'
 import { transcriptLanding } from './transcript-landing'
 import type { OutputFind } from './transcript-output-find'
 import type { TurnNavigation } from './transcript-turn-navigation'
@@ -23,7 +28,7 @@ import type { DraftDirectory } from './saved-drafts'
 import {
   createRushSearch,
   rushOpeningPrompt,
-  rushSearchKey,
+  rushShortcuts,
   type RushLiveMatch,
 } from './rush-search'
 import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
@@ -158,6 +163,17 @@ export function RushModal({
   const tail = useSnapshot(saved)
   const transcript = historical ? history : tail
   const findInput = useRef<HTMLInputElement | null>(null)
+  const moveMatch = useRef<((delta: 1 | -1) => void) | null>(null)
+  const keys = useRef<ReturnType<typeof rushShortcuts> | null>(null)
+  useEffect(() => {
+    const shortcuts = rushShortcuts(desktopShortcutProfile())
+    keys.current = shortcuts
+    window.addEventListener('blur', shortcuts.reset)
+    return () => {
+      keys.current = null
+      window.removeEventListener('blur', shortcuts.reset)
+    }
+  }, [target.key])
   const lastQuery = useRef('')
   const [find, setFind] = useState<{
     query: string
@@ -367,14 +383,24 @@ export function RushModal({
           className={styles.page}
           style={{ width: width || '100%' }}
           onKeyDown={(event) => {
-            const action = rushSearchKey(event.nativeEvent, !!find)
+            event.stopPropagation()
+            if (annotationShortcutBlocked(popup.current, document)) {
+              keys.current?.reset()
+              return
+            }
+            const action = keys.current?.match(event.nativeEvent, !!find)
             if (action) {
               event.preventDefault()
               if (action === 'find') openSearch(event.currentTarget)
               else if (action === 'close-search') closeSearch()
-              else dismiss()
+              else if (action === 'dismiss') dismiss()
+              else if (action === 'find-next' || action === 'find-previous') {
+                moveMatch.current?.(action === 'find-next' ? 1 : -1)
+              } else if (action === 'previous-turn' || action === 'next-turn') {
+                const binding = turns.handle.current
+                if (binding?.owner === turns.owner) binding.move(action)
+              }
             }
-            event.stopPropagation()
           }}
         >
           <div className={styles.header}>
@@ -412,6 +438,7 @@ export function RushModal({
               client={client}
               initialQuery={find.query}
               inputRef={findInput}
+              moveRef={moveMatch}
               turnNavigation={turns}
               loadedWindow={data?.kind === 'window' ? data.window : null}
               liveChange={session}

@@ -4,12 +4,13 @@ import type { WakuClient } from '@waku/client'
 import {
   createRushSearch,
   rushOpeningPrompt,
-  rushSearchKey,
+  rushShortcuts,
   type RushLiveMatch,
 } from './rush-search'
 import { transcriptLanding } from './transcript-landing'
 
 test('Rush scopes Find and Escape to the open search before dismissal', () => {
+  const { match: rushSearchKey } = rushShortcuts()
   const key = {
     key: 'f',
     metaKey: true,
@@ -142,4 +143,68 @@ test('Rush requests only a preceding indexed prompt for a reply longer than the 
   expect(open(window)).toEqual({ id: 'latest', around: true })
   expect(open({ ...window, navigation: undefined })).toBeUndefined()
   expect(open({ ...window, hasMoreBefore: false })).toBeUndefined()
+})
+
+test('Rush routes turn and match shortcuts without enabling workspace switching or mutations', () => {
+  const { match } = rushShortcuts()
+  const up = {
+    key: 'ArrowUp',
+    metaKey: true,
+    altKey: true,
+    ctrlKey: false,
+    shiftKey: false,
+    isComposing: false,
+    defaultPrevented: false,
+  }
+  expect(match(up, false)).toBe('previous-turn')
+  expect(match({ ...up, key: 'ArrowDown', repeat: true }, true)).toBe('next-turn')
+  const next = { ...up, key: 'g', altKey: false }
+  expect(match(next, true)).toBe('find-next')
+  expect(match({ ...next, shiftKey: true }, true)).toBe('find-previous')
+  expect(match({ ...next, key: 'd' }, false)).toBeUndefined()
+  expect(match({ ...next, key: 'Tab', metaKey: false, ctrlKey: true }, false)).toBeUndefined()
+  expect(match({ ...up, isComposing: true }, true)).toBeUndefined()
+  expect(match({ ...next, defaultPrevented: true }, true)).toBeUndefined()
+})
+
+test('Rush respects saved replacements, unbindings and cancelled prefixes', () => {
+  const bytes = new TextEncoder().encode(
+    JSON.stringify({
+      overrides: [
+        {
+          command_id: 'workspace.next_turn',
+          operation: 'replace',
+          context: 'Workspace && !Terminal',
+          sequence: [
+            ['ctrl', 'k'],
+            ['ctrl', 'n'],
+          ],
+        },
+        { command_id: 'find.next', operation: 'unbind' },
+        {
+          command_id: 'find.open',
+          operation: 'replace',
+          context: 'Workspace',
+          sequence: [['ctrl', 'f']],
+        },
+      ],
+    }),
+  ).buffer
+  const { match, reset } = rushShortcuts(bytes)
+  const key = {
+    key: 'k',
+    metaKey: false,
+    ctrlKey: true,
+    shiftKey: false,
+    altKey: false,
+    defaultPrevented: false,
+    isComposing: false,
+  }
+  expect(match({ ...key, key: 'g', metaKey: true, ctrlKey: false }, true)).toBeUndefined()
+  expect(match({ ...key, key: 'f' }, false)).toBe('find')
+  expect(match(key, false)).toBe('prefix')
+  reset()
+  expect(match({ ...key, key: 'n' }, false)).toBeUndefined()
+  expect(match(key, false)).toBe('prefix')
+  expect(match({ ...key, key: 'n' }, false)).toBe('next-turn')
 })

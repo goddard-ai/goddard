@@ -2,7 +2,7 @@ import type { TranscriptWindow, WakuClient } from '@waku/client'
 import { Input } from 'one/ui'
 import { transcriptFindStart, type TurnNavigation } from './transcript-turn-navigation'
 import { DesktopLanguage, desktopText } from './desktop-language'
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useImperativeHandle, useRef, useState } from 'react'
 import { findRetainedTranscript } from './transcript-find-pages'
 import {
   findWindowMessages,
@@ -23,6 +23,7 @@ export function TranscriptFind({
   taskId,
   initialQuery,
   inputRef,
+  moveRef,
   liveChange,
   loadedWindow,
   turnNavigation,
@@ -33,6 +34,7 @@ export function TranscriptFind({
   client: WakuClient
   taskId: string
   initialQuery: string
+  moveRef?: React.RefObject<((delta: 1 | -1) => void) | null>
   inputRef: React.RefObject<HTMLInputElement | null>
   loadedWindow: TranscriptWindow | null
   turnNavigation?: TurnNavigation
@@ -225,6 +227,7 @@ export function TranscriptFind({
     refresh.current?.schedule()
     liveRefresh.current?.schedule(250)
   }, [liveChange])
+  useImperativeHandle(moveRef, () => move)
   function move(delta: number) {
     const current = currentMatches.current
     if (!current.length) return

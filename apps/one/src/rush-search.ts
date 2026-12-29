@@ -1,3 +1,7 @@
+import { shortcutResolver } from './composer-shortcuts'
+import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
+import { taskNavigationProfile } from './task-navigation-shortcuts'
+import type { TurnDirection } from './transcript-turn-navigation'
 import type { WakuClient } from '@waku/client'
 import type { SavedTranscript } from './transcript-data'
 import type { FindMatch } from './live-transcript-find'
@@ -28,17 +32,36 @@ type Key = Pick<
   'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'isComposing' | 'defaultPrevented'
 >
 
-export function rushSearchKey(event: Key, searching: boolean) {
-  if (event.defaultPrevented || event.isComposing) return
-  if (event.key === 'Escape') return searching ? 'close-search' : 'dismiss'
-  if (
-    event.metaKey &&
-    !event.ctrlKey &&
-    !event.altKey &&
-    !event.shiftKey &&
-    event.key.toLowerCase() === 'f'
+type RushAction = TurnDirection | 'find' | 'find-next' | 'find-previous'
+
+export function rushShortcuts(bytes?: ArrayBuffer) {
+  const bindings: Binding<RushAction>[] = []
+  for (const { action, keys } of taskNavigationProfile(bytes).workspace) {
+    if (action === 'previous-turn' || action === 'next-turn') bindings.push({ action, keys })
+  }
+  const resolve = shortcutResolver(bytes)
+  function add(action: RushAction, command: string, stroke: string[]) {
+    for (const keys of resolve(command, 'Workspace', 'Workspace', stroke))
+      bindings.push({ action, keys })
+  }
+  add('find', 'find.open', ['secondary', 'f'])
+  add('find-next', 'find.next', ['secondary', 'g'])
+  add('find-previous', 'find.previous', ['secondary', 'shift', 'g'])
+  const sequence = shortcutSequence<RushAction>(
+    new Set(['previous-turn', 'next-turn', 'find-next', 'find-previous']),
   )
-    return 'find'
+  return {
+    reset: sequence.reset,
+    match(event: Key & { code?: string; repeat?: boolean }, searching: boolean) {
+      if (event.defaultPrevented || event.isComposing || event.key === 'Escape') {
+        sequence.reset()
+        if (!event.defaultPrevented && !event.isComposing)
+          return searching ? 'close-search' : 'dismiss'
+        return
+      }
+      return sequence.match(optionLetter(event), false, bindings) ?? undefined
+    },
+  }
 }
 
 export type RushLiveMatch = NonNullable<FindMatch['live']> & { key: string }
