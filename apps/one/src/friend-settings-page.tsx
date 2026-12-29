@@ -1,4 +1,13 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { SettingTitle } from './setting-title'
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import type { Command, FriendsState, FriendInfo, WakuClient } from '@waku/client'
 import { One } from 'one'
 import { AlertDialog, Input, Menu } from 'one/ui'
@@ -12,7 +21,15 @@ import { FriendFileDialog } from './friend-file-dialog'
 import { pickFriendFile } from './attachment-picker.macos'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { watchFriends } from './friend-messages'
-import { friendCards, friendRequest, friendRows, sameFriend, friendStatus } from './friend-settings'
+import {
+  friendCards,
+  friendRequest,
+  friendRows,
+  matchingContacts,
+  requestTitle,
+  sameFriend,
+  friendStatus,
+} from './friend-settings'
 import styles from './friend-settings-page.style'
 import menu from './workspace-menu.style'
 import dialog from './archive-dialog.style'
@@ -42,37 +59,31 @@ function Icon({ name, size = 16 }: { name: keyof typeof icons; size?: number }) 
     </svg>
   )
 }
-function Card({ field, children }: { field: keyof typeof friendCards; children: ReactNode }) {
+function Card({
+  field,
+  children,
+  onVisit,
+}: {
+  field: keyof typeof friendCards
+  children?: ReactNode
+  onVisit?(): void
+}) {
   const [title, hint] = friendCards[field]
   return (
     <section className={styles.card}>
       <h2 className={styles.title}>
         <Icon name={field} />
-        {title}
+        <SettingTitle target={field} onVisit={onVisit}>
+          {title}
+        </SettingTitle>
       </h2>
       <div className={styles.hint}>{hint}</div>
-      <div className={styles.row}>{children}</div>
+      {children && <div className={styles.row}>{children}</div>}
     </section>
   )
 }
 
-export function FriendSettingsPage({
-  client,
-  query,
-  local,
-  openChat,
-  resolveAlert,
-  projects,
-  pairing,
-}: {
-  resolveAlert: ResolveSyncAlert
-  projects: readonly ShareProject[]
-  pairing: { requests: ReactNode; devices: ReactNode }
-  local: boolean
-  openChat(id: string): Promise<boolean>
-  client: WakuClient | null
-  query: string
-}) {
+export function useFriendSettings(client: WakuClient | null, query: string) {
   const [state, setState] = useState<FriendsState | null>(null)
   const [failed, setFailed] = useState(false)
   const [visit, setVisit] = useState(0)
@@ -91,11 +102,36 @@ export function FriendSettingsPage({
       () => setFailed(true),
     )
   }, [client, reload])
+  const contacts = useMemo(() => matchingContacts(query, state), [query, state])
+  const rows = friendRows(query, contacts)
+  return { state, failed, visit, retry: () => setReload((n) => n + 1), contacts, rows }
+}
+
+export function FriendSettingsPage({
+  feed,
+  client,
+  query,
+  local,
+  openChat,
+  resolveAlert,
+  projects,
+  pairing,
+}: {
+  resolveAlert: ResolveSyncAlert
+  projects: readonly ShareProject[]
+  pairing: { requests: ReactNode; devices: ReactNode }
+  local: boolean
+  openChat(id: string): Promise<boolean>
+  feed: ReturnType<typeof useFriendSettings>
+  client: WakuClient | null
+  query: string
+}) {
+  const { state, failed, visit, retry } = feed
   if (!client || !client.connected) return <div role="status">Offline</div>
   if (failed)
     return (
       <div className={styles.column}>
-        <Button type="button" onClick={() => setReload((n) => n + 1)}>
+        <Button type="button" onClick={retry}>
           Could not load Friends. Retry
         </Button>
         {pairing.requests}
@@ -110,6 +146,7 @@ export function FriendSettingsPage({
       pairing={pairing}
       local={local}
       openChat={openChat}
+      feed={feed}
       key={visit}
       state={state}
       client={client}
@@ -119,6 +156,7 @@ export function FriendSettingsPage({
 }
 
 function Contacts({
+  feed,
   client,
   state,
   query,
@@ -134,10 +172,11 @@ function Contacts({
   local: boolean
   openChat(id: string): Promise<boolean>
   client: WakuClient
+  feed: ReturnType<typeof useFriendSettings>
   state: FriendsState
   query: string
 }) {
-  const rows = friendRows(query)
+  const { rows, contacts } = feed
   const searching = !!query.trim()
   const [profile, setProfile] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -228,7 +267,7 @@ function Contacts({
   }
   const copyButton = (
     <Button type="button" disabled={!state.friendCode} onClick={() => void copy()}>
-      {copied ? 'Copied' : searching ? 'Copy' : 'Copy my code'}
+      <SettingTitle target="code">{copied ? 'Copied' : 'Copy my code'}</SettingTitle>
       <Icon name={copied ? 'copied' : 'code'} size={12} />
     </Button>
   )
@@ -279,7 +318,7 @@ function Contacts({
         </div>
       )}
       {(searching ? rows.name : profile) && (
-        <Card field="name">
+        <Card field="name" onVisit={() => setProfile(true)}>
           <Input
             className={styles.input}
             aria-label="Your display name"
@@ -296,38 +335,39 @@ function Contacts({
           </Button>
         </Card>
       )}
-      {searching && rows.code && (
-        <Card field="code">
-          <code className={styles.code}>{state.friendCode}</code>
-          {copyButton}
-        </Card>
-      )}
+      {searching && rows.code && <Card field="code" />}
       {(searching ? rows.add : adding) && (
-        <Card field="add">
-          <Input
-            className={styles.input}
-            aria-label="Friend code"
-            placeholder="gfr-…"
-            disabled={busy}
-            value={code}
-            onValueChange={setCode}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') send()
-            }}
-          />
-          <Button type="button" disabled={busy} onClick={send}>
-            Send request
-          </Button>
+        <Card field="add" onVisit={() => setAdding(true)}>
+          {!searching && (
+            <>
+              <Input
+                className={styles.input}
+                aria-label="Friend code"
+                placeholder="gfr-…"
+                disabled={busy}
+                value={code}
+                onValueChange={setCode}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') send()
+                }}
+              />
+              <Button type="button" disabled={busy} onClick={send}>
+                Send request
+              </Button>
+            </>
+          )}
         </Card>
       )}
       {rows.requests &&
         (searching || state.incomingRequests.length + state.outgoingRequests.length > 0) && (
           <section className={styles.card}>
             <h2 className={styles.title}>Requests</h2>
-            {state.incomingRequests.map(({ nodeId, name }) => (
+            {contacts.incoming.map(({ nodeId, name }) => (
               <div key={'in' + nodeId} className={styles.row}>
                 <div className={styles.name}>
-                  {name} · {nodeId.slice(0, 8)}…
+                  <SettingTitle target={'request/' + nodeId}>
+                    {requestTitle({ name, nodeId })}
+                  </SettingTitle>
                   <div className={styles.hint}>wants to add you as a friend</div>
                 </div>
                 <Button
@@ -346,11 +386,9 @@ function Contacts({
                 </Button>
               </div>
             ))}
-            {state.outgoingRequests.map(({ nodeId, name }) => (
+            {contacts.outgoing.map(({ nodeId, name }) => (
               <div key={'out' + nodeId} className={styles.row}>
-                <div className={styles.name}>
-                  {name} · {nodeId.slice(0, 8)}… · pending
-                </div>
+                <div className={styles.name}>{requestTitle({ name, nodeId })} · pending</div>
                 <Button
                   type="button"
                   disabled={busy}
@@ -369,7 +407,7 @@ function Contacts({
           {!state.friends.length && (
             <div className={styles.hint}>No friends yet — share your code to get started.</div>
           )}
-          {state.friends.map((friend) => {
+          {contacts.friends.map((friend) => {
             const nodeId = friend.nodeId
             if (editing?.id === nodeId) {
               const save = () =>
@@ -410,7 +448,9 @@ function Contacts({
                 <div className={styles.row}>
                   <span className={styles.dot} data-online={friend.online ? 'true' : 'false'} />
                   <div className={styles.name}>
-                    {friend.nickname || friend.name}
+                    <SettingTitle target={'friend/' + nodeId}>
+                      {friend.nickname || friend.name}
+                    </SettingTitle>
                     <div className={styles.hint}>{friendStatus(friend, Date.now())}</div>
                   </div>
                   {local && (
@@ -492,7 +532,7 @@ function Contacts({
       {rows.transfers && (searching || state.transfers.length > 0) && (
         <section className={styles.card}>
           <h2 className={styles.title}>Transfers</h2>
-          {state.transfers.map((t) => {
+          {contacts.transfers.map((t) => {
             const peer = state.friends.find((f) => f.nodeId === t.peerId)
             const path = revealTransfer(t, local)
             const incoming = t.direction === 'incoming'

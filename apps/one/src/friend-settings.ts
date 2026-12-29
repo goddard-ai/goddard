@@ -20,17 +20,58 @@ export const friendCards = {
   ],
 } as const
 
-export function friendRows(query: string) {
+function friendMatcher(query: string) {
   const terms = query.trim().toLowerCase().split(/\s+/)
-  const matches = (text: string) =>
-    terms.every((term) => ('friends ' + text.toLowerCase()).includes(term))
+  return (text: string) => terms.every((term) => ('friends ' + text.toLowerCase()).includes(term))
+}
+
+export function requestTitle({ name, nodeId }: { name: string; nodeId: string }) {
+  return name + ' · ' + nodeId.slice(0, 8) + '…'
+}
+
+// Keep the full snapshot for actions and identity checks. Only the rendered
+// lists are filtered, using the same names and short IDs as the desktop.
+export function matchingContacts(
+  query: string,
+  state: Pick<
+    FriendsState,
+    'friends' | 'incomingRequests' | 'outgoingRequests' | 'transfers'
+  > | null,
+) {
+  if (!query.trim() || !state) {
+    return {
+      friends: state?.friends ?? [],
+      incoming: state?.incomingRequests ?? [],
+      outgoing: state?.outgoingRequests ?? [],
+      transfers: state?.transfers ?? [],
+    }
+  }
+  const matches = friendMatcher(query)
+  const requests = (item: FriendsState['incomingRequests'][number]) => matches(requestTitle(item))
+  return {
+    friends: state.friends.filter((friend) => matches(friend.nickname || friend.name)),
+    incoming: state.incomingRequests.filter(requests),
+    outgoing: state.outgoingRequests.filter(requests),
+    transfers: state.transfers.filter((transfer) =>
+      matches(transfer.title + ' · ' + transfer.peerName),
+    ),
+  }
+}
+
+export function friendRows(query: string, contacts?: ReturnType<typeof matchingContacts>) {
+  const matches = friendMatcher(query)
   return {
     name: matches(friendCards.name.join(' ')),
     code: matches(friendCards.code.join(' ')),
     add: matches(friendCards.add.join(' ')),
-    requests: matches('requests accept decline withdraw'),
-    list: matches('share send receive file peer online presence nickname'),
-    transfers: matches('transfers'),
+    requests:
+      matches('requests accept decline withdraw') ||
+      !!contacts?.incoming.length ||
+      !!contacts?.outgoing.length,
+    list:
+      matches('share send receive file peer online presence nickname') ||
+      !!contacts?.friends.length,
+    transfers: matches('transfers') || !!contacts?.transfers.length,
   }
 }
 

@@ -42,13 +42,6 @@ export default {
     color: 'var(--text-secondary)',
   }),
   row: css({ ...row, marginTop: '10px' }),
-  code: css({
-    minWidth: 0,
-    flex: 1,
-    overflow: 'hidden',
-    fontFamily: 'monospace',
-    fontSize: '12px',
-  }),
   input: css({
     ...focus,
     minWidth: 0,

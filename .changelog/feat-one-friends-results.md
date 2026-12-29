@@ -1,0 +1,1 @@
+- In One, search Settings by friend nickname, request name, or transfer title. Open a matching contact from its title. Friend codes stay hidden in results.

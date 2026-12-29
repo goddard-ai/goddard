@@ -40,10 +40,10 @@ import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMe
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
-import { friendRows, friendsExperiment } from './friend-settings'
+import { friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
-import { FriendSettingsPage } from './friend-settings-page'
+import { FriendSettingsPage, useFriendSettings } from './friend-settings-page'
 import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCards, type DaemonSwitch } from './daemon-settings'
 import { gitCardsByField, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
@@ -391,7 +391,10 @@ export function DaemonSettingsPage({
   const friendsCard = acknowledged && matchesExperiment(query, 'App surfaces', friendsExperiment)
   const pairing = usePairingSettings(friendsEnabled ? client : null, query)
   const alerts = useContext(SyncAlerts)
-  const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friendRows(query)).some(Boolean) ||
+  const friends = useFriendSettings(
+    friendsEnabled && (page === 'friends' || query.trim()) ? client : null, query,
+  )
+  const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friends.rows).some(Boolean) ||
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
   const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
@@ -869,6 +872,7 @@ export function DaemonSettingsPage({
       'friends',
       panelSource('friends'),
       <FriendSettingsPage
+        feed={friends}
         resolveAlert={resolveAlert}
         projects={projects}
         pairing={pairing}
