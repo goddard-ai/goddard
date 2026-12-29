@@ -2209,7 +2209,7 @@ async function checkTerminal(
     const bar = createTerminalCommand({
       client: provider, task: { provider: 'codex' } as AgentSession,
       cwd: worktree, shell: 'sh', current: target.current, insert: target.insert,
-      context: async () => output, mode: async () => 'plain', close() {},
+      context: async () => output, mode: () => target.mode(async () => 'plain'), close() {},
     }, 'en')
     bar.state.text = 'write the proof'
     await bar.confirm(true)
@@ -2224,6 +2224,7 @@ async function checkTerminal(
       await waitFor(() => additions === 0, 'The clean terminal checkout showed pending edits.')
       bar.state.text = 'printf reviewed > command-bar-proof'
       await bar.confirm(true)
+      if (bar.state.error) throw new Error(bar.state.error)
       await waitFor(() => existsSync(proof), 'Reviewed terminal command did not run.')
       await waitFor(() => additions === 1, 'Terminal completion did not refresh the task change count.')
     } finally {
