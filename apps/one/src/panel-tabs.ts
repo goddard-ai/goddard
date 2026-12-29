@@ -29,6 +29,7 @@ export type PanelTab = {
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & (
+  | { kind: 'bossGoals' }
   | { kind: 'bossCommits' }
   | { kind: 'submittedDiff'; row: Submission }
   | { kind: 'plan'; path: string; location?: PlanLocation }
@@ -141,7 +142,8 @@ export function syncPlanTab(
 }
 
 export function closePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
-  return tab.kind === 'plan' || tab.kind === 'bossCommits' ? state : removePanelTab(state, tab)
+  if (tab.kind === 'plan' || tab.kind === 'bossCommits' || tab.kind === 'bossGoals') return state
+  return removePanelTab(state, tab)
 }
 
 export function removePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
@@ -352,13 +354,27 @@ export function expandBackgroundTab(state: PanelTabs, active: PanelTab, item: Wo
   }
 }
 
-export function ensureBossCommits(state: PanelTabs, scope: string, label: string): PanelTabs {
-  const tab = state.tabs.find(item => item.scope === scope && item.kind === 'bossCommits')
-  if (tab) return tab.label === label ? state : labelPanelTab(state, tab.id, label)
-  return {
-    ...state,
-    tabs: [{ kind: 'bossCommits', scope, id: 'bossCommits:' + scope, label }, ...state.tabs],
-  }
+export function ensureBossTabs(
+  state: PanelTabs,
+  scope: string,
+  goals: string,
+  commits: string,
+): PanelTabs {
+  const pinned: PanelTab[] = [
+    { kind: 'bossGoals', id: 'bossGoals:' + scope, scope, label: goals },
+    { kind: 'bossCommits', id: 'bossCommits:' + scope, scope, label: commits },
+  ]
+  const current = state.tabs.filter((tab) => tab.scope === scope)
+  if (
+    pinned.every(
+      (tab, index) => current[index]?.kind === tab.kind && current[index]?.label === tab.label,
+    )
+  )
+    return state
+  const other = state.tabs.filter(
+    (tab) => tab.scope !== scope || (tab.kind !== 'bossGoals' && tab.kind !== 'bossCommits'),
+  )
+  return { ...state, tabs: [...pinned, ...other] }
 }
 
 export function openSubmittedDiff(state: PanelTabs, scope: string, row: Submission): PanelTabs {

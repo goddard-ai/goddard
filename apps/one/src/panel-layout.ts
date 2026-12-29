@@ -81,6 +81,7 @@ export function encodePanelLayout(
     if (
       tab.scope !== owner.scope ||
       tab.kind === 'browser' ||
+      tab.kind === 'bossGoals' ||
       tab.kind === 'bossCommits' ||
       tab.kind === 'submittedDiff' ||
       tab.kind === 'paste' ||

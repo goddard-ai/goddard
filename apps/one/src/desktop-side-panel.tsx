@@ -29,14 +29,14 @@ export const DesktopSidePanelLayout = createContext<{
 
 export function DesktopSidePanel({
   children, className, style, surface = 'files', ...props
-}: JSX.IntrinsicElements['aside'] & { surface?: 'commits' | 'files' | 'git' | 'review' | 'browser' | 'background' | 'pullRequest' | 'paste' | 'plan' }) {
+}: JSX.IntrinsicElements['aside'] & { surface?: 'goals' | 'commits' | 'files' | 'git' | 'review' | 'browser' | 'background' | 'pullRequest' | 'paste' | 'plan' }) {
   const layout = useContext(DesktopSidePanelLayout)
   const [resizedReview, setResizedReview] = useState(false)
   if (!layout) return <aside className={className} style={style} {...props}>{children}</aside>
   const width = surface === 'review'
     ? reviewPanelWidth(layout.width, resizedReview, layout.maximum)
     : Math.min(layout.maximum, (surface === 'git' ? layout.gitWidth : layout.width) ?? 320)
-  const label = surface === 'commits' ? 'Resize commits panel' : surface === 'background' ? 'Resize background work panel' : surface === 'pullRequest' ? 'Resize pull request panel' : surface === 'plan' ? 'Resize plan panel' : surface === 'paste' ? 'Resize pasted text panel' : surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
+  const label = surface === 'goals' ? 'Resize tasks panel' : surface === 'commits' ? 'Resize commits panel' : surface === 'background' ? 'Resize background work panel' : surface === 'pullRequest' ? 'Resize pull request panel' : surface === 'plan' ? 'Resize plan panel' : surface === 'paste' ? 'Resize pasted text panel' : surface === 'browser' ? 'Resize browser panel' : surface === 'review' ? 'Resize review panel'
     : surface === 'git' ? 'Resize Git panel' : 'Resize Files panel'
   return (
     <div className={styles.frame} style={{ width, display: props.hidden || (layout.browserVisible && surface !== 'browser') ? 'none' : undefined }}>

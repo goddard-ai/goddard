@@ -15,7 +15,8 @@ import {
   type DaemonSettings,
   type WakuClient,
 } from '@waku/client'
-import { proxy } from 'onyxia/valtio'
+import { proxy, ref } from 'onyxia/valtio'
+import type { GoalRoster } from './boss-goals'
 
 export const counselReviewPrompt =
   'Review my recent sessions and current priorities. Check the relevant transcript endings, including recently archived work. Offer the clearest useful next action with supporting session links, or say there is no clear next step. Respect my previous Later and Dismiss choices, and check results of instructions already sent to Boss.'
@@ -257,11 +258,13 @@ export function managedChats(client: WakuClient | null) {
     direct: string | null
     rows: ChatRow[]
     members: Record<string, ManagedMember>
+    goals: ReturnType<typeof ref<GoalRoster>> | null
   }>({
     recipients: {},
     direct: null,
     rows: [],
     members: {},
+    goals: null,
   })
   const retired = new Set<string>()
   function bossTarget(id: string) {
@@ -308,6 +311,23 @@ export function managedChats(client: WakuClient | null) {
           state.direct = null
           advice.apply(null)
         }
+        if (
+          accepted?.id !== id ||
+          accepted.revision !== roster.revision ||
+          state.goals?.sessionId !== roster.sessionId
+        )
+          state.goals = ref<GoalRoster>({
+            sessionId: roster.sessionId,
+            outcomes: roster.outcomes ?? [],
+            employees: roster.employees ?? [],
+            retiredEmployees: roster.retiredEmployees ?? [],
+            chains: roster.chains ?? [],
+            personaIcons: new Map(
+              (roster.personas ?? []).flatMap((persona) =>
+                persona.icon ? [[persona.id, persona.icon] as const] : [],
+              ),
+            ),
+          })
         accepted = { id, revision: roster.revision }
         const showCounsel = enabled(latest, 'counsel')
         const rows = chatRows(roster, latest)
@@ -354,6 +374,7 @@ export function managedChats(client: WakuClient | null) {
         state.direct = null
         state.recipients = {}
         state.members = {}
+        state.goals = null
       } else if (!enabled(next, 'counsel')) {
         for (const member of Object.values(state.members))
           if (member.role === 'counsel') delete state.members[member.sessionId]
@@ -370,6 +391,7 @@ export function managedChats(client: WakuClient | null) {
       state.direct = null
       state.recipients = {}
       state.members = {}
+      state.goals = null
       state.rows = []
       flags = undefined
       if (status === 'connected') void load()

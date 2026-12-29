@@ -21,6 +21,7 @@ import styles from './surface-chooser.style'
 
 const Card = createButton(styles.card)
 const paths = {
+  bossGoals: 'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M18 12a6 6 0 1 1-12 0 6 6 0 1 1 12 0M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
   bossCommits: 'M2 12h5m10 0h5M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0',
   background: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M7 8l4 4-4 4m6 0h4',
   pullRequest: 'M21 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M9 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0M13 6h3a2 2 0 0 1 2 2v7M6 9v12',
@@ -156,7 +157,7 @@ export function SurfaceStrip({ focusActive = false }: { focusActive?: boolean } 
                 <span className={styles.title}>{label}</span>
               </button>
             )}
-            {tab.kind !== 'plan' && tab.kind !== 'bossCommits' && (
+            {tab.kind !== 'plan' && tab.kind !== 'bossCommits' && tab.kind !== 'bossGoals' && (
               <button
                 type="button"
                 className={styles.close}

@@ -151,10 +151,12 @@ test('a stale Boss document cannot reverse a rotation, but a new identity or con
   }
   expect(await refresh('successor', 3)).toBe('successor')
   expect(await refresh('retired', 2)).toBe('successor')
+  expect(chats.state.goals?.sessionId).toBe('successor')
   expect(Object.keys(chats.state.members)).toEqual(['successor'])
   f.boss.identity = { id: 'other', name: 'Other' }
   expect(await refresh('other', 2)).toBe('other')
   f.disconnect()
+  expect(chats.state.goals).toBeNull()
   f.boss.sessionId = 'restored'
   f.boss.revision = 1
   f.reconnect()

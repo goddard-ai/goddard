@@ -278,6 +278,8 @@ const keys = [
   'issue.created',
   'issue.created_numbered',
   'issue.view',
+  'right_panel.goals',
+  'boss.employee_needs_attention',
   'boss.history_all_projects',
   'command_palette.configure_backup',
   'command_palette.loading_sessions',
@@ -1226,7 +1228,7 @@ export async function desktopMessages() {
   for (const key of Object.keys(app)) {
     if (
       !keys.includes(key) &&
-      !key.startsWith('boss.commits') &&
+      !/^boss\.(commits|goals_|handoff_)/.test(key) &&
       !key.startsWith('command_palette.backup_') &&
       !/^(app_close\.|terminal\.|status_markers\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
@@ -1235,7 +1237,7 @@ export async function desktopMessages() {
       continue
     const en = (app[key] as { en: string }).en
     // The Rust catalogs currently ship backup commands, some chat introductions and queue hints in English only.
-    const fallback = key.startsWith('boss.commits') || key === 'boss.history_all_projects' ||
+    const fallback = key === 'boss.employee_needs_attention' || /^boss\.(commits|goals_|handoff_)/.test(key) || key === 'right_panel.goals' || key === 'boss.history_all_projects' ||
       key === 'command_palette.configure_backup' || key.startsWith('command_palette.backup_') ||
       key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined
     const japanese = ja[key] ?? fallback

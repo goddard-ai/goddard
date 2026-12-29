@@ -73,10 +73,11 @@ import { promptText, submittedPrompt, suggestedPrompts } from './suggested-promp
 import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
+import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  ensureBossCommits, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -963,6 +964,7 @@ function DesktopWorkspace() {
   const [remoteDockVisible, setRemoteDockVisible] = useState(false)
   const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === pageScope), [panelTabs.tabs, pageScope])
   const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[pageScope])
+  const goalsTab = pageTabs.find(tab => tab.kind === 'bossGoals')
   const commitsTab = pageTabs.find(tab => tab.kind === 'bossCommits')
   // Undefined follows the selected tab. Null hides the strip without closing its contents.
   const mode = panelModes[pageScope]
@@ -6769,8 +6771,8 @@ function DesktopWorkspace() {
   }
 
   function toggleTaskPanel(next: TaskPanel) {
-    if (next === 'right' && !selectedTab && commitsTab && mode !== 'chooser') {
-      selectPanelTab(commitsTab)
+    if (next === 'right' && !selectedTab && goalsTab && mode !== 'chooser') {
+      selectPanelTab(goalsTab)
       return
     }
     if (next === 'right' && selectedTab &&
@@ -7052,7 +7054,7 @@ function DesktopWorkspace() {
       case 'hide': setMode(null); break
       case 'tab':
         if (!selectedTab || selectedTab.kind === 'plan') return
-        if (selectedTab.kind === 'bossCommits') { setMode(null); break }
+        if (selectedTab.kind === 'bossGoals' || selectedTab.kind === 'bossCommits') { setMode(null); break }
         closeTab(selectedTab)
         if (pageTabs.length > 1 || selectedTab.kind === 'terminal' || selectedTab.kind === 'paste') return
         break
@@ -7549,7 +7551,7 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
-  const bossPanel = activeTab?.kind === 'bossCommits' || activeTab?.kind === 'submittedDiff'
+  const bossPanel = activeTab?.kind === 'bossGoals' || activeTab?.kind === 'bossCommits' || activeTab?.kind === 'submittedDiff'
   const rightVisible = bossPanel || browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
   const overlayPanelWidth = rightVisible
@@ -7561,8 +7563,8 @@ function DesktopWorkspace() {
   const currentSubmissionClient = useCallback(() => connectedClientRef.current, [])
   const bossChat = member?.role === 'boss'
   useEffect(() => {
-    if (bossChat) setPanelTabs(state => ensureBossCommits(state, pageScope,
-      desktopText(desktopPreferences.locale, 'boss.commits')))
+    if (bossChat) setPanelTabs(state => ensureBossTabs(state, pageScope,
+      desktopText(desktopPreferences.locale, 'right_panel.goals'), desktopText(desktopPreferences.locale, 'boss.commits')))
   }, [pageScope, bossChat, desktopPreferences.locale])
   const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
   const noticeGeneration = panelTask?.history_generation ?? 0
@@ -7647,6 +7649,31 @@ function DesktopWorkspace() {
       onFailure={rotationLog.append}
     />
   )
+  const goalCatalog = selectedChatHost && remoteWorkspace?.catalogs.hosts[selectedChatHost.hostId]?.catalog
+  const liveGoalCatalog = goalCatalog && 'type' in goalCatalog ? goalCatalog : undefined
+  const goalProjects = useMemo(() => {
+    if (!bossChat) return []
+    const source = remoteSelected ? liveGoalCatalog?.projects ?? [] : projects
+    return source
+      .map(({ id, name, path }) => ({ id, name, path, label: projectName(id, selectedChatHost?.hostId) ?? name }))
+      .sort((a, b) => a.label.localeCompare(b.label))
+  }, [bossChat, remoteSelected, liveGoalCatalog, projects, projectName, selectedChatHost?.hostId])
+  function openManagedTask(taskId: string) {
+    if (!managedVisit()) return
+    if (!remoteSelected) {
+      void openLocalTranscriptTaskLink({ taskId })
+      return
+    }
+    if (!selectedChatHost || !remoteWorkspace) return
+    const { hostId, identity } = selectedChatHost
+    const catalog = remoteWorkspace.remotes.state.hosts[hostId]?.catalog
+    const target = catalog?.sessions.find(session => session.id === taskId)
+    if (!target) {
+      setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
+      return
+    }
+    void openRemoteTask(remoteTaskVisit(hostId, identity, target))
+  }
   const managedHeader = member && panelClient && (
     <ManagedHeader
       key={JSON.stringify([pageScope, member.identity.id, member.identity.name])}
@@ -7655,21 +7682,7 @@ function DesktopWorkspace() {
       current={managedVisit}
       refresh={refreshManaged}
       notify={pushNotice}
-      openPlan={(taskId) => {
-        if (!remoteSelected) {
-          void openLocalTranscriptTaskLink({ taskId })
-          return
-        }
-        if (!selectedChatHost || !remoteWorkspace) return
-        const { hostId, identity } = selectedChatHost
-        const catalog = remoteWorkspace.remotes.state.hosts[hostId]?.catalog
-        const target = catalog?.sessions.find(session => session.id === taskId)
-        if (!target) {
-          setWorkspaceError(desktopText(desktopPreferences.locale, 'errors.task_link_unknown'))
-          return
-        }
-        void openRemoteTask(remoteTaskVisit(hostId, identity, target))
-      }}
+      openPlan={openManagedTask}
       report={setWorkspaceError}
     />
   )
@@ -9551,6 +9564,14 @@ function DesktopWorkspace() {
       {planVisible && activeTab.kind === 'planFile' && activeTab.plan === planPath && approval.client && (
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
+      )}
+      {bossChat && goalsTab && (
+        <BossGoalsPanel key={goalsTab.id} visible={activeTab?.kind === 'bossGoals'}
+          client={remoteSelected ? selectedChatHost?.client ?? null : connectedClient}
+          roster={employeeRoster?.goals?.sessionId === panelTask?.id ? employeeRoster?.goals ?? null : null}
+          tasks={remoteSelected ? liveGoalCatalog?.sessions ?? [] : taskState?.sessions ?? []}
+          projects={goalProjects} remote={!!remoteSelected || daemonConfig.kind !== 'unconfigured'}
+          visit={openManagedTask} />
       )}
       {bossChat && commitsTab && (
         <BossCommitsPanel key={commitsTab.id} visible={activeTab?.kind === 'bossCommits'}

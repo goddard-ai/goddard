@@ -8,7 +8,7 @@ import {
   submissionOwners,
   submissionProjects,
 } from './boss-commits'
-import { ensureBossCommits, openSubmittedDiff, closePanelTab } from './panel-tabs'
+import { ensureBossTabs, openSubmittedDiff, closePanelTab } from './panel-tabs'
 import { encodePanelLayout } from './panel-layout'
 import type { WorkspaceCatalogs } from './remote-host-settings'
 
@@ -141,16 +141,16 @@ test('Boss commits stay pinned in their own chat and opening another commit repl
   const { sources, replace } = fixture()
   const { rows } = await readSubmissions(sources)
   const scope = 'task:boss'
-  const feed = ensureBossCommits({ tabs: [], selected: {} }, scope, 'Commits')
+  const feed = ensureBossTabs({ tabs: [], selected: {} }, scope, 'Tasks', 'Commits')
   expect(feed.selected).toEqual({})
-  expect(ensureBossCommits(feed, scope, 'Commits')).toBe(feed)
+  expect(ensureBossTabs(feed, scope, 'Tasks', 'Commits')).toBe(feed)
   expect(closePanelTab(feed, feed.tabs[0]!)).toBe(feed)
   expect(openSubmittedDiff(feed, 'other', rows[0]!)).toBe(feed)
   const first = openSubmittedDiff(feed, scope, rows[0]!)
   const second = openSubmittedDiff(first, scope, rows[1]!)
-  expect(second.tabs).toHaveLength(2)
-  expect(second.tabs[1]).toMatchObject({ kind: 'submittedDiff', row: rows[1] })
-  expect(second.selected[scope]).toBe(second.tabs[1]!.id)
+  expect(second.tabs).toHaveLength(3)
+  expect(second.tabs[2]).toMatchObject({ kind: 'submittedDiff', row: rows[1] })
+  expect(second.selected[scope]).toBe(second.tabs[2]!.id)
   const layout = encodePanelLayout(
     { scope, storageScope: 'local', treeScope: 'local', task: 'boss', cwd: '/work', local: true },
     second.tabs,
@@ -161,7 +161,7 @@ test('Boss commits stay pinned in their own chat and opening another commit repl
   expect(layout).not.toContain(entry.sha)
   replace()
   expect(openSubmittedDiff(second, scope, rows[0]!)).toBe(second)
-  expect(closePanelTab(second, second.tabs[1]!).selected[scope]).toBe(feed.tabs[0]!.id)
+  expect(closePanelTab(second, second.tabs[2]!).selected[scope]).toBe(feed.tabs[1]!.id)
 })
 
 test('replacing the catalog invalidates the old host even when its transport remains connected', async () => {

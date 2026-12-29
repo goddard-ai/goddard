@@ -5169,6 +5169,11 @@
     "ja": "ターミナル",
     "zh-CN": "终端"
   },
+  "right_panel.goals": {
+    "en": "Tasks",
+    "ja": "タスク",
+    "zh-CN": "任务"
+  },
   "terminal.localhost_detected": {
     "en": "%{url} is live",
     "ja": "%{url} が稼働しています",
@@ -6679,6 +6684,141 @@
     "ja": "Boss 権限",
     "zh-CN": "Boss 权限"
   },
+  "boss.goals_in_progress": {
+    "en": "In progress",
+    "ja": "進行中",
+    "zh-CN": "进行中"
+  },
+  "boss.goals_completed": {
+    "en": "Completed",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "boss.goals_empty": {
+    "en": "No tasks yet",
+    "ja": "タスクはまだありません",
+    "zh-CN": "暂无任务"
+  },
+  "boss.goals_status_active": {
+    "en": "In progress",
+    "ja": "進行中",
+    "zh-CN": "进行中"
+  },
+  "boss.goals_status_starting": {
+    "en": "Starting",
+    "ja": "開始中",
+    "zh-CN": "启动中"
+  },
+  "boss.goals_status_working": {
+    "en": "Working",
+    "ja": "作業中",
+    "zh-CN": "工作中"
+  },
+  "boss.goals_status_waiting": {
+    "en": "Waiting",
+    "ja": "待機中",
+    "zh-CN": "等待中"
+  },
+  "boss.goals_status_paused": {
+    "en": "Paused",
+    "ja": "一時停止中",
+    "zh-CN": "已暂停"
+  },
+  "boss.goals_status_blocked": {
+    "en": "Needs attention",
+    "ja": "対応が必要",
+    "zh-CN": "需要关注"
+  },
+  "boss.goals_status_usage_limited": {
+    "en": "Usage limited",
+    "ja": "利用量制限",
+    "zh-CN": "用量受限"
+  },
+  "boss.goals_status_budget_limited": {
+    "en": "Budget reached",
+    "ja": "予算上限に到達",
+    "zh-CN": "已达预算上限"
+  },
+  "boss.goals_status_complete": {
+    "en": "Completed",
+    "ja": "完了",
+    "zh-CN": "已完成"
+  },
+  "boss.goals_status_failed": {
+    "en": "Failed",
+    "ja": "失敗",
+    "zh-CN": "失败"
+  },
+  "boss.goals_status_queued": {
+    "en": "Queued",
+    "ja": "キュー待ち",
+    "zh-CN": "排队中"
+  },
+  "boss.goals_status_background": {
+    "en": "Background work",
+    "ja": "バックグラウンド作業",
+    "zh-CN": "后台工作"
+  },
+  "boss.goals_status_needs_input": {
+    "en": "Needs input",
+    "ja": "入力が必要",
+    "zh-CN": "需要输入"
+  },
+  "boss.goals_status_attention": {
+    "en": "Attention requested",
+    "ja": "確認を求めています",
+    "zh-CN": "请求关注"
+  },
+  "boss.goals_status_finishing": {
+    "en": "Finishing",
+    "ja": "終了処理中",
+    "zh-CN": "收尾中"
+  },
+  "boss.goals_status_unavailable": {
+    "en": "Status unavailable",
+    "ja": "状態を取得できません",
+    "zh-CN": "状态不可用"
+  },
+  "boss.goals_status_finished": {
+    "en": "Finished",
+    "ja": "終了",
+    "zh-CN": "已结束"
+  },
+  "boss.goals_section_finished": {
+    "en": "Finished",
+    "ja": "終了",
+    "zh-CN": "已结束"
+  },
+  "boss.goals_section_pending": {
+    "en": "Pending",
+    "ja": "保留中",
+    "zh-CN": "待处理"
+  },
+  "boss.goals_section_blocked": {
+    "en": "Blocked",
+    "ja": "ブロック中",
+    "zh-CN": "已阻塞"
+  },
+  "boss.goals_show_older": {
+    "en": "Show more (%{count} older)",
+    "ja": "さらに表示（あと %{count} 件）",
+    "zh-CN": "显示更多（还有 %{count} 条）"
+  },
+  "boss.goals_show_less": {
+    "en": "Show less",
+    "ja": "表示を減らす",
+    "zh-CN": "收起"
+  },
+  "boss.goals_needs_attention": {
+    "en": "%{count} needs attention",
+    "ja": "%{count} 件が対応待ち",
+    "zh-CN": "%{count} 项需要关注"
+  },
+  "boss.goals_updated_ago": {
+    "en": "%{ago} ago",
+    "ja": "%{ago}前",
+    "zh-CN": "%{ago}前"
+  },
   "boss.commits": {
     "en": "Commits",
     "ja": "Commits",
@@ -6718,6 +6858,281 @@
     "en": "Open Commit in Browser",
     "ja": "Open Commit in Browser",
     "zh-CN": "Open Commit in Browser"
+  },
+  "boss.handoff_all_tasks": {
+    "en": "All tasks",
+    "ja": "All tasks",
+    "zh-CN": "All tasks"
+  },
+  "boss.handoff_filter": {
+    "en": "Needs handoff",
+    "ja": "Needs handoff",
+    "zh-CN": "Needs handoff"
+  },
+  "boss.handoff_filter_count": {
+    "en": "Needs handoff (%{count})",
+    "ja": "Needs handoff (%{count})",
+    "zh-CN": "Needs handoff (%{count})"
+  },
+  "boss.handoff_unverified": {
+    "en": "Couldn’t verify",
+    "ja": "Couldn’t verify",
+    "zh-CN": "Couldn’t verify"
+  },
+  "boss.handoff_loading": {
+    "en": "Checking employee work…",
+    "ja": "Checking employee work…",
+    "zh-CN": "Checking employee work…"
+  },
+  "boss.handoff_unavailable": {
+    "en": "Couldn’t check employee work. Check the host connection.",
+    "ja": "Couldn’t check employee work. Check the host connection.",
+    "zh-CN": "Couldn’t check employee work. Check the host connection."
+  },
+  "boss.handoff_empty": {
+    "en": "No tasks need handoff",
+    "ja": "No tasks need handoff",
+    "zh-CN": "No tasks need handoff"
+  },
+  "boss.handoff_no_matches": {
+    "en": "No matching tasks need handoff",
+    "ja": "No matching tasks need handoff",
+    "zh-CN": "No matching tasks need handoff"
+  },
+  "boss.goals_search": {
+    "en": "Search tasks…",
+    "ja": "成果のタイトルを検索…",
+    "zh-CN": "搜索成果标题…"
+  },
+  "boss.goals_no_matches": {
+    "en": "No matching tasks",
+    "ja": "一致するタスクはありません",
+    "zh-CN": "没有匹配的任务"
+  },
+  "boss.goals_no_matches_body": {
+    "en": "Try another outcome title or project.",
+    "ja": "別の成果タイトルまたはプロジェクトを試してください。",
+    "zh-CN": "请尝试其他成果标题或项目。"
+  },
+  "boss.goals_empty_title": {
+    "en": "No tasks yet",
+    "ja": "タスクはまだありません",
+    "zh-CN": "暂无任务"
+  },
+  "boss.goals_empty_body": {
+    "en": "Ask your Boss to assign a task. Tasks stay here after they finish.",
+    "ja": "ボスにタスクの割り当てを依頼してください。完了したタスクもここに残ります。",
+    "zh-CN": "请让 Boss 分配任务。任务完成后仍会保留在这里。"
+  },
+  "boss.goals_loading": {
+    "en": "Loading tasks…",
+    "ja": "タスクを読み込み中…",
+    "zh-CN": "正在加载任务…"
+  },
+  "boss.goals_loading_body": {
+    "en": "Waiting for the Boss snapshot to arrive.",
+    "ja": "ボスのスナップショットを待っています。",
+    "zh-CN": "正在等待老板的快照送达。"
+  },
+  "boss.goals_unavailable": {
+    "en": "Tasks unavailable",
+    "ja": "タスクを取得できません",
+    "zh-CN": "任务不可用"
+  },
+  "boss.goals_unavailable_body": {
+    "en": "The Boss snapshot is unavailable — check the host connection.",
+    "ja": "ボスのスナップショットを取得できません——ホストへの接続を確認してください。",
+    "zh-CN": "老板的快照不可用——请检查与主机的连接。"
+  },
+  "boss.goals_offline": {
+    "en": "Offline · last known state",
+    "ja": "オフライン · 最後の既知の状態",
+    "zh-CN": "离线 · 最近一次已知状态"
+  },
+  "boss.goals_untitled": {
+    "en": "Untitled task",
+    "ja": "無題のタスク",
+    "zh-CN": "未命名任务"
+  },
+  "boss.goals_task_unavailable": {
+    "en": "Task unavailable",
+    "ja": "タスクを利用できません",
+    "zh-CN": "任务不可用"
+  },
+  "boss.goals_project_unavailable": {
+    "en": "Project unavailable",
+    "ja": "プロジェクトを利用できません",
+    "zh-CN": "项目不可用"
+  },
+  "boss.goals_queue_admission": {
+    "en": "Waiting for admission",
+    "ja": "割り当て待ち",
+    "zh-CN": "等待准入"
+  },
+  "boss.goals_queue_earlier": {
+    "en": "Waiting for earlier work",
+    "ja": "前の作業を待機中",
+    "zh-CN": "等待更早的工作"
+  },
+  "boss.goals_queue_model": {
+    "en": "Waiting for %{model} · %{used}/%{limit} slots",
+    "ja": "%{model} を待機中 · %{used}/%{limit} スロット",
+    "zh-CN": "等待 %{model} · %{used}/%{limit} 个槽位"
+  },
+  "boss.goals_worktree": {
+    "en": "worktree",
+    "ja": "ワークツリー",
+    "zh-CN": "工作树"
+  },
+  "boss.goals_open_task": {
+    "en": "Open task: %{title}, %{employee}, %{status}",
+    "ja": "タスクを開く: %{title}、%{employee}、%{status}",
+    "zh-CN": "打开任务：%{title}，%{employee}，%{status}"
+  },
+  "boss.goals_status_follow_up": {
+    "en": "Needs follow-up",
+    "ja": "フォローアップが必要",
+    "zh-CN": "需要跟进"
+  },
+  "boss.goals_status_not_started": {
+    "en": "Not started",
+    "ja": "未開始",
+    "zh-CN": "未开始"
+  },
+  "boss.goals_status_open": {
+    "en": "Open",
+    "ja": "未完了",
+    "zh-CN": "未完结"
+  },
+  "boss.goals_status_cancelled": {
+    "en": "Cancelled",
+    "ja": "キャンセル済み",
+    "zh-CN": "已取消"
+  },
+  "boss.goals_status_superseded": {
+    "en": "Superseded",
+    "ja": "置き換え済み",
+    "zh-CN": "已被取代"
+  },
+  "boss.goals_history_unavailable": {
+    "en": "Details unavailable",
+    "ja": "詳細不明",
+    "zh-CN": "详情不可用"
+  },
+  "boss.goals_entry_attempt": {
+    "en": "attempt %{number}",
+    "ja": "試行 %{number}",
+    "zh-CN": "第 %{number} 次尝试"
+  },
+  "boss.goals_entry_finisher": {
+    "en": "finisher",
+    "ja": "完了担当",
+    "zh-CN": "收尾"
+  },
+  "boss.goals_entry_blocked": {
+    "en": "blocked",
+    "ja": "ブロックあり",
+    "zh-CN": "已阻塞"
+  },
+  "boss.goals_entry_unavailable": {
+    "en": "Details unavailable",
+    "ja": "詳細不明",
+    "zh-CN": "详情不可用"
+  },
+  "boss.goals_unknown_employee": {
+    "en": "Unknown employee",
+    "ja": "不明なエージェント",
+    "zh-CN": "未知员工"
+  },
+  "boss.goals_prereq_failed": {
+    "en": "Blocked — earlier work failed",
+    "ja": "ブロック — 先行作業が失敗",
+    "zh-CN": "已阻塞 — 先前工作失败"
+  },
+  "boss.goals_handoff_pending": {
+    "en": "Follow-up owed",
+    "ja": "フォローアップ待ち",
+    "zh-CN": "需要跟进"
+  },
+  "boss.goals_handoffs_owed": {
+    "en": "%{count} awaiting a decision",
+    "ja": "%{count} 件が判断待ち",
+    "zh-CN": "%{count} 项待决定"
+  },
+  "boss.goals_conflict": {
+    "en": "Closure conflict",
+    "ja": "完了の競合",
+    "zh-CN": "完结冲突"
+  },
+  "boss.goals_wait_until": {
+    "en": "Waiting until %{time}",
+    "ja": "%{time} まで待機",
+    "zh-CN": "等待至 %{time}"
+  },
+  "boss.goals_wait_note": {
+    "en": "Waiting on %{note}",
+    "ja": "%{note} を待機中",
+    "zh-CN": "正在等待：%{note}"
+  },
+  "boss.goals_no_assignments": {
+    "en": "No assignments yet",
+    "ja": "割り当てなし",
+    "zh-CN": "暂无分配"
+  },
+  "boss.goals_more_queued": {
+    "en": "+%{count} queued",
+    "ja": "+%{count} 件キュー中",
+    "zh-CN": "+%{count} 个排队中"
+  },
+  "boss.goals_show_details": {
+    "en": "Show details: %{title}, %{status}",
+    "ja": "詳細を表示: %{title}、%{status}",
+    "zh-CN": "显示详情：%{title}，%{status}"
+  },
+  "boss.goals_hide_details": {
+    "en": "Hide details: %{title}, %{status}",
+    "ja": "詳細を隠す: %{title}、%{status}",
+    "zh-CN": "隐藏详情：%{title}，%{status}"
+  },
+  "boss.goals_open_assignment": {
+    "en": "Open conversation: %{label}, %{status}",
+    "ja": "会話を開く: %{label}、%{status}",
+    "zh-CN": "打开会话：%{label}，%{status}"
+  },
+  "boss.goals_assignment_status": {
+    "en": "%{label}, %{status}",
+    "ja": "%{label}、%{status}",
+    "zh-CN": "%{label}，%{status}"
+  },
+  "boss.goals_cause_exited_mid_turn": {
+    "en": "provider exited mid-turn",
+    "ja": "プロバイダがターン中に終了",
+    "zh-CN": "提供方在回合中途退出"
+  },
+  "boss.goals_cause_exited_idle": {
+    "en": "provider exited while idle",
+    "ja": "アイドル中にプロバイダが終了",
+    "zh-CN": "提供方在空闲时退出"
+  },
+  "boss.goals_cause_parked_work": {
+    "en": "prompts left parked",
+    "ja": "プロンプトが保留のまま",
+    "zh-CN": "提示词仍处于搁置状态"
+  },
+  "boss.goals_cause_unanswered_ask": {
+    "en": "a question went unanswered",
+    "ja": "質問が未回答のまま",
+    "zh-CN": "一个问题未得到回答"
+  },
+  "boss.goals_cause_restarted": {
+    "en": "interrupted by a daemon restart",
+    "ja": "デーモン再起動により中断",
+    "zh-CN": "因守护进程重启而中断"
+  },
+  "boss.employee_needs_attention": {
+    "en": "This employee needs attention",
+    "ja": "この従業員は確認が必要です",
+    "zh-CN": "这位员工需要关注"
   },
   "boss.trigger_employee": {
     "en": "Employee",
