@@ -125,13 +125,18 @@ function spawnDaemon(directory: string, appExecutable: string) {
   })
 }
 
-const makeDaemon = (directory = data, appExecutable = executable) => createManagedDaemon({
+const makeDaemon = (
+  directory = data,
+  appExecutable = executable,
+  spawned?: (child: ReturnType<typeof spawnDaemon>) => void,
+) => createManagedDaemon({
   async loadSettings() {
     return { token, allowedOrigins: [] }
   },
   async spawn({ onStdout, onExit }) {
     const process = spawnDaemon(directory, appExecutable)
     children.add(process)
+    spawned?.(process)
     void process.exited.then(() => {
       children.delete(process)
       onExit()
@@ -2739,7 +2744,9 @@ async function checkRepairedCheckpoint(client: WakuClient, task: AgentSession, r
 
 const legacyTaskDraft = 'Unsent GPUI follow-up\nKeep the café example.'
 const legacyProjectDraft = 'Unsent GPUI new task'
-const updatedTaskDraft = legacyTaskDraft + '\nEdited in One.'
+const interruptedDraft = legacyTaskDraft + '\nSaved before interruption.'
+const recoveredTaskDraft = interruptedDraft + '\nRecovered in GPUI.'
+const updatedTaskDraft = recoveredTaskDraft + '\nEdited in One.'
 
 // Preserve per-server grants without enabling the proxy, running an external
 // program or contacting a service in the disposable upgrade store.
@@ -2784,6 +2791,36 @@ async function checkLegacyTask(client: WakuClient, legacy: ReturnType<typeof pre
       !hydrated.session.messages.some((message) =>
         message.id === legacy.messageId && message.content === 'Task saved by the GPUI daemon'))
     throw new Error('The legacy task or its saved message did not survive the daemon switch.')
+}
+
+// Simulate losing the first preview process after its first acknowledged
+// draft edit. Keep the client attached and give the daemon no shutdown hook.
+async function checkInterruptedUpgrade(
+  previousExecutable: string,
+  legacy: ReturnType<typeof prepareNewTask>,
+) {
+  let child: ReturnType<typeof spawnDaemon> | undefined
+  const preview = makeDaemon(data, executable, process => { child = process })
+  const client = await connect(preview)
+  await checkLegacyTask(client, legacy)
+  await checkUpgradeSettings(client, legacy.task, legacyTaskDraft)
+  await saveTaskDraft(client, legacy.task, { text: interruptedDraft })
+  if (!child || !children.has(child)) throw new Error('The preview exited before interruption.')
+  child.kill('SIGKILL')
+  await child.exited
+  if (child.signalCode !== 'SIGKILL') throw new Error('The preview was not interrupted.')
+  client.disconnect()
+
+  // Only one daemon may own the fixture. Reopen with the old writer first.
+  const rollback = makeDaemon(data, previousExecutable)
+  const previous = await connect(rollback)
+  await checkLegacyTask(previous, legacy)
+  await checkUpgradeSettings(previous, legacy.task, interruptedDraft)
+  await saveTaskDraft(previous, legacy.task, { text: recoveredTaskDraft })
+  await checkUpgradeSettings(previous, legacy.task, recoveredTaskDraft)
+  previous.disconnect()
+  await rollback.stop()
+  console.log('The GPUI daemon recovered and edited the acknowledged draft after an interrupted preview upgrade.')
 }
 
 async function runSmoke() {
@@ -2941,13 +2978,14 @@ async function runSmoke() {
     await checkUpgradeSettings(previous, legacy.task, legacyTaskDraft)
     previous.disconnect()
     await previousDaemon.stop()
+    await checkInterruptedUpgrade(previousExecutable, legacy)
   }
 
   const daemon = makeDaemon()
   const first = await connect(daemon)
   await checkComputerUse(bundle, data)
   if (legacy) {
-    await checkUpgradeSettings(first, legacy.task, legacyTaskDraft)
+    await checkUpgradeSettings(first, legacy.task, recoveredTaskDraft)
     await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })
   } else await setFixtureDrafts(first, true)
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })

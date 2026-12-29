@@ -65,6 +65,13 @@ kept its attachment, and the unwanted worktree edit was reverted.
 It also simulates an older checkpoint index and checks that the bundled
 daemon repairs it on startup and preserves it on the next restart.
 
+To check just MCP integrations, run
+`bun apps/one/scripts/smoke-macos-daemon.ts --integrations-only` from the
+repository root. The test uses a temporary provider configuration and a
+loopback HTTP server. It checks that turning integrations off stops new
+requests from a running client and that turning them back on restores
+access. It uses no provider login or external service.
+
 To test the relocated archive locally with OpenSSH enabled, choose a
 new zip path and run from the repository root:
 
@@ -92,7 +99,11 @@ GODDARD_ONE_SMOKE_ROLLBACK_APP=/Applications/Goddard.app bun apps/one/scripts/sm
 ```
 
 The check starts the installed daemon in a temporary profile and creates
-a task and two drafts. One edits the task draft and runs the smoke checks.
+a task, two drafts, and two disabled MCP server configurations. It stops
+the preview daemon abruptly after it acknowledges a draft edit, then
+checks that the installed daemon can read and edit that draft. Both
+daemons must preserve the MCP settings and provider assignments.
+One then edits the task draft again and runs the smoke checks.
 The older daemon then opens the same profile, reads the transcript and
 landing history, and edits the draft again. On the final restart, One must
 read that edit, the untouched new-task draft, the saved rewind draft with
