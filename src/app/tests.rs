@@ -10857,7 +10857,6 @@ mod live_employee_approvals {
         let coordinator_id = coordinator.id;
         let mut boss = boss_state(None, Vec::new());
         boss.chat_requests.push(Request {
-            internal_reports: Default::default(),
             id: Uuid::new_v4(),
             project_id: Some(project.id),
             version: 1,
@@ -16191,7 +16190,6 @@ mod live_employee_approvals {
         {
             let mut state = daemon.boss.lock();
             state.chat_requests.push(Request {
-                internal_reports: Default::default(),
                 id: request_id,
                 project_id: events[0].project_id,
                 version: 1,
@@ -17220,7 +17218,6 @@ mod live_employee_approvals {
             // in the Boss timeline and must support all the same controls.
             chat.messages.pop();
             state.chat_requests.push(Request {
-                internal_reports: Default::default(),
                 id: request,
                 project_id: Some(ids.project.id),
                 version: 2,
@@ -17578,7 +17575,6 @@ mod live_employee_approvals {
                 });
             }
             state.chat_requests.push(Request {
-                internal_reports: Default::default(),
                 id: request,
                 project_id: Some(ids.project.id),
                 version: 1,
@@ -17651,7 +17647,6 @@ mod live_employee_approvals {
             state.employees.retain(|employee| employee.session_id != ids.first);
             state.employees[0].supervisor_id = ids.first;
             state.chat_requests.push(Request {
-                internal_reports: Default::default(),
                 id: Uuid::new_v4(),
                 project_id: Some(ids.project.id),
                 version: 1,

@@ -823,7 +823,6 @@ fn ticket(
     blocked_by: Vec<waku_protocol::boss::AdmissionBlocker>,
 ) -> waku_protocol::boss::SummonTicket {
     waku_protocol::boss::SummonTicket {
-        internal_research: false,
         local_write_approved: None,
         checks: Vec::new(),
         sequence,
