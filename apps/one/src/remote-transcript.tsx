@@ -441,15 +441,6 @@ export function RemoteTranscript({
     if (landing) selection.consumeLanding(landing.visit)
     else parked.clear()
   }
-  const rewindDisabled = {
-    rewindReplacementRecorded: false,
-    onBeginRewind() {},
-    onCancelRewind() {},
-    onChangeRewind() {},
-    onSubmitRewind() {},
-    onClearRewind() {},
-    onRestoreRewind() {},
-  }
   return (
     <>
       <header className="task-header">
@@ -569,11 +560,9 @@ export function RemoteTranscript({
               selection.reveal(messageId, current)
             }}
             onTurnTail={searching ? returnToLatest : undefined}
-            workspace={workspace}
+            recovery={{ workspace, identity, hostId }}
             pendingCheckpointTurn={transcriptCheckpoint.pendingTurn}
             capturedCheckpoint={transcriptCheckpoint.captured}
-            identity={identity}
-            hostId={hostId}
             git={git}
             drafts={drafts}
             queue={queue}
@@ -595,7 +584,6 @@ export function RemoteTranscript({
             revealActivityId={landingActivityId}
             revealActivityRow={landingActivityId ? landingRowKey : undefined}
             revealMessageRow={searching && !landingActivityId ? landingRowKey : undefined}
-            {...rewindDisabled}
             landingPath={git?.target.cwd ?? null}
             referencePath={git?.target.cwd ?? null}
             backgroundWork={runtime.taskId === task.id ? runtime.work : null}

@@ -1,0 +1,1 @@
+- You can edit and resend an earlier message in Rush and recover interrupted edits from the same task in the workspace.

@@ -30,12 +30,26 @@ export function createRemoteRewind(
   observe: (task: AgentSession) => Promise<void>,
   gitDaemon: string,
 ) {
-  const flow = workflow(storage, scope)
+  return createTaskRewind(workflow(storage, scope), client, current, drafts, queue, observe, {
+    daemon: gitDaemon,
+    remoteScope: scope,
+  })
+}
+
+export function createTaskRewind(
+  flow: ReturnType<typeof createRewindWorkflow>,
+  client: WakuClient,
+  current: () => boolean,
+  drafts: ReturnType<typeof createComposerDraftStore>,
+  queue: RemoteQueue,
+  observe: (task: AgentSession) => Promise<void>,
+  git: { daemon: string; remoteScope?: string },
+) {
   const fence = (id: string) => fenceRemoteRewind(queue, id)
   const unfence = (id: string) => unfenceRemoteRewind(queue, id)
   const active = () => client.connected && client.checkedRewindAvailable && current()
   const assertCurrent = () => {
-    if (!active()) throw new Error('The selected remote task changed.')
+    if (!active()) throw new Error('The selected task changed.')
   }
   return {
     flow,
@@ -94,7 +108,7 @@ export function createRemoteRewind(
               recordPrompt(client, session.id, submittedPrompt(locale, prompt))
           },
           active,
-          { daemon: gitDaemon, remoteScope: scope },
+          git,
         )
       } finally {
         drafts.endSend(id)

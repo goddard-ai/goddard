@@ -2,8 +2,13 @@ import { expect, test } from 'bun:test'
 import type { WakuClient } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
-import { restoreRemoteRewindFences } from './remote-rewind-fence'
-import { createRemoteRewind } from './remote-rewind'
+import { createRewindWorkflow } from './rewind-workflow'
+import {
+  fenceRemoteRewind,
+  restoreRemoteRewindFences,
+  unfenceRemoteRewind,
+} from './remote-rewind-fence'
+import { createRemoteRewind, createTaskRewind } from './remote-rewind'
 
 test('remote rewind holds follow-ups through preflight and releases them after navigation', async () => {
   let current = true
@@ -164,4 +169,32 @@ test('durable remote recovery holds background follow-ups before they are scanne
   restoreRemoteRewindFences(storage, scope, ['other', 'task'], queue)
   restoreRemoteRewindFences(storage, scope, ['task'], queue)
   expect(calls).toEqual(['task'])
+})
+
+test('local Rush and the workspace share recovery and release each other’s follow-up holds', () => {
+  const flow = createRewindWorkflow({ getItem: () => null } as unknown as Storage, 'local-scope')
+  const calls: string[] = []
+  const queue = {
+    beginExclusive: (id: string) => {
+      calls.push('begin ' + id)
+      return true
+    },
+    endExclusive: (id: string) => calls.push('end ' + id),
+  } as unknown as RemoteQueue
+  const rush = createTaskRewind(
+    flow,
+    { connected: true } as WakuClient,
+    () => true,
+    {} as ReturnType<typeof createComposerDraftStore>,
+    queue,
+    async () => {},
+    { daemon: 'local' },
+  )
+  expect(rush.flow).toBe(flow)
+  expect(rush.fence('task')).toBe(true)
+  unfenceRemoteRewind(queue, 'task')
+  expect(fenceRemoteRewind(queue, 'task')).toBe(true)
+  expect(rush.fence('task')).toBe(true)
+  rush.unfence('task')
+  expect(calls).toEqual(['begin task', 'end task', 'begin task', 'end task'])
 })

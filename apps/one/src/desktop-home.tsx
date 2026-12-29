@@ -334,6 +334,8 @@ import { RemoteGitPanel } from './remote-git-panel'
 import { sidebarTaskDetail } from './sidebar-task-detail'
 import { SidebarProjectBranch } from './sidebar-project-branch'
 import { SidebarOptionProvider, SidebarOptionGroup, SidebarGroupHeading } from './sidebar-option'
+import { rushCheckout } from './rush-checkout'
+import { fenceRemoteRewind, unfenceRemoteRewind } from './remote-rewind-fence'
 import { remoteGitTarget } from './remote-git'
 import { useRemoteGitOwner } from './remote-git-owner'
 import { panelChoices, type PanelChoice, recoveryPanel, requestedTaskPanel, rightPanelOpen, taskPanelElement, panelShortcutAvailable, workspaceCloseTarget, type GitRecoveryPanel, type TaskPanel } from './task-panel'
@@ -5013,7 +5015,7 @@ function DesktopWorkspace() {
     )
       return
     if (!drafts$.beginSend(taskId, 'rewind')) return
-    if (!followUps$.beginExclusive(taskId)) {
+    if (!fenceRemoteRewind(followUps$, taskId)) {
       drafts$.endSend(taskId)
       setWorkspaceError('Wait for the current follow-up to finish before rewinding.')
       return
@@ -5099,7 +5101,7 @@ function DesktopWorkspace() {
       rewindRunning.current.delete(taskId)
       drafts$.endSend(taskId)
       try {
-        if (!rewindFlow.pending(taskId)) followUps$.endExclusive(taskId)
+        if (!rewindFlow.pending(taskId)) unfenceRemoteRewind(followUps$, taskId)
       } catch {
         // Keep follow-ups fenced if the recovery journal cannot be read.
       }
@@ -6726,6 +6728,13 @@ function DesktopWorkspace() {
         catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
       : connectedClientRef.current === client
     return <RushModal key={rushPage.key} target={rushTarget} remote={!!host}
+      recovery={host ? { workspace: remoteWorkspace!, identity: host.identity, hostId: host.hostId } : { flow: rewindFlow }}
+      checkout={rushCheckout(task, host ?? { daemon: daemonIdentity }, () => {
+        if (!current()) return null
+        if (!host) return localCatalog.current.taskState
+        const live = remoteWorkspace?.remotes.state.hosts[host.hostId]
+        return live?.phase === 'connected' && live.catalog && 'type' in live.catalog ? live.catalog : null
+      })}
       covered={host ? catalogs!.selection.live : live$}
       width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
       owner={host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity}
@@ -8565,7 +8574,7 @@ function DesktopWorkspace() {
               if (!rewindFlow || !rewindPending || rewindPending.target.taskId !== selectedTask.id) return
               try {
                 rewindFlow.clearAfterInspection(selectedTask.id, rewindPending)
-                followUps$.endExclusive(selectedTask.id)
+                unfenceRemoteRewind(followUps$, selectedTask.id)
                 setRewindPending(null)
                 setRewindEdits((current) => {
                   const next = { ...current }

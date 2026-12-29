@@ -15,7 +15,8 @@ import type { TurnNavigation } from './transcript-turn-navigation'
 import { rushDraftDirectory } from './rush-drafts'
 import type { DraftDirectory } from './saved-drafts'
 import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
-import { TranscriptView } from './transcript-view'
+import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
+import type { rushCheckout } from './rush-checkout'
 import type { SavedTranscript } from './transcript-data'
 import type { LiveTranscript } from './live-transcript'
 import { TaskLoadingMark } from './task-loading-mark'
@@ -40,6 +41,8 @@ const noop = () => {}
 export function RushModal({
   target,
   covered,
+  recovery,
+  checkout,
   owner,
   remote,
   directory,
@@ -57,6 +60,8 @@ export function RushModal({
   toggle,
   dismiss,
 }: {
+  recovery: RewindOwner
+  checkout: ReturnType<typeof rushCheckout>
   target: RushTarget
   covered: ReturnType<typeof createLiveRuntimeStore>
   owner: string
@@ -81,6 +86,7 @@ export function RushModal({
   const pendingDraft = useRef<AbortController | null>(null)
   const active = useRef(false)
   const valid = () => active.current && current() && client.connected
+  const [focusRequest, setFocusRequest] = useState<number>()
   const [notice, setNotice] = useState('')
   const saved = useMemo(createTranscriptStore, [])
   const live = useMemo(
@@ -273,7 +279,30 @@ export function RushModal({
             />
           )}
           {data ? (
-            <TranscriptView
+            <RemoteRewindTranscript
+              recovery={recovery}
+              git={
+                checkout && {
+                  target: checkout.target,
+                  current: () => valid() && checkout.current(),
+                }
+              }
+              drafts={drafts}
+              queue={queue}
+              observe={async (next) => {
+                if (valid()) await live.open(client, next)
+              }}
+              focusComposer={() => setFocusRequest((value) => (value ?? 0) + 1)}
+              onRewound={(warning) => {
+                if (!valid()) return
+                setNotice(warning ?? '')
+                setFind(null)
+                setOutputFind(null)
+                setLiveMatch(null)
+                search.history.clear()
+                void saved.retry(client)
+                refresh()
+              }}
               client={client}
               task={task}
               data={data}
@@ -301,13 +330,6 @@ export function RushModal({
               onRetry={retry}
               onSavePosition={noop}
               forking={false}
-              onBeginRewind={noop}
-              onChangeRewind={noop}
-              onCancelRewind={noop}
-              onSubmitRewind={noop}
-              rewindReplacementRecorded={false}
-              onClearRewind={noop}
-              onRestoreRewind={noop}
             />
           ) : transcript.error ? (
             <button type="button" className="retry-button" onClick={retry}>
@@ -359,6 +381,7 @@ export function RushModal({
           >
             <TaskComposer
               {...actions}
+              focusRequest={focusRequest}
               current={valid}
               task={task}
               client={client}

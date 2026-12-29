@@ -6,12 +6,25 @@ import type { RemoteQueue } from './remote-follow-ups'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { useRemoteGit } from './remote-git-panel'
 import { TranscriptView } from './transcript-view'
-import { createRemoteRewind } from './remote-rewind'
+import { createRemoteRewind, createTaskRewind } from './remote-rewind'
 import { inspectRewindReplacement, type PendingRewind } from './rewind-workflow'
 import { restoreRewindDraft } from './restore-rewind-draft'
 import type { RewindTarget } from './rewind-preflight'
 
-type TranscriptProps = ComponentProps<typeof TranscriptView>
+type TranscriptProps = Omit<
+  ComponentProps<typeof TranscriptView>,
+  | 'rewindReplacementRecorded'
+  | 'onBeginRewind'
+  | 'onCancelRewind'
+  | 'onChangeRewind'
+  | 'onSubmitRewind'
+  | 'onClearRewind'
+  | 'onRestoreRewind'
+>
+export type RewindOwner =
+  | { flow: Parameters<typeof createTaskRewind>[0] | null }
+  | { workspace: RemoteWorkspace; identity: object; hostId: string }
+
 type Edit = {
   target: RewindTarget
   text: string
@@ -21,9 +34,7 @@ type Edit = {
 }
 
 export function RemoteRewindTranscript({
-  workspace,
-  identity,
-  hostId,
+  recovery,
   git,
   drafts,
   queue,
@@ -32,10 +43,8 @@ export function RemoteRewindTranscript({
   focusComposer,
   ...props
 }: TranscriptProps & {
-  workspace: RemoteWorkspace
-  identity: object
-  hostId: string
-  git: ReturnType<typeof useRemoteGit>
+  recovery: RewindOwner
+  git: Pick<NonNullable<ReturnType<typeof useRemoteGit>>, 'target' | 'current'> | null
   drafts: ReturnType<typeof createComposerDraftStore>
   queue: RemoteQueue | null
   observe: (task: AgentSession) => Promise<void>
@@ -48,6 +57,8 @@ export function RemoteRewindTranscript({
   const [pending, setPending] = useState<PendingRewind | null>(null)
   const [recorded, setRecorded] = useState(false)
   const [notice, setNotice] = useState('')
+  const flow = 'flow' in recovery ? recovery.flow : undefined
+  const remote = 'workspace' in recovery ? recovery : undefined
   const task = props.task
   const client = props.client as WakuClient
   useEffect(() => {
@@ -59,7 +70,7 @@ export function RemoteRewindTranscript({
     setNotice('')
     setEdit(undefined)
     if (!git || !queue || !client) return
-    const current = git.current
+    const current = () => !cancelled && git.current()
     const gitDaemon = git.target.daemon
     const activeQueue = queue
     const scheduleRetry = () => {
@@ -71,22 +82,33 @@ export function RemoteRewindTranscript({
     }
     async function load() {
       try {
-        const transport = await workspace.remotes.terminalScopeFor(hostId, identity)
-        if (cancelled || !current()) return
-        if (!transport) {
-          scheduleRetry()
-          return
+        let next: ReturnType<typeof createTaskRewind>
+        if (remote) {
+          const transport = await remote.workspace.remotes.terminalScopeFor(
+            remote.hostId,
+            remote.identity,
+          )
+          if (!current()) return
+          if (!transport) {
+            scheduleRetry()
+            return
+          }
+          next = createRemoteRewind(
+            localStorage,
+            JSON.stringify(['remote', transport]),
+            client,
+            current,
+            drafts,
+            activeQueue,
+            observe,
+            gitDaemon,
+          )
+        } else {
+          if (!flow || !current()) return
+          next = createTaskRewind(flow, client, current, drafts, activeQueue, observe, {
+            daemon: gitDaemon,
+          })
         }
-        const next = createRemoteRewind(
-          localStorage,
-          JSON.stringify(['remote', transport]),
-          client,
-          current,
-          drafts,
-          activeQueue,
-          observe,
-          gitDaemon,
-        )
         const saved = next.flow.pending(task.id)
         if (cancelled || !current()) return
         setCoordinator(next)
@@ -118,17 +140,17 @@ export function RemoteRewindTranscript({
       if (retry !== undefined) clearTimeout(retry)
     }
   }, [
-    workspace,
-    identity,
-    hostId,
-    git?.client,
-    git?.task.id,
+    flow,
+    remote?.workspace,
+    remote?.identity,
+    remote?.hostId,
+    task.id,
     git?.target.cwd,
     git?.target.daemon,
     git?.target.projectPath,
     git?.target.base,
     git?.target.linked,
-    git?.task.incognito,
+    task.incognito,
     queue,
     drafts,
     client,
