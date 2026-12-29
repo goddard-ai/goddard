@@ -100,6 +100,8 @@ test('remote answer drafts and stale response callbacks cannot cross hosts with 
   await selection.select(first)
   displayPermission()
   const old = selection.attention('a', 'same', 'runtime')!
+  expect(selection.answersFor(first.identity)).toBe(old.drafts)
+  expect(selection.answersFor({})).not.toBe(old.drafts)
   old.drafts.set('question', {
     owner: { requestId: 'question' },
     index: 0, custom: { text: 'first' }, selections: {},

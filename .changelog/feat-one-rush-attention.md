@@ -1,0 +1,1 @@
+- One now brings a rushed task forward when it needs an answer or finishes, keeping the current task and draft underneath.

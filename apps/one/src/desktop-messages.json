@@ -5149,6 +5149,21 @@
     "ja": "優先する",
     "zh-CN": "加急此任务"
   },
+  "rush.enabled": {
+    "en": "Rush mode enabled",
+    "ja": "優先モードが有効です",
+    "zh-CN": "已启用加急模式"
+  },
+  "rush.dismiss": {
+    "en": "Dismiss",
+    "ja": "閉じる",
+    "zh-CN": "关闭"
+  },
+  "rush.tooltip": {
+    "en": "Enable fast service where available, briefly interrupting active work to apply it, and bring this task forward when it needs you or finishes a turn. Rush lasts until switched off or this window closes. Turning it off keeps your service tier.",
+    "ja": "利用できる場合は高速サービスを有効にします。切り替え時に進行中の作業が一時停止します。操作が必要になったときやターンが完了したときは、このタスクを前面に表示します。優先モードは無効にするか、このウィンドウを閉じるまで続きます。無効にしてもサービスティアは維持されます。",
+    "zh-CN": "在可用时启用快速服务，切换时会短暂中断正在进行的工作。任务需要你操作或完成一个回合时会显示在前台。加急模式会持续到你关闭它或关闭此窗口。关闭加急模式后，服务等级保持不变。"
+  },
   "command_palette.rush_current_task": {
     "en": "Rush current task",
     "ja": "現在のタスクを優先する",

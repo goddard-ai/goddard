@@ -6,7 +6,7 @@ import { createComposerDraftStore } from './composer-draft-store'
 import type { RemoteQueue } from './remote-follow-ups'
 import type { AnnotationSubmission } from './annotation-submission'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
-import { loadComposerTarget, needsFollowUpQueue, sendRemotePrompt } from './send-prompt'
+import { loadComposerTarget, needsFollowUpQueue, sendLocalComposerPrompt, sendRemotePrompt } from './send-prompt'
 import { remoteQueueJournal } from './remote-queue-journal'
 import { stopOwnedTask } from './stop-recovering-task'
 
@@ -30,6 +30,7 @@ export function remoteComposerActions(
   queue?: RemoteQueue | null,
   requireQueue = false,
   work?: BackgroundWork | null,
+  localReceipt?: (taskId: string, messageId: string) => void,
 ) {
   function active() {
     if (!client?.connected || !current()) throw new Error('The remote connection changed.')
@@ -99,6 +100,14 @@ export function remoteComposerActions(
           ? await queue.enqueueSteer(session, text, attachments, annotations)
           : await queue.enqueue(session, text, attachments, annotations)
         return session.incognito ? undefined : id
+      }
+      if (localReceipt) {
+        const receipt = await sendLocalComposerPrompt(
+          activeSend(), task, text, () => observe(task), attachments, annotations,
+          activeSend, localReceipt, source === 'continue',
+        )
+        if (current()) refresh()
+        return receipt
       }
       if (recovery && task.incognito) throw new Error('Incognito drafts cannot be persisted.')
       let pending: PendingSubmission | undefined

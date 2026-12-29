@@ -22,6 +22,14 @@ export function createRemoteTaskSelection(
 ) {
   const positions = new WeakMap<object, Map<string, TranscriptPosition>>()
   const inputDrafts = new WeakMap<object, Map<string, InputDraft>>()
+  function answersFor(identity: object) {
+    let drafts = inputDrafts.get(identity)
+    if (!drafts) {
+      drafts = new Map()
+      inputDrafts.set(identity, drafts)
+    }
+    return drafts
+  }
   const transcript = createTranscriptStore()
   // Explicit message navigation survives a dropped transport. Parked reading
   // positions belong to the view and must never replace this selection.
@@ -158,6 +166,7 @@ export function createRemoteTaskSelection(
         selected?.hostId === hostId &&
         selected.sessionId === sessionId
     },
+    answersFor,
     attention(hostId: string, sessionId: string, runtimeId: string) {
       const owner = selected
       const transport = client
@@ -169,13 +178,8 @@ export function createRemoteTaskSelection(
         live.runtimeId !== runtimeId
       )
         return null
-      let drafts = inputDrafts.get(owner.identity)
-      if (!drafts) {
-        drafts = new Map()
-        inputDrafts.set(owner.identity, drafts)
-      }
       return {
-        drafts,
+        drafts: answersFor(owner.identity),
         ...bindAttention(live, () => selected === owner && client === transport && transport.connected),
       }
     },

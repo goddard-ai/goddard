@@ -67,6 +67,7 @@ type LiveState = {
     field: 'arguments' | 'output' | 'detail' | 'reasoning' | 'fileChanges' | 'imageUrls',
   ): Promise<void>
   open(client: WakuClient, task: AgentSession): Promise<void>
+  park(client: WakuClient): () => void
   clear(): void
 }
 
@@ -162,6 +163,7 @@ export function createLiveRuntimeStore(
     loadingEarlier: false,
     loadingPayload: null,
     open,
+    park,
     clear,
     respondPermission,
     respondUserInput,
@@ -501,7 +503,22 @@ export function createLiveRuntimeStore(
     return userInputAction(requestId)
   }
 
-  function clear() {
+  // The daemon exposes one task-view subscription per connection. Keep the
+  // parked snapshot mounted, but let the overlay own that subscription.
+  let requested: { client: WakuClient; task: AgentSession } | undefined
+  let parked: { client: WakuClient } | undefined
+  function park(client: WakuClient) {
+    const ticket = { client }
+    parked = ticket
+    if (requested?.client === client) detach()
+    return () => {
+      if (parked !== ticket) return
+      parked = undefined
+      if (requested?.client === client && client.connected) void open(client, requested.task)
+    }
+  }
+
+  function detach() {
     checking = null
     visit++
     presence?.stop()
@@ -518,6 +535,11 @@ export function createLiveRuntimeStore(
     state$.work?.retire()
     state$.work = null
     connection = undefined
+  }
+
+  function clear() {
+    requested = undefined
+    detach()
     state$.taskId = null
     state$.runtimeId = null
     state$.live = null
@@ -534,6 +556,8 @@ export function createLiveRuntimeStore(
 
   async function open(client: WakuClient, task: AgentSession) {
     clear()
+    requested = { client, task }
+    if (parked?.client === client) return
     const currentVisit = visit
     let workCursor: RuntimeEventCursor | undefined
     let recoveryAttempts = 0

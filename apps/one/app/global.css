@@ -350,6 +350,11 @@ pre {
   height: 14px;
 }
 
+@keyframes rush-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.55; }
+}
+
 @keyframes task-loading-pulse {
   0%, 100% { opacity: 0.3; }
   50% { opacity: 1; }

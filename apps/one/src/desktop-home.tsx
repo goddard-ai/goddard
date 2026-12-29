@@ -126,6 +126,8 @@ import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
 import { continuePrompt } from './continue-turn'
+import { createRushAttention, type RushTarget } from './rush-attention'
+import { RushModal } from './rush-modal'
 import { partitionRush, promoteRush } from './rush'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
@@ -6664,6 +6666,87 @@ function DesktopWorkspace() {
           taskId: 'project:' + projectFile.projectId, privateTask: false }
       : null
 
+  const [rushPage, setRushPage] = useState<RushTarget | null>(null)
+  const rushAttention = useMemo(() => createRushAttention(setRushPage), [])
+  useEffect(() => () => rushAttention.clear(), [rushAttention])
+  const rushBlocked = !!(commandPaletteOpen || scriptPicker || projectPickerOpen || customCommandsPage ||
+    promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
+    fileFinderOpen || remoteFinderOpen || daemonSettings || archive.working)
+  const rushTargets = useMemo(() => {
+    const targets: RushTarget[] = []
+    if (connectedClient && (rushed.size || rushPage)) {
+      for (const task of taskState?.sessions ?? []) {
+        const enabled = rushed.has(task.id)
+        if ((enabled || task.id === rushPage?.key) && sidebarTaskVisible(task))
+          targets.push({ key: task.id, task, client: connectedClient, identity: connectedClient, enabled })
+      }
+    }
+    if (remoteWorkspace && (remoteRushed.size || rushPage)) {
+      for (const row of remoteRows) {
+        const key = remoteRushKey(row.target)
+        const enabled = remoteRushed.has(key)
+        if (row.status || (!enabled && key !== rushPage?.key)) continue
+        const client = remoteWorkspace.catalogs.clientFor(row.target.hostId)
+        if (client) targets.push({ key, task: row.task as AgentSession, client, identity: row.target.identity, enabled })
+      }
+    }
+    return targets
+  }, [rushed, taskState, connectedClient, remoteWorkspace, remoteRows, remoteRushed, rushPage])
+  const rushSelection = selectedTerminalId || projectFile || inboxOpen ? null : remoteSelected ?? selectedTaskId
+  useEffect(() => {
+    rushAttention.observe(rushTargets, rushSelection, rushBlocked)
+  }, [rushAttention, rushTargets, rushSelection, rushBlocked])
+  const rushTarget = rushPage && rushTargets.find(target => target.key === rushPage.key &&
+    target.client === rushPage.client && target.identity === rushPage.identity)
+  const rushRemote = rushTarget && remoteDates.targets.get(rushTarget.key)
+  const [rushQueue, setRushQueue] = useState<{ page: RushTarget; queue: typeof followUps$ } | null>(null)
+  useEffect(() => {
+    if (!rushPage || !rushRemote || !remoteWorkspace) return
+    const { hostId, identity, sessionId } = rushRemote.target
+    const queue = remoteWorkspace.catalogs.followUps.watch(hostId, identity, sessionId)
+    if (queue) setRushQueue({ page: rushPage, queue })
+    return () => setRushQueue(null)
+  }, [rushPage, rushRemote?.target.identity, remoteWorkspace])
+  function renderRushPage() {
+    if (!rushPage || !rushTarget || rushSelection === rushTarget.key) return null
+    const { task, client } = rushTarget
+    const host = rushRemote?.target
+    const catalogs = remoteWorkspace?.catalogs
+    const queue = host ? rushQueue?.page === rushPage && rushQueue.queue : followUps$
+    if (!queue) return null
+    const project = host ? catalogs?.hosts[host.hostId]?.catalog?.projects.find(row => row.id === host.projectId)
+      : projectsById.get(task.project_id)
+    const current = () => host
+      ? !!catalogs && workspaceCatalogs.current === catalogs &&
+        catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
+      : connectedClientRef.current === client
+    return <RushModal key={rushPage.key} target={rushTarget} remote={!!host}
+      covered={host ? catalogs!.selection.live : live$}
+      width={workspaceWidth ? Math.max(1, workspaceWidth - (sidebarVisible ? sidebarWidth : 0) + 2) : 0}
+      owner={host ? JSON.stringify(['remote', host.hostId]) : daemonIdentity}
+      project={projectName(task.project_id, host?.hostId) ?? project?.name ?? 'No project'}
+      path={project?.path ?? ''} current={current} queue={queue}
+      drafts={host ? remoteDraftStore(host.identity) : drafts$}
+      answers={host ? catalogs!.selection.answersFor(host.identity) : inputDrafts.current}
+      answerScope={host?.hostId ?? daemonIdentity}
+      steers={desktopPreferences.enterSteers}
+      refresh={() => {
+        if (!current()) return
+        if (host) void remoteWorkspace?.remotes.connect(host.hostId).catch(() => {})
+        else refreshWorkspace.current?.()
+      }}
+      rename={async title => {
+        if (!current()) throw new Error('The daemon connection changed.')
+        if (host) await catalogs!.renameRemoteTask(host, title)
+        else await renameTask(task, title)
+      }}
+      toggle={() => {
+        if (host) remoteRushFor(task, host, null)?.toggle()
+        else toggleRush(task)
+      }}
+      dismiss={() => rushAttention.dismiss(rushPage)} />
+  }
+
   const desktopWindow = useWindow()
   useCommand('closeSurface', () => {
     const remote = !!remoteSelected && !selectedTerminalId
@@ -8834,6 +8917,7 @@ function DesktopWorkspace() {
             client={connectedClient}
             enterSteers={desktopPreferences.enterSteers}
             escapeBlocked={Boolean(
+              rushPage ||
               userInput ||
               permission ||
               daemonRequest ||
@@ -10030,6 +10114,7 @@ function DesktopWorkspace() {
         panel={overlayPanelWidth}
         focusComposer={focusPanelTask}
       />
+      {renderRushPage()}
       </DesktopSidePanelLayout.Provider>
     </main>
     </GitPanelEnabled.Provider>
