@@ -9,6 +9,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
     }
     var mouse: [String] = []
     var commandRequests = 0
+    var findRequests = 0
+    var input: [String] = []
+    var checkingInput = false
     var shortcuts: [String] = []
     // First a queued step in the worker, then initial, next and previous without a worker.
     var expectedFind = [("Recovered", 0), ("covered", 1), ("covered", 0), ("covered", 1)]
@@ -21,6 +24,11 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
         }
         if body["type"] as? String == "mouse", let data = body["data"] as? String {
             mouse.append(data)
+        }
+        if body["type"] as? String == "findOpen" { findRequests += 1 }
+        if body["type"] as? String == "inputCheck" { checkingInput = body["active"] as? Bool == true }
+        if checkingInput, body["type"] as? String == "input", let data = body["data"] as? String {
+            input.append(data)
         }
         if body["type"] as? String == "commandOpen" { commandRequests += 1 }
         if body["type"] as? String == "error" {
@@ -44,9 +52,9 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                 // Start another request. Its reply listener closes Find and disables workers.
                 script = "window.terminalFind('output'); true"
             case 2:
-                script = "window.terminalFind('covered', 1); true"
+                script = "window.pressGrid('g', 'KeyG', {metaKey: true})"
             case 1:
-                script = "window.terminalFind('covered', -1); true"
+                script = "window.pressGrid('G', 'KeyG', {metaKey: true, shiftKey: true})"
             default:
                 script = """
                     (() => {
@@ -231,6 +239,36 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     const scrollback = window.terminalScrollback();
                     if (!scrollback.includes('Recovered terminal output') || scrollback.includes('One terminal smoke'))
                         return 'Reset and restore did not replace the previous terminal output.';
+                    // Drive WTerm's actual input, including the capture listener, and check
+                    // the native bridge receives exactly one payload per shell key.
+                    const field = document.querySelector('#terminal textarea');
+                    if (!field) return 'Terminal input was not mounted.';
+                    window.pressGrid = (key, code, modifiers = {}) => !field.dispatchEvent(
+                        new KeyboardEvent('keydown', { key, code, bubbles: true, cancelable: true, ...modifiers })
+                    );
+                    const paste = text => {
+                        const clipboardData = new DataTransfer();
+                        clipboardData.setData('text/plain', text);
+                        field.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }));
+                    };
+                    window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:true});
+                    window.pressGrid('∫', 'KeyB', {altKey:true});
+                    window.pressGrid('ArrowLeft', 'ArrowLeft', {ctrlKey:true});
+                    window.pressGrid('F5', 'F5', {shiftKey:true, ctrlKey:true});
+                    window.pressGrid('Enter', 'Enter', {shiftKey:true});
+                    window.pressGrid(' ', 'Space', {ctrlKey:true});
+                    window.pressGrid('g', 'KeyG', {ctrlKey:true});
+                    window.pressGrid('ArrowUp', 'ArrowUp');
+                    window.terminalWrite(btoa('\\x1b[?1h'));
+                    window.pressGrid('ArrowUp', 'ArrowUp');
+                    window.pressGrid('Home', 'Home');
+                    window.terminalWrite(btoa('\\x1b[?1l'));
+                    paste('plain\\ntext');
+                    window.terminalWrite(btoa('\\x1b[?2004h'));
+                    paste('α\\nβ\\x1b[201~');
+                    window.terminalWrite(btoa('\\x1b[?2004l'));
+                    if (!window.pressGrid('f','KeyF',{metaKey:true})) return 'Find reached the shell.';
+                    window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:false});
                     const press = (key, code, modifiers) => document.dispatchEvent(
                         new KeyboardEvent('keydown', { key, code, metaKey: true, cancelable: true, ...modifiers })
                     );
@@ -326,6 +364,15 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         FileHandle.standardError.write(Data("Unexpected terminal mouse reports: \(smoke.mouse)\n".utf8))
         exit(1)
     }
+    let expectedInput = [
+        "\u{1b}b", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
+        "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "plain\ntext", "\u{1b}[200~α\nβ[201~\u{1b}[201~",
+    ]
+    guard smoke.input == expectedInput, smoke.findRequests == 1 else {
+        let mismatch = Array(zip(smoke.input, expectedInput)).firstIndex { $0.0 != $0.1 }
+        FileHandle.standardError.write(Data("Terminal input mismatch at \(mismatch ?? smoke.input.count) of \(expectedInput.count) events. Find requests \(smoke.findRequests).\n".utf8))
+        exit(1)
+    }
     guard smoke.commandRequests == 1, smoke.shortcuts == ["copy-directory", "split", "maximize"] else {
         FileHandle.standardError.write(Data("Unexpected terminal shortcut dispatch.\n".utf8))
         exit(1)
@@ -337,5 +384,5 @@ try MainActor.assumeIsolated {
     let html = try String(contentsOfFile: CommandLine.arguments[1], encoding: .utf8)
     checkTerminal(html, failDecode: false)
     checkTerminal(html, failDecode: true)
-    print("WebKit terminal passed mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
+    print("WebKit terminal passed keyboard input, mouse tracking, link modifiers, wide history rollover, paste, selection, command context, restore, shortcuts and search with and without a worker.")
 }
