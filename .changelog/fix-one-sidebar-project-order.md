@@ -1,0 +1,1 @@
+- One restores your saved sidebar project order, including Chats and starred projects, and follows that order for keyboard navigation and range selection.

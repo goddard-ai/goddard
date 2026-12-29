@@ -187,6 +187,7 @@ import {
   sidebarTaskVisible,
 } from './sidebar-tasks'
 import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
+import { sidebarProjectGroups } from './sidebar-project-order'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
 import type { InputDraft } from './input-draft'
 import { useImageViewerOpen } from './image-viewer'
@@ -563,6 +564,7 @@ function DesktopWorkspace() {
   const [sidebarOrdering, setSidebarOrdering] = useState<'last_updated' | 'last_created'>(
     'last_updated',
   )
+  const [sidebarProjectOrder, setSidebarProjectOrder] = useState<string[]>([])
   const [sidebarGrouping, setSidebarGrouping] = useState<'date' | 'project'>('date')
   const [collapsedGroups, setCollapsedGroups] = useState<Set<string>>(() => new Set(['dormant']))
   const dormantCollapsed = collapsedGroups.has('dormant')
@@ -1234,6 +1236,7 @@ function DesktopWorkspace() {
     const sidebar = readMacSidebarPreferences()
     setSidebarOrdering(sidebar.ordering)
     setSidebarGrouping(sidebar.grouping)
+    setSidebarProjectOrder(sidebar.projectOrder)
     setCollapsedGroups(new Set(readSidebarFolds(desktopPreferencesOwner, sidebar.collapsedGroups)))
     return disposeFonts
   }, [])
@@ -2003,8 +2006,9 @@ function DesktopWorkspace() {
   const projectlessProjects = projects.filter((project) =>
     isProjectlessPath(project.path, taskState?.projectlessRoot),
   )
-  const allOrdinaryProjects = projects.filter(
-    (project) => !isProjectlessPath(project.path, taskState?.projectlessRoot),
+  const allOrdinaryProjects = useMemo(
+    () => projects.filter(project => !isProjectlessPath(project.path, taskState?.projectlessRoot)),
+    [projects, taskState?.projectlessRoot],
   )
   const projectName = useMemo(() => projectDisplayNames([
     { projects, projectlessRoot: taskState?.projectlessRoot },
@@ -2086,9 +2090,12 @@ function DesktopWorkspace() {
       })),
     ]
   }, [finderProjectPickerOpen, finderProjects, projectName, connectedClient, taskDirectories, taskState?.projects, taskState?.projectlessRoot])
-  const ordinaryProjects = focusedProject
-    ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
-    : allOrdinaryProjects
+  const ordinaryProjects = useMemo(
+    () => focusedProject
+      ? allOrdinaryProjects.filter((project) => project.id === focusedProject.id)
+      : allOrdinaryProjects,
+    [allOrdinaryProjects, focusedProject?.id],
+  )
   const inFocusedProject = (task: AgentSession) =>
     !focusedProject || task.project_id === focusedProject.id
   const visibleDrafts = Object.values(draftTasks).filter(inFocusedProject)
@@ -2519,6 +2526,27 @@ function DesktopWorkspace() {
     desktopPreferences.dormantAfterDays,
   ])
 
+  const showProjectChats = phase === 'connected' && !focusedProject
+  const showRemoteProjects = !!remoteWorkspace && !focusedProject
+  const projectGroups = useMemo(() => {
+    if (sidebarGrouping !== 'project') return []
+    return sidebarProjectGroups(
+      ordinaryProjects,
+      sidebarProjectOrder,
+      (id) => {
+        const latest = tasksByProject.get(id)?.find(
+          task => task.pinned_at == null && !draftTasks[task.id],
+        )
+        return latest ? sidebarTaskTimestamp(latest, sidebarOrdering) : 0
+      },
+      showProjectChats,
+      showRemoteProjects,
+    )
+  }, [
+    sidebarGrouping, ordinaryProjects, sidebarProjectOrder, tasksByProject, draftTasks,
+    sidebarOrdering, showProjectChats, showRemoteProjects,
+  ])
+
   function visibleSidebarIds(shortcuts = false) {
     const visibleIds =
       sidebarGrouping === 'date'
@@ -2532,32 +2560,24 @@ function DesktopWorkspace() {
           ]
         : [
             ...(collapsedGroups.has('pinned') ? [] : displayedPins.map((task) => task.id)),
-            ...ordinaryProjects.flatMap((project) =>
-              collapsedGroups.has(`project:${project.id}`)
-                ? []
-                : [
-                    ...visibleDrafts
-                      .filter((draft) => draft.project_id === project.id)
-                      .map((draft) => draft.id),
-                    ...projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks.map(
-                      (task) => task.id,
-                    ),
-                  ],
-            ),
+            ...projectGroups.flatMap((project) => {
+              if (project === 'remote')
+                return shortcuts
+                  ? visibleRemoteProjects(remoteProjects, collapsedGroups).map(({ target }) =>
+                      JSON.stringify([target.hostId, target.sessionId]),
+                    )
+                  : []
+              if (project === 'chats')
+                return collapsedGroups.has('projectless')
+                  ? []
+                  : [...projectlessDrafts, ...projectlessGroup.tasks].map(task => task.id)
+              if (collapsedGroups.has(`project:${project.id}`)) return []
+              return [
+                ...visibleDrafts.filter(draft => draft.project_id === project.id),
+                ...projectRows(project.id, tasksByProject.get(project.id) ?? []).tasks,
+              ].map(task => task.id)
+            }),
           ]
-    if (shortcuts && sidebarGrouping === 'project') {
-      for (const { target } of visibleRemoteProjects(remoteProjects, collapsedGroups))
-        visibleIds.push(JSON.stringify([target.hostId, target.sessionId]))
-    }
-    if (
-      phase === 'connected' &&
-      sidebarGrouping === 'project' &&
-      !focusedProject &&
-      !collapsedGroups.has('projectless')
-    ) {
-      visibleIds.push(...projectlessDrafts.map((draft) => draft.id))
-      visibleIds.push(...projectlessGroup.tasks.map((task) => task.id))
-    }
     return shortcuts ? visibleIds : visibleIds.filter((id) => !remoteDates.targets.has(id))
   }
 
@@ -7340,7 +7360,84 @@ function DesktopWorkspace() {
             </>
           )}
           {sidebarGrouping === 'project' &&
-            ordinaryProjects.map((project) => {
+            projectGroups.map((project) => {
+              if (project === 'remote') return remoteWorkspace && (
+                <RemoteProjectSidebar
+                  key="remote"
+                  onNewTask={({ hostId, identity, projectId }) => startRemoteProjectDraft(hostId, identity, projectId)}
+                  now={sidebarNow}
+                  days={desktopPreferences.dormantAfterDays}
+                  catalogs={remoteWorkspace.catalogs}
+                  groups={remoteProjects}
+                  collapsed={collapsedGroups}
+                  heading={(key, name) => renderGroupToggle(key, name, false)}
+                  onReconnect={(id) => {
+                    void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
+                  }}
+                  onArchive={archive.working ? undefined : archiveRemoteTask}
+                  onSweep={archive.working ? undefined : sweepRemoteTask}
+                  onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
+                  onReclaim={openReclaimSpace}
+                  showDraft={desktopPreferences.sidebarComposerDrafts}
+                  draftColor={desktopPreferences.sidebarDraftPreviewColor}
+                  showPullRequests={desktopPreferences.sidebarPullRequests}
+                  onSelect={selectRemoteTask}
+                />
+              )
+              if (project === 'chats') return (
+                <SidebarOptionGroup key="chats" id="projectless" scope={connectedClient}>
+                  <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
+                    {renderGroupToggle('projectless', 'Chats', false)}
+                    <button
+                      type="button"
+                      className={styles.newTaskButton}
+                      aria-label="New chat"
+                      disabled={projectlessPending}
+                      onClick={() => {
+                        void startProjectless()
+                      }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
+                        />
+                      </svg>
+                    </button>
+                  </SidebarGroupHeading>
+                  {!collapsedGroups.has('projectless') && (
+                    <div className="task-list">
+                      {projectlessDrafts.map((draft) => (
+                        <button
+                          key={draft.id}
+                          className="task-row"
+                          type="button"
+                          aria-current={selectedTaskId === draft.id ? 'true' : undefined}
+                          onClick={() => {
+                            navigationVersion.current++
+                            setSelectedTaskId(draft.id)
+                          }}
+                        >
+                          New Task
+                        </button>
+                      ))}
+                      {projectlessGroup.tasks.map(renderSidebarTask)}
+                      {projectlessGroup.next && (
+                        <button
+                          type="button"
+                          className={styles.foldButton}
+                          onClick={() => {
+                            const next = projectlessGroup.next
+                            if (next) revealProjectTasks('projectless', next)
+                          }}
+                        >
+                          {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </SidebarOptionGroup>
+              )
               const label = localProjectLabel(project)
               const group = projectRows(project.id, tasksByProject.get(project.id) ?? [])
               return (
@@ -7399,82 +7496,6 @@ function DesktopWorkspace() {
                 </SidebarOptionGroup>
               )
             })}
-          {remoteWorkspace && sidebarGrouping === 'project' && !focusedProject && (
-            <RemoteProjectSidebar
-              onNewTask={({ hostId, identity, projectId }) => startRemoteProjectDraft(hostId, identity, projectId)}
-              now={sidebarNow}
-              days={desktopPreferences.dormantAfterDays}
-              catalogs={remoteWorkspace.catalogs}
-              groups={remoteProjects}
-              collapsed={collapsedGroups}
-              heading={(key, name) => renderGroupToggle(key, name, false)}
-              onReconnect={(id) => {
-                void remoteWorkspace.catalogs.reconnectHost(id).catch(() => setWorkspaceError('Could not reconnect.'))
-              }}
-              onArchive={archive.working ? undefined : archiveRemoteTask}
-              onSweep={archive.working ? undefined : sweepRemoteTask}
-              onMoveToWorktree={movingWorktree ? undefined : (task, owner) => void moveTasksToWorktrees([task], owner)}
-              onReclaim={openReclaimSpace}
-              showDraft={desktopPreferences.sidebarComposerDrafts}
-              draftColor={desktopPreferences.sidebarDraftPreviewColor}
-              showPullRequests={desktopPreferences.sidebarPullRequests}
-              onSelect={selectRemoteTask}
-            />
-          )}
-          {phase === 'connected' && sidebarGrouping === 'project' && !focusedProject && (
-            <SidebarOptionGroup id="projectless" scope={connectedClient}>
-              <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
-                {renderGroupToggle('projectless', 'Chats', false)}
-                <button
-                  type="button"
-                  className={styles.newTaskButton}
-                  aria-label="New chat"
-                  disabled={projectlessPending}
-                  onClick={() => {
-                    void startProjectless()
-                  }}
-                >
-                  <svg width="12" height="12" viewBox="0 0 56 56" aria-hidden="true">
-                    <path
-                      fill="currentColor"
-                      d="M27.988 47.734c1.149 0 2.11-.914 2.11-2.039V30.11h15.14c1.125 0 2.11-.96 2.11-2.109 0-1.148-.985-2.086-2.11-2.086h-15.14v-15.61c0-1.124-.961-2.038-2.11-2.038-1.148 0-2.086.914-2.086 2.039v15.61h-15.14c-1.125 0-2.11.937-2.11 2.085s.985 2.11 2.11 2.11h15.14v15.585c0 1.125.938 2.039 2.086 2.039"
-                    />
-                  </svg>
-                </button>
-              </SidebarGroupHeading>
-              {!collapsedGroups.has('projectless') && (
-                <div className="task-list">
-                  {projectlessDrafts.map((draft) => (
-                    <button
-                      key={draft.id}
-                      className="task-row"
-                      type="button"
-                      aria-current={selectedTaskId === draft.id ? 'true' : undefined}
-                      onClick={() => {
-                        navigationVersion.current++
-                        setSelectedTaskId(draft.id)
-                      }}
-                    >
-                      New Task
-                    </button>
-                  ))}
-                  {projectlessGroup.tasks.map(renderSidebarTask)}
-                  {projectlessGroup.next && (
-                    <button
-                      type="button"
-                      className={styles.foldButton}
-                      onClick={() => {
-                        const next = projectlessGroup.next
-                        if (next) revealProjectTasks('projectless', next)
-                      }}
-                    >
-                      {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
-                    </button>
-                  )}
-                </div>
-              )}
-            </SidebarOptionGroup>
-          )}
           {phase === 'connected' && taskState && allOrdinaryProjects.length === 0 && (
             <div className="error-message">No projects are available in this daemon.</div>
           )}

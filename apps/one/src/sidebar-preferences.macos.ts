@@ -1,3 +1,4 @@
+import { savedProjectOrder } from './sidebar-project-order'
 import { desktopDirectory } from './desktop-directory.macos'
 import { FileManager } from 'one/macos/Foundation'
 
@@ -5,11 +6,13 @@ import { FileManager } from 'one/macos/Foundation'
 export function readMacSidebarPreferences(): {
   ordering: 'last_updated' | 'last_created'
   grouping: 'date' | 'project'
+  projectOrder: string[]
   collapsedGroups: string[]
 } {
   const defaults = {
     ordering: 'last_updated' as const,
     grouping: 'date' as const,
+    projectOrder: [],
     collapsedGroups: ['dormant'],
   }
   const directory = desktopDirectory()
@@ -20,11 +23,14 @@ export function readMacSidebarPreferences(): {
     const value: unknown = JSON.parse(new TextDecoder().decode(bytes))
     if (!value || typeof value !== 'object') return defaults
     const state = value as {
+      sidebar_project_ordering?: unknown
+      sidebar_project_order?: unknown
       sidebar_ordering?: unknown
       sidebar_grouping?: unknown
       sidebar_collapsed_groups?: unknown
     }
     return {
+      projectOrder: savedProjectOrder(state),
       ordering:
         state.sidebar_ordering === 'last_created' || state.sidebar_ordering === 'oldest'
           ? 'last_created'
