@@ -245,6 +245,7 @@ import type { DaemonOwner } from './daemon-routing'
 import type { FindMatch } from './live-transcript-find'
 import type { OutputFind } from './transcript-output-find'
 import { TranscriptFind } from './transcript-find'
+import { transcriptFindShortcuts } from './transcript-find-shortcuts'
 import { TranscriptAnnotationOffer, annotationFocusRequested } from './annotation-offer'
 import {
   selectedTranscriptQuery,
@@ -347,7 +348,7 @@ import { TranscriptView } from './transcript-view'
 import { captureTerminalFocus, type TerminalActions } from './terminal-checkout'
 import { composerMatcher } from './composer-shortcuts'
 import { terminalShortcutMatcher, isWorkspaceShortcut, type WorkspaceShortcut } from './terminal-shortcuts'
-import { desktopComposerShortcuts, desktopPushBindings, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
+import { desktopComposerShortcuts, desktopPushBindings, desktopShortcutProfile, desktopTerminalShortcuts } from './desktop-shortcuts.macos'
 import { taskDirectoryText, taskShortcutTarget } from './task-shortcut-target'
 import { isTaskAction, type TaskAction } from './task-navigation-shortcuts'
 import { remoteDock, type RemoteTerminalCommand } from './remote-terminals'
@@ -1063,9 +1064,10 @@ function DesktopWorkspace() {
   const [transcriptFind, setTranscriptFind] = useState<{
     initialQuery: string
     revision: number
-    owner: string
+    owner: { task: string; client: WakuClient }
     previousFocus: HTMLElement | null
   } | null>(null)
+  const moveTranscriptMatch = useRef<((delta: 1 | -1) => void) | null>(null)
   const transcriptFindInput = useRef<HTMLInputElement>(null)
   const [composerFocus, setComposerFocus] = useState<{ taskId: string; sequence: number } | null>(
     null,
@@ -2735,9 +2737,13 @@ function DesktopWorkspace() {
   const remoteFinderCatalog = remoteFinderHost?.catalog
   const remoteFinderClient = remoteRow && remoteWorkspace
     ? remoteWorkspace.remotes.clientFor(remoteRow.target.hostId) : activeRemoteDraft?.client
-  const transcriptFindOwner = remoteSelected
-    ? remoteRow && remoteFinderClient ? remoteSelected : null
-    : viewedTask && connectedClient ? `local:${viewedTask.id}` : null
+  const findTask = remoteSelected ? remoteRow?.task : viewedTask
+  const findClient = remoteSelected ? remoteFinderClient : connectedClient
+  const findKey = findTask ? remoteSelected ?? `local:${findTask.id}` : null
+  const transcriptFindOwner = useMemo(
+    () => findKey && findClient ? { task: findKey, client: findClient } : null,
+    [findKey, findClient, findTask?.incognito, remoteRow?.target.identity],
+  )
   const transcriptFindOpen = transcriptFind !== null && transcriptFind.owner === transcriptFindOwner
   // Never send a previous task's query to another daemon.
   const lastFind = useMemo(() => ({ query: '' }), [transcriptFindOwner])
@@ -4039,24 +4045,23 @@ function DesktopWorkspace() {
   }, [transcriptFindOpen])
 
   useEffect(() => {
+    if (!transcriptFindOwner || commandPaletteOpen || fileFinderOpen || remoteFinderOpen ||
+        finderProjectPickerOpen || projectPickerOpen || imageViewerOpen || daemonSettings ||
+        customCommandsPage || inboxOpen || focusedTerminalId) return
+    const keys = transcriptFindShortcuts(desktopShortcutProfile())
     const onKeyDown = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (
-        event.metaKey &&
-        !event.altKey &&
-        !event.ctrlKey &&
-        !event.shiftKey &&
-        event.key.toLowerCase() === 'f' &&
-        !event.isComposing &&
-        transcriptFindOwner &&
-        !commandPaletteOpen &&
-        !fileFinderOpen &&
-        !remoteFinderOpen &&
-        !finderProjectPickerOpen &&
-        !projectPickerOpen &&
-        !imageViewerOpen
-      ) {
-        event.preventDefault()
+      const event = raw as KeyboardEvent
+      const action = keys.match(event, transcriptFindOpen)
+      if (!action) return
+      if (remoteTerminalFocused.current || !transcriptFindOwner.client.connected ||
+          document.querySelector('dialog[open], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
+        keys.reset()
+        return
+      }
+      event.preventDefault()
+      if (action === 'find-next' || action === 'find-previous') {
+        moveTranscriptMatch.current?.(action === 'find-next' ? 1 : -1)
+      } else if (action === 'find') {
         const body = remoteSelected ? remoteTranscriptBody : transcriptBody
         const selection = (
           window as unknown as { getSelection?: () => TranscriptSelection | null }
@@ -4081,8 +4086,16 @@ function DesktopWorkspace() {
       }
     }
     document.addEventListener('keydown', onKeyDown)
-    return () => document.removeEventListener('keydown', onKeyDown)
+    window.addEventListener('blur', keys.reset)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('blur', keys.reset)
+    }
   }, [
+    daemonSettings,
+    customCommandsPage,
+    inboxOpen,
+    focusedTerminalId,
     transcriptFindOwner,
     transcriptFindOpen,
     transcriptFind,
@@ -8038,6 +8051,7 @@ function DesktopWorkspace() {
             body={remoteTranscriptBody}
             findRequest={transcriptFindOpen ? transcriptFind : null}
             findInput={transcriptFindInput}
+            moveMatch={moveTranscriptMatch}
             closeFind={closeTranscriptFind}
             resetFind={() => setTranscriptFind((open) => open === transcriptFind ? null : open)}
           />
@@ -8465,6 +8479,7 @@ function DesktopWorkspace() {
             turnNavigation={{ owner: pageScope, handle: turnHandle }}
             loadedWindow={visibleTranscript?.kind === 'window' ? visibleTranscript.window : null}
             inputRef={transcriptFindInput}
+            moveRef={moveTranscriptMatch}
             onClose={closeTranscriptFind}
             onOutputFind={setOutputFind}
             onFind={(match) => {

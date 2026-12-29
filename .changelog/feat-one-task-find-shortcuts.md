@@ -1,0 +1,1 @@
+- Cycle through local and remote task search results with Command-G and Command-Shift-G or your saved Find shortcuts.

@@ -384,22 +384,21 @@ export function RushModal({
           style={{ width: width || '100%' }}
           onKeyDown={(event) => {
             event.stopPropagation()
+            const action = keys.current?.match(event.nativeEvent, !!find)
+            if (!action) return
             if (annotationShortcutBlocked(popup.current, document)) {
               keys.current?.reset()
               return
             }
-            const action = keys.current?.match(event.nativeEvent, !!find)
-            if (action) {
-              event.preventDefault()
-              if (action === 'find') openSearch(event.currentTarget)
-              else if (action === 'close-search') closeSearch()
-              else if (action === 'dismiss') dismiss()
-              else if (action === 'find-next' || action === 'find-previous') {
-                moveMatch.current?.(action === 'find-next' ? 1 : -1)
-              } else if (action === 'previous-turn' || action === 'next-turn') {
-                const binding = turns.handle.current
-                if (binding?.owner === turns.owner) binding.move(action)
-              }
+            event.preventDefault()
+            if (action === 'find') openSearch(event.currentTarget)
+            else if (action === 'close-search') closeSearch()
+            else if (action === 'dismiss') dismiss()
+            else if (action === 'find-next' || action === 'find-previous') {
+              moveMatch.current?.(action === 'find-next' ? 1 : -1)
+            } else if (action === 'previous-turn' || action === 'next-turn') {
+              const binding = turns.handle.current
+              if (binding?.owner === turns.owner) binding.move(action)
             }
           }}
         >

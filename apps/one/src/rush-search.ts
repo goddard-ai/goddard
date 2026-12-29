@@ -1,4 +1,4 @@
-import { shortcutResolver } from './composer-shortcuts'
+import { transcriptFindBindings, type FindAction } from './transcript-find-shortcuts'
 import { optionLetter, shortcutSequence, type Binding } from './shortcut-sequence'
 import { taskNavigationProfile } from './task-navigation-shortcuts'
 import type { TurnDirection } from './transcript-turn-navigation'
@@ -32,21 +32,14 @@ type Key = Pick<
   'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'isComposing' | 'defaultPrevented'
 >
 
-type RushAction = TurnDirection | 'find' | 'find-next' | 'find-previous'
+type RushAction = TurnDirection | FindAction
 
 export function rushShortcuts(bytes?: ArrayBuffer) {
   const bindings: Binding<RushAction>[] = []
   for (const { action, keys } of taskNavigationProfile(bytes).workspace) {
     if (action === 'previous-turn' || action === 'next-turn') bindings.push({ action, keys })
   }
-  const resolve = shortcutResolver(bytes)
-  function add(action: RushAction, command: string, stroke: string[]) {
-    for (const keys of resolve(command, 'Workspace', 'Workspace', stroke))
-      bindings.push({ action, keys })
-  }
-  add('find', 'find.open', ['secondary', 'f'])
-  add('find-next', 'find.next', ['secondary', 'g'])
-  add('find-previous', 'find.previous', ['secondary', 'shift', 'g'])
+  bindings.push(...transcriptFindBindings(bytes))
   const sequence = shortcutSequence<RushAction>(
     new Set(['previous-turn', 'next-turn', 'find-next', 'find-previous']),
   )

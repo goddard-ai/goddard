@@ -107,6 +107,7 @@ export function RemoteTranscript({
   body,
   findRequest,
   findInput,
+  moveMatch,
   closeFind,
   resetFind,
   onFinderDraft,
@@ -145,6 +146,7 @@ export function RemoteTranscript({
   onSubmittedPrompt?: React.ComponentProps<typeof Composer>['onSubmittedPrompt']
   body: React.RefObject<HTMLDivElement | null>
   findRequest: { initialQuery: string; revision: number } | null
+  moveMatch: React.RefObject<((delta: 1 | -1) => void) | null>
   findInput: React.RefObject<HTMLInputElement | null>
   closeFind: () => void
   resetFind: () => void
@@ -502,6 +504,7 @@ export function RemoteTranscript({
             turnNavigation={turnNavigation}
             loadedWindow={data?.kind === 'window' ? data.window : null}
             inputRef={findInput}
+            moveRef={moveMatch}
             onClose={closeFind}
             onOutputFind={setOutputFind}
             onFind={(match) => {
