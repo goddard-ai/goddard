@@ -128,6 +128,18 @@ export default {
     flexDirection: 'column',
     gap: '12px',
   }),
+  searchTitle: css({ position: 'absolute', width: 0, height: 0, overflow: 'hidden' }),
+  resultHeading: css({
+    ...focus,
+    alignSelf: 'flex-start',
+    padding: '2px 0 0 6px',
+    background: 'transparent',
+    fontSize: '18px',
+    fontWeight: 500,
+    color: 'var(--text)',
+    _hover: { color: 'var(--accent)' },
+    '&:not(:first-of-type)': { marginTop: '16px' },
+  }),
   title: css({ padding: '2px 0 3px 6px', fontSize: '18px', fontWeight: 500 }),
   card: css({
     display: 'flex',

@@ -1,0 +1,1 @@
+- In One, Settings search shows matching controls across pages. Use the sidebar or arrow keys to jump between sections and select a heading to open its full page.

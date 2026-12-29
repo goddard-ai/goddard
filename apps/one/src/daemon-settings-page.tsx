@@ -1,3 +1,4 @@
+import { cycleSettings, settingsPageOrder } from './settings-search'
 import { HistoryButtons } from './history-buttons'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import { taskNavigationMatcher } from './task-navigation-shortcuts'
@@ -328,12 +329,13 @@ export function DaemonSettingsPage({
   const [history, setHistory] = useState(() => initial.history ?? startSettings(initial.page))
   const page = history.current.page
   const content = useRef<HTMLDivElement>(null)
+  const beforeSearch = useRef(0)
   const keys = useRef<ReturnType<typeof taskNavigationMatcher> | null>(null)
   useEffect(() => {
     keys.current = taskNavigationMatcher(desktopTaskNavigation())
   }, [])
   function visit(next: SettingsPage) {
-    const offset = content.current?.scrollTop ?? 0
+    const offset = query.trim() ? beforeSearch.current : content.current?.scrollTop ?? 0
     setHistory(previous => visitSettings(previous, next, offset))
     setQuery('')
   }
@@ -434,19 +436,49 @@ export function DaemonSettingsPage({
   const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled),
     [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
   const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
-  const active = pages[page] ? page : Object.keys(pages).find((key) => pages[key as keyof typeof pages])
+  const searching = !!query.trim()
+  const navigation = settingsPageOrder.filter(item => pages[item])
+  const active = searching ? undefined : pages[page] ? page : navigation[0]
+  const shows = (item: SettingsPage) => searching ? pages[item] : active === item
+  const headings = useRef<Partial<Record<SettingsPage, HTMLButtonElement | null>>>({})
+  const target = useRef<SettingsPage | undefined>(undefined)
+  const labels: Record<SettingsPage, string> = {
+    general, terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
+    jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
+    daemon: 'Daemon', experiments: 'Experiments',
+  }
+  function navigate(item: SettingsPage) {
+    if (!searching) return visit(item)
+    target.current = item
+    headings.current[item]?.scrollIntoView({ block: 'start' })
+  }
+  function heading(item: SettingsPage) {
+    if (!searching || !pages[item]) return null
+    return (
+      <button type="button" className={styles.resultHeading}
+        ref={element => { headings.current[item] = element }}
+        onClick={() => visit(item)}>
+        {labels[item]}
+      </button>
+    )
+  }
+  const showProviders = shows('providers')
   const waitingForPage = !!client && !switches.values && !switches.failed &&
     (page === 'computer' || page === 'providers' || page === 'jev')
   useLayoutEffect(() => {
     if (content.current && !waitingForPage) content.current.scrollTop = history.current.offset
   }, [history.current, waitingForPage])
+  useLayoutEffect(() => {
+    target.current = undefined
+    if (content.current) content.current.scrollTop = 0
+  }, [query])
   const [visitedProviders, setVisitedProviders] = useState(false)
   useEffect(() => {
-    if (active === 'providers') setVisitedProviders(true)
-  }, [active])
+    if (showProviders) setVisitedProviders(true)
+  }, [showProviders])
   useEffect(() => () => providerTerminals.dismissUnstarted(), [providerTerminals, client])
-  const showComputerPage = active === 'computer'
-  const showExperimentsPage = active === 'experiments'
+  const showComputerPage = shows('computer')
+  const showExperimentsPage = shows('experiments')
   useEffect(() => {
     // A palette link may arrive before this dialog's own settings read.
     const confirmed = switches.values || switches.failed === 'load' || !client
@@ -483,7 +515,15 @@ export function DaemonSettingsPage({
             move(event.button === 3 ? -1 : 1)
           }}
         >
-          <aside className={styles.sidebar}>
+          <aside className={styles.sidebar} onKeyDown={event => {
+            if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey ||
+                event.altKey || event.shiftKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
+            const next = cycleSettings(navigation, searching ? target.current : active, event.key === 'ArrowDown' ? 1 : -1)
+            if (!next) return
+            event.preventDefault()
+            event.stopPropagation()
+            navigate(next)
+          }}>
             <div className={styles.history}>
               <HistoryButtons
                 back={!query.trim() && history.back.length > 0}
@@ -510,12 +550,15 @@ export function DaemonSettingsPage({
               className={styles.search}
               placeholder="Search Settings"
               value={query}
-              onValueChange={setQuery}
+              onValueChange={value => {
+                if (!searching && value.trim()) beforeSearch.current = content.current?.scrollTop ?? 0
+                setQuery(value)
+              }}
             />
             {pages.general && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'general' ? 'page' : undefined}
-                onClick={() => visit('general')}>
+                onClick={() => navigate('general')}>
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
                 </svg>
@@ -525,23 +568,15 @@ export function DaemonSettingsPage({
             {pages.providers && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'providers' ? 'page' : undefined}
-                onClick={() => visit('providers')}>
+                onClick={() => navigate('providers')}>
                 <AccessIcon icon="server" size={16}/>
                 {desktopText(locale, 'settings.providers')}
-              </button>
-            )}
-            {pages.jev && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'jev' ? 'page' : undefined}
-                onClick={() => visit('jev')}>
-                <AccessIcon icon="provider-typesafe" size={16}/>
-                {desktopText(locale, 'settings.jev')}
               </button>
             )}
             {pages.terminal && (
               <button type="button" className={styles.nav}
                 aria-current={active === 'terminal' ? 'page' : undefined}
-                onClick={() => visit('terminal')}>
+                onClick={() => navigate('terminal')}>
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <rect x="3" y="3" width="18" height="18" rx="2" />
                   <path d="m7 8 4 4-4 4m6 0h4" />
@@ -554,7 +589,7 @@ export function DaemonSettingsPage({
                 type="button"
                 aria-current={active === 'daemon' ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => visit('daemon')}
+                onClick={() => navigate('daemon')}
               >
                 <svg
                   width="16"
@@ -572,12 +607,22 @@ export function DaemonSettingsPage({
                 Daemon
               </button>
             )}
+            {friendsVisible && (
+              <button type="button" className={styles.nav}
+                aria-current={active === 'friends' ? 'page' : undefined}
+                onClick={() => navigate('friends')}>
+                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
+                  <path d={friendsExperiment.icon} />
+                </svg>
+                Friends
+              </button>
+            )}
             {computerVisible && (
               <button
                 type="button"
-                aria-current={showComputerPage ? 'page' : undefined}
+                aria-current={active === 'computer' ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => visit('computer')}
+                onClick={() => navigate('computer')}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="none" aria-hidden="true">
                   <path d="m3 3 7 18 2-8 8-2ZM16 2v6m-3-3h6m-4 10 6 6" />
@@ -585,22 +630,20 @@ export function DaemonSettingsPage({
                 Computer Use
               </button>
             )}
-            {friendsVisible && (
+            {pages.jev && (
               <button type="button" className={styles.nav}
-                aria-current={active === 'friends' ? 'page' : undefined}
-                onClick={() => visit('friends')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                  <path d={friendsExperiment.icon} />
-                </svg>
-                Friends
+                aria-current={active === 'jev' ? 'page' : undefined}
+                onClick={() => navigate('jev')}>
+                <AccessIcon icon="provider-typesafe" size={16}/>
+                {desktopText(locale, 'settings.jev')}
               </button>
             )}
             {experimentsVisible && (
               <button
                 type="button"
-                aria-current={showExperimentsPage ? 'page' : undefined}
+                aria-current={active === 'experiments' ? 'page' : undefined}
                 className={styles.nav}
-                onClick={() => visit('experiments')}
+                onClick={() => navigate('experiments')}
               >
                 <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
                   <path d="M4 3h16M6 3v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V3M6 14h12" />
@@ -611,44 +654,11 @@ export function DaemonSettingsPage({
           </aside>
           <div ref={content} className={styles.content}>
             <div className={styles.inner}>
-              <AlertDialog.Title className={styles.title}>
-                {active === 'providers' ? desktopText(locale, 'settings.providers') : active === 'jev' ? desktopText(locale, 'settings.jev') : active === 'general' ? general : active === 'terminal' ? terminalTitle : active === 'friends' ? 'Friends' : showComputerPage ? 'Computer Use' : showExperimentsPage ? 'Experiments' : 'Daemon'}
+              <AlertDialog.Title className={searching ? styles.searchTitle : styles.title}>
+                {active ? labels[active] : 'Search Settings'}
               </AlertDialog.Title>
-              {(active === 'providers' || visitedProviders) && (
-                <div hidden={active !== 'providers'} className={styles.daemonCards}>
-                  {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
-                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
-                      Could not confirm provider settings. Reload
-                    </button>
-                  )}
-                  {client && switches.values ? (
-                    <>
-                    <CodingProvidersCard kinds={codingRows} client={client}
-                      terminals={providerTerminals} visible={active === 'providers'}
-                      external={external} values={switches.values.coding} pending={switches.pending}
-                      save={edit => void switches.update(edit)}/>
-                    {inferenceRows.length > 0 && <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
-                      draft={staged} save={remove => void switches.update({ draft: staged, remove })}
-                      pending={switches.pending} revision={switches.inferenceRevision}/>}
-                    </>
-                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
-                </div>
-              )}
-              {active === 'jev' && (
-                <>
-                  {(switches.failed === 'jev' || switches.failed === 'load') && (
-                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
-                      Could not update Jev settings. Reload
-                    </button>
-                  )}
-                  {client && switches.values ? (
-                    <JevSettingsPage previewTaskId={previewTaskId} staged={staged} client={client} values={switches.values.jev}
-                      change={edit => switches.update(edit)} pending={switches.pending}
-                      mode={routingMode} setMode={changeRoutingMode} query={query} sections={jevContent} stats={stats}/>
-                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
-                </>
-              )}
-              {active === 'general' && mode && (
+              {heading('general')}
+              {shows('general') && mode && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>
                     {desktopText(locale, 'settings.group_sessions')}
@@ -681,7 +691,7 @@ export function DaemonSettingsPage({
                   </div>
                 </section>
               )}
-              {active === 'general' && gitVisible && (
+              {shows('general') && gitVisible && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_git')}</h2>
                   <div className={styles.cards}>
@@ -749,14 +759,36 @@ export function DaemonSettingsPage({
                   </div>
                 </section>
               )}
-              {active === 'general' && notifications.length > 0 && (
+              {shows('general') && notifications.length > 0 && (
                 <NotificationSettingsGroup
                   cards={notifications}
                   preferences={notificationPreferences}
                   change={changeNotificationPreference}
                 />
               )}
-              {active === 'terminal' && (
+              {heading('providers')}
+              {(showProviders || visitedProviders) && (
+                <div hidden={!showProviders} className={styles.daemonCards}>
+                  {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
+                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+                      Could not confirm provider settings. Reload
+                    </button>
+                  )}
+                  {client && switches.values ? (
+                    <>
+                    <CodingProvidersCard kinds={codingRows} client={client}
+                      terminals={providerTerminals} visible={showProviders}
+                      external={external} values={switches.values.coding} pending={switches.pending}
+                      save={edit => void switches.update(edit)}/>
+                    {inferenceRows.length > 0 && <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
+                      draft={staged} save={remove => void switches.update({ draft: staged, remove })}
+                      pending={switches.pending} revision={switches.inferenceRevision}/>}
+                    </>
+                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
+                </div>
+              )}
+              {heading('terminal')}
+              {shows('terminal') && (
                 <div className={styles.cards}>
                   {terminalRows.map(({field, label, description, options, icon}) => (
                     <SwitchCard
@@ -788,7 +820,57 @@ export function DaemonSettingsPage({
                   ))}
                 </div>
               )}
-              {active === 'friends' && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
+              {heading('daemon')}
+              <div hidden={!shows('daemon')} className={styles.daemonCards}>
+                {listener && (
+                  <ListenerSettings
+                    rows={rows}
+                    listener={listener}
+                    client={client}
+                    searching={!!query.trim()}
+                  />
+                )}
+                <div hidden={!sections.hosts}>
+                  <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
+                </div>
+                {sections.external && (
+                  <section className={styles.card}>
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      fill="none"
+                      aria-hidden="true"
+                    >
+                      <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
+                    </svg>
+                    <div className={styles.info}>
+                      <h2 className={styles.label}>External daemon</h2>
+                      <div className={styles.description}>
+                        This desktop is connected to a daemon managed outside Goddard. Configure its
+                        listener, browser origins, and token on that host.
+                      </div>
+                    </div>
+                  </section>
+                )}
+                {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
+                {sections.commands && (
+                  <section className={styles.card}>
+                    <div className={styles.info}>
+                      <h2 className={styles.label}>Custom commands</h2>
+                    </div>
+                    <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
+                      Manage commands
+                    </button>
+                  </section>
+                )}
+                {builds.length > 0 && <BuildCard rows={builds} />}
+              </div>
+              {heading('friends')}
+              {shows('friends') && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
+              {heading('computer')}
               {showComputerPage && computer && client && (
                 <ComputerSettingsPage
                   client={client}
@@ -801,6 +883,22 @@ export function DaemonSettingsPage({
                   update={switches.update}
                 />
               )}
+              {heading('jev')}
+              {shows('jev') && (
+                <>
+                  {(switches.failed === 'jev' || switches.failed === 'load') && (
+                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+                      Could not update Jev settings. Reload
+                    </button>
+                  )}
+                  {client && switches.values ? (
+                    <JevSettingsPage previewTaskId={previewTaskId} staged={staged} client={client} values={switches.values.jev}
+                      change={edit => switches.update(edit)} pending={switches.pending}
+                      mode={routingMode} setMode={changeRoutingMode} query={query} sections={jevContent} stats={stats}/>
+                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
+                </>
+              )}
+              {heading('experiments')}
               {showExperimentsPage && !acknowledged && (
                 <section className={styles.warning}>
                   <h2 className={styles.warningTitle}>
@@ -869,54 +967,7 @@ export function DaemonSettingsPage({
                   )}
                 </>
               )}
-              <div hidden={active !== 'daemon'} className={styles.daemonCards}>
-                {listener && (
-                  <ListenerSettings
-                    rows={rows}
-                    listener={listener}
-                    client={client}
-                    searching={!!query.trim()}
-                  />
-                )}
-                <div hidden={!sections.hosts}>
-                  <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
-                </div>
-                {sections.external && (
-                  <section className={styles.card}>
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
-                    </svg>
-                    <div className={styles.info}>
-                      <h2 className={styles.label}>External daemon</h2>
-                      <div className={styles.description}>
-                        This desktop is connected to a daemon managed outside Goddard. Configure its
-                        listener, browser origins, and token on that host.
-                      </div>
-                    </div>
-                  </section>
-                )}
-                {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
-                {sections.commands && (
-                  <section className={styles.card}>
-                    <div className={styles.info}>
-                      <h2 className={styles.label}>Custom commands</h2>
-                    </div>
-                    <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
-                      Manage commands
-                    </button>
-                  </section>
-                )}
-                {builds.length > 0 && <BuildCard rows={builds} />}
-              </div>
-              {!active && <div>No settings match your search.</div>}
+              {!navigation.length && <div role="status">No settings match your search.</div>}
             </div>
           </div>
         </AlertDialog.Popup>
