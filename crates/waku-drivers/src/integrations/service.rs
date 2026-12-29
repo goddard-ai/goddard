@@ -60,10 +60,14 @@ impl Inner {
     }
 
     /// Resolve `/mcp/<id>` to its upstream URL and injected headers.
-    /// `Ok(None)` means neither a connected integration nor a user-declared
-    /// remote server answers for `id`.
+    /// `Ok(None)` means integrations are disabled or no server answers for `id`.
     pub fn upstream(&self, id: &str) -> anyhow::Result<Option<Upstream>> {
         let settings = self.settings.get();
+        // Running agents may retain their endpoint after provider files are
+        // refreshed. Check the opt-in before resolving credentials on each request.
+        if !settings.integrations_enabled {
+            return Ok(None);
+        }
         if let Some(setting) = settings.integrations.iter().find(|s| s.id == id) {
             let entry = catalog::find(id).ok_or_else(|| anyhow!("unknown integration {id}"))?;
             let variant = entry
@@ -589,6 +593,16 @@ mod boss_tests {
         );
         assert!(service.inner.upstream("notes").unwrap().is_none());
         assert!(service.inner.upstream("missing").unwrap().is_none());
+
+        let mut settings = service.inner.settings.get();
+        settings.integrations_enabled = false;
+        service.inner.settings.replace(settings).unwrap();
+        assert!(service.inner.upstream("remote").unwrap().is_none());
+
+        let mut settings = service.inner.settings.get();
+        settings.integrations_enabled = true;
+        service.inner.settings.replace(settings).unwrap();
+        assert!(service.inner.upstream("remote").unwrap().is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 

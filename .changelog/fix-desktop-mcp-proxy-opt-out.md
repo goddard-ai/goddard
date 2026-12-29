@@ -1,0 +1,1 @@
+- Turning off MCP integrations now stops new proxy requests from already-running agents while preserving saved connections.
