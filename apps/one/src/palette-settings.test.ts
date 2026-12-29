@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { listenerMode, listenerRows } from './daemon-settings'
+import { gitExperiments, listenerMode, listenerRows } from './daemon-settings'
 import { desktopText } from './desktop-language'
 import { paletteSettings, type PaletteSettings } from './palette-settings'
 import { terminalSettingsRows } from './terminal-settings'
@@ -96,5 +96,17 @@ test('Git settings appear only for worktree management, independently of Git pan
     const row = paletteSettings(locale, { ...access, git: true }, false).find(row => row.page === 'git')
     expect(row?.label).toBe(desktopText(locale, 'settings.git'))
     expect(row?.keywords).toContain(desktopText(locale, 'settings.git_keywords'))
+  }
+})
+
+test('GitHub browser palette entry uses the localized experiment title and respects acknowledgement', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    const title = desktopText(locale, 'experiments.github_browser_title')
+    const entry = paletteSettings(locale, access, true).find(
+      (row) => row.id === 'setting:experiments:githubBrowser',
+    )
+    expect(entry).toMatchObject({ page: 'experiments', label: title, query: title })
+    expect(gitExperiments(title, false, locale)).toEqual([])
+    expect(gitExperiments(title, true, locale)).toContain('githubBrowser')
   }
 })

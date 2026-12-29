@@ -959,6 +959,16 @@
     "ja": "適用",
     "zh-CN": "应用"
   },
+  "experiments.git_panel_title": {
+    "en": "Git panel",
+    "ja": "Git パネル",
+    "zh-CN": "Git 面板"
+  },
+  "experiments.git_panel_description": {
+    "en": "A ⌘⌥G panel beside the session with the commit graph, expandable diffs, upstream tracking, and a /land command to land a worktree on its base.",
+    "ja": "セッションの横に ⌘⌥G で開くパネルです。コミットグラフ、展開できる差分、upstream の追跡、ワークツリーをベースに取り込む /land コマンドを備えます。",
+    "zh-CN": "在会话旁新增 ⌘⌥G 面板，包含提交图谱、可展开的差异、上游跟踪，以及将工作树合入其基准分支的 /land 命令。"
+  },
   "experiments.git_worktree_management_title": {
     "en": "Git worktree management",
     "ja": "Git ワークツリー管理",
@@ -968,6 +978,46 @@
     "en": "Add a Git page to Settings for browsing worktrees and branches, starting tasks from them, and managing repository checkouts.",
     "ja": "設定に Git ページを追加し、ワークツリーやブランチの閲覧、そこからのタスク開始、リポジトリのチェックアウト管理を行えます。",
     "zh-CN": "在设置中添加 Git 页面，便于浏览工作树和分支、从这些工作区启动任务并管理仓库检出。"
+  },
+  "experiments.github_references_title": {
+    "en": "GitHub references",
+    "ja": "GitHub の参照",
+    "zh-CN": "GitHub 引用"
+  },
+  "experiments.github_references_description": {
+    "en": "Complete issue and pull request numbers with #, show linked references in chat, and include their context in agent prompts.",
+    "ja": "# で Issue とプルリクエスト番号を補完し、チャットに関連する参照を表示して、そのコンテキストをエージェントのプロンプトに含めます。",
+    "zh-CN": "输入 # 可补全 Issue 和拉取请求编号，在聊天中显示关联引用，并将相关上下文加入代理提示。"
+  },
+  "experiments.github_task_pull_requests_title": {
+    "en": "Task pull requests",
+    "ja": "タスクのプルリクエスト",
+    "zh-CN": "任务拉取请求"
+  },
+  "experiments.github_task_pull_requests_description": {
+    "en": "Show linked pull requests on tasks, inspect checks and review comments, and prepare fixes from the PR panel.",
+    "ja": "タスクに関連するプルリクエストを表示し、チェックやレビューコメントを確認して、PR パネルから修正を準備できます。",
+    "zh-CN": "在任务上显示关联的拉取请求，查看检查和审阅评论，并从 PR 面板准备修复。"
+  },
+  "experiments.github_browser_title": {
+    "en": "Issues & pull requests",
+    "ja": "Issue とプルリクエスト",
+    "zh-CN": "Issue 和拉取请求"
+  },
+  "experiments.github_browser_description": {
+    "en": "Browse, search, and comment on GitHub issues and pull requests on the Projects page, and start tasks from them.",
+    "ja": "Projects ページで GitHub の Issue とプルリクエストを閲覧・検索・コメントし、そこからタスクを開始できます。",
+    "zh-CN": "在“项目”页面浏览、搜索和评论 GitHub Issue 与拉取请求，并从中启动任务。"
+  },
+  "experiments.github_inbox_title": {
+    "en": "GitHub inbox",
+    "ja": "GitHub の受信トレイ",
+    "zh-CN": "GitHub 收件箱"
+  },
+  "experiments.github_inbox_description": {
+    "en": "Receive GitHub notifications, manage unread and done threads, and return to the task that owns a pull request.",
+    "ja": "GitHub 通知を受け取り、未読・完了済みのスレッドを管理して、プルリクエストを担当するタスクに戻れます。",
+    "zh-CN": "接收 GitHub 通知，管理未读和已完成的话题，并返回拥有某个拉取请求的任务。"
   },
   "experiments.integrations_title": {
     "en": "MCP integrations",

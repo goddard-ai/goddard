@@ -1,0 +1,1 @@
+- One adds the Issues & pull requests switch to Experiments and uses the desktop translations for Git experiment cards and command palette links.

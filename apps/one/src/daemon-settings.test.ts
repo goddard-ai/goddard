@@ -125,7 +125,7 @@ test('the composer drafts switch preserves unrelated settings and skips redundan
 test('GitHub switches respect the experiments warning, group and individual search terms', () => {
   expect(gitExperiments('GitHub', false)).toEqual([])
   expect(gitExperiments('Git & review', true)).toEqual([
-    'gitPanel', 'worktreeManagement', 'githubReferences', 'sidebarPullRequests', 'githubInbox',
+    'gitPanel', 'worktreeManagement', 'githubReferences', 'sidebarPullRequests', 'githubBrowser', 'githubInbox',
   ])
   expect(gitExperiments('GitHub inbox', true)).toEqual(['githubInbox'])
   expect(gitExperiments('review comments', true)).toEqual(['sidebarPullRequests'])
@@ -140,11 +140,12 @@ test('GitHub overrides follow the desktop profile and only replace explicit pref
   }
   saveGitOverride('local', 'githubReferences', false, storage)
   saveGitOverride('local', 'githubInbox', true, storage)
+  saveGitOverride('local', 'githubBrowser', false, storage)
   saveGitOverride('other', 'sidebarPullRequests', false, storage)
   expect(readGitOverrides('other', storage)).toEqual({ sidebarPullRequests: false })
-  const legacy = { githubReferences: true, sidebarPullRequests: true, githubInbox: false }
+  const legacy = { githubReferences: true, sidebarPullRequests: true, githubBrowser: true, githubInbox: false }
   expect({ ...legacy, ...readGitOverrides('local', storage) }).toEqual({
-    githubReferences: false, sidebarPullRequests: true, githubInbox: true,
+    githubReferences: false, sidebarPullRequests: true, githubBrowser: false, githubInbox: true,
   })
 })
 

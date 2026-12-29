@@ -4,35 +4,21 @@ export function gitPanelEnabled(value: unknown, development: boolean) {
   return typeof value === 'boolean' ? value : development
 }
 
-function managementCard(locale: DesktopLocale) {
-  return {
-    label: desktopText(locale, 'experiments.git_worktree_management_title'),
-    description: desktopText(locale, 'experiments.git_worktree_management_description'),
-  }
-}
+const gitCardsByField = {
+  gitPanel: 'git_panel',
+  worktreeManagement: 'git_worktree_management',
+  githubReferences: 'github_references',
+  sidebarPullRequests: 'github_task_pull_requests',
+  githubBrowser: 'github_browser',
+  githubInbox: 'github_inbox',
+} as const
 
 export function gitCard(field: GitExperiment, locale: DesktopLocale) {
-  return field === 'worktreeManagement' ? managementCard(locale) : gitCardsByField[field]
-}
-
-const gitCardsByField = {
-  gitPanel: {
-    label: 'Git panel',
-    description: 'A ⌘⌥G panel beside the session with the commit graph, expandable diffs, upstream tracking, and a /land command to land a worktree on its base.',
-  },
-  worktreeManagement: managementCard('en'),
-  githubReferences: {
-    label: 'GitHub references',
-    description: 'Complete issue and pull request numbers with #, show linked references in chat, and include their context in agent prompts.',
-  },
-  sidebarPullRequests: {
-    label: 'Task pull requests',
-    description: 'Show linked pull requests on tasks, inspect checks and review comments, and prepare fixes from the PR panel.',
-  },
-  githubInbox: {
-    label: 'GitHub inbox',
-    description: 'Receive GitHub notifications, manage unread and done threads, and return to the task that owns a pull request.',
-  },
+  const key = gitCardsByField[field]
+  return {
+    label: desktopText(locale, `experiments.${key}_title`),
+    description: desktopText(locale, `experiments.${key}_description`),
+  }
 }
 
 export const githubIcon = 'M15 22v-4a4.8 4.8 0 0 0-1-3.5c3.3-.4 6.8-1.6 6.8-7A5.4 5.4 0 0 0 19.3 4 5 5 0 0 0 19.2.5S18 0 15 2a13.4 13.4 0 0 0-7 0C5 0 3.8.5 3.8.5A5 5 0 0 0 3.7 4a5.4 5.4 0 0 0-1.5 3.5c0 5.4 3.5 6.6 6.8 7A4.8 4.8 0 0 0 8 18v4M8 19c-3 .9-3-1.5-4-2'
