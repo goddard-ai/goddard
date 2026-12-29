@@ -1914,6 +1914,11 @@
     "ja": "休眠タスクを表示",
     "zh-CN": "显示休眠任务"
   },
+  "sidebar.rushed": {
+    "en": "Rushed",
+    "ja": "急ぎ",
+    "zh-CN": "加急"
+  },
   "sidebar.just_now": {
     "en": "just now",
     "ja": "たった今",
@@ -5138,6 +5143,21 @@
     "en": "%{count} more queued",
     "ja": "ほかに %{count} 件が待機中",
     "zh-CN": "另有 %{count} 项排队中"
+  },
+  "rush.toggle": {
+    "en": "Rush this",
+    "ja": "優先する",
+    "zh-CN": "加急此任务"
+  },
+  "command_palette.rush_current_task": {
+    "en": "Rush current task",
+    "ja": "現在のタスクを優先する",
+    "zh-CN": "加急当前任务"
+  },
+  "command_palette.stop_rushing_current_task": {
+    "en": "Stop rushing current task",
+    "ja": "現在のタスクの優先モードを解除",
+    "zh-CN": "取消当前任务的加急"
   },
   "counsel.title": {
     "en": "Counsel",

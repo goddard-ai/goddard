@@ -64,6 +64,7 @@ export function CommandPalette({
   startSync,
   sync,
   compact,
+  rush,
   git,
   tasks,
   remoteTasks,
@@ -121,6 +122,7 @@ export function CommandPalette({
   remoteTasks: ReadonlyMap<string, RemotePaletteTask>
   onSelectRemote: (target: RemotePaletteTask['target'], messageId?: string) => void
   compact: CompactTarget | null
+  rush?: { enabled: boolean; toggle: () => void }
   git?: PaletteGit | null
   projects: readonly Project[]
   allProjects: readonly Project[]
@@ -420,6 +422,20 @@ export function CommandPalette({
             })
           },
           'compact compress context window tokens reduce shrink summarize',
+        )
+      if (rush)
+        add(
+          'toggle-rush',
+          desktopText(locale, rush.enabled
+            ? 'command_palette.stop_rushing_current_task'
+            : 'command_palette.rush_current_task'),
+          undefined,
+          0,
+          () => {
+            onClose()
+            rush.toggle()
+          },
+          'rush current task fast priority attention stop disable',
         )
       const goToLine = paletteLineJump()
       if (goToLine)
@@ -881,6 +897,7 @@ export function CommandPalette({
   }, [
     query,
     compact,
+    rush,
     compactScope,
     taskCommands,
     git,

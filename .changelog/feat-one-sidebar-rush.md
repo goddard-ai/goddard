@@ -1,0 +1,1 @@
+- In One, choose Rush this on a local task to move it above pinned tasks for this window and select fast service when supported. Turning Rush off keeps the service tier.

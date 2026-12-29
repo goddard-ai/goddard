@@ -125,6 +125,7 @@ import { removeWatch, selectWatch, type WatchList, type WatchTarget } from './fr
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
+import { partitionRush, promoteRush } from './rush'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
 import { terminalHistory } from './terminal-history.macos'
@@ -2207,10 +2208,39 @@ function DesktopWorkspace() {
       if (openingChat.current === client) openingChat.current = null
     }
   }
+  const [rushed, setRushed] = useState(() => new Set<string>())
+  const rushRequests = useRef(new Map<string, object>())
+  useEffect(() => () => rushRequests.current.clear(), [connectedClient])
+  function toggleRush(task: AgentSession) {
+    const next = new Set(rushed)
+    rushRequests.current.delete(task.id)
+    if (!next.delete(task.id)) {
+      next.add(task.id)
+      setGroupCollapsed('rushed', false)
+      const client = connectedClient
+      if (client?.connected) {
+        const token = {}
+        rushRequests.current.set(task.id, token)
+        const current = () => client === connectedClientRef.current && rushRequests.current.get(task.id) === token
+        void promoteRush(client, task, current).then(saved => {
+          if (saved && client === connectedClientRef.current) refreshWorkspace.current?.()
+        }).catch(() => {
+          if (current()) pushNotice('Could not enable fast service for this task.')
+        }).finally(() => {
+          if (current()) rushRequests.current.delete(task.id)
+        })
+      }
+    }
+    setRushed(next)
+  }
+  const { priority, regular } = useMemo(() => partitionRush(
+    (taskState?.sessions ?? []).filter(task => !managedIds.has(task.id) &&
+      sidebarTaskVisible(task) && inFocusedProject(task) && !draftTasks[task.id]),
+    rushed, sidebarOrdering,
+  ), [taskState, managedIds, focusedProject?.id, draftTasks, rushed, sidebarOrdering])
   const tasksByProject = useMemo(() => {
     const grouped = new Map<string, TaskState['sessions']>()
-    for (const session of taskState?.sessions ?? []) {
-      if (managedIds.has(session.id) || !sidebarTaskVisible(session) || !inFocusedProject(session)) continue
+    for (const session of regular) {
       const tasks = grouped.get(session.project_id) ?? []
       tasks.push(session)
       grouped.set(session.project_id, tasks)
@@ -2223,7 +2253,7 @@ function DesktopWorkspace() {
       )
     }
     return grouped
-  }, [taskState, sidebarOrdering, focusedProject?.id, managedIds])
+  }, [regular, sidebarOrdering])
   const projectlessTasks = projectlessProjects
     .flatMap((project) => tasksByProject.get(project.id) ?? [])
     .sort(
@@ -2234,26 +2264,14 @@ function DesktopWorkspace() {
   )
   const isDormant = (task: AgentSession) =>
     sidebarTaskDormant(task, Math.floor(sidebarNow / 1000), desktopPreferences.dormantAfterDays)
-  const allDormantTasks = [...(taskState?.sessions ?? [])]
-    .filter(
-      (task) =>
-        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
-        inFocusedProject(task) &&
-        task.pinned_at == null && isDormant(task) &&
-        !draftTasks[task.id],
-    )
+  const allDormantTasks = regular
+    .filter(task => task.pinned_at == null && isDormant(task))
     .sort(
       (left, right) =>
         sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
     )
-  const allPinnedTasks = [...(taskState?.sessions ?? [])]
-    .filter(
-      (task) =>
-        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
-        inFocusedProject(task) &&
-        task.pinned_at != null &&
-        !draftTasks[task.id],
-    )
+  const allPinnedTasks = regular
+    .filter(task => task.pinned_at != null)
     .sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
   const pinnedFold = sidebarOlderTasks(
     allPinnedTasks,
@@ -2271,15 +2289,8 @@ function DesktopWorkspace() {
   )
   const orderRelated = (tasks: readonly AgentSession[]) =>
     sidebarOrderRelated(tasks, desktopPreferences.sidebarGroupRelatedTasks)
-  const dateTasks = [...(taskState?.sessions ?? [])]
-    .filter(
-      (task) =>
-        !managedIds.has(task.id) && sidebarTaskVisible(task) &&
-        inFocusedProject(task) &&
-        task.pinned_at == null &&
-        !isDormant(task) &&
-        !draftTasks[task.id],
-    )
+  const dateTasks = regular
+    .filter(task => task.pinned_at == null && !isDormant(task))
     .sort(
       (left, right) =>
         sidebarTaskTimestamp(right, sidebarOrdering) - sidebarTaskTimestamp(left, sidebarOrdering),
@@ -2353,6 +2364,7 @@ function DesktopWorkspace() {
     ? sidebarOlderTasks(mergeDateRows('dormant', allDormantTasks), sidebarOrdering,
         Math.floor(sidebarNow / 1000), olderExpanded.dormant, 20)
     : dormantFold
+  const displayedRush = orderRelated(priority)
   const displayedPins = orderRelated(displayedPinFold.tasks)
   const displayedDormant = orderRelated(displayedDormantFold.tasks)
   const displayedDates = dateGroups.map((group, index) => ({
@@ -2480,7 +2492,7 @@ function DesktopWorkspace() {
       revealedSelection.current = null
       return
     }
-    const selection = JSON.stringify([sidebarGrouping, remoteSelected, selectedTaskId])
+    const selection = JSON.stringify([sidebarGrouping, remoteSelected, selectedTaskId, !remoteSelected && rushed.has(id)])
     if (revealedSelection.current === selection) return
     revealedSelection.current = null
     const remote = remoteSelected ? remoteDates.targets.get(remoteSelected) : undefined
@@ -2488,6 +2500,11 @@ function DesktopWorkspace() {
     if (!remote && draftTasks[id]) return
     const selected = remote ? remote.task as AgentSession : taskState?.sessions.find(task => task.id === id)
     if (!selected || !sidebarTaskVisible(selected)) return
+    if (!remote && rushed.has(id)) {
+      revealedSelection.current = selection
+      setGroupCollapsed('rushed', false)
+      return
+    }
     if (selected.pinned_at != null || sidebarGrouping === 'date') {
       revealedSelection.current = selection
       const group = selected.pinned_at != null ? 'pinned' : isDormant(selected) ? 'dormant' : null
@@ -2549,6 +2566,7 @@ function DesktopWorkspace() {
     const visibleIds =
       sidebarGrouping === 'date'
         ? [
+            ...(collapsedGroups.has('rushed') ? [] : displayedRush.map(task => task.id)),
             ...(collapsedGroups.has('pinned') ? [] : displayedPins.map((task) => task.id)),
             ...visibleDrafts.map((task) => task.id),
             ...displayedDates.flatMap((group, index) =>
@@ -2557,6 +2575,7 @@ function DesktopWorkspace() {
             ...(!dormantCollapsed ? displayedDormant.map((task) => task.id) : []),
           ]
         : [
+            ...(collapsedGroups.has('rushed') ? [] : displayedRush.map(task => task.id)),
             ...(collapsedGroups.has('pinned') ? [] : displayedPins.map((task) => task.id)),
             ...projectGroups.flatMap((project) => {
               if (project === 'remote')
@@ -4529,7 +4548,7 @@ function DesktopWorkspace() {
 
   const firstDate = displayedDates.findIndex(group => group.tasks.length > 0)
   const firstProject = projectGroups.find(group => group !== 'remote')
-  const optionsGroup = displayedPins.length ? 'pinned'
+  const optionsGroup = displayedRush.length ? 'rushed' : displayedPins.length ? 'pinned'
     : sidebarGrouping === 'date'
       ? firstDate >= 0 ? 'date:' + firstDate : displayedDormant.length ? 'dormant' : null
       : firstProject === 'chats' ? 'projectless' : firstProject ? 'project:' + firstProject.id : null
@@ -4692,6 +4711,11 @@ function DesktopWorkspace() {
         unread={hasUnseenReply(task, unseen.watermarks)}
         relatedAbove={connected(tasks[index - 1])}
         relatedBelow={connected(tasks[index + 1])}
+        rush={{
+          label: desktopText(desktopPreferences.locale, 'rush.toggle'),
+          enabled: rushed.has(task.id),
+          toggle: () => toggleRush(task),
+        }}
         onRename={(title) => renameTask(task, title)}
         onCopyDirectory={() => copyTaskDirectories(taskDirectoryText(targets, projectsById))}
         moveCount={targets.filter((item) => canMoveTaskToWorktree(item) && moveProjectFor(item)).length}
@@ -7246,6 +7270,14 @@ function DesktopWorkspace() {
               selected={!remoteSelected && !selectedTerminalId && !inboxOpen ? selectedTaskId : null}
               unread={task => hasUnseenReply(task, unseen.watermarks)} open={visitManagedChat} />
           )}
+          {displayedRush.length > 0 && (
+            <section className="project-group">
+              {renderGroupToggle('rushed', desktopText(desktopPreferences.locale, 'sidebar.rushed'))}
+              {!collapsedGroups.has('rushed') && (
+                <div className="task-list">{displayedRush.map(renderDateRow)}</div>
+              )}
+            </section>
+          )}
           {displayedPins.length > 0 && (
             <section className="project-group">
               {renderGroupToggle('pinned', 'Pinned')}
@@ -9624,6 +9656,9 @@ function DesktopWorkspace() {
         <GitCommitDialog context={paletteMode} onClose={() => setCommandPaletteOpen(false)} />
       ) : commandPaletteOpen && (
         <CommandPalette
+          rush={viewedTask && !remoteSelected && !projectFile && !inboxOpen && !managedIds.has(viewedTask.id)
+            ? { enabled: rushed.has(viewedTask.id), toggle: () => toggleRush(viewedTask) }
+            : undefined}
           identifiers={(() => {
             if (!panelTask || selectedTerminalId || projectFile || inboxOpen || (!remoteSelected && !viewedTask)) return
             const runtime = remoteSelected ? remoteWorkspace?.catalogs.selection.live : live

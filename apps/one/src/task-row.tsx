@@ -164,6 +164,7 @@ export function TaskRow({
   unread,
   onSelect,
   onRename,
+  rush,
   onCopyDirectory,
   onMoveToWorktree,
   moveCount = 0,
@@ -198,6 +199,7 @@ export function TaskRow({
   onShiftPin?: () => void
   unread: boolean
   onSelect: () => void
+  rush?: { label: string; enabled: boolean; toggle: () => void }
   onRename: (title: string) => Promise<void>
   onCopyDirectory: () => void
   onMoveToWorktree?: () => void
@@ -519,6 +521,44 @@ export function TaskRow({
           </svg>
           Rename
         </ContextMenu.Item>
+        {rush && (
+          <ContextMenu.Item
+            className={styles.taskMenuItem}
+            onClick={rush.toggle}
+            role="menuitemcheckbox"
+            aria-checked={rush.enabled}
+          >
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M4 14a1 1 0 0 1-.78-1.63l9-11A.5.5 0 0 1 13 1.7l-1 6.8a1 1 0 0 0 1 1.15h6a1 1 0 0 1 .78 1.63l-9 11A.5.5 0 0 1 10 22.3l1-6.8a1 1 0 0 0-1-1.15z" />
+            </svg>
+            {rush.label}
+            {rush.enabled && (
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M20 6 9 17l-5-5" />
+              </svg>
+            )}
+          </ContextMenu.Item>
+        )}
         {onTogglePin && (
           <ContextMenu.Item
             className={styles.taskMenuItem}
