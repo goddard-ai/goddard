@@ -1,3 +1,4 @@
+import { importedGuidedReading } from './guided-reading'
 import { routingMode, type RoutingMode } from './routing-defaults'
 import { favoriteSlots, type FavoriteSlot } from './model-favorites'
 import { importedPrompts } from './suggested-prompts'
@@ -47,6 +48,7 @@ export function readMacDesktopPreferences(): {
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
   sidebarGroupRelatedTasks: boolean
+  guidedReading: ReturnType<typeof importedGuidedReading>
   compactOnSend: boolean
   keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
@@ -97,6 +99,7 @@ export function readMacDesktopPreferences(): {
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
     sidebarGroupRelatedTasks: false,
+    guidedReading: importedGuidedReading({}),
     compactOnSend: false,
     keepScrollOnSend: false,
     showResponseTokenSpeed: false,
@@ -230,6 +233,7 @@ export function readMacDesktopPreferences(): {
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      guidedReading: importedGuidedReading(settings),
       compactOnSend: value.transcript_compact_on_send === true,
       keepScrollOnSend: value.transcript_keep_scroll_on_send === true,
       showResponseTokenSpeed: value.show_response_token_speed === true,

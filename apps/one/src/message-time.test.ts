@@ -55,6 +55,7 @@ test('response speed precedes Markdown under Transcript in all desktop languages
   for (const locale of ['en', 'ja', 'zh-CN'] as const) {
     const rows = appearanceRows(locale, desktopText(locale, 'settings.group_transcript'), defaultFonts)
     expect(rows.filter((row) => row.transcript).map((row) => row.field)).toEqual([
+      'guidedReading',
       'compactOnSend',
       'showResponseTokenSpeed',
       'markdown',

@@ -1,6 +1,6 @@
 import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
-import { Markdown } from 'one/markdown'
+import { GuidedMarkdown } from './guided-markdown'
 import { TextArea } from 'one/ui'
 import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
@@ -170,7 +170,7 @@ export function GithubInboxDetail({
             <div className={styles.separator} />
             {detail.body?.trim() ? (
               <div className={styles.body}>
-                <Markdown source={detail.body} />
+                <GuidedMarkdown source={detail.body} />
               </div>
             ) : (
               <div className={styles.empty}>No description.</div>
@@ -202,7 +202,7 @@ export function GithubInboxDetail({
                   <div key={`${comment.url ?? ''}-${index}`} className={styles.card}>
                     <div className={styles.meta}>{comment.author ?? 'Unknown'}</div>
                     <div className={styles.body}>
-                      <Markdown source={comment.body} />
+                      <GuidedMarkdown source={comment.body} />
                     </div>
                   </div>
                 ))}

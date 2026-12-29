@@ -1,6 +1,6 @@
 import type { WakuClient } from '@waku/client'
 import { One } from 'one'
-import { Markdown } from 'one/markdown'
+import { GuidedMarkdown } from './guided-markdown'
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { DesktopSidePanel } from './desktop-side-panel'
 import { AnnotationOffer, annotationSelection } from './annotation-offer'
@@ -188,14 +188,14 @@ function PlanReader({
             {annotationError && <div role="alert">{annotationError}</div>}
             {linkError && <div role="status">Could not open the link.</div>}
             {landing?.before && (
-              <Markdown userSelect="text" source={landing.before} onLinkPress={openLink} />
+              <GuidedMarkdown userSelect="text" source={landing.before} onLinkPress={openLink} />
             )}
             {landing ? (
               <div ref={anchor}>
-                <Markdown userSelect="text" source={landing.after} onLinkPress={openLink} />
+                <GuidedMarkdown userSelect="text" source={landing.after} onLinkPress={openLink} />
               </div>
             ) : (
-              <Markdown userSelect="text" source={document.content} onLinkPress={openLink} />
+              <GuidedMarkdown userSelect="text" source={document.content} onLinkPress={openLink} />
             )}
           </div>
         ))}

@@ -1,6 +1,6 @@
 import type { ActivityDisclosureSection } from '@waku/client'
 import { One, useReducedMotion } from 'one'
-import { Markdown } from 'one/markdown'
+import { GuidedMarkdown } from './guided-markdown'
 import { Tooltip } from 'one/ui'
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { reasoningPreview, type ReasoningPreview } from './reasoning-preview'
@@ -83,7 +83,7 @@ export function ActivityReasoning({
   }, [preview])
   return (
     <ActivityViewport live={live} reasoning>
-      <Markdown
+      <GuidedMarkdown
         key={preview?.start ?? 0}
         source={preview?.source ?? source}
         streaming={live && !reducedMotion}

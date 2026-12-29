@@ -1,3 +1,5 @@
+import { GuidedReadingSliders } from './guided-reading-sliders'
+import { guidedReading, saveGuidedReading, type Dial } from './guided-reading'
 import { SettingNavigation, SettingTitle } from './setting-title'
 import { providerHeaders, settingJump, cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
 import { HistoryButtons } from './history-buttons'
@@ -448,7 +450,8 @@ export function DaemonSettingsPage({
   const { saved: theme } = useSnapshot(desktopTheme)
   const sidebarRows = sidebarSettings(locale, query)
   const appearance = appearanceRows(locale, query, fonts, displayPreferences.sidebarComposerDrafts)
-  type SettingField = AppearanceField | keyof DisplayPreferences
+  const guided = useSnapshot(guidedReading)
+  type SettingField = Dial | AppearanceField | keyof DisplayPreferences
   const [appearanceError, setAppearanceError] = useState<{ field: SettingField; value: string } | null>(null)
   function changeAppearance(field: SettingField, value: string) {
     try {
@@ -458,6 +461,8 @@ export function DaemonSettingsPage({
         if (!changeWorkspacePreference({ accent: value === 'true' })) throw new Error()
       } else if (field === 'uiFontFamily' || field === 'codeFontFamily')
         saveFamily(preferencesOwner, field, value, localStorage)
+      else if (field === 'guidedReading' || field === 'fixation' || field === 'saccade' || field === 'opacity')
+        saveGuidedReading(preferencesOwner, field === 'guidedReading' ? 'enabled' : field, value, localStorage)
       else if (field === 'markdown') setMarkdownPreview(value === 'true', localStorage)
       else if (field === 'uiFontSize' || field === 'codeFontSize' || field === 'terminalFontSize')
         setDesktopFontSize(field, Number(value))
@@ -720,6 +725,24 @@ export function DaemonSettingsPage({
       const { field, label, description, icon } = row
       const failed = appearanceError?.field === field ? appearanceError : null
       const change = (value: string) => changeAppearance(field, value)
+      if (field === 'guidedReading') {
+        const error = appearanceError && ['guidedReading', 'fixation', 'saccade', 'opacity'].includes(appearanceError.field)
+          ? appearanceError : null
+        return (
+          <Fragment key={field}>
+            <SwitchCard
+              label={label}
+              description={description}
+              icon={appearanceIcons.book(16)}
+              enabled={guided.enabled}
+              toggle={() => change(String(!guided.enabled))}
+              retry={error ? () => changeAppearance(error.field, error.value) : undefined}
+              error={desktopText(locale, 'common.retry')}
+            />
+            {guided.enabled && <GuidedReadingSliders commit={changeAppearance} />}
+          </Fragment>
+        )
+      }
       const enabled = field === 'showResponseTokenSpeed'
         ? displayPreferences.showResponseTokenSpeed : workspacePreferences.accent
       const retry = field === 'markdown' && markdown.unsaved

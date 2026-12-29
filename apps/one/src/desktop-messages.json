@@ -389,6 +389,31 @@
     "ja": "外観",
     "zh-CN": "外观"
   },
+  "settings.guided_reading_title": {
+    "en": "Guided reading",
+    "ja": "ガイデッドリーディング",
+    "zh-CN": "引导式阅读"
+  },
+  "settings.guided_reading_description": {
+    "en": "Bold the leading letters of each word in transcript prose to guide the eye. Applies to Latin-script prose only; code, math, and monospace text are untouched.",
+    "ja": "トランスクリプトの本文で各単語の先頭の文字を太字にして視線を誘導します。ラテン文字の本文のみに適用され、コード・数式・等幅テキストは変更されません。",
+    "zh-CN": "将转录正文中每个单词的开头字母加粗以引导视线。仅适用于拉丁字母文本；代码、数学公式和等宽文本不受影响。"
+  },
+  "settings.guided_reading_fixation": {
+    "en": "Fixation",
+    "ja": "フィクセーション",
+    "zh-CN": "注视强度"
+  },
+  "settings.guided_reading_saccade": {
+    "en": "Saccade",
+    "ja": "サッカード",
+    "zh-CN": "眼跳间隔"
+  },
+  "settings.guided_reading_opacity": {
+    "en": "Opacity",
+    "ja": "不透明度",
+    "zh-CN": "不透明度"
+  },
   "settings.providers": {
     "en": "Providers",
     "ja": "プロバイダー",

@@ -119,6 +119,7 @@ import { PickerConflictDialog } from './palette-sync-conflict'
 import { readTerminalPreferences, terminalPreferences } from './terminal-settings'
 import { restoreTheme, useDesktopTheme } from './appearance-settings'
 import { fontStack } from './font-stack'
+import { guidedReading, restoreGuidedReading } from './guided-reading'
 import { fontFamilies, restoreFamilies } from './font-families'
 import { desktopFonts, installFontShortcuts } from './desktop-font-store'
 import { friendPreferenceKey, friendsEnabled } from './friend-settings'
@@ -1227,6 +1228,10 @@ function DesktopWorkspace() {
   const theme = useDesktopTheme()
   const fonts = useSnapshot(desktopFonts)
   const families = useSnapshot(fontFamilies)
+  const reading = useSnapshot(guidedReading)
+  useEffect(() => {
+    document.documentElement?.style.setProperty('--guided-reading-opacity', reading.opacity + '%')
+  }, [reading.opacity])
   const transcript = useSnapshot(transcript$)
   const live = useSnapshot(live$)
   const unseen = useSnapshot(unseen$)
@@ -1239,6 +1244,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     restoreActionJournal()
     const preferences = readMacDesktopPreferences()
+    restoreGuidedReading(desktopPreferencesOwner, preferences.guidedReading, localStorage)
     restoreFamilies(desktopPreferencesOwner, preferences, localStorage)
     Object.assign(preferences, restoreDisplayPreferences(
       desktopPreferencesOwner, preferences, NSLocale.preferredLanguages[0] ?? '', localStorage,

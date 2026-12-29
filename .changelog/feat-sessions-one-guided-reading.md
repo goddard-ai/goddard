@@ -1,0 +1,1 @@
+- In the One desktop preview, turn on guided reading in Appearance and adjust how much of each word is emphasized, the spacing between emphasized words and the opacity of surrounding prose.

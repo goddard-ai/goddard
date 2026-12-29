@@ -4,6 +4,7 @@ import type { CommitEntry, CustomCommand, ReferenceContext, TranscriptWindow, Wa
 import { One } from 'one'
 import { Tooltip } from 'one/ui'
 import { Markdown } from 'one/markdown'
+import { GuidedMarkdown } from './guided-markdown'
 import { useContext, useEffect, useMemo, useState } from 'react'
 import { isRunnableCodeLanguage, codeBlockCommand } from './code-block-command'
 import { transcriptCodeBlocks } from './transcript-code-blocks'
@@ -70,7 +71,7 @@ export function TranscriptMarkdown({ source, run, onLinkPress, commitClient, com
   }
   return parts.map((part) => part.code
     ? <CodeBlock key={part.offset} source={part.source} {...part.code} run={run} />
-    : part.source.trim() && <Markdown key={part.offset} onLinkPress={onLinkPress || onCommit ? openLink : undefined} source={(part.referencePrefix ?? '') + part.source} />)
+    : part.source.trim() && <GuidedMarkdown key={part.offset} onLinkPress={onLinkPress || onCommit ? openLink : undefined} source={(part.referencePrefix ?? '') + part.source} />)
 }
 
 function CodeBlock({ source, language, text, run }: {

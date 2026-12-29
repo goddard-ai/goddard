@@ -13,7 +13,7 @@ import { registerLineJump } from './palette-file'
 import { registerSavePreview } from './palette-save'
 import type { WakuClient } from '@waku/client'
 import { Input, TextArea } from 'one/ui'
-import { Markdown } from 'one/markdown'
+import { GuidedMarkdown } from './guided-markdown'
 import { One } from 'one'
 import { createButton } from 'onyxia/pandacss'
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -609,7 +609,7 @@ export function GitFilePreview({
           ) : showMarkdown ? (
             <div ref={preview} tabIndex={0} className={styles.markdown} aria-label="Markdown preview">
               {previewError && <p role="alert">{previewError}</p>}
-              <Markdown userSelect="text" source={state.text} onLinkPress={openMarkdownLink} />
+              <GuidedMarkdown userSelect="text" source={state.text} onLinkPress={openMarkdownLink} />
             </div>
           ) : target.source !== 'worktree' ? (
             <TextArea

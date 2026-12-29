@@ -87,6 +87,7 @@ export const appearanceTitles = {
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
+  guidedReading: 'settings.guided_reading_title',
   compactOnSend: 'settings.transcript_prompt_position',
   showResponseTokenSpeed: 'settings.show_response_token_speed',
   markdown: 'settings.markdown_files',
@@ -114,11 +115,12 @@ export function appearanceRows(
       | 'type'
       | 'file'
       | 'gauge'
+      | 'book'
       | 'pin',
     options: { value: string; label: string }[] = [],
   ) {
     const transcript =
-      field === 'compactOnSend' || field === 'markdown' || field === 'showResponseTokenSpeed'
+      field === 'guidedReading' || field === 'compactOnSend' || field === 'markdown' || field === 'showResponseTokenSpeed'
     return {
       field,
       label: t(appearanceTitles[field]),
@@ -172,6 +174,7 @@ export function appearanceRows(
       'terminal',
       sizes(fonts.terminalFontSize),
     ),
+    row('guidedReading', 'settings.guided_reading_description', 'book'),
     row('compactOnSend', 'settings.transcript_prompt_position_description', 'pin', [
       option('false', t('settings.transcript_prompt_position_top')),
       option('true', t('settings.transcript_prompt_position_compact')),
