@@ -1804,6 +1804,11 @@
     "ja": "名前を変更",
     "zh-CN": "重命名"
   },
+  "session.new_task": {
+    "en": "New task",
+    "ja": "新規タスク",
+    "zh-CN": "新任务"
+  },
   "session.incognito": {
     "en": "Temporary",
     "ja": "一時",
@@ -3263,6 +3268,26 @@
     "en": "That folder is already added as %{name}",
     "ja": "そのフォルダはすでに %{name} として追加されています",
     "zh-CN": "该文件夹已作为 %{name} 添加"
+  },
+  "session.stopped": {
+    "en": "Stopped",
+    "ja": "停止しました",
+    "zh-CN": "已停止"
+  },
+  "session.turn_completed": {
+    "en": "Turn completed",
+    "ja": "ターンが完了しました",
+    "zh-CN": "本轮已完成"
+  },
+  "session.waiting_for_approval": {
+    "en": "Waiting for your approval",
+    "ja": "承認を待っています",
+    "zh-CN": "等待你的批准"
+  },
+  "session.waiting_for_answer": {
+    "en": "Waiting for your answer",
+    "ja": "回答を待っています",
+    "zh-CN": "等待你的回答"
   },
   "errors.remote_host_path": {
     "en": "This path belongs to the daemon host and cannot be opened by the desktop",

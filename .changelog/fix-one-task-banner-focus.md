@@ -1,0 +1,1 @@
+- Fixed One task notifications ignoring project focus and the desktop language.

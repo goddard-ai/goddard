@@ -1,12 +1,13 @@
 import { expect, test } from 'bun:test'
 import type { SequencedEvent, WakuClient } from '@waku/client'
-import { createTaskNotificationObserver } from './task-notification-observer'
+import { createTaskNotificationObserver, type TaskNotificationSettings } from './task-notification-observer'
 
 function fixture(hasCatalog = true) {
   const permissionRequested = Promise.withResolvers<void>()
   const permission = Promise.withResolvers<{ granted: boolean }>()
   const scheduled: string[] = []
-  const preferences = {
+  const titles: string[] = []
+  const preferences: TaskNotificationSettings = {
     notifyTurnFinished: true,
     notifyWaitingInput: true,
     completionSoundEnabled: false,
@@ -30,7 +31,8 @@ function fixture(hasCatalog = true) {
             canAskAgain: false,
           }))
         },
-        schedule: async (request: { content: { body: string } }) => {
+        schedule: async (request: { content: { body: string; title: string } }) => {
+          titles.push(request.content.title)
           scheduled.push(request.content.body)
           return 'scheduled'
         },
@@ -42,13 +44,18 @@ function fixture(hasCatalog = true) {
     'local',
   )
   const client = { taskViewsAvailable: true, connected: true } as WakuClient
-  function publishCatalog() {
+  function publishCatalog(
+    status: 'waiting' | 'idle' | 'failed' | 'working' = 'waiting',
+    focus: string | null = null,
+    title = 'Task',
+    auto_title?: string,
+  ) {
     observer.observe(
-      [{ id: 'task', project_id: 'project', title: 'Task', status: 'waiting' }],
+      [{ id: 'task', project_id: 'project', title, auto_title, status }],
       [],
       'task',
       client,
-      null,
+      focus,
     )
   }
   if (hasCatalog) publishCatalog()
@@ -70,6 +77,7 @@ function fixture(hasCatalog = true) {
     observe,
     publishCatalog,
     scheduled,
+    titles,
     permission,
     permissionRequested,
     preferences,
@@ -94,7 +102,7 @@ test('only the latest request in a waiting task may schedule its banner', async 
   state.observe('permission', 'approval', 1)
   state.permission.resolve({ granted: true })
   await Bun.sleep(0)
-  expect(state.scheduled).toEqual(['Waiting for an answer'])
+  expect(state.scheduled).toEqual(['Waiting for your answer'])
 })
 
 test('reset fences pending notification delivery across disconnect', async () => {
@@ -115,7 +123,7 @@ test('a live request before its catalog row is delivered when the task becomes k
   state.publishCatalog()
   state.permission.resolve({ granted: true })
   await Bun.sleep(0)
-  expect(state.scheduled).toEqual(['Waiting for an answer'])
+  expect(state.scheduled).toEqual(['Waiting for your answer'])
 })
 
 test('a request settled before the task appears in the catalog stays quiet', async () => {
@@ -196,3 +204,40 @@ test.each([false, true])(
     expect(checks).toBe(0)
   },
 )
+
+
+test('focus excludes completed and stopped tasks even if it changes during permission', async () => {
+  const state = fixture()
+  state.publishCatalog('idle', 'other')
+  state.publishCatalog('idle', null)
+  state.permission.resolve({ granted: true })
+  await Bun.sleep(0)
+  expect(state.scheduled).toEqual([])
+
+  const pending = fixture()
+  pending.publishCatalog('failed', 'project')
+  await pending.permissionRequested.promise
+  pending.publishCatalog('failed', 'other')
+  pending.permission.resolve({ granted: true })
+  await Bun.sleep(0)
+  expect(pending.scheduled).toEqual([])
+})
+
+test('banners use the latest desktop locale, automatic title and localized fallback', async () => {
+  const state = fixture()
+  state.publishCatalog('idle', 'project', 'New task')
+  await state.permissionRequested.promise
+  state.preferences.locale = 'ja'
+  state.publishCatalog('idle', 'project', 'New task', 'Automatic title')
+  state.permission.resolve({ granted: true })
+  await Bun.sleep(0)
+  expect(state.scheduled).toEqual(['ターンが完了しました'])
+  expect(state.titles).toEqual(['Automatic title'])
+
+  state.preferences.locale = 'zh-CN'
+  state.publishCatalog('working')
+  state.publishCatalog('failed', null, 'New task')
+  await Bun.sleep(0)
+  expect(state.scheduled.at(-1)).toBe('已停止')
+  expect(state.titles.at(-1)).toBe('新任务')
+})

@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import { notificationId, type NotificationProfile } from './notification-profile'
 import { remoteTaskNotificationId } from './task-notification-target'
 import type { One } from 'one'
@@ -12,6 +13,14 @@ export type TaskNotificationPreferences = {
   starredCompletionSound: boolean
 }
 
+export type TaskNotificationSettings = TaskNotificationPreferences & { locale?: DesktopLocale }
+type BannerMessage =
+  | 'status_markers.awaiting_input'
+  | 'session.turn_completed'
+  | 'session.stopped'
+  | 'session.waiting_for_approval'
+  | 'session.waiting_for_answer'
+
 type TaskSummary = Pick<AgentSession, 'id' | 'project_id' | 'status' | 'title' | 'auto_title' | 'boss_managed'>
 type ProjectSummary = Pick<Project, 'id' | 'starred'>
 
@@ -22,7 +31,7 @@ export function createTaskNotificationObserver(
     isActive: () => Promise<boolean>
     playSound: (sound: string, volume: number) => Promise<void>
   },
-  preferences: () => TaskNotificationPreferences,
+  preferences: () => TaskNotificationSettings,
   profile?: NotificationProfile,
   remote?: { hostId: string; scope: () => Promise<string | null> },
 ) {
@@ -137,17 +146,21 @@ export function createTaskNotificationObserver(
       }
       if (!waiting && !finished) continue
       const request = generation
-      postBanner(task, waiting ? 'Waiting for input' : (task.status === 'idle' ? 'Turn completed' : 'Stopped'),
-        waiting, () => request === generation && transitions.get(task.id) === version)
+      const message = waiting
+        ? 'status_markers.awaiting_input'
+        : task.status === 'idle' ? 'session.turn_completed' : 'session.stopped'
+      postBanner(task, message, waiting, () =>
+        request === generation && transitions.get(task.id) === version)
     }
   }
-  function postBanner(task: TaskSummary, body: string, waiting: boolean, current: () => boolean) {
+  function postBanner(task: TaskSummary, message: BannerMessage, waiting: boolean, current: () => boolean) {
     if (!profile && !remote) return
     function eligible() {
-      return current() && (waiting
-        ? preferences().notifyWaitingInput && (focusedProject === null || task.project_id === focusedProject)
-        : preferences().notifyTurnFinished)
+      return current() &&
+        (focusedProject === null || currentTasks.get(task.id)?.project_id === focusedProject) &&
+        (waiting ? preferences().notifyWaitingInput : preferences().notifyTurnFinished)
     }
+    if (!eligible()) return
     void (async () => {
       if ((await delivery.isActive()) || !eligible()) return
       const remoteScope = await remote?.scope()
@@ -158,11 +171,15 @@ export function createTaskNotificationObserver(
         : daemonIdentity && notificationId('task', task.id, daemonIdentity)
       if (!identifier) return
       if (!(await ensurePermission()) || (await delivery.isActive()) || !eligible()) return
+      const latest = currentTasks.get(task.id)
+      if (!latest) return
+      const locale = preferences().locale ?? 'en'
+      const title = latest.title.trim() && latest.title !== 'New task' ? latest.title : latest.auto_title
       await delivery.notifications.schedule({
         identifier,
         content: {
-          title: task.title.trim() || task.auto_title?.trim() || 'New task',
-          body,
+          title: title?.trim() && title !== 'New task' ? title : desktopText(locale, 'session.new_task'),
+          body: desktopText(locale, message),
           data: remote && remoteScope
             ? { taskId: task.id, remoteHostId: remote.hostId, remoteScope }
             : { taskId: task.id, daemonIdentity },
@@ -215,7 +232,7 @@ export function createTaskNotificationObserver(
     const { key, permission } = entry
     const request = generation
     if (client.taskViewsAvailable) postBanner(
-      task, permission ? 'Waiting for approval' : 'Waiting for an answer', true,
+      task, permission ? 'session.waiting_for_approval' : 'session.waiting_for_answer', true,
       () => request === generation && client.connected &&
         latestRequest.get(task.id) === entry && pendingRequests.has(key),
     )
