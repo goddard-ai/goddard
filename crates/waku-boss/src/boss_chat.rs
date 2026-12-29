@@ -4,7 +4,7 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    AcceptedSubmission, AnswerIntent, Appearance, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
+    AcceptedSubmission, AnswerIntent, Appearance, ChatReadPosition, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
     Prompt, Request, RequestNotice, RequestStatus, Routing,
 };
 
@@ -667,6 +667,61 @@ impl BossService {
             Ok(())
         })?;
         Ok(recorded)
+    }
+
+    /// Publish a request result independently of the outcome and its handoffs.
+    pub fn record_chat_assignment_completion(
+        &self,
+        employee_id: Uuid,
+        report_id: Uuid,
+        finished_at: Option<u64>,
+        text: String,
+    ) -> anyhow::Result<bool> {
+        let viewport = self.live_chat_viewport();
+        let mut published = false;
+        self.update(|state| {
+            if state.chat_events.iter().any(|saved| saved.id == report_id) {
+                published = true;
+                return Ok(());
+            }
+            let Some(request) = state.chat_requests.iter().find(|request| {
+                request.status != RequestStatus::Cancelled
+                    && request.employees.contains(&employee_id)
+                    && state.chat_prompts.iter().any(|prompt| {
+                        prompt.routing.request_id() == Some(request.id)
+                            && (matches!(
+                                prompt.routing,
+                                Routing::Classified {
+                                    intent: Intent::Request | Intent::Question | Intent::FollowUp | Intent::Decision,
+                                    ..
+                                }
+                            ) || state.chat_submissions.iter().any(|entry| entry.id == prompt.id))
+                    })?;
+        Ok(published)
+            }) else {
+                return Ok(());
+            };
+            let event = Event {
+                id: report_id,
+                request_id: request.id,
+                created_at: finished_at.unwrap_or_default().saturating_mul(1000),
+                parent_id: Some(request.id),
+                project_id: request.project_id,
+                task_id: Some(employee_id),
+                outcome_id: state.employees.iter().chain(&state.retired_employees)
+                    .find(|employee| employee.session_id == employee_id)
+                    .and_then(|employee| employee.assignment.as_ref())
+                    .map(|assignment| assignment.outcome_id),
+                content: EventContent::Outcome { text },
+            };
+            if viewport.is_none() {
+                state.chat_read_position.get_or_insert(ChatReadPosition { first_unread: None });
+            }
+            insert_event(state, event, viewport)?;
+            published = true;
+            Ok(())
+        })?;
+        Ok(published)
     }
 
     /// Returns whether the completion also needs a transcript message.
@@ -1332,13 +1387,13 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
             || employee
                 .expiry
                 .as_ref()
-                .is_some_and(|expiry| expiry.pending_question.is_some())
-            || outcome.is_some_and(|outcome| {
-                outcome.completion_conflict.is_some()
-                    || outcome
-                        .pending_handoffs()
-                        .any(|handoff| handoff.assignment == employee.session_id)
-            });
+                .is_some_and(|expiry| expiry.pending_question.is_some());
+        running |= outcome.is_some_and(|outcome| {
+            outcome.completion_conflict.is_some()
+                || outcome
+                    .pending_handoffs()
+                    .any(|handoff| handoff.assignment == employee.session_id)
+        });
         failed |= employee
             .expiry
             .as_ref()
@@ -2388,6 +2443,44 @@ mod tests {
         assert_eq!(state.chat_requests[0].status, RequestStatus::Cancelled);
         assert_eq!(state.chat_requests[0].version, 1);
         assert_eq!(state.chat_events, vec![event]);
+        drop(service);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn assignment_completion_survives_reopen_and_skips_internal_work() {
+        let root = std::env::temp_dir().join(format!("boss-assignment-completion-{}", Uuid::new_v4()));
+        let database = root.join("boss.sqlite");
+        let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+        let user_request = Uuid::new_v4();
+        let internal_request = Uuid::new_v4();
+        let employee = Uuid::new_v4();
+        let internal_employee = Uuid::new_v4();
+        let completion = Uuid::new_v4();
+        let internal_completion = Uuid::new_v4();
+        for (request, worker) in [(user_request, employee), (internal_request, internal_employee)] {
+            service.start_background_request(request, "Run checks".into(), Uuid::new_v4(), None).unwrap();
+            service.update(|state| {
+                state.chat_requests.iter_mut().find(|row| row.id == request).unwrap()
+                    .employees.push(worker);
+                if request == user_request {
+                    state.chat_prompts.iter_mut().find(|row| row.id == request).unwrap()
+                        .routing = Routing::Classified { request_id: request, intent: Intent::Request };
+                }
+                Ok(())
+            }).unwrap();
+        }
+        service.record_chat_assignment_completion(employee, completion, Some(2), "Checks passed".into()).unwrap();
+        service.record_chat_assignment_completion(internal_employee, internal_completion, Some(2), "Internal".into()).unwrap();
+        drop(service);
+
+        let service = BossService::open_database(root.clone(), database).unwrap();
+        service.record_chat_assignment_completion(employee, completion, Some(2), "Checks passed".into()).unwrap();
+        let state = service.document();
+        assert_eq!(state.chat_events.iter().map(|event| event.id).collect::<Vec<_>>(), vec![completion]);
+        assert_eq!(state.chat_appearances.iter().map(|row| row.event_id).collect::<Vec<_>>(), vec![completion]);
+        assert_eq!(state.chat_read_position.unwrap().first_unread, Some(completion));
+        assert_eq!(state.chat_requests[0].status, RequestStatus::Active);
         drop(service);
         std::fs::remove_dir_all(root).unwrap();
     }

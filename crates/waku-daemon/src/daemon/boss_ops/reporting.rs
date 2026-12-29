@@ -530,33 +530,33 @@ impl WakuBackend {
             }
             return self.boss.completion_report_delivered(id);
         }
+        let published_completion = if !blocked
+            && !employee.cancelled
+            && employee.assignment.is_some()
+            && expiry.is_some_and(|expiry| {
+                expiry.cause == waku_protocol::boss::ExpiryCause::Finished
+            })
+        {
+            let detail = if final_message.trim().is_empty() {
+                format!("{} finished.", employee.job_title)
+            } else {
+                final_message
+            };
+            self.boss.record_chat_assignment_completion(
+                session_id,
+                waku_protocol::boss_chat::assignment_completion_event_id(id),
+                employee.expired_at,
+                detail,
+            )?
+        } else {
+            false
+        };
         if employee.work_goal == EmployeeGoal::Actor {
-            if matches!(assignment_finish, crate::boss::AssignmentFinish::Completed)
-                && let Some(assignment) = &employee.assignment
-                && let Some(outcome) = self
-                    .boss
-                    .document()
-                    .outcomes
-                    .into_iter()
-                    .find(|outcome| outcome.id == assignment.outcome_id)
-            {
-                let detail = if final_message.trim().is_empty() {
-                    outcome.outcome
-                } else {
-                    final_message
-                };
-                self.boss.record_chat_outcome(
-                    session_id,
-                    id,
-                    employee.expired_at,
-                    outcome.id,
-                    detail,
-                )?;
-            }
             if !blocked
                 && !matches!(
                     assignment_finish,
-                    crate::boss::AssignmentFinish::Conflict { .. }
+                    crate::boss::AssignmentFinish::Handoff { .. }
+                        | crate::boss::AssignmentFinish::Conflict { .. }
                 )
             {
                 return self.boss.completion_report_delivered(id);
@@ -683,6 +683,9 @@ impl WakuBackend {
                     prompt.push_str(&format!("\n\nPlanned after success: \"{intent}\""));
                 }
                 _ => {}
+            }
+            if published_completion {
+                prompt.push_str("\n\nThe assignment result is already published in Boss Chat. Handle any remaining follow-up and avoid repeating that result.");
             }
             if let Some(continuation) = continuation {
                 prompt.push_str(&continuation);
