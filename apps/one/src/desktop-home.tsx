@@ -187,10 +187,11 @@ import {
   sidebarTaskVisible,
 } from './sidebar-tasks'
 import { readSidebarFolds, writeSidebarFolds } from './sidebar-folds'
+import { createProjectDrag, ManualProjectToggle } from './sidebar-project-drag'
 import { SidebarHistoryMenu } from './sidebar-history-menu'
 import {
   defaultHistory, readSidebarHistory, writeSidebarHistory, changeSidebarHistory, moveSidebarGroup,
-  type SidebarHistory,
+  sidebarDisclosureKey, type SidebarHistory,
 } from './sidebar-history'
 import { sidebarProjectGroups } from './sidebar-project-order'
 import { readMacSidebarPreferences } from './sidebar-preferences.macos'
@@ -567,6 +568,7 @@ function DesktopWorkspace() {
   )
   const imageViewerOpen = useImageViewerOpen()
   const sidebarContent = useRef<HTMLDivElement>(null)
+  const [projectDrag] = useState(createProjectDrag)
   const [sidebarHistory, setSidebarHistory] = useState(defaultHistory)
   const { grouping: sidebarGrouping, ordering: sidebarOrdering } = sidebarHistory
   const sidebarProjectOrder = sidebarHistory.projectOrdering === 'manual'
@@ -4551,24 +4553,10 @@ function DesktopWorkspace() {
     const collapsed = collapsedGroups.has(group)
     const dateHeading = heading && group.startsWith('date:')
     const options = group === optionsGroup ? sidebarOptions : null
-    const movable = sidebarHistory.projectOrdering === 'manual' && sidebarGrouping === 'project' &&
-      (group === 'projectless' || group.startsWith('project:'))
-    const toggle = (
-      <button
-        type="button"
-        className={`${heading && !dateHeading ? 'project-name' : ''} ${styles.dormantHeader}`}
-        aria-expanded={!collapsed}
-        onKeyDown={event => {
-          if (!movable || !event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
-          if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
-          event.preventDefault()
-          event.stopPropagation()
-          const id = group === 'projectless' ? 'chats' : group.slice('project:'.length)
-          applySidebarHistory(moveSidebarGroup(sidebarHistory, projectGroups, id,
-            event.key === 'ArrowUp' ? -1 : 1), false)
-        }}
-        onClick={() => setGroupCollapsed(group, !collapsed)}
-      >
+    const id = group === 'projectless' ? 'chats'
+      : group.startsWith('project:') ? group.slice('project:'.length) : null
+    const content = (
+      <>
         <svg
           width="12"
           height="12"
@@ -4583,6 +4571,38 @@ function DesktopWorkspace() {
           <path d={collapsed ? 'm9 6 6 6-6 6' : 'm6 9 6 6 6-6'} />
         </svg>
         {label}
+      </>
+    )
+    const className = `${heading && !dateHeading ? 'project-name' : ''} ${styles.dormantHeader}`
+    const toggleGroup = () => setGroupCollapsed(group, !collapsed)
+    const toggle = id && sidebarHistory.projectOrdering === 'manual' && sidebarGrouping === 'project' ? (
+      <ManualProjectToggle
+        drag={projectDrag}
+        id={id}
+        label={label}
+        expanded={!collapsed}
+        className={className}
+        toggle={toggleGroup}
+        move={destination => applySidebarHistory(
+          moveSidebarGroup(sidebarHistory, projectGroups, id, destination), false,
+        )}
+      >
+        {content}
+      </ManualProjectToggle>
+    ) : (
+      <button
+        type="button"
+        className={className}
+        aria-expanded={!collapsed}
+        onKeyDown={event => {
+          if (!sidebarDisclosureKey(event.key, !collapsed)) return
+          event.preventDefault()
+          event.stopPropagation()
+          toggleGroup()
+        }}
+        onClick={toggleGroup}
+      >
+        {content}
       </button>
     )
     if (!heading) return options ? <>{toggle}{options}</> : toggle

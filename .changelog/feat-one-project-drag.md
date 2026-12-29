@@ -1,0 +1,1 @@
+- In One, drag a project or Chats onto another heading to move it before that group in manual order. Use Left and Right to collapse and expand task groups.

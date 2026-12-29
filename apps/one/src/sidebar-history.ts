@@ -73,17 +73,31 @@ export function moveSidebarGroup(
   history: SidebarHistory,
   groups: readonly Group[],
   id: string,
-  direction: -1 | 1,
+  destination: -1 | 1 | string,
 ) {
   if (history.grouping !== 'project' || history.projectOrdering !== 'manual') return history
   const local = localGroups(groups)
   const source = local.find((group) => group.id === id)
   if (!source) return history
   const peers = local.filter((group) => group.starred === source.starred)
-  const target = peers[peers.indexOf(source) + direction]
-  if (!target) return history
+  // Pointer drops always insert before a named heading. Keyboard moves
+  // use the nearest visible peer and insert after it when moving down.
+  const target =
+    typeof destination === 'string'
+      ? peers.find((group) => group.id === destination)
+      : peers[peers.indexOf(source) + destination]
+  if (!target || target === source) return history
   const projectOrder = history.projectOrder.filter((entry) => entry !== id)
   if (!projectOrder.includes(target.id)) projectOrder.push(target.id)
-  projectOrder.splice(projectOrder.indexOf(target.id) + Number(direction > 0), 0, id)
+  projectOrder.splice(projectOrder.indexOf(target.id) + Number(destination === 1), 0, id)
+  if (
+    projectOrder.length === history.projectOrder.length &&
+    projectOrder.every((entry, index) => entry === history.projectOrder[index])
+  )
+    return history
   return { ...history, projectOrder }
+}
+
+export function sidebarDisclosureKey(key: string, expanded: boolean) {
+  return expanded ? key === 'ArrowLeft' : key === 'ArrowRight'
 }

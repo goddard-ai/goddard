@@ -1884,6 +1884,11 @@
     "ja": "手動",
     "zh-CN": "手动"
   },
+  "sidebar.project_reorder_hint": {
+    "en": "Drag to reorder within starred or unstarred groups. With focus, use Alt+Up or Alt+Down to move.",
+    "ja": "ピン留め済みまたは未ピン留めのグループ内でドラッグして並べ替えます。フォーカス中に Alt+↑ / Alt+↓ で移動できます。",
+    "zh-CN": "在已加星标或未加星标的分组中拖动以重新排序。聚焦时按 Alt+↑ 或 Alt+↓ 移动分组。"
+  },
   "sidebar.ordering": {
     "en": "Ordering",
     "ja": "並び順",

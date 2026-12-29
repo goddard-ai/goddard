@@ -3,6 +3,7 @@ import {
   defaultHistory,
   changeSidebarHistory,
   moveSidebarGroup,
+  sidebarDisclosureKey,
   readSidebarHistory,
   writeSidebarHistory,
 } from './sidebar-history'
@@ -74,4 +75,65 @@ test('One saves grouping and ordering by profile without overwriting GPUI manual
   expect(readSidebarHistory('other', imported, storage)).toBe(imported)
   for (const raw of ['{', JSON.stringify({ ...restored, projectOrder: [42] })])
     expect(readSidebarHistory('local', imported, { getItem: () => raw })).toBe(imported)
+})
+
+test('dropping a project inserts it before the target without changing hidden or remote entries', () => {
+  const list = [...groups, { id: 'last', starred: false }]
+  const saved = { ...manual, projectOrder: ['a', 'b', 'c', 'hidden', 'chats', 'last'] }
+  expect(moveSidebarGroup(saved, list, 'last', 'c').projectOrder).toEqual([
+    'a',
+    'b',
+    'last',
+    'c',
+    'hidden',
+    'chats',
+  ])
+  expect(moveSidebarGroup(saved, list, 'c', 'last').projectOrder).toEqual([
+    'a',
+    'b',
+    'hidden',
+    'chats',
+    'c',
+    'last',
+  ])
+  expect(moveSidebarGroup(saved, list, 'chats', 'c').projectOrder).toEqual([
+    'a',
+    'b',
+    'chats',
+    'c',
+    'hidden',
+    'last',
+  ])
+  expect(moveSidebarGroup(manual, list, 'c', 'last').projectOrder).toEqual([
+    'a',
+    'b',
+    'chats',
+    'c',
+    'last',
+  ])
+  expect(saved.projectOrder).toEqual(['a', 'b', 'c', 'hidden', 'chats', 'last'])
+})
+
+test('invalid, stale and redundant drops do not write sidebar state', () => {
+  for (const target of ['c', 'chats', 'remote', 'gone', 'a'])
+    expect(moveSidebarGroup(manual, groups, 'c', target)).toBe(manual)
+  expect(moveSidebarGroup(manual, groups, 'gone', 'chats')).toBe(manual)
+  expect(moveSidebarGroup(recent, groups, 'chats', 'c')).toBe(recent)
+  expect(
+    moveSidebarGroup(
+      manual,
+      [...groups.slice(0, 2), { id: 'c', starred: true }, 'chats'],
+      'chats',
+      'c',
+    ),
+  ).toBe(manual)
+})
+
+test('sidebar disclosure keys only toggle when the requested state differs', () => {
+  for (const expanded of [true, false]) {
+    expect(sidebarDisclosureKey('ArrowLeft', expanded)).toBe(expanded)
+    expect(sidebarDisclosureKey('ArrowRight', expanded)).toBe(!expanded)
+    for (const key of ['ArrowUp', 'ArrowDown', 'Enter', ' ', 'Escape'])
+      expect(sidebarDisclosureKey(key, expanded)).toBe(false)
+  }
 })

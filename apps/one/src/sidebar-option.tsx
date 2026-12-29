@@ -83,6 +83,8 @@ export function SidebarGroupHeading({
   const active = matches(engaged, group)
   return (
     <div
+      data-sidebar-project={group?.id === 'projectless' ? 'chats' :
+        group?.id.startsWith('project:') ? group.id.slice('project:'.length) : undefined}
       className={`${styles.heading} ${className ?? ''}`}
       onPointerEnter={() => setHovered(true)}
       onPointerLeave={() => setHovered(false)}

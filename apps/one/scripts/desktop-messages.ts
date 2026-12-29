@@ -183,6 +183,7 @@ const keys = [
   'sidebar.project_order',
   'sidebar.project_order_recent',
   'sidebar.project_order_manual',
+  'sidebar.project_reorder_hint',
   'sidebar.ordering',
   'sidebar.ordering_last_updated',
   'sidebar.ordering_last_created',
