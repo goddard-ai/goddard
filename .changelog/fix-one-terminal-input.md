@@ -1,0 +1,1 @@
+- Match desktop terminal input for Option letters, modified navigation and function keys, Shift-Enter, and Control-Space.
