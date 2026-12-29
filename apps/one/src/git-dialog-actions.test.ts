@@ -176,12 +176,14 @@ test('blank confirm generates a reviewable subject without committing or pushing
     additions: 3,
   })
   expect(await f.run('both', '  ')).toEqual({ subject: 'generated subject' })
-  expect(f.calls.at(-1)).toMatchObject({
-    type: 'generateCommitMessage',
-    cwd: '/remote',
-    include_unstaged: false,
-    invocation: { provider: 'codex', binary: '/bin/agent' },
-  })
+  expect(f.calls.filter((op) => op.type === 'generateCommitMessage')).toMatchObject([
+    {
+      type: 'generateCommitMessage',
+      cwd: '/remote',
+      include_unstaged: false,
+      invocation: { provider: 'codex', binary: '/bin/agent' },
+    },
+  ])
   expect(f.calls.some((op) => op.type === 'commit' || op.type === 'push')).toBe(false)
   expect(await f.run('both', ' revised ')).toEqual({ notice: 'Committed and pushed changes' })
   expect(f.calls.at(-1)).toEqual({
@@ -438,6 +440,23 @@ test('reconnect while checking the patch invalidates the commit visit', async ()
     .rejects.toThrow('checkout changed')
   expect(f.calls.some(op => op.type === 'commit')).toBe(false)
   expect(f.values.size).toBe(0)
+})
+
+test('the dialog accepts generated text only for the changes still in scope', async () => {
+  for (const change of ['index', 'working', 'excluded'] as const) {
+    const f = mixedChanges()
+    const review = await loadCommitReview(f.context)
+    f.state.afterGeneration = () => {
+      if (change === 'index') f.state.next = { ...f.state.next, staged_revision: 'replacement' }
+      else f.state.patch = '-old\n+two\n'
+    }
+    const generation = runCommitAction(f.context, review, 'both', '', change === 'working', f.storage)
+    if (change === 'excluded') expect(await generation).toEqual({ subject: 'generated subject' })
+    else await expect(generation).rejects.toThrow(/checkout changed|Files changed since review/)
+    expect(f.calls.filter(op => op.type === 'generateCommitMessage')).toHaveLength(1)
+    expect(f.calls.some(op => op.type === 'commit' || op.type === 'push')).toBe(false)
+    expect(f.values.size).toBe(0)
+  }
 })
 
 test('a generated subject does not authorize a later edit to the working copy', async () => {

@@ -1,0 +1,1 @@
+- Fixed the commit dialog showing a stale generated message when the selected changes were edited during generation.

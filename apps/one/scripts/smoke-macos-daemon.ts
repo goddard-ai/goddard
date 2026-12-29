@@ -626,6 +626,56 @@ async function checkEditorRefresh(client: WakuClient, cwd: string) {
   }
 }
 
+// Exercise the real daemon prompt with a local provider. Change a file after
+// generation but before the dialog receives the reply, keeping line counts stable.
+async function checkCommitGeneration(
+  context: CommitContext,
+  review: Awaited<ReturnType<typeof loadCommitReview>>,
+) {
+  const { client, cwd } = context
+  const binary = join(await realpath(data), 'commit-provider')
+  await writeFile(binary, [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *"+reviewed change"*"+unreviewed change"*) echo "Describe both files" ;;',
+    '  *"+changed during generation"*) exit 1 ;;',
+    '  *"+reviewed change"*) echo "Describe staged file" ;;',
+    '  *) exit 1 ;;',
+    'esac',
+  ].join('\n'), { mode: 0o700 })
+  const working = join(cwd, 'unstaged.txt')
+  const provider = {
+    get connected() { return client.connected },
+    subscribeConnectionState: client.subscribeConnectionState.bind(client),
+    async request(...args: Parameters<WakuClient['request']>) {
+      const [command] = args
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { provider_binary_overrides: { codex: binary } } }
+      if (command.type !== 'workspace' || command.operation.type !== 'generateCommitMessage')
+        return client.request(...args)
+      if (command.operation.invocation.binary !== binary)
+        throw new Error('The commit provider escaped the isolated fixture.')
+      const response = await client.request(...args)
+      if (command.operation.include_unstaged) {
+        if (response.type !== 'workspace' || response.result.type !== 'commitMessage' ||
+            response.result.message !== 'Describe both files')
+          throw new Error('The generated subject did not include the working changes.')
+        await writeFile(working, 'changed during generation\n')
+      }
+      return response
+    },
+  } as WakuClient
+  const owner = { ...context, client: provider, task: { provider: 'codex' } as AgentSession }
+  const storage = fixtureStorage()
+  const generate = (all: boolean) => runCommitAction(owner, review, 'both', '', all, storage)
+  const head = git(cwd, 'rev-parse', 'HEAD')
+  await rejects(generate(true), /Files changed since review/)
+  if ((await generate(false)).subject !== 'Describe staged file' ||
+      git(cwd, 'rev-parse', 'HEAD') !== head || storage.length)
+    throw new Error('Commit generation crossed the staged boundary or changed commit state.')
+  await writeFile(working, 'unreviewed change\n')
+}
+
 async function checkWorktreeCommit(client: WakuClient, repository: string, remote?: CommitContext) {
   const worktree = remote?.cwd ?? join(data, 'worktree')
   const base = git(repository, 'rev-parse', 'HEAD')
@@ -664,6 +714,7 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     git(worktree, 'show', ':staged.txt') !== 'reviewed change\n' ||
     git(repository, 'diff', '--cached', '--name-only')
   ) throw new Error('Staging did not update only the selected worktree and file.')
+  if (!remote) await checkCommitGeneration(context, stagedState)
   await mutateFile('unstageFile', 'staged.txt')
   panel.invalidate()
   const unstagedPanel = await panel.read(client, worktree, context.base, false)

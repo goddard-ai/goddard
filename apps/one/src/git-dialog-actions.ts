@@ -356,6 +356,9 @@ export async function runCommitAction(
     }
     if (action === 'generate') {
       const subject = await generateSubject(scope, include, locale, verify)
+      // The provider can outlive the reviewed index or working copy.
+      // Keep the existing draft until its replacement still matches the scope.
+      await verify()
       return { subject }
     }
     const { next, headBefore } = await verify()
