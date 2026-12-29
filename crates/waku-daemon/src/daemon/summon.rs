@@ -1672,7 +1672,7 @@ impl WakuBackend {
         delivery: Option<waku_protocol::boss::AssistantDelivery>,
         events: &EventSink,
     ) -> anyhow::Result<(Uuid, bool)> {
-        use waku_protocol::boss::{EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
+        use waku_protocol::boss::{AssistantDelivery, EmployeeGoal, EmployeePurpose, PlanAssignmentKind};
 
         let supervisor = caller
             .or(self.boss.document().session_id)
@@ -1681,9 +1681,13 @@ impl WakuBackend {
             bail!("agent sessions require a prompt");
         }
         let assistant = work_goal == EmployeeGoal::Assistant;
-        let internal_research = delivery == Some(waku_protocol::boss::AssistantDelivery::Internal);
-        anyhow::ensure!(delivery.is_none() || assistant, "delivery is only supported for Assistants");
-        anyhow::ensure!(!internal_research || !needs_attention,
+        let internal_research = assistant && delivery == Some(AssistantDelivery::Internal);
+        let actor_delivery = if assistant { None } else { delivery };
+        anyhow::ensure!(!assistant || delivery != Some(AssistantDelivery::ReportOnly),
+            "reportOnly delivery is only supported for Actors");
+        anyhow::ensure!(actor_delivery != Some(AssistantDelivery::Answer),
+            "answer delivery is only supported for Assistants");
+        anyhow::ensure!(delivery != Some(AssistantDelivery::Internal) || !needs_attention,
             "internal delivery conflicts with --needs-attention");
         if assistant {
             anyhow::ensure!(
@@ -1762,6 +1766,9 @@ impl WakuBackend {
         });
         if let Some(tier) = &service_tier {
             fingerprint_fields["serviceTier"] = serde_json::json!(tier);
+        }
+        if let Some(delivery) = actor_delivery {
+            fingerprint_fields["delivery"] = serde_json::to_value(delivery)?;
         }
         let legacy_fingerprint = serde_json::to_string(&fingerprint_fields)?;
         if let Some(purpose) = purpose {
@@ -2007,6 +2014,7 @@ impl WakuBackend {
                     finishes_outcome,
                     after_success,
                     prerequisites,
+                    actor_delivery,
                     chat_prompt,
                     Some(&mut host),
                 ) {
@@ -2035,6 +2043,7 @@ impl WakuBackend {
                 finishes_outcome,
                 after_success,
                 prerequisites,
+                actor_delivery,
                 chat_prompt,
                 None,
             ) {

@@ -530,13 +530,13 @@ pub(super) fn next_unread_completion(
         .iter()
         .map(|session| (session.id, session))
         .collect::<HashMap<_, _>>();
-    let session_available = |session_id: Uuid| {
+    let session_available = |session_id: Uuid, has_chat_events: bool| {
         Some(session_id) != selected_session
             && Some(session_id) != pending_activation
             && !dormant.contains(&session_id)
             && excluded.map_or(true, |excluded| !excluded.contains(&session_id))
             && by_id.get(&session_id).is_some_and(|session| {
-                session.has_started()
+                (has_chat_events || session.has_started())
                     && session.archived_at.is_none()
                     && session.queued_messages.is_empty()
                     && starred_tier
@@ -553,7 +553,7 @@ pub(super) fn next_unread_completion(
     for row in rows {
         match row {
             sidebar::SidebarRow::Session(id) | sidebar::SidebarRow::Planning(id)
-                if session_available(*id) =>
+                if session_available(*id, false) =>
             {
                 return Some(UnreadTarget::Session(*id));
             }
@@ -581,10 +581,14 @@ pub(super) fn next_unread_completion(
         let sidebar::SidebarRow::Boss(key) = row else {
             continue;
         };
-        let Some(session_id) = boss_states.get(key).and_then(|state| state.session_id) else {
+        let Some(state) = boss_states.get(key) else {
             continue;
         };
-        if session_available(session_id) {
+        // The Boss catalog session can have an empty provider transcript
+        // even though the separate Boss Chat timeline holds results.
+        if let Some(session_id) = state.session_id
+            && session_available(session_id, !state.chat_appearances.is_empty())
+        {
             return Some(UnreadTarget::Session(session_id));
         }
     }
@@ -769,8 +773,22 @@ fn summon_card_fingerprint(session: &AgentSession) -> u64 {
 }
 
 impl Waku {
-    pub(crate) fn open_task_from_notification(&mut self, session_id: Uuid, cx: &mut Context<Self>) {
+    pub(crate) fn open_task_from_notification(
+        &mut self,
+        session_id: Uuid,
+        report: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         self.select_session(session_id, cx);
+        if let Some(id) = report
+            && self.state.selected_session == Some(session_id)
+            && let Some(key) = self.transcript_boss_chat_key()
+        {
+            // Original appearances share their event ID. The existing reply
+            // jump also loads older pages if the result is outside the window.
+            let target = waku_protocol::boss_chat::ReplyTarget { event_id: id, appearance_id: id };
+            self.jump_to_boss_reply_source(key, target, cx);
+        }
     }
 
     /// Employee sessions the selected transcript's `boss_summon` markers

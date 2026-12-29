@@ -5002,7 +5002,7 @@ impl Waku {
                     visible,
                 );
             }
-            self.mark_unseen_turn_settled(session_id);
+            self.mark_unseen_turn_settled(session_id, status);
         }
         result
     }
@@ -5013,16 +5013,18 @@ impl Waku {
     /// so the caller's status filter keeps them out. A settle on screen
     /// stamps nothing — but ⌘⇧D remembers it: parking a task whose turn
     /// finished while it was selected restores the unread marker.
-    fn mark_unseen_turn_settled(&mut self, session_id: Uuid) {
+    fn mark_unseen_turn_settled(&mut self, session_id: Uuid, status: TurnStatus) {
         if self
             .state
             .sessions
             .iter()
             .find(|session| session.id == session_id)
             .is_some_and(|session| {
-                session.internal_research || session.thread_goal.as_ref().is_some_and(|goal| {
-                    goal.status == crate::model::ThreadGoalStatus::Active
-                })
+                session.internal_research
+                    || (status == TurnStatus::Completed && self.boss_owns_completion_alert(session))
+                    || session.thread_goal.as_ref().is_some_and(|goal| {
+                        goal.status == crate::model::ThreadGoalStatus::Active
+                    })
             })
         {
             return;

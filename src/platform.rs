@@ -1395,7 +1395,7 @@ fn parse_boolean_setting(value: &str) -> Option<bool> {
 /// Deliver an audible macOS notification. GPUI owns the notification-center
 /// delegate (and therefore click responses); Goddard only supplies content here
 /// because GPUI's generic payload does not currently expose a sound field.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", not(test)))]
 pub fn show_task_notification(tag: &str, title: &str, body: &str, _: &gpui::App) {
     use block2::RcBlock;
     use objc2::runtime::Bool;
@@ -1441,7 +1441,8 @@ pub fn show_task_notification(tag: &str, title: &str, body: &str, _: &gpui::App)
         );
 }
 
-#[cfg(not(target_os = "macos"))]
+// Tests use GPUI’s notification recorder without asking macOS for permission.
+#[cfg(any(test, not(target_os = "macos")))]
 pub fn show_task_notification(tag: &str, title: &str, body: &str, cx: &gpui::App) {
     cx.show_system_notification(gpui::SystemNotification {
         tag: tag.to_owned().into(),

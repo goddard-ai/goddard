@@ -471,8 +471,12 @@ impl Waku {
             let _ = entity.update(cx, |this, cx| {
                 this.load_transcript_history_at_top(cx);
                 this.load_transcript_navigation(cx);
+                // The transcript can still lay out at the tail while another
+                // app is active. A background frame isn't a read receipt.
                 if window.is_window_active() {
                     this.update_boss_chat_reading(cx);
+                } else {
+                    this.send_boss_chat_viewport(None, cx);
                 }
             });
         });
@@ -1051,6 +1055,31 @@ impl Waku {
             .children(reply)
     }
 
+    fn boss_session_needs_input(&self, session: Uuid) -> bool {
+        self.runtimes.get(&session).is_some_and(|runtime| {
+            runtime.pending_daemon_request.is_some()
+                || runtime.pending_user_input.is_some()
+                || runtime.pending_computer_approval.is_some()
+                || runtime.pending_permission.is_some()
+        })
+    }
+
+    /// Live provider approvals can arrive before a request status update.
+    pub(super) fn boss_request_display_status(
+        &self,
+        request: &waku_protocol::boss_chat::Request,
+    ) -> waku_protocol::boss_chat::RequestStatus {
+        use waku_protocol::boss_chat::RequestStatus;
+        if request.status == RequestStatus::Active
+            && request.coordinator_session.iter()
+                .chain(request.employees.iter().skip(request.current_employees_from))
+                .any(|&session| self.boss_session_needs_input(session))
+        {
+            return RequestStatus::Blocked;
+        }
+        request.status
+    }
+
     /// Pending approvals an employee's supervisor can answer without
     /// leaving this transcript — rendered as pinned overlay cards like the
     /// daemon request, so an ask never hides behind a scroll position or a
@@ -1094,13 +1123,7 @@ impl Waku {
             };
             let coordinators: HashSet<_> = coordinator_rows.iter().map(|&(id, _)| id).collect();
             for &(session_id, index) in coordinator_rows {
-                if !self.runtimes.get(&session_id).is_some_and(|runtime| {
-                    runtime.pending_daemon_request.is_some()
-                        || runtime.pending_user_input.is_some()
-                        || runtime.pending_computer_approval.is_some()
-                        || runtime.pending_permission.is_some()
-                }) || !seen.insert(session_id)
-                {
+                if !self.boss_session_needs_input(session_id) || !seen.insert(session_id) {
                     continue;
                 }
                 let request = &state.chat_requests[index];
@@ -6342,8 +6365,10 @@ impl Waku {
                     .unwrap_or(prompt);
                 crate::model::truncate_chars(origin.text.trim(), 100).replace(['\r', '\n'], " ")
             });
-        let status = match request.status {
+        let display_status = self.boss_request_display_status(request);
+        let status = match display_status {
             RequestStatus::Received => tr!("sidebar.status_waiting"),
+            RequestStatus::Active if request.following_up() => tr!("boss.chat_following_up"),
             RequestStatus::Active => tr!("background.status.running"),
             RequestStatus::Blocked => tr!("boss.chat_blocker"),
             RequestStatus::Completed => tr!("background.status.completed"),
@@ -6377,8 +6402,8 @@ impl Waku {
         let id = format!("boss-request-{}", prompt.id);
         let focus = self.transcript_control_focus(id.clone(), cx);
         let aria_label = format!("{} · {title} · {status}", tr!("boss.open_request"));
-        let status_indicator = match request.status {
-            RequestStatus::Active => motion::spin_slow(icon(
+        let status_indicator = match display_status {
+            RequestStatus::Active if !request.following_up() => motion::spin_slow(icon(
                 "icons/loader-circle.svg",
                 12.0,
                 theme.text_secondary,
@@ -6752,7 +6777,14 @@ impl Waku {
             {
                 ("icons/paperclip.svg", tr!("boss.chat_file"), theme.text_secondary)
             }
-            EventContent::Outcome { .. }
+            EventContent::Outcome {
+                completion: Some(waku_protocol::boss_chat::CompletionScope::Assignment), ..
+            } => (
+                "icons/check.svg",
+                tr!("boss.chat_assignment_finished"),
+                theme.success,
+            ),
+            EventContent::Outcome { completion: None, .. }
                 if !state.outcomes.iter().any(|outcome| {
                     Some(outcome.id) == event.outcome_id
                         && outcome.state == waku_protocol::boss::OutcomeState::Completed
@@ -6776,7 +6808,7 @@ impl Waku {
         let mut context =
             self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);
         // Older completions and agents without a final message carry only the title.
-        if let EventContent::Outcome { text } = &event.content
+        if let EventContent::Outcome { text, .. } = &event.content
             && context.outcome.as_ref() == Some(text)
             && (!reader.settled_cards.contains(&event.id) || reader.expanded_cards.contains(&event.id))
         {
@@ -6804,7 +6836,7 @@ impl Waku {
 
     fn boss_title_only_event_request(&self, id: Uuid, content: &str) -> Option<Uuid> {
         let event = self.boss_context_event(id)?;
-        let waku_protocol::boss_chat::EventContent::Outcome { text } = &event.content else {
+        let waku_protocol::boss_chat::EventContent::Outcome { text, .. } = &event.content else {
             return None;
         };
         let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
@@ -6985,7 +7017,7 @@ impl Waku {
                 }
                 EventContent::Answer { text, .. }
                 | EventContent::Decision { text }
-                | EventContent::Outcome { text }
+                | EventContent::Outcome { text, .. }
                 | EventContent::Planning { text, .. }
                 | EventContent::Blocker { text, .. } => Some(text.clone()),
             }
@@ -8164,7 +8196,7 @@ fn boss_event_message_text(event: &waku_protocol::boss_chat::Event) -> Option<&s
     match &event.content {
         EventContent::Answer { text, .. }
         | EventContent::Decision { text }
-        | EventContent::Outcome { text }
+        | EventContent::Outcome { text, .. }
         | EventContent::Planning { text, .. }
         | EventContent::Blocker { text, .. } => Some(text),
         EventContent::Deliverable { .. } => None,

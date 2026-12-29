@@ -58,14 +58,16 @@ memory is optional, selective recall across tasks.
   assist(#{jobTitle,prompt,project,personaId?,model?,reasoningEffort?,icon?,requestId?,delivery?})
                                             read-only Codex Assistant admission with sessionId
                                             delivery: answer (default) or internal for a private request update
-  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
+  act(#{jobTitle,prompt,project,outcomeId?|newOutcome?,personaId?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,icon?,resources?,allowBurst?,priority?,afterSuccess?,delivery?,finishesOutcome?,prerequisites?,plan?,assignmentKind?,purpose?,item?,requestId?})
                                             Actor admission with sessionId; exactly one outcome required
                                             outcomeId (or a newOutcome spec) assigns the
-                                            job to a daemon-owned outcome — its success
-                                            leaves a durable handoff with afterSuccess
-                                            intent — finishesOutcome makes it the
-                                            finisher whose success completes the outcome
-                                            silently, and prerequisites holds it queued
+                                            job to a daemon-owned outcome. Boss Chat
+                                            publishes results and queues afterSuccess
+                                            follow-up by default. Use delivery reportOnly
+                                            without afterSuccess when only publication is
+                                            needed, or internal for private work.
+                                            finishesOutcome closes the outcome on success
+                                            and excludes delivery. prerequisites holds it queued
                                             until the named siblings finish;
                                             assignmentKind: \"research\" labels
                                             read-only work on draft plans; the
@@ -1123,6 +1125,11 @@ mod tests {
                 r#"act(#{jobTitle:"Work", prompt:"Do it", project:"/repo"})"#,
                 EmployeeGoal::Actor,
                 None,
+            ),
+            (
+                r#"act(#{jobTitle:"Promote", prompt:"Publish the update", project:"/repo", delivery:"reportOnly"})"#,
+                EmployeeGoal::Actor,
+                Some(AssistantDelivery::ReportOnly),
             ),
         ] {
             let outcome = eval_with(script, Scope::new(), &|operation| {

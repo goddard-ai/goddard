@@ -10674,7 +10674,7 @@ pub(super) fn boss_reply_source_text(
                 EventContent::Answer { text, .. }
                 | EventContent::Blocker { text, .. }
                 | EventContent::Decision { text }
-                | EventContent::Outcome { text }
+                | EventContent::Outcome { text, .. }
                 | EventContent::Planning { text, .. } => Some(text.as_str()),
                 EventContent::Deliverable { deliverable_id } => state.deliverables.iter()
                     .find(|item| item.id == *deliverable_id).map(|item| item.name.as_str()),

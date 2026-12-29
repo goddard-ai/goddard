@@ -2790,6 +2790,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "service-tier",
         "request-id",
         "needs-attention",
+        "delivery",
         "file",
         "text",
     ];
@@ -2818,9 +2819,7 @@ fn boss_delegate(action: &str, args: Vec<String>) -> anyhow::Result<()> {
         "boss-authority",
     ];
     let mut options = common.to_vec();
-    if assist {
-        options.push("delivery");
-    } else {
+    if !assist {
         options.extend(actor_options);
     }
     let (_, opts) = flags(args, &options, false)?;

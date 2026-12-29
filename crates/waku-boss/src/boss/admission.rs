@@ -5,9 +5,9 @@ use super::*;
 use anyhow::{Context as _, bail};
 use uuid::Uuid;
 use waku_protocol::boss::{
-    AdmissionBlocker, BossEmployee, BossResourcePolicy, BossState, BossWave, DispatchNotification,
-    EmployeeLifecycle, ModelLimit, NewOutcome, SummonTicket, WaveMember, WaveMemberOutcome,
-    WaveNotification,
+    AdmissionBlocker, AssistantDelivery, BossEmployee, BossResourcePolicy, BossState, BossWave,
+    DispatchNotification, EmployeeLifecycle, ModelLimit, NewOutcome, SummonTicket, WaveMember,
+    WaveMemberOutcome, WaveNotification,
 };
 use waku_protocol::model::ProviderKind;
 
@@ -146,6 +146,7 @@ impl BossService {
             prerequisites,
             None,
             None,
+            None,
         )
     }
 
@@ -157,6 +158,7 @@ impl BossService {
         finishes_outcome: bool,
         after_success: Option<String>,
         prerequisites: Vec<Uuid>,
+        actor_delivery: Option<AssistantDelivery>,
         chat_prompt: Option<Uuid>,
         host: Option<&mut dyn crate::SessionCommit>,
     ) -> anyhow::Result<BossEmployee> {
@@ -177,6 +179,7 @@ impl BossService {
                 after_success,
                 prerequisites,
                 employee.plan_id,
+                actor_delivery,
             )?;
             ticket.outcome_id = employee.assignment.as_ref().map(|link| link.outcome_id);
             if let Some(assignment) = employee
@@ -194,6 +197,22 @@ impl BossService {
             }
             Self::enqueue_employee(state, &mut employee, ticket)?;
             crate::boss_chat::attach_employee(state, chat_prompt, &employee);
+            if crate::boss_chat::waiting_for_local_approval(&employee) {
+                crate::boss_chat::reconcile_chat_employee(state, employee.session_id)?;
+            }
+            if actor_delivery.is_some() {
+                use waku_protocol::boss_chat::RequestStatus;
+                // Reject the whole admission if the requested delivery has no recipient.
+                let request = crate::boss_chat::chat_assignment_request(state, &employee)
+                    .map(|index| &state.chat_requests[index]);
+                anyhow::ensure!(
+                    employee.work_goal == waku_protocol::boss::EmployeeGoal::Actor
+                        && request.is_some_and(|request| {
+                            matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+                        }),
+                    "Actor delivery requires a direct assignment from an active Boss Chat request"
+                );
+            }
             Ok(())
         };
         if let Some(host) = host {
@@ -302,6 +321,7 @@ impl BossService {
             }
             if let Some(ticket) = &mut entry.ticket {
                 let selection = (ticket.provider, ticket.model.clone());
+                let approval = ticket.local_write_approved;
                 change(ticket);
                 // A queued reconfigure cannot transfer a human's exemption
                 // to another model pool without a fresh composer submission.
@@ -309,6 +329,9 @@ impl BossService {
                     ticket.human_interaction = false;
                 }
                 done = true;
+                if approval != ticket.local_write_approved {
+                    crate::boss_chat::reconcile_chat_employee(state, session)?;
+                }
             }
             Ok(())
         })?;

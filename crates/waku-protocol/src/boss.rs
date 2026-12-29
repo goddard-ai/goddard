@@ -1431,6 +1431,8 @@ pub enum AssignmentFinish {
     /// An ordinary assignment's accepted success left a durable handoff —
     /// the report carries its id and captured intent.
     Handoff { id: Uuid, intent: String },
+    /// This assignment only owes the user a result. Its outcome stays open.
+    Reported,
     /// The designated finisher satisfied the completion conditions — the task
     /// is completed and the finish owes nobody a report.
     Completed,
@@ -1719,6 +1721,12 @@ pub struct BossEmployee {
 pub struct Assignment {
     /// The `BossOutcome::id` the assignment serves.
     pub outcome_id: Uuid,
+    /// Direct Boss Chat assignments publish a result and request review by
+    /// default. Internal work only requests review. Report-only work only
+    /// publishes a result. The choice survives resuming the assignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub delivery: Option<AssistantDelivery>,
     /// What the boss should decide or do with the result — delivered
     /// with the finish report and kept on the durable handoff. The
     /// summon supplies it for ordinary assignments; the visible default is
@@ -3480,8 +3488,12 @@ pub struct BossFile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum AssistantDelivery {
+    /// Assistant answers the originating question.
     Answer,
+    /// The result is for the coordinator alone.
     Internal,
+    /// Actor publishes a result without requesting follow-up.
+    ReportOnly,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
@@ -3787,6 +3799,9 @@ pub enum BossOperation {
         /// whether or not the job published anything.
         #[serde(default)]
         needs_attention: bool,
+        /// Assistants accept `answer` (default) or `internal`. Direct Boss
+        /// Chat Actors accept `internal` or `reportOnly`. Omit for both
+        /// publication and a private review of ordinary assignments.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         delivery: Option<AssistantDelivery>,

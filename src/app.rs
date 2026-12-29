@@ -223,8 +223,18 @@ pub(crate) fn task_notification_tag(session_id: Uuid) -> String {
     format!("{TASK_NOTIFICATION_TAG_PREFIX}{session_id}")
 }
 
-pub(crate) fn task_id_from_notification_tag(tag: &str) -> Option<Uuid> {
-    tag.strip_prefix(TASK_NOTIFICATION_TAG_PREFIX)?.parse().ok()
+// Independent assignments share a chat. Keep the click target stable while
+// giving each result its own native notification identifier.
+fn assignment_result_notification_tag(chat: Uuid, report: Uuid) -> String {
+    format!("{}:result:{report}", task_notification_tag(chat))
+}
+
+pub(crate) fn task_notification_target(tag: &str) -> Option<(Uuid, Option<Uuid>)> {
+    let target = tag.strip_prefix(TASK_NOTIFICATION_TAG_PREFIX)?;
+    if let Some((chat, report)) = target.split_once(":result:") {
+        return Some((chat.parse().ok()?, Some(report.parse().ok()?)));
+    }
+    Some((target.parse().ok()?, None))
 }
 
 /// `Window::prompt` promises the clicked answer's index, but the macOS

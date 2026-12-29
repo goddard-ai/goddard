@@ -494,6 +494,9 @@ impl BossService {
             let employee = entry.clone();
             record_assignment_settle(state, &employee, now);
             completion.assignment = Self::finish_assignment(state, &employee, now);
+            if let AssignmentFinish::Handoff { id, .. } = &completion.assignment {
+                crate::boss_chat::reserve_chat_handoff(state, &employee, *id);
+            }
             if let Some((_, _, _, settle)) = &report
                 && matches!(completion.assignment, AssignmentFinish::Quiet)
             {

@@ -2605,6 +2605,9 @@
         },
         {
           "const": "internal"
+        },
+        {
+          "const": "reportOnly"
         }
       ]
     },

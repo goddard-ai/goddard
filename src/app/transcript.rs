@@ -711,7 +711,7 @@ impl Waku {
                         return false;
                     }
                     reader.settled_cards.contains(&event.id)
-                        || matches!(&event.content, EventContent::Outcome { text }
+                        || matches!(&event.content, EventContent::Outcome { text, .. }
                             if event.task_id.is_some() && !text.contains(['\r', '\n'])
                                 && self.boss_timeline_message(event.id)
                                     .is_none_or(|message| matches!(message.notice,
@@ -1225,6 +1225,7 @@ impl Waku {
         let mut changed = false;
         for event in crossed {
             changed |= self.state.boss_chat_seen_events.insert(event);
+            self.state.boss_chat_received_results.remove(&event);
             let reader = &mut self.boss_ui.chat_reading;
             if let Some(&index) = reader.appearances.get(&event) {
                 reader.unread.remove(&(index, event));

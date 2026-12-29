@@ -52,6 +52,60 @@ fn boss_chat_animates_live_arrivals_without_replaying_history() {
 }
 
 #[test]
+fn boss_chat_assignment_result_claims_only_new_originals_across_paging_and_restart() {
+    use super::assignment_results::new_assignment_results;
+    use waku_protocol::boss_chat::{Appearance, CompletionScope, Event, EventContent};
+
+    let mut desktop = PersistedState::empty();
+    let mut page = boss_state_for_queue_test();
+    page.session_id = Some(Uuid::new_v4());
+    let request = Uuid::new_v4();
+    let employee = Uuid::new_v4();
+    let append = |state: &mut BossState, completion| {
+        let id = Uuid::new_v4();
+        state.chat_timeline.events.insert(id);
+        state.chat_events.push(Event {
+            id,
+            request_id: request,
+            created_at: 1,
+            project_id: None,
+            task_id: Some(employee),
+            outcome_id: None,
+            parent_id: Some(request),
+            content: EventContent::Outcome { text: "Update".into(), completion },
+        });
+        state.chat_appearances.push(Appearance {
+            id, event_id: id, group_id: id, repeated_context: false,
+            priority_after: None, priority_before: None,
+        });
+        id
+    };
+    page.chat_timeline.has_older = true;
+    append(&mut page, None); // Ordinary status update.
+    let mut next = page.clone();
+    let history = append(&mut next, Some(CompletionScope::Outcome));
+    next.chat_appearances.swap(0, 1);
+    let result = append(&mut next, Some(CompletionScope::Assignment));
+    let live = append(&mut next, Some(CompletionScope::Outcome));
+    next.chat_timeline.live.insert(live);
+    append(&mut next, Some(CompletionScope::Assignment));
+    next.chat_appearances.last_mut().unwrap().repeated_context = true;
+    let arrivals = new_assignment_results(&mut desktop, Some(&page), &next);
+    assert_eq!(arrivals.iter().map(|event| event.id).collect::<Vec<_>>(), [result]);
+    assert_eq!(desktop.boss_chat_received_results, HashSet::from([history, result]));
+    assert!(desktop.boss_chat_seen_events.is_empty());
+    assert!(new_assignment_results(&mut desktop, None, &next).is_empty());
+
+    // A result that settled offline must still be delivered on first sync.
+    next.chat_timeline.live.clear();
+    let arrivals = new_assignment_results(&mut desktop, None, &next);
+    assert_eq!(arrivals.iter().map(|event| event.id).collect::<Vec<_>>(), [live]);
+    desktop.boss_chat_received_results.remove(&live);
+    desktop.boss_chat_seen_events.insert(live);
+    assert!(new_assignment_results(&mut desktop, None, &next).is_empty());
+}
+
+#[test]
 fn instruction_views_keep_project_obligations_and_suggestions_separate() {
     use super::instruction_pins::PinView;
     use waku_protocol::instruction_pins::{InstructionPin, InstructionPinState};
@@ -997,6 +1051,7 @@ fn outcome_attention_outlives_the_roster_record() {
     };
     member.employee.assignment = Some(waku_protocol::boss::Assignment {
         outcome_id: task.id,
+        delivery: None,
         after_success: String::new(),
         finishes_outcome: false,
         prerequisites: Vec::new(),

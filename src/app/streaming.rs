@@ -1390,34 +1390,26 @@ impl Waku {
                 {
                     self.plan_usage_stale.insert(provider);
                 }
-                let finished_turn_id = self
+                let finishing_session = self
                     .state
                     .sessions
                     .iter()
-                    .find(|session| session.id == session_id)
-                    .and_then(AgentSession::active_turn_id);
+                    .find(|session| session.id == session_id);
+                let finished_turn_id = finishing_session.and_then(AgentSession::active_turn_id);
                 if finished_turn_id.is_none() {
                     return true;
                 }
-                let private_research = self.state.sessions.iter().find(|session| session.id == session_id)
-                    .is_some_and(|session| session.internal_research);
+                let private_research = finishing_session.is_some_and(|session| session.internal_research);
+                let chat_completion = success
+                    && finishing_session.is_some_and(|session| self.boss_owns_completion_alert(session));
                 let quiet_coordination = success
                     && !self.turn_has_assistant_message(session_id)
-                    && self.state.sessions.iter().find(|session| session.id == session_id)
-                        .is_some_and(AgentSession::active_turn_has_boss_action);
-                let boss_assignment = success && self.boss_ui.states.values().any(|state| {
-                    state.employees.iter().any(|employee| {
-                        employee.session_id == session_id
-                            && employee.assignment.is_some()
-                    }) && state.chat_requests.iter().any(|request| {
-                        request.employees.contains(&session_id)
-                    })
-                });
+                    && finishing_session.is_some_and(AgentSession::active_turn_has_boss_action);
                 let task_notification = (!quiet_coordination
-                    && !boss_assignment
                     && !private_research
                     && self.state.notify_turn_finished
-                    && cx.active_window().is_none())
+                    && cx.active_window().is_none()
+                    && !chat_completion)
                 .then(|| {
                     self.task_notification_title(session_id).map(|title| {
                         let body = if success {
@@ -1563,12 +1555,12 @@ impl Waku {
                 let continuing = success
                     && (active_goal
                         || finished.is_some_and(|session| !session.queued_messages.is_empty()));
-                if !private_research && !active_goal && !managed_last_turn {
+                if !private_research && !chat_completion && !active_goal && !managed_last_turn {
                     self.play_attention_sound(session_id);
                 }
                 // A turn settling off screen is an away-completion
                 // candidate; on screen it is simply read.
-                if !private_research {
+                if !private_research && !chat_completion {
                     if allow_queue_drain && !continuing {
                         self.queue_rush_attention(session_id);
                     }

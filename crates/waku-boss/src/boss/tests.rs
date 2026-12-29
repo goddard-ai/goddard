@@ -1627,6 +1627,7 @@ fn deliverables_publish_dismiss_and_survive_restart() {
                 item_id: None,
                 assignment: Some(Assignment {
                     outcome_id: outcome.id,
+                    delivery: None,
                     after_success: String::new(),
                     finishes_outcome: true,
                     prerequisites: Vec::new(),

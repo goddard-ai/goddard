@@ -143,8 +143,8 @@ pub struct Request {
     /// An admitted coordinator turn remains pending until the runtime settles it.
     #[serde(default)]
     pub coordinator_turns: std::collections::BTreeMap<Uuid, Option<bool>>,
-    /// Hidden coordinator turns keyed by employee report ID, pointing to the
-    /// human prompt a replacement Assistant must answer. Reset on reopen.
+    /// Hidden coordinator turns keyed by employee report or handoff ID,
+    /// pointing to the original prompt. Reset on reopen.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     #[ts(skip)]
     pub recovery_prompts: std::collections::BTreeMap<Uuid, Uuid>,
@@ -152,6 +152,11 @@ pub struct Request {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     #[ts(skip)]
     pub internal_reports: std::collections::BTreeSet<Uuid>,
+    /// Private turns that resolve assignment handoffs. These are separate
+    /// from failed delegations and never spend a request's retry budget.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    #[ts(skip)]
+    pub handoff_turns: std::collections::BTreeSet<Uuid>,
     /// Follow-ups admitted after the request had completed or failed.
     #[serde(default)]
     pub resumed_prompts: std::collections::BTreeSet<Uuid>,
@@ -178,6 +183,13 @@ pub enum CoordinatorTurn {
 }
 
 impl Request {
+    pub fn following_up(&self) -> bool {
+        self.status == RequestStatus::Active
+            && self.handoff_turns.iter().any(|&id| {
+                self.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
+            })
+    }
+
     pub fn coordinator_turn(&self, prompt_id: Uuid) -> Option<CoordinatorTurn> {
         self.coordinator_turns
             .get(&prompt_id)
@@ -241,6 +253,12 @@ pub struct Event {
 }
 
 impl Event {
+    /// Only an accepted employee success can trigger a completion alert.
+    /// Status replies and failure notices also use the Outcome presentation.
+    pub fn is_assignment_result(&self) -> bool {
+        matches!(self.content, EventContent::Outcome { completion: Some(_), .. })
+    }
+
     /// A proposal produced in response to an explicit, non-approval reply.
     pub fn revised_proposal_target(&self, prompt: &Prompt) -> Option<Uuid> {
         if self.parent_id == Some(prompt.id)
@@ -265,6 +283,15 @@ pub enum AnswerIntent {
     Summary,
 }
 
+/// The scope at publication stays fixed even when the parent later closes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+#[ts(rename = "BossChatCompletionScope")]
+pub enum CompletionScope {
+    Assignment,
+    Outcome,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -285,7 +312,12 @@ pub enum EventContent {
     },
     Blocker { text: String, urgent: bool },
     Decision { text: String },
-    Outcome { text: String },
+    Outcome {
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        completion: Option<CompletionScope>,
+    },
     Deliverable { deliverable_id: Uuid },
 }
 
@@ -313,7 +345,7 @@ impl EventContent {
             Self::Answer { text, intent } => {
                 *intent == Some(AnswerIntent::Proposal) || has_proposal_heading(text)
             }
-            Self::Outcome { text } => has_proposal_heading(text),
+            Self::Outcome { text, .. } => has_proposal_heading(text),
             _ => false,
         }
     }

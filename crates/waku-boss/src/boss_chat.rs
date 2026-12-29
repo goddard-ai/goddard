@@ -4,7 +4,7 @@ use anyhow::{Context, ensure};
 use uuid::Uuid;
 use waku_protocol::boss::{BossEmployee, BossState};
 use waku_protocol::boss_chat::{
-    AcceptedSubmission, AnswerIntent, Appearance, ChatReadPosition, ChatViewport, CoordinatorTurn, Event, EventContent, Intent,
+    AcceptedSubmission, AnswerIntent, Appearance, ChatReadPosition, ChatViewport, CompletionScope, CoordinatorTurn, Event, EventContent, Intent,
     Prompt, Request, RequestNotice, RequestStatus, Routing,
 };
 
@@ -21,10 +21,29 @@ fn is_latest_request_input(prompts: &[Prompt], request: &Request, origin: Uuid) 
         .is_some_and(|prompt| prompt.id == origin)
 }
 
+pub(crate) fn chat_handoff_target(state: &BossState, id: Uuid) -> Option<Uuid> {
+    let request = state.chat_requests.iter().find(|request| {
+        request.handoff_turns.contains(&id)
+            && matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+            && request.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
+    })?;
+    let current = request.employees.get(request.current_employees_from..)?;
+    state.outcomes.iter()
+        .filter(|outcome| !outcome.terminal())
+        .flat_map(|outcome| outcome.pending_handoffs())
+        .find(|handoff| handoff.id == id && current.contains(&handoff.assignment))?;
+    request.coordinator_session
+}
+
 pub(crate) fn superseded_internal_report(state: &BossState, coordinator: Uuid, id: Uuid) -> bool {
     state.chat_requests.iter().any(|request| {
-        request.coordinator_session == Some(coordinator)
-            && request.internal_reports.contains(&id)
+        if request.coordinator_session != Some(coordinator) {
+            return false;
+        }
+        if request.handoff_turns.contains(&id) {
+            return chat_handoff_target(state, id) != Some(coordinator);
+        }
+        request.internal_reports.contains(&id)
             && request.recovery_prompts.get(&id).is_none_or(|&origin| {
                 !is_latest_request_input(&state.chat_prompts, request, origin)
             })
@@ -32,6 +51,44 @@ pub(crate) fn superseded_internal_report(state: &BossState, coordinator: Uuid, i
 }
 
 impl BossService {
+    /// Older versions acknowledged the completion report without queuing the
+    /// follow-up. Recover only outstanding work on a live request. A failed
+    /// or uncertain turn already has a receipt and must not be sent again.
+    pub fn reserve_outstanding_chat_handoffs(&self) -> anyhow::Result<()> {
+        if !self.has_outcomes() {
+            return Ok(());
+        }
+        self.update(|state| {
+            let mut affected = std::collections::HashSet::new();
+            let mut pending = Vec::new();
+            // A queued local-write approval is a real human decision, even
+            // when no provider has started to raise a runtime permission.
+            for employee in state.employees.iter().filter(|e| waiting_for_local_approval(e)) {
+                if let Some(assignment) = &employee.assignment {
+                    affected.insert(assignment.outcome_id);
+                }
+            }
+            for outcome in state.outcomes.iter().filter(|outcome| !outcome.terminal()) {
+                let before = pending.len();
+                pending.extend(outcome.pending_handoffs().map(|h| (h.assignment, h.id)));
+                if pending.len() != before || outcome.completion_conflict.is_some() {
+                    affected.insert(outcome.id);
+                }
+            }
+            for (session, id) in pending {
+                if let Some(employee) = state.employees.iter().chain(state.retired_employees.iter())
+                    .find(|employee| employee.session_id == session).cloned()
+                {
+                    reserve_chat_handoff(state, &employee, id);
+                }
+            }
+            for outcome in affected {
+                reconcile_chat_outcome(state, outcome)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn discard_superseded_internal_report(&self, coordinator: Uuid, id: Uuid) -> anyhow::Result<bool> {
         if !self.is_superseded_internal_report(coordinator, id) {
             return Ok(false);
@@ -39,6 +96,7 @@ impl BossService {
         self.update(|state| {
             if let Some(request) = state.chat_requests.iter_mut().find(|request| {
                 request.coordinator_session == Some(coordinator) && request.recovery_prompts.contains_key(&id)
+                    && request.coordinator_turn(id) == Some(CoordinatorTurn::Pending)
             }) {
                 request.set_coordinator_turn(id, CoordinatorTurn::Settled(true));
                 let request_id = request.id;
@@ -546,6 +604,7 @@ impl BossService {
                 outcome_id: None,
                 created_at: waku_protocol::model::unix_time_millis(),
                 content: EventContent::Outcome {
+                    completion: None,
                     text: "The daemon restarted before this Boss Chat reply confirmed delivery. Check the employee’s work before sending it again.".into(),
                 },
             };
@@ -597,6 +656,7 @@ impl BossService {
             let text = match intent {
                 Intent::Status => match request.status {
                     RequestStatus::Received => "This request is waiting to start.",
+                    RequestStatus::Active if request.following_up() => "Boss is following up.",
                     RequestStatus::Active => "This request is in progress.",
                     RequestStatus::Blocked => "This request is waiting for a decision.",
                     RequestStatus::Completed => "This request is complete.",
@@ -614,6 +674,20 @@ impl BossService {
                 },
                 _ => anyhow::bail!("this intent is not a direct Boss Chat control"),
             };
+            // A status question can repeat a short excerpt of an already
+            // public result. Never read the private handoff or cleared history.
+            let mut text = text.to_owned();
+            if intent == Intent::Status && request.following_up()
+                && let Some(result) = state.chat_events.iter().rev().find(|event| {
+                    event.request_id == request_id && event.is_assignment_result()
+                        && state.chat_timeline.events.contains(&event.id)
+                        && event.task_id.is_some_and(|id| request.employees
+                            .get(request.current_employees_from..).is_some_and(|current| current.contains(&id)))
+                })
+                && let EventContent::Outcome { text: detail, .. } = &result.content
+            {
+                text = format!("{}\n\n{text}", waku_protocol::boss_chat::reply_preview(detail));
+            }
             let event = Event {
                 id: Uuid::new_v4(),
                 request_id,
@@ -622,7 +696,7 @@ impl BossService {
                 project_id: request.project_id,
                 task_id: None,
                 outcome_id: None,
-                content: EventContent::Outcome { text: text.into() },
+                content: EventContent::Outcome { completion: None, text },
             };
             if intent == Intent::Cancel && request.status == RequestStatus::Cancelled {
                 if let Some(origin) = state.chat_prompts.iter_mut().find(|prompt| {
@@ -665,7 +739,7 @@ impl BossService {
                 employee_id,
                 report_id,
                 finished_at.unwrap_or_default().saturating_mul(1000),
-                EventContent::Outcome { text },
+                EventContent::Outcome { text, completion: None },
                 None,
             )?);
             Ok(())
@@ -688,19 +762,11 @@ impl BossService {
                 published = true;
                 return Ok(());
             }
+            let employee = state.employees.iter().chain(state.retired_employees.iter())
+                .find(|employee| employee.session_id == employee_id);
             let Some(request) = state.chat_requests.iter().find(|request| {
-                request.status != RequestStatus::Cancelled
-                    && request.employees.contains(&employee_id)
-                    && state.chat_prompts.iter().any(|prompt| {
-                        prompt.routing.request_id() == Some(request.id)
-                            && (matches!(
-                                prompt.routing,
-                                Routing::Classified {
-                                    intent: Intent::Request | Intent::Question | Intent::FollowUp | Intent::Decision,
-                                    ..
-                                }
-                            ) || state.chat_submissions.iter().any(|entry| entry.id == prompt.id))
-                    })
+                employee.is_none_or(|e| request.coordinator_session == Some(e.supervisor_id))
+                    && human_assignment_request(state, request, employee_id)
             }) else {
                 return Ok(());
             };
@@ -711,11 +777,9 @@ impl BossService {
                 parent_id: Some(request.id),
                 project_id: request.project_id,
                 task_id: Some(employee_id),
-                outcome_id: state.employees.iter().chain(state.retired_employees.iter())
-                    .find(|employee| employee.session_id == employee_id)
-                    .and_then(|employee| employee.assignment.as_ref())
+                outcome_id: employee.and_then(|employee| employee.assignment.as_ref())
                     .map(|assignment| assignment.outcome_id),
-                content: EventContent::Outcome { text },
+                content: EventContent::Outcome { text, completion: Some(CompletionScope::Assignment) },
             };
             if viewport.is_none() {
                 state.chat_read_position.get_or_insert(ChatReadPosition { first_unread: None });
@@ -742,7 +806,7 @@ impl BossService {
             if let Some(saved) = state.chat_events.iter().find(|event| event.id == report_id) {
                 ensure!(
                     saved.task_id == Some(employee_id)
-                        && matches!(&saved.content, EventContent::Outcome { text: saved } if saved == &text),
+                        && matches!(&saved.content, EventContent::Outcome { text: saved, .. } if saved == &text),
                     "Boss Chat event ID already used"
                 );
                 post_message = state.chat_appearances.iter().any(|row| row.id == report_id);
@@ -764,7 +828,7 @@ impl BossService {
                     task_id: artifact.task_id,
                     outcome_id: artifact.outcome_id,
                     parent_id: Some(artifact.id),
-                    content: EventContent::Outcome { text },
+                    content: EventContent::Outcome { text, completion: Some(CompletionScope::Outcome) },
                 });
                 post_message = false;
                 return Ok(());
@@ -774,7 +838,7 @@ impl BossService {
                 employee_id,
                 report_id,
                 created_at,
-                EventContent::Outcome { text },
+                EventContent::Outcome { text, completion: Some(CompletionScope::Outcome) },
                 None,
             )?;
             Ok(())
@@ -895,8 +959,9 @@ impl BossService {
         prompt_id: Uuid,
         at: u64,
     ) -> anyhow::Result<()> {
-        self.record_missing_chat_result(coordinator, prompt_id, at, CoordinatorTurn::Unconfirmed,
-            "Boss Chat could not confirm a result for this turn. Check any work it started before submitting a new request.")
+        self.update(|state| record_missing_chat_result(
+            state, coordinator, prompt_id, at, CoordinatorTurn::Unconfirmed,
+        ))
     }
 
     pub fn record_chat_launch_failure(
@@ -905,45 +970,9 @@ impl BossService {
         prompt_id: Uuid,
         at: u64,
     ) -> anyhow::Result<()> {
-        self.record_missing_chat_result(coordinator, prompt_id, at, CoordinatorTurn::Settled(false),
-            "Boss Chat could not start the coordinator. The prompt was not sent. Submit it again to retry.")
-    }
-
-    fn record_missing_chat_result(
-        &self,
-        coordinator: Uuid,
-        prompt_id: Uuid,
-        at: u64,
-        result: CoordinatorTurn,
-        message: &str,
-    ) -> anyhow::Result<()> {
-        self.update(|state| {
-            let Some(request) = state.chat_requests.iter_mut().find(|request| {
-                request.coordinator_session == Some(coordinator)
-                    && request.coordinator_turn(prompt_id) == Some(CoordinatorTurn::Pending)
-            }) else {
-                return Ok(());
-            };
-            if request.status == RequestStatus::Cancelled {
-                return Ok(());
-            }
-            request.set_coordinator_turn(prompt_id, result);
-            let request_id = request.id;
-            let event = Event {
-                id: Uuid::new_v4(),
-                request_id,
-                parent_id: Some(request.recovery_prompts.get(&prompt_id).copied().unwrap_or(prompt_id)),
-                task_id: Some(coordinator),
-                project_id: request.project_id,
-                outcome_id: None,
-                created_at: at.saturating_mul(1000),
-                content: EventContent::Outcome {
-                    text: message.into(),
-                },
-            };
-            insert_event(state, event, None)?;
-            reconcile_chat_request(state, request_id)
-        })
+        self.update(|state| record_missing_chat_result(
+            state, coordinator, prompt_id, at, CoordinatorTurn::Settled(false),
+        ))
     }
 
     pub fn set_answer_queue(&self, queue: std::sync::mpsc::SyncSender<Uuid>) {
@@ -1057,13 +1086,22 @@ impl BossService {
             }) else {
                 return Ok(());
             };
-            // A background notification may have opened the turn.
-            let Some(prompt_id) = inputs.iter().copied()
-                .find(|id| request.coordinator_turns.contains_key(id))
-                .or_else(|| inputs.first().copied())
-            else {
-                return Ok(());
-            };
+            // Resolution already settled successful handoffs. Any private
+            // input still pending at turn end failed, regardless of prose.
+            // A human steer sharing this turn still needs its own reply.
+            let pending: Vec<_> = inputs.iter().copied().filter(|id| {
+                request.handoff_turns.contains(id)
+                    && request.coordinator_turn(*id) == Some(CoordinatorTurn::Pending)
+            }).collect();
+            let mut visible = inputs.iter().copied().filter(|id| !request.handoff_turns.contains(id));
+            let prompt_id = visible.clone().find(|id| request.coordinator_turns.contains_key(id))
+                .or_else(|| visible.next());
+            for id in pending {
+                record_missing_chat_result(
+                    state, coordinator, id, completed_at, CoordinatorTurn::Settled(false),
+                )?;
+            }
+            let Some(prompt_id) = prompt_id else { return Ok(()) };
             let superseded = superseded_internal_report(state, coordinator, prompt_id);
             let origin = recovery_origin(state, coordinator, prompt_id);
             let parent = origin.unwrap_or(prompt_id);
@@ -1111,7 +1149,9 @@ impl BossService {
             let success = superseded || (success && (origin.is_none() || delegated || started_plan
                 || messages.iter().any(|(_, text)| !text.trim().is_empty())));
             for &id in inputs {
-                if id == prompt_id || request.coordinator_turns.contains_key(&id) {
+                if !request.handoff_turns.contains(&id)
+                    && (id == prompt_id || request.coordinator_turns.contains_key(&id))
+                {
                     request.set_coordinator_turn(id, CoordinatorTurn::Settled(success));
                 }
             }
@@ -1139,7 +1179,7 @@ impl BossService {
                     content: if success {
                         EventContent::Answer { text, intent: None }
                     } else {
-                        EventContent::Outcome { text }
+                        EventContent::Outcome { text, completion: None }
                     },
                 };
                 insert_event(state, event, viewport)?;
@@ -1194,6 +1234,51 @@ impl BossService {
     }
 }
 
+fn record_missing_chat_result(
+    state: &mut BossState,
+    coordinator: Uuid,
+    prompt_id: Uuid,
+    at: u64,
+    result: CoordinatorTurn,
+) -> anyhow::Result<()> {
+    let Some(request) = state.chat_requests.iter_mut().find(|request| {
+        request.coordinator_session == Some(coordinator)
+            && request.coordinator_turn(prompt_id) == Some(CoordinatorTurn::Pending)
+    }) else {
+        return Ok(());
+    };
+    if request.status == RequestStatus::Cancelled {
+        return Ok(());
+    }
+    let message = match (request.handoff_turns.contains(&prompt_id), result) {
+        (true, CoordinatorTurn::Unconfirmed) => {
+            "The assignment is complete. Boss couldn’t confirm whether the follow-up finished."
+        }
+        (true, _) => "The assignment is complete. Boss couldn’t finish the follow-up.",
+        (false, CoordinatorTurn::Unconfirmed) => {
+            "Boss Chat could not confirm a result for this turn. Check any work it started before submitting a new request."
+        }
+        (false, _) => "Boss Chat could not start the coordinator. The prompt was not sent. Submit it again to retry.",
+    };
+    request.set_coordinator_turn(prompt_id, result);
+    let request_id = request.id;
+    let event = Event {
+        id: Uuid::new_v4(),
+        request_id,
+        parent_id: Some(request.recovery_prompts.get(&prompt_id).copied().unwrap_or(prompt_id)),
+        task_id: Some(coordinator),
+        project_id: request.project_id,
+        outcome_id: None,
+        created_at: at.saturating_mul(1000),
+        content: EventContent::Outcome {
+            completion: None,
+            text: message.into(),
+        },
+    };
+    insert_event(state, event, None)?;
+    reconcile_chat_request(state, request_id)
+}
+
 fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -> Request {
     Request {
         id,
@@ -1208,6 +1293,7 @@ fn new_chat_request(id: Uuid, project_id: Option<Uuid>, session: Option<Uuid>) -
         coordinator_session: None,
         recovery_prompts: Default::default(),
         internal_reports: Default::default(),
+        handoff_turns: Default::default(),
         coordinator_turns: Default::default(),
         resumed_prompts: Default::default(),
         delegated_prompts: Default::default(),
@@ -1257,6 +1343,18 @@ pub(crate) fn reconcile_chat_employee(state: &mut BossState, employee: Uuid) -> 
 }
 
 pub(crate) fn reconcile_chat_outcome(state: &mut BossState, outcome: Uuid) -> anyhow::Result<()> {
+    // The resolution itself is the receipt. A queued prompt may still be
+    // waiting, or the coordinator may be midway through its private turn.
+    if let Some(entry) = state.outcomes.iter().find(|entry| entry.id == outcome) {
+        for handoff in entry.handoffs.iter().filter(|h| entry.terminal() || !h.pending()) {
+            if let Some(request) = state.chat_requests.iter_mut().find(|request| {
+                request.handoff_turns.contains(&handoff.id)
+                    && request.coordinator_turn(handoff.id) == Some(CoordinatorTurn::Pending)
+            }) {
+                request.set_coordinator_turn(handoff.id, CoordinatorTurn::Settled(true));
+            }
+        }
+    }
     let employees: std::collections::HashSet<_> = state
         .employees
         .iter()
@@ -1284,6 +1382,45 @@ pub(crate) fn reconcile_chat_outcome(state: &mut BossState, outcome: Uuid) -> an
         reconcile_chat_request(state, request)?;
     }
     Ok(())
+}
+
+/// Only a direct assignment on a human request owes a chat result or
+/// follow-up. Submission receipts survive Clear, unlike visible messages.
+pub(crate) fn chat_assignment_request(state: &BossState, employee: &BossEmployee) -> Option<usize> {
+    if employee.cancelled || state.chains.iter().flat_map(|chain| &chain.steps)
+        .flat_map(|step| &step.attempts)
+        .any(|attempt| attempt.employee_id == Some(employee.session_id))
+    {
+        return None;
+    }
+    state.chat_requests.iter().position(|request| {
+        request.coordinator_session == Some(employee.supervisor_id)
+            && human_assignment_request(state, request, employee.session_id)
+    })
+}
+
+fn human_assignment_request(state: &BossState, request: &Request, employee: Uuid) -> bool {
+    request.status != RequestStatus::Cancelled
+        && request.employees.get(request.current_employees_from..)
+            .is_some_and(|current| current.contains(&employee))
+        && (state.chat_submissions.iter().any(|input| {
+            input.id == request.id || request.coordinator_turns.contains_key(&input.id)
+        }) || state.chat_prompts.iter().any(|prompt| matches!(prompt.routing,
+            Routing::Classified { request_id, intent: Intent::Request | Intent::Question | Intent::FollowUp | Intent::Decision }
+                if request_id == request.id)))
+}
+
+/// Keep the request live until Boss acts on this assignment. The handoff
+/// ID is separate from the public result ID and stable across redelivery.
+pub(crate) fn reserve_chat_handoff(state: &mut BossState, employee: &BossEmployee, handoff_id: Uuid) {
+    let Some(index) = chat_assignment_request(state, employee) else { return };
+    let request = &mut state.chat_requests[index];
+    if matches!(request.status, RequestStatus::Active | RequestStatus::Blocked)
+        && request.handoff_turns.insert(handoff_id)
+    {
+        request.recovery_prompts.insert(handoff_id, request.id);
+        request.set_coordinator_turn(handoff_id, CoordinatorTurn::Pending);
+    }
 }
 
 /// Reserve a turn in the same transaction as expiry. Otherwise the last
@@ -1324,13 +1461,20 @@ pub(crate) fn reserve_chat_recovery(state: &mut BossState, employee: &BossEmploy
                 .is_some_and(|current| current.contains(&employee.session_id))
     }) else { return };
     // Bound the whole request even if each retry creates a fresh employee.
-    if request.recovery_prompts.keys().filter(|id| !request.internal_reports.contains(id)).count() >= 2 {
+    if request.recovery_prompts.keys().filter(|id| {
+        !request.internal_reports.contains(id) && !request.handoff_turns.contains(id)
+    }).count() >= 2 {
         return;
     }
     let origin = employee.ticket.as_ref().and_then(|ticket| ticket.assistant_prompt)
         .unwrap_or(request.id);
     request.recovery_prompts.insert(id, origin);
     request.set_coordinator_turn(id, CoordinatorTurn::Pending);
+}
+
+pub(crate) fn waiting_for_local_approval(employee: &BossEmployee) -> bool {
+    employee.lifecycle() == waku_protocol::boss::EmployeeLifecycle::Queued
+        && employee.ticket.as_ref().is_some_and(|ticket| ticket.local_write_approved == Some(false))
 }
 
 fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()> {
@@ -1350,7 +1494,11 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
 
     let mut blocked = false;
     let mut running = false;
-    let mut failed = false;
+    let mut failed = request.handoff_turns.iter().any(|&id| {
+        request.recovery_prompts.contains_key(&id)
+            && matches!(request.coordinator_turn(id),
+                Some(CoordinatorTurn::Unconfirmed | CoordinatorTurn::Settled(false)))
+    });
     let current = request
         .employees
         .get(request.current_employees_from..)
@@ -1386,16 +1534,17 @@ fn reconcile_chat_request(state: &mut BossState, id: Uuid) -> anyhow::Result<()>
                 Some(CoordinatorTurn::Pending | CoordinatorTurn::Settled(true)));
             continue;
         }
-        blocked |= employee.blocker.is_some()
+        blocked |= waiting_for_local_approval(employee)
+            || employee.blocker.is_some()
             || employee
                 .expiry
                 .as_ref()
                 .is_some_and(|expiry| expiry.pending_question.is_some());
         running |= outcome.is_some_and(|outcome| {
-            outcome.completion_conflict.is_some()
-                || outcome
-                    .pending_handoffs()
-                    .any(|handoff| handoff.assignment == employee.session_id)
+            // Reserved turns already track follow-up success and failure.
+            outcome.completion_conflict.is_some() || outcome.pending_handoffs().any(|handoff| {
+                handoff.assignment == employee.session_id && !request.handoff_turns.contains(&handoff.id)
+            })
         });
         failed |= employee
             .expiry
@@ -1755,7 +1904,7 @@ mod tests {
             outcome_id: None,
             content,
         };
-        let update = event(request, EventContent::Outcome { text: "Investigation complete".into() });
+        let update = event(request, EventContent::Outcome { completion: None, text: "Investigation complete".into() });
         let other = Uuid::new_v4();
         let proposal = event(request, EventContent::Answer {
             text: "## Proposal\nApply the fix.".into(),
@@ -1781,6 +1930,119 @@ mod tests {
             state.chat_appearances.iter().map(|row| row.event_id).collect::<Vec<_>>(),
             [request, update.id, proposal.id, other],
         );
+    }
+
+    #[test]
+    fn boss_chat_handoff_needs_boss_and_only_explicit_resolution_succeeds() {
+        use waku_protocol::boss::{AssignmentFinish, EmployeeGoal, ExpiryCause, HandoffDecision};
+
+        for resolve in [true, false] {
+            let request = Uuid::new_v4();
+            let root = std::env::temp_dir().join(format!("boss-chat-handoff-{request}"));
+            let database = root.join("boss.sqlite");
+            let service = BossService::open_database(root.clone(), database.clone()).unwrap();
+            let coordinator = Uuid::new_v4();
+            service.set_session_id(coordinator).unwrap();
+            service.seed_chat_request(Prompt {
+                id: request,
+                text: "Promote the build".into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                reply_excerpt: None,
+                routing: Routing::Pending,
+            }, coordinator).unwrap();
+            service.prepare_chat_coordinator_turn(request, coordinator, request, Intent::Request).unwrap();
+            let outcome = service.create_outcome(None, "Ship the release", "").unwrap();
+            let mut employee = service.prepare_employee(
+                coordinator, Some(service.document().personas[0].id), "Promotion".into(),
+                None, false, EmployeeGoal::Actor, None,
+            ).unwrap();
+            employee.assignment = service.assignment_admission(
+                Some(outcome.id), None, false, Some("Report the promotion".into()), vec![], None,
+            ).unwrap();
+            let session = employee.session_id;
+            service.add_employee(employee.clone()).unwrap();
+            service.update(|state| {
+                attach_employee(state, Some(request), &employee);
+                Ok(())
+            }).unwrap();
+            service.settle_chat_coordinator_turn(coordinator, Uuid::new_v4(), request, 1, true, None).unwrap();
+            service.clear_chat().unwrap();
+            service.begin_finishing(session, false, false, ExpiryCause::Finished).unwrap();
+            let AssignmentFinish::Handoff { id, .. } = service.complete_expiry(session, None).unwrap().assignment
+                else { panic!("expected an assignment handoff") };
+            assert!(service.document().chat_requests[0].following_up());
+            assert_eq!(service.chat_handoff_target(id), Some(coordinator));
+            let report = Uuid::new_v4();
+            let detail = "Promotion verified. The subscriber test remains open.";
+            if resolve {
+                // A pre-upgrade handoff has no turn receipt and incorrectly
+                // advertises a human decision. Recover it once at startup.
+                service.update(|state| {
+                    let row = &mut state.chat_requests[0];
+                    row.handoff_turns.clear();
+                    row.coordinator_turns.remove(&id);
+                    row.recovery_prompts.remove(&id);
+                    row.status = RequestStatus::Blocked;
+                    Ok(())
+                }).unwrap();
+            } else {
+                service.record_chat_assignment_completion(session, report, employee.expired_at, detail.into()).unwrap();
+            }
+            drop(service);
+            let service = BossService::open_database(root.clone(), database).unwrap();
+            service.reserve_outstanding_chat_handoffs().unwrap();
+            assert!(service.document().chat_requests[0].following_up());
+            assert_eq!(service.chat_handoff_target(id), Some(coordinator));
+            if !resolve {
+                // Delivery retried after publication but before acknowledgement.
+                service.record_chat_assignment_completion(session, report, employee.expired_at, detail.into()).unwrap();
+                assert_eq!(service.document().chat_appearances.iter()
+                    .filter(|appearance| appearance.event_id == report).count(), 1);
+            }
+            let status = Uuid::new_v4();
+            service.register_chat_prompt(Prompt {
+                id: status,
+                text: "Any update?".into(),
+                routing: Routing::Pending,
+                ..service.document().chat_prompts[0].clone()
+            }).unwrap();
+            service.route_chat_prompt(status, Routing::Classified {
+                request_id: request, intent: Intent::Status,
+            }).unwrap();
+            let update = service.record_chat_control(status, request, Intent::Status).unwrap();
+            assert!(matches!(&update.content, EventContent::Outcome { text, completion: None }
+                if text.contains("Boss is following up") && text.contains(detail) == !resolve));
+            if resolve {
+                service.resolve_handoff(None, outcome.id, id, HandoffDecision::Dismiss).unwrap();
+            }
+            let turn = Uuid::new_v4();
+            for _ in 0..2 {
+                service.settle_chat_coordinator_turn(
+                    coordinator, turn, id, 2, true, Some("Repeating the promotion result".into()),
+                ).unwrap();
+                service.reserve_outstanding_chat_handoffs().unwrap();
+            }
+            assert_eq!(service.chat_handoff_target(id), None);
+            let state = service.document();
+            let row = &state.chat_requests[0];
+            assert_eq!(row.coordinator_turn(id), Some(CoordinatorTurn::Settled(resolve)));
+            assert!(!state.outcomes[0].terminal());
+            if resolve {
+                assert_eq!(row.status, RequestStatus::Completed);
+                assert_eq!(state.chat_events, [update]);
+            } else {
+                assert_eq!(row.status, RequestStatus::Failed);
+                assert_eq!(state.chat_events.len(), 3);
+                assert_eq!(state.chat_events.iter().filter(|e| e.is_assignment_result()).count(), 1);
+                assert!(matches!(&state.chat_events[2].content, EventContent::Outcome { text, .. }
+                    if text.contains("couldn’t finish the follow-up")));
+            }
+            drop(service);
+            std::fs::remove_dir_all(root).unwrap();
+        }
     }
 
     #[test]
@@ -2074,7 +2336,7 @@ mod tests {
         assert!(saved.chat_requests[0].delegated_prompts.contains(&request));
         assert!(saved.chat_events.iter().any(|event| {
             event.parent_id == Some(follow_up)
-                && matches!(&event.content, EventContent::Outcome { text } if text == "The Boss coordinator could not finish this turn.")
+                && matches!(&event.content, EventContent::Outcome { text, .. } if text == "The Boss coordinator could not finish this turn.")
         }));
         drop(reopened);
         std::fs::remove_dir_all(root).unwrap();
@@ -2391,6 +2653,7 @@ mod tests {
         assert_eq!(
             event.content,
             EventContent::Outcome {
+                completion: None,
                 text: "Cancelled this request.".into()
             }
         );
@@ -2512,6 +2775,7 @@ mod tests {
             task_id: None,
             outcome_id: None,
             content: EventContent::Outcome {
+                completion: None,
                 text: "This request is waiting to start.".into(),
             },
         };
@@ -2554,7 +2818,7 @@ mod tests {
             outcome_id: None,
             content,
         };
-        let backlog = event(None, EventContent::Outcome { text: "Other work settled".into() });
+        let backlog = event(None, EventContent::Outcome { completion: None, text: "Other work settled".into() });
         service.record_chat_event(backlog.clone()).unwrap();
         let viewport = ChatViewport {
             first: request_id,

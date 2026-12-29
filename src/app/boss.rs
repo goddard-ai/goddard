@@ -19,6 +19,7 @@ use waku_protocol::chains::{
     ChainControl, ChainOperation, ChainStatus, ChainStep, EmployeeChain, StepStatus,
 };
 use waku_protocol::custom_commands::CustomCommandIcon;
+mod assignment_results;
 mod avatars;
 mod chat_scrollbar;
 mod deliverables;
@@ -469,7 +470,6 @@ pub(super) struct BossChatViewportDelivery {
 
 pub(super) struct BossUi {
     pub states: HashMap<DaemonKey, BossState>,
-    seen_assignment_completions: HashSet<Uuid>,
     pub(super) chat_reading: BossChatReading,
     pub(super) transcript_task_count: Cell<usize>,
     pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
@@ -725,7 +725,6 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
-            seen_assignment_completions: HashSet::new(),
             chat_reading: BossChatReading::default(),
             transcript_task_count: Cell::new(0),
             chat_workers: HashMap::new(),
@@ -1428,34 +1427,7 @@ impl Waku {
                 .map(|employee| employee.session_id)
                 .collect());
             let viewing_chat = self.transcript_boss_chat_key() == Some(key);
-            let live_update = self.boss_ui.states.get(&key)
-                .is_some_and(|previous| previous.identity.id == state.identity.id
-                    && previous.chat_timeline.generation == state.chat_timeline.generation
-                    && previous.revision < state.revision);
-            let completion_ids: HashSet<_> = state.employees.iter()
-                .chain(state.retired_employees.iter())
-                .filter_map(|employee| employee.expiry.as_ref()?.completion_report_id)
-                .map(waku_protocol::boss_chat::assignment_completion_event_id)
-                .collect();
-            for event in &state.chat_events {
-                if completion_ids.contains(&event.id)
-                    && self.boss_ui.seen_assignment_completions.insert(event.id)
-                    && live_update
-                    && self.state.notify_turn_finished
-                    && (!viewing_chat || cx.active_window().is_none())
-                    && let Some(session) = state.session_id
-                    && let waku_protocol::boss_chat::EventContent::Outcome { text } = &event.content
-                {
-                    let body: String = text.lines().find(|line| !line.trim().is_empty())
-                        .unwrap_or_default().chars().take(160).collect();
-                    crate::platform::show_task_notification(
-                        &task_notification_tag(session),
-                        "Boss Chat",
-                        &body,
-                        cx,
-                    );
-                }
-            }
+            self.receive_assignment_results(key, &state, cx);
             let reader = &mut self.boss_ui.chat_reading;
             if viewing_chat
                 && reader.session.is_some()

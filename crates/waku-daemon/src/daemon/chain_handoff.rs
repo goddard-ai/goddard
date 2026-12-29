@@ -2098,6 +2098,7 @@ mod tests {
             if index > 0 {
                 employee.assignment = Some(Assignment {
                     outcome_id: fixture.outcome_id,
+                    delivery: None,
                     after_success: "retry original chain".into(),
                     finishes_outcome: false,
                     prerequisites: vec![],

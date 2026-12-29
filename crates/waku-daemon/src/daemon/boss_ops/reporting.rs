@@ -530,9 +530,11 @@ impl WakuBackend {
             }
             return self.boss.completion_report_delivered(id);
         }
+        use waku_protocol::boss::{AssignmentFinish, AssistantDelivery};
         let published_completion = if !blocked
+            && !matches!(assignment_finish, AssignmentFinish::Completed)
+            && employee.assignment.as_ref().is_some_and(|a| a.delivery != Some(AssistantDelivery::Internal))
             && !employee.cancelled
-            && employee.assignment.is_some()
             && expiry.is_some_and(|expiry| {
                 expiry.cause == waku_protocol::boss::ExpiryCause::Finished
             })
@@ -540,7 +542,7 @@ impl WakuBackend {
             let detail = if final_message.trim().is_empty() {
                 format!("{} finished.", employee.job_title)
             } else {
-                final_message
+                final_message.clone()
             };
             self.boss.record_chat_assignment_completion(
                 session_id,
@@ -551,12 +553,43 @@ impl WakuBackend {
         } else {
             false
         };
+        if published_completion {
+            self.notify_task_state();
+        }
+        if let AssignmentFinish::Handoff { id: handoff, ref intent } = assignment_finish
+            && let Some(assignment) = &employee.assignment
+        {
+            let _guard = self.boss.chat_delivery_guard();
+            self.stage_chat_handoff(handoff, assignment.outcome_id, session_id, Some(id), intent)?;
+        }
         if employee.work_goal == EmployeeGoal::Actor {
+            if matches!(assignment_finish, crate::boss::AssignmentFinish::Completed)
+                && let Some(assignment) = &employee.assignment
+                && let Some(outcome) = self
+                    .boss
+                    .document()
+                    .outcomes
+                    .into_iter()
+                    .find(|outcome| outcome.id == assignment.outcome_id)
+            {
+                let detail = if final_message.trim().is_empty() {
+                    outcome.outcome
+                } else {
+                    final_message
+                };
+                self.boss.record_chat_outcome(
+                    session_id,
+                    waku_protocol::boss_chat::assignment_completion_event_id(id),
+                    employee.expired_at,
+                    outcome.id,
+                    detail,
+                )?;
+                self.notify_task_state();
+            }
             if !blocked
                 && !matches!(
                     assignment_finish,
-                    crate::boss::AssignmentFinish::Handoff { .. }
-                        | crate::boss::AssignmentFinish::Conflict { .. }
+                    crate::boss::AssignmentFinish::Conflict { .. }
                 )
             {
                 return self.boss.completion_report_delivered(id);

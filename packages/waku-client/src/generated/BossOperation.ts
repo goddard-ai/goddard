@@ -196,7 +196,13 @@ requestId?: string,
  * flag is a summon property, not a deliverable check: it applies
  * whether or not the job published anything.
  */
-needsAttention: boolean, delivery?: AssistantDelivery, } | { "type": "setResourcePolicy", expectedRevision: number, modelLimits: Array<ModelLimit>,
+needsAttention: boolean,
+/**
+ * Assistants accept `answer` (default) or `internal`. Direct Boss
+ * Chat Actors accept `internal` or `reportOnly`. Omit for both
+ * publication and a private review of ordinary assignments.
+ */
+delivery?: AssistantDelivery, } | { "type": "setResourcePolicy", expectedRevision: number, modelLimits: Array<ModelLimit>,
 /**
  * Optional host section — updates the resource broker's policy
  * file under its authority lock in the same accepted update.

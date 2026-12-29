@@ -961,7 +961,8 @@ impl WakuBackend {
                 if can_dispatch
                     && let Some(id) = queued_id
                     && self.boss.is_chat_coordinator(session_id)
-                    && self.boss.is_chat_submission(id)
+                    && (self.boss.is_chat_submission(id)
+                        || self.boss.chat_handoff_target(id) == Some(session_id))
                     && super::prompt_delivery::unmirror_agent_queued_prompt(
                         &self.task_state,
                         &self.task_store,

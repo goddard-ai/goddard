@@ -2214,6 +2214,8 @@ struct AppState {
     transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     boss_chat_seen_events: HashSet<Uuid>,
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    boss_chat_received_results: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2808,6 +2810,10 @@ pub struct PersistedState {
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub transcript_scroll_positions: HashMap<Uuid, PersistedTranscriptScrollPosition>,
     pub boss_chat_seen_events: HashSet<Uuid>,
+    /// Assignment reports already handled by this desktop, even if the user
+    /// hasn't read them or banners were disabled. A read event needs no receipt.
+    #[serde(default, skip_serializing_if = "HashSet::is_empty")]
+    pub boss_chat_received_results: HashSet<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub cleared_boss_outcomes: HashMap<Uuid, u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3253,6 +3259,7 @@ impl PersistedState {
             navigation_forward: Vec::new(),
             transcript_scroll_positions: HashMap::new(),
             boss_chat_seen_events: HashSet::new(),
+            boss_chat_received_results: HashSet::new(),
             cleared_boss_outcomes: HashMap::new(),
             sidebar_scroll: None,
             projects_page: None,
@@ -3914,6 +3921,7 @@ impl PersistedState {
             navigation_forward: self.navigation_forward.clone(),
             transcript_scroll_positions: self.transcript_scroll_positions.clone(),
             boss_chat_seen_events: self.boss_chat_seen_events.clone(),
+            boss_chat_received_results: self.boss_chat_received_results.clone(),
             cleared_boss_outcomes: self.cleared_boss_outcomes.clone(),
             sidebar_scroll: self.sidebar_scroll,
             projects_page: self.projects_page,
@@ -4157,6 +4165,7 @@ impl PersistedState {
         self.navigation_forward = app_state.navigation_forward;
         self.transcript_scroll_positions = app_state.transcript_scroll_positions;
         self.boss_chat_seen_events = app_state.boss_chat_seen_events;
+        self.boss_chat_received_results = app_state.boss_chat_received_results;
         self.cleared_boss_outcomes = app_state.cleared_boss_outcomes;
         self.sidebar_scroll = app_state.sidebar_scroll;
         self.projects_page = app_state.projects_page;
@@ -5169,6 +5178,19 @@ impl StateStore {
         self.save_app_files(AppFileSnapshot { settings: None, state: Some(state.app_state()) }, false)
     }
 
+    /// Queue in snapshot order. Wait for the receipt off the UI thread before
+    /// performing an external action that must not be repeated after restart.
+    pub fn queue_app_state_checkpoint(
+        &self,
+        state: &PersistedState,
+    ) -> io::Result<crossbeam_channel::Receiver<io::Result<()>>> {
+        self.submit_app_files(
+            AppFileSnapshot { settings: None, state: Some(state.app_state()) },
+            true,
+        )?
+        .ok_or_else(|| io::Error::other("desktop state checkpoint missing acknowledgement"))
+    }
+
     /// Partition the merged catalog back to its owning daemons: each receives
     /// only its own projects, live session ids, and dirty rows, so one
     /// daemon's data never lands in another's database. A daemon that rejects
@@ -5402,23 +5424,28 @@ impl StateStore {
     }
 
     fn save_app_files(&self, snapshot: AppFileSnapshot, wait: bool) -> io::Result<()> {
-        let completion = {
-            let mut writer = self.app_writer.lock();
-            let writer = match &*writer {
-                Some(writer) => writer,
-                None => writer.insert(AppFileWriter::new(
-                    self.app_settings_path.clone(),
-                    self.app_state_path.clone(),
-                )?),
-            };
-            writer.submit(snapshot, wait)?
-        };
-        match completion {
+        match self.submit_app_files(snapshot, wait)? {
             Some(completion) => completion
                 .recv()
                 .map_err(|_| io::Error::other("desktop state writer stopped"))?,
             None => Ok(()),
         }
+    }
+
+    fn submit_app_files(
+        &self,
+        snapshot: AppFileSnapshot,
+        wait: bool,
+    ) -> io::Result<Option<crossbeam_channel::Receiver<io::Result<()>>>> {
+        let mut writer = self.app_writer.lock();
+        let writer = match &*writer {
+            Some(writer) => writer,
+            None => writer.insert(AppFileWriter::new(
+                self.app_settings_path.clone(),
+                self.app_state_path.clone(),
+            )?),
+        };
+        writer.submit(snapshot, wait)
     }
 }
 
@@ -7181,6 +7208,8 @@ mod tests {
         let session_id = state.sessions[0].id;
         state.unseen_completions.insert(session_id, 42);
         state.unseen_completions.insert(Uuid::new_v4(), 7);
+        let report_id = Uuid::new_v4();
+        state.boss_chat_received_results.insert(report_id);
 
         let app_state = serde_json::to_value(state.app_state()).unwrap();
         let mut restored = PersistedState::empty();
@@ -7192,6 +7221,8 @@ mod tests {
         // the app was away is pruned on load.
         assert_eq!(restored.unseen_completions.len(), 1);
         assert_eq!(restored.unseen_completions[&session_id], 42);
+        assert!(restored.boss_chat_received_results.contains(&report_id));
+        assert!(!restored.boss_chat_seen_events.contains(&report_id));
     }
 
     #[test]

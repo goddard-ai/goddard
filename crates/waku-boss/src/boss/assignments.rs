@@ -4,9 +4,9 @@ use super::*;
 use anyhow::{anyhow, bail};
 use uuid::Uuid;
 use waku_protocol::boss::{
-    Assignment, AssignmentSettle, AssignmentVerdict, BossEmployee, BossOutcome, BossState,
-    CompletionConflict, DEFAULT_AFTER_SUCCESS, EmployeeLifecycle, ExpiryCause, HandoffResolution,
-    NewOutcome, OutcomeAssignment, OutcomeHandoff, OutcomeReminder, OutcomeState,
+    Assignment, AssignmentSettle, AssignmentVerdict, AssistantDelivery, BossEmployee, BossOutcome,
+    BossState, CompletionConflict, DEFAULT_AFTER_SUCCESS, EmployeeLifecycle, ExpiryCause,
+    HandoffResolution, NewOutcome, OutcomeAssignment, OutcomeHandoff, OutcomeReminder, OutcomeState,
     OutcomeTransition, OutcomeWait, PlanActor,
 };
 
@@ -373,6 +373,7 @@ impl BossService {
                 after_success,
                 prerequisites,
                 plan,
+                None,
             )?;
             Ok(())
         })?;
@@ -387,7 +388,27 @@ impl BossService {
         after_success: Option<String>,
         prerequisites: Vec<Uuid>,
         plan: Option<Uuid>,
+        delivery: Option<AssistantDelivery>,
     ) -> anyhow::Result<Option<Assignment>> {
+        let report_only = delivery == Some(AssistantDelivery::ReportOnly);
+        if delivery.is_some() {
+            anyhow::ensure!(
+                delivery != Some(AssistantDelivery::Answer),
+                "answer delivery is only supported for Assistants"
+            );
+            anyhow::ensure!(
+                outcome_id.is_some() || new_outcome.is_some(),
+                "Actor delivery requires an outcome"
+            );
+            anyhow::ensure!(
+                !finishes_outcome,
+                "Actor delivery conflicts with finishesOutcome"
+            );
+            anyhow::ensure!(
+                !report_only || after_success.is_none(),
+                "reportOnly delivery conflicts with afterSuccess"
+            );
+        }
         if new_outcome.is_some() {
             anyhow::ensure!(
                 outcome_id.is_none(),
@@ -518,7 +539,8 @@ impl BossService {
         }
         Ok(Some(Assignment {
             outcome_id,
-            after_success: if finishes_outcome {
+            delivery,
+            after_success: if finishes_outcome || report_only {
                 String::new()
             } else {
                 let intent = after_success.unwrap_or_default();
@@ -630,6 +652,9 @@ impl BossService {
                 .is_some_and(|expiry| expiry.cause == ExpiryCause::Finished);
         if !succeeded || task.terminal() {
             return AssignmentFinish::Quiet;
+        }
+        if assignment.delivery == Some(AssistantDelivery::ReportOnly) {
+            return AssignmentFinish::Reported;
         }
         let attempt = employee
             .ticket
@@ -788,6 +813,11 @@ fn recorded_settle(employee: &BossEmployee) -> Option<AssignmentSettle> {
     })
 }
 
+fn follow_up_intent(assignment: &Assignment) -> Option<String> {
+    (!assignment.finishes_outcome && assignment.delivery != Some(AssistantDelivery::ReportOnly))
+        .then(|| assignment.after_success.clone())
+}
+
 /// Append or refresh the outcome's durable row for an admission — a
 /// summon enqueue, a requeue's fresh generation, and the legacy roster
 /// push all record here so the row lands in the same durable write as
@@ -833,8 +863,7 @@ pub(super) fn record_assignment_admission(
         identity: Some(employee.identity.clone()),
         job_title: Some(employee.job_title.clone()),
         finishes_outcome: Some(assignment.finishes_outcome),
-        // A finisher carries no follow-up intent by admission contract.
-        after_success: (!assignment.finishes_outcome).then(|| assignment.after_success.clone()),
+        after_success: follow_up_intent(assignment),
         prerequisites: assignment.prerequisites.clone(),
         // The admission's own entry time — `queued_at` is the current
         // generation's queued-stint start; `created_at` is the original
@@ -904,7 +933,7 @@ pub(super) fn record_assignment_settle(state: &mut BossState, employee: &BossEmp
             identity: Some(employee.identity.clone()),
             job_title: Some(employee.job_title.clone()),
             finishes_outcome: Some(assignment.finishes_outcome),
-            after_success: (!assignment.finishes_outcome).then(|| assignment.after_success.clone()),
+            after_success: follow_up_intent(assignment),
             prerequisites: assignment.prerequisites.clone(),
             // `created_at` dates the original summon — only the first
             // generation may claim it; later admissions keep `queued_at`
@@ -1133,8 +1162,7 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                         identity: Some(employee.identity.clone()),
                         job_title: Some(employee.job_title.clone()),
                         finishes_outcome: Some(assignment.finishes_outcome),
-                        after_success: (!assignment.finishes_outcome)
-                            .then(|| assignment.after_success.clone()),
+                        after_success: follow_up_intent(assignment),
                         prerequisites: assignment.prerequisites.clone(),
                         assigned_at: None,
                         settled: Some(settle),
@@ -1158,8 +1186,8 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                 if row.finishes_outcome.is_none() {
                     row.finishes_outcome = Some(assignment.finishes_outcome);
                 }
-                if row.after_success.is_none() && !assignment.finishes_outcome {
-                    row.after_success = Some(assignment.after_success.clone());
+                if row.after_success.is_none() {
+                    row.after_success = follow_up_intent(assignment);
                 }
                 if row.prerequisites.is_empty() {
                     row.prerequisites = assignment.prerequisites.clone();
@@ -1185,8 +1213,7 @@ pub(super) fn reconcile_outcome_assignments(state: &mut BossState) {
                         identity: Some(employee.identity.clone()),
                         job_title: Some(employee.job_title.clone()),
                         finishes_outcome: Some(assignment.finishes_outcome),
-                        after_success: (!assignment.finishes_outcome)
-                            .then(|| assignment.after_success.clone()),
+                        after_success: follow_up_intent(assignment),
                         prerequisites: assignment.prerequisites.clone(),
                         assigned_at: employee
                             .queued_at
@@ -1421,6 +1448,91 @@ mod tests {
             OutcomeState::Completed,
             "the durable record outlives the service that wrote it"
         );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn report_only_assignment_preserves_its_delivery_across_restart() {
+        use waku_protocol::boss_chat::{Prompt, RequestStatus, Routing};
+
+        let root = std::env::temp_dir().join(format!("boss-report-only-{}", Uuid::new_v4()));
+        let (service, boss) = outcome_fixture(&root);
+        let task = service
+            .create_outcome(None, "Ship the update", "Tests pass")
+            .unwrap();
+        let request = Uuid::new_v4();
+        service
+            .seed_chat_request(
+                Prompt {
+                    id: request,
+                    text: "Promote the update".into(),
+                    submitted_at: 1,
+                    project_id: None,
+                    reply_to: None,
+                    reply_appearance: None,
+                    reply_excerpt: None,
+                    routing: Routing::Pending,
+                },
+                boss,
+            )
+            .unwrap();
+        let employee = service
+            .prepare_employee(
+                boss,
+                Some(service.document().personas[0].id),
+                "Promote the update".into(),
+                None,
+                false,
+                EmployeeGoal::Actor,
+                None,
+            )
+            .unwrap();
+        let admit = |finishes, intent| {
+            let mut ticket = test_ticket(Some(task.id));
+            ticket.local_write_approved = Some(false);
+            service.enqueue_assignment_with(
+                employee.clone(),
+                ticket,
+                None,
+                finishes,
+                intent,
+                Vec::new(),
+                Some(AssistantDelivery::ReportOnly),
+                Some(request),
+                None,
+            )
+        };
+        assert!(
+            admit(true, None)
+                .unwrap_err()
+                .to_string()
+                .contains("finishesOutcome")
+        );
+        assert!(
+            admit(false, Some("Review".into()))
+                .unwrap_err()
+                .to_string()
+                .contains("afterSuccess")
+        );
+        let admitted = admit(false, None).unwrap();
+        assert_eq!(service.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
+        drop(service);
+        let reopened = BossService::open(root.clone()).unwrap();
+        reopened.reserve_outstanding_chat_handoffs().unwrap();
+        assert_eq!(reopened.chat_coordinator_status(boss), Some(RequestStatus::Blocked));
+        reopened.update_employee_ticket(admitted.session_id, |ticket| {
+            ticket.local_write_approved = Some(true);
+        }).unwrap();
+        assert_eq!(reopened.chat_coordinator_status(boss), Some(RequestStatus::Active));
+        assert_eq!(
+            settle_ok(&reopened, admitted.session_id),
+            AssignmentFinish::Reported
+        );
+        let task = outcome(&reopened, task.id);
+        assert_eq!(task.state, OutcomeState::Open);
+        assert!(task.handoffs.is_empty());
+        assert_eq!(task.assignments.len(), 1);
+        assert!(task.assignments[0].after_success.is_none());
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -2246,6 +2358,7 @@ mod tests {
             .unwrap();
         veteran.assignment = Some(Assignment {
             outcome_id: task.id,
+            delivery: None,
             after_success: DEFAULT_AFTER_SUCCESS.into(),
             finishes_outcome: false,
             prerequisites: Vec::new(),
@@ -2282,6 +2395,7 @@ mod tests {
             .unwrap();
         legacy.assignment = Some(Assignment {
             outcome_id: task.id,
+            delivery: None,
             after_success: "report up".into(),
             finishes_outcome: false,
             prerequisites: Vec::new(),

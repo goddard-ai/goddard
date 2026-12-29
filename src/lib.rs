@@ -583,13 +583,13 @@ pub fn run() {
             cx.on_system_notification_response({
                 let window = window;
                 move |response, cx| {
-                    let Some(session_id) = crate::app::task_id_from_notification_tag(&response.tag)
+                    let Some((session_id, report)) = crate::app::task_notification_target(&response.tag)
                     else {
                         return;
                     };
                     window
                         .update(cx, |waku, window, cx| {
-                            waku.open_task_from_notification(session_id, cx);
+                            waku.open_task_from_notification(session_id, report, cx);
                             window.activate_window();
                             cx.activate(true);
                         })

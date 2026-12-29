@@ -8354,6 +8354,10 @@ boss.chat_blocker:
   en: Needs you
 boss.chat_urgent:
   en: Needs you · Urgent
+boss.chat_following_up:
+  en: Boss is following up
+boss.chat_assignment_finished:
+  en: Assignment completed
 boss.chat_completed:
   en: Completed
 boss.completed_one_employee:

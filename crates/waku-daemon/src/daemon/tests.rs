@@ -19139,7 +19139,7 @@ fn missing_boss_chat_coordinator_preserves_uncertain_delivery() {
         .collect();
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].parent_id, Some(request_id));
-    assert!(matches!(&results[0].content, EventContent::Outcome { text }
+    assert!(matches!(&results[0].content, EventContent::Outcome { text, .. }
         if text.contains("Check any work it started")));
     assert!(
         !backend
@@ -21324,11 +21324,144 @@ fn boss_submission_requires_a_current_role_and_actor_outcome() {
     remove_tree(root);
 }
 
+fn begin_test_chat_delegation(backend: &WakuBackend, boss: Uuid, prompt: &str) -> (Uuid, Uuid) {
+    use waku_protocol::boss_chat::{Prompt, Routing};
+
+    assert_eq!(open_test_boss(backend), boss);
+    let mut session = AgentSession::new(
+        backend.boss.identity_and_session().0.id,
+        ProviderKind::Codex,
+    );
+    session.boss_managed = true;
+    session.runtime_mode = RuntimeMode::FullAccess;
+    let owner = session.id;
+    session.begin_turn(prompt);
+    let message = session.messages.last().unwrap().clone();
+    let question = message.id;
+    {
+        let mut tasks = backend.task_state.lock();
+        tasks.push_session(session);
+        backend.task_store.save(&mut tasks).unwrap();
+    }
+    backend
+        .boss
+        .accept_chat_submission(
+            Prompt {
+                id: question,
+                text: prompt.into(),
+                submitted_at: 1,
+                project_id: None,
+                reply_to: None,
+                reply_appearance: None,
+                reply_excerpt: None,
+                routing: Routing::Pending,
+            },
+            boss,
+            message,
+        )
+        .unwrap();
+    backend.boss.route_chat_prompt(question, waku_protocol::boss_chat::Routing::Routed { request_id: question }).unwrap();
+    backend
+        .boss
+        .bind_chat_coordinator(question, owner, None)
+        .unwrap();
+    // The chain fixture holds scheduler wakes by default. These delegations
+    // need admission to run synchronously before the coordinator settles.
+    backend.summon_scheduler_started.store(false, std::sync::atomic::Ordering::SeqCst);
+    (owner, question)
+}
+
+fn finish_test_chat_delegation(backend: &WakuBackend, owner: Uuid, question: Uuid) {
+    let turn = {
+        let mut tasks = backend.task_state.lock();
+        let session = tasks.session_mut(owner).unwrap();
+        let turn = session.active_turn_id().unwrap();
+        session.finish_active_turn(TurnStatus::Completed);
+        session.status = SessionStatus::Idle;
+        tasks.mark_session_dirty(owner);
+        backend.task_store.save(&mut tasks).unwrap();
+        turn
+    };
+    backend.boss.settle_chat_coordinator_turn(owner, turn, question, 2, true, None).unwrap();
+}
+
+#[test]
+fn boss_chat_assignment_result_reaches_chat_before_private_follow_up() {
+    use waku_protocol::boss::{AssistantDelivery, BossOperation, BossResult, EmployeeSettle};
+    use waku_protocol::boss_chat::{CompletionScope, EventContent, RequestStatus};
+
+    for mode in [None, Some(AssistantDelivery::ReportOnly), Some(AssistantDelivery::Internal)] {
+        let root = std::env::temp_dir().join(format!("chat-assignment-{}", Uuid::new_v4()));
+        let (backend, boss, _) = chain_backend(&root);
+        let (owner, request) = begin_test_chat_delegation(&backend, boss, "Promote the build");
+        let outcome = backend.boss.create_outcome(None, "Verify the release", "").unwrap();
+        let mut operation = summon_op(&backend, &root, "Promotion", ProviderKind::Codex, Some("gpt-5.5"));
+        let BossOperation::Summon { outcome_id, after_success, delivery, .. } = &mut operation else {
+            unreachable!()
+        };
+        *outcome_id = Some(outcome.id);
+        *delivery = mode;
+        let review = mode != Some(AssistantDelivery::ReportOnly);
+        *after_success = review.then(|| "Check the separate subscriber test".into());
+        let BossResult::Summoned { session_id, .. } = backend
+            .submit_boss_operation(Some(owner), operation, &EventSink::detached()).unwrap()
+        else { panic!("expected an Actor") };
+        finish_test_chat_delegation(&backend, owner, request);
+        let result = "Promotion verified on local and remote main.";
+        {
+            let mut tasks = backend.task_state.lock();
+            let session = tasks.session_mut(session_id).unwrap();
+            backend.task_store.hydrate(session).unwrap();
+            session.push_message(crate::model::MessageRole::Assistant, result);
+            session.finish_active_turn(TurnStatus::Completed);
+            tasks.mark_session_dirty(session_id);
+            backend.task_store.save(&mut tasks).unwrap();
+        }
+        for _ in 0..2 {
+            backend.finish_boss_employee(session_id, false, EmployeeSettle::TurnFinished).unwrap();
+            backend.recover_chat_coordinators().unwrap();
+        }
+        let state = backend.boss.document();
+        let row = &state.chat_requests[0];
+        assert_eq!(row.following_up(), review);
+        assert_eq!(row.status, if review { RequestStatus::Active } else { RequestStatus::Completed });
+        assert!(!state.outcomes[0].terminal());
+        assert!(state.completion_reports.is_empty());
+        let public = mode != Some(AssistantDelivery::Internal);
+        assert_eq!(state.chat_events.len(), usize::from(public));
+        if public {
+            let event = &state.chat_events[0];
+            assert_eq!(event.task_id, Some(session_id));
+            assert_eq!(event.outcome_id, Some(outcome.id));
+            assert_eq!(event.request_id, request);
+            assert!(matches!(&event.content, EventContent::Outcome {
+                text, completion: Some(CompletionScope::Assignment)
+            } if text == result));
+            assert_eq!(state.chat_appearances.iter().filter(|r| r.event_id == event.id).count(), 1);
+        }
+        assert_eq!(state.outcomes[0].handoffs.len(), usize::from(review));
+        backend.deliver_pending_agent_prompts();
+        let mut tasks = backend.task_state.lock();
+        let session = tasks.session_mut(owner).unwrap();
+        backend.task_store.hydrate(session).unwrap();
+        assert!(session.queued_messages.is_empty());
+        if review {
+            let handoff = &state.outcomes[0].handoffs[0];
+            let mut inputs = session.messages.iter().filter(|m| m.id == handoff.id);
+            let input = inputs.next().expect("automatically delivered private follow-up");
+            assert!(input.hidden && input.content.contains(&handoff.intent));
+            assert!(inputs.next().is_none());
+        }
+        drop(tasks);
+        drop(backend);
+        remove_tree(root);
+    }
+}
+
 #[test]
 fn boss_chat_internal_assistant_research_resumes_privately() {
-    use crate::model::{AgentSession, TurnStatus};
     use waku_protocol::boss::{BossOperation, BossResult, AssistantDelivery, EmployeeGoal, EmployeeSettle};
-    use waku_protocol::boss_chat::{Prompt, RequestStatus, Routing};
+    use waku_protocol::boss_chat::RequestStatus;
 
     for terminal in [
         RequestStatus::Completed,
@@ -21337,48 +21470,7 @@ fn boss_chat_internal_assistant_research_resumes_privately() {
     ] {
         let root = std::env::temp_dir().join(format!("assistant-internal-{}", Uuid::new_v4()));
         let (backend, boss, _) = chain_backend(&root);
-        assert_eq!(open_test_boss(&backend), boss);
-        let mut session = AgentSession::new(
-            backend.boss.identity_and_session().0.id,
-            ProviderKind::Codex,
-        );
-        session.boss_managed = true;
-        session.runtime_mode = RuntimeMode::FullAccess;
-        let owner = session.id;
-        session.begin_turn("Find the earlier card design");
-        let message = session.messages.last().unwrap().clone();
-        let question = message.id;
-        {
-            let mut tasks = backend.task_state.lock();
-            tasks.push_session(session);
-            backend.task_store.save(&mut tasks).unwrap();
-        }
-        backend
-            .boss
-            .accept_chat_submission(
-                Prompt {
-                    id: question,
-                    text: "Find the earlier card design".into(),
-                    submitted_at: 1,
-                    project_id: None,
-                    reply_to: None,
-                    reply_appearance: None,
-                    reply_excerpt: None,
-                    routing: Routing::Pending,
-                },
-                boss,
-                message,
-            )
-            .unwrap();
-        backend.boss.route_chat_prompt(question, waku_protocol::boss_chat::Routing::Routed { request_id: question }).unwrap();
-        backend
-            .boss
-            .bind_chat_coordinator(question, owner, None)
-            .unwrap();
-
-        backend
-            .summon_scheduler_started
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (owner, question) = begin_test_chat_delegation(&backend, boss, "Find the earlier card design");
         let mut operation = summon_op(
             &backend, &root, "Gather evidence", ProviderKind::Codex, Some("gpt-5.5"),
         );
@@ -21394,17 +21486,7 @@ fn boss_chat_internal_assistant_research_resumes_privately() {
             panic!("expected an Assistant")
         };
         assert!(backend.boss.employee(session_id).unwrap().has_full_access());
-        let turn = {
-            let mut tasks = backend.task_state.lock();
-            let session = tasks.session_mut(owner).unwrap();
-            let turn = session.active_turn_id().unwrap();
-            session.finish_active_turn(TurnStatus::Completed);
-            session.status = SessionStatus::Idle;
-            tasks.mark_session_dirty(owner);
-            backend.task_store.save(&mut tasks).unwrap();
-            turn
-        };
-        backend.boss.settle_chat_coordinator_turn(owner, turn, question, 2, true, None).unwrap();
+        finish_test_chat_delegation(&backend, owner, question);
         if terminal == RequestStatus::Cancelled {
             let version = backend.boss.document().chat_requests[0].version;
             backend.boss.transition_chat_request(question, version, terminal).unwrap();

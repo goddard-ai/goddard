@@ -28,7 +28,9 @@ employee icon even though the CLI permits omission. Respect assigned model routi
 caps and human preferences. Boss must delegate to employees even when the human seems to
 want a normal task. Use boss assist for read-only answers and boss act for outcome work. Employees own the
 execution, watching, commits and merge submit for those assignments. Assistant answers appear in
-Boss chat. Actor completion appears as a transcript event, and actionable blockers report upward. Employees cannot prompt or steer supervisors; results are delivered at turn end. Persona names resolve exactly;
+Boss Chat. Direct Actor assignments publish results and request private follow-up by default.
+Use boss act --delivery reportOnly when reporting is the only next step or --delivery internal
+for private intermediate work. Employees cannot prompt or steer supervisors. Results arrive at turn end. Persona names resolve exactly;
 use UUIDs if ambiguous. Project selection does not grant private memory access. Plan
 finalization freezes the human-approved document, never replaces human review. Required-plan
 delivery uses adapter-confirmed acceptance of the complete approved text and assignment.
@@ -49,7 +51,8 @@ Host replies exceeding 64 KiB aggregate string bytes, 32768 JSON nodes or 32 nes
 Bindings with direct-command counterparts:
   view(), roster(), context(), resume(sessionId), transcript(sessionId[, turn])
   assist(#{jobTitle,prompt,project,purpose?,personaId?,model?,reasoningEffort?,workspace?,adoptWorktree?,delivery?,requestId?})
-  act(#{jobTitle,prompt,project,purpose?,personaId?,icon?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,permissions?,resources?,allowBurst?,priority?,outcomeId?,newOutcome?,afterSuccess?,finishesOutcome?,prerequisites?,plan?,item?,requestId?})
+  act(#{jobTitle,prompt,project,purpose?,personaId?,icon?,provider?,model?,reasoningEffort?,workspace?,baseBranch?,adoptWorktree?,permissions?,resources?,allowBurst?,priority?,outcomeId?,newOutcome?,afterSuccess?,delivery?,finishesOutcome?,prerequisites?,plan?,item?,requestId?})
+    For direct Boss Chat assignments use delivery "reportOnly" if no follow-up is needed or "internal" for private intermediate work. Omit delivery with finishesOutcome and omit afterSuccess with reportOnly.
     Employees require verified Auto on local Codex. Assistants read the project directly or borrow a linked checkout with --workspace existing --existing-worktree PATH. Actors use managed Git worktrees. Outside Git, omit workspace and wait for human approval in the employee chat. Omit baseBranch for the repository default. Actors can adopt a finished employee’s managed worktree with adoptWorktree. Actors require exactly one of outcomeId or newOutcome. finishesOutcome requires success criteria. prerequisites are sibling employee UUIDs. permissions overrides per-field inherited grants (bucketIds, integrationIds, summonEmployees, computerUse); supervisor grants clamp delegation. resources declares host needs, allowBurst requests capacity within hard caps; priority is recorded; FIFO admission does not reorder on it. afterSuccess is durable follow-up intent.
   setResourcePolicy(#{expectedRevision,modelLimits,host?}) — update against the current revision; modelLimits contains provider/model/liveLimit/hardCap, and host contains capacity counts.
   control(sessionId, "stop" | #{type:ACTION,...})

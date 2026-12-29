@@ -759,6 +759,49 @@ impl WakuBackend {
         events
     }
 
+    /// Called under the chat delivery guard. Park the follow-up in the
+    /// coordinator's durable queue. The scheduler drains it when idle, even
+    /// if the daemon exits before the provider can start.
+    pub(super) fn stage_chat_handoff(
+        &self,
+        id: Uuid,
+        outcome: Uuid,
+        employee: Uuid,
+        report: Option<Uuid>,
+        intent: &str,
+    ) -> anyhow::Result<()> {
+        let Some(coordinator) = self.boss.chat_handoff_target(id) else {
+            return Ok(());
+        };
+        if self.try_message_landed(coordinator, id)? {
+            return Ok(());
+        }
+        if !self.task_state.lock().sessions.iter()
+            .any(|session| session.id == coordinator && session.archived_at.is_none())
+        {
+            return self.boss.record_chat_launch_failure(coordinator, id, waku_protocol::model::unix_time());
+        }
+        let evidence = json!({
+            "employee": employee, "outcome": outcome, "handoff": id,
+            "report": report, "afterSuccess": intent,
+        });
+        let mut message = crate::model::QueuedMessage::agent(format!(
+            "Private follow-up for a successful assignment. Goddard handles public result delivery. \
+             Inspect the employee transcript if needed. Resolve the pending handoff with resolveHandoff \
+             within the original request's authority. If only reporting was needed, dismiss the handoff. \
+             Do not repeat the result or close the outcome while other work remains. \
+             Use goddard-agent ask only if a human decision is required. Assignment context: {evidence}"
+        ), None);
+        message.id = id;
+        message.hidden = true;
+        super::prompt_delivery::mirror_agent_queued_message(
+            &self.task_state,
+            &self.task_store,
+            coordinator,
+            message,
+        )
+    }
+
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
     /// transcript before the scheduler can deliver parked work.
     pub(super) fn recover_chat_coordinators(&self) -> anyhow::Result<()> {
@@ -768,6 +811,7 @@ impl WakuBackend {
         let mut failure = None;
         {
             let _guard = self.boss.chat_delivery_guard();
+            self.boss.reserve_outstanding_chat_handoffs()?;
             if let Some(source) = self.boss.identity_and_session().1 {
                 let document = self.boss.document();
                 for prompt in &document.chat_prompts {
@@ -812,7 +856,10 @@ impl WakuBackend {
             }) {
                 let _guard = self.boss.chat_delivery_guard();
                 // Until the queue owns the report, its durable outbox retries delivery.
-                if prompt.is_none() && self.boss.pending_completion_reports().iter().any(|r| r.id == id) {
+                if prompt.is_none() && self.boss.pending_completion_reports().iter().any(|r| {
+                    r.id == id || matches!(r.assignment,
+                        waku_protocol::boss::AssignmentFinish::Handoff { id: handoff, .. } if handoff == id)
+                }) {
                     continue;
                 }
                 let status = self.boss.chat_coordinator_status(coordinator).unwrap_or(request.status);
@@ -1074,6 +1121,17 @@ impl WakuBackend {
                 );
                 self.stage_chat_delivery(coordinator, prompt, request_id, true, saved.attachments)
                     .map(|_| ())
+            }
+            (Recovery::Missing, None) if self.boss.chat_handoff_target(id) == Some(coordinator) => {
+                // Older versions acknowledged the report without ever
+                // delivering the handoff. Recover only the private work.
+                let state = self.boss.document();
+                for outcome in &state.outcomes {
+                    if let Some(handoff) = outcome.pending_handoffs().find(|h| h.id == id) {
+                        return self.stage_chat_handoff(id, outcome.id, handoff.assignment, None, &handoff.intent);
+                    }
+                }
+                Ok(())
             }
             (Recovery::Missing | Recovery::Unconfirmed, _) => self.boss.record_unconfirmed_chat_turn(
                 coordinator,
@@ -1501,7 +1559,7 @@ fn recent_conversation(
                         text.as_str(),
                     ),
                     EventContent::Decision { text } => ("Boss Decision", text.as_str()),
-                    EventContent::Outcome { text } => ("Outcome", text.as_str()),
+                    EventContent::Outcome { text, .. } => ("Outcome", text.as_str()),
                     EventContent::Planning { text, .. } => ("Planning", text.as_str()),
                     EventContent::Deliverable { deliverable_id } => {
                         write!(ids, " · Deliverable: {deliverable_id}").unwrap();
@@ -1544,7 +1602,7 @@ fn routing_result_text<'a>(event: &'a Event, deliverables: &HashMap<Uuid, &'a st
         EventContent::Answer { text, .. }
         | EventContent::Blocker { text, .. }
         | EventContent::Decision { text }
-        | EventContent::Outcome { text }
+        | EventContent::Outcome { text, .. }
         | EventContent::Planning { text, .. } => text,
         EventContent::Deliverable { deliverable_id } => deliverables
             .get(deliverable_id)
@@ -3676,7 +3734,7 @@ mod tests {
         ] {
             assert!(chat.messages.iter().all(|row| row.id != receipt.id));
             assert!(page.chat_timeline.events.contains(&receipt.id));
-            assert_eq!(receipt.content, EventContent::Outcome { text: expected.into() });
+            assert_eq!(receipt.content, EventContent::Outcome { completion: None, text: expected.into() });
         }
         let queued = |session| {
             reopened
@@ -3762,7 +3820,7 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(events.len(), 1);
             assert!(
-                matches!(&events[0].content, EventContent::Outcome { text } if text == expected)
+                matches!(&events[0].content, EventContent::Outcome { text, .. } if text == expected)
             );
         }
         assert_eq!(request_for(cancelled).status, RequestStatus::Cancelled);

@@ -49,7 +49,7 @@ use super::{
     row_starts_followup_turn, send_holds_transcript_position, session_accepts_turn_output,
     session_is_reapable, settle_stream_segment, should_refresh_branch_after_activity,
     should_show_navigation_rail, should_show_scroll_to_bottom, sidebar_slide_right_panel_widths,
-    still_archived_sessions, tail_rejoin_follows_anchor, task_id_from_notification_tag,
+    still_archived_sessions, tail_rejoin_follows_anchor, task_notification_target,
     task_notification_tag, transcript_anchor_end_space, transcript_navigation_turns,
     transcript_position_landing, transcript_rests_at_tail, transcript_row_kinds,
     transcript_row_splice, transcript_rows_fingerprint, update_transcript_activity,
@@ -4028,9 +4028,15 @@ fn task_notification_tags_route_to_the_corresponding_task() {
     let session_id = Uuid::new_v4();
     let tag = task_notification_tag(session_id);
 
-    assert_eq!(task_id_from_notification_tag(&tag), Some(session_id));
-    assert_eq!(task_id_from_notification_tag("waku-task:not-a-uuid"), None);
-    assert_eq!(task_id_from_notification_tag(&session_id.to_string()), None);
+    assert_eq!(task_notification_target(&tag), Some((session_id, None)));
+    let report = Uuid::new_v4();
+    let result = super::assignment_result_notification_tag(session_id, report);
+    let other = super::assignment_result_notification_tag(session_id, Uuid::new_v4());
+    assert_ne!(result, other);
+    assert_eq!(task_notification_target(&result), Some((session_id, Some(report))));
+    assert_eq!(task_notification_target(&format!("{tag}:result:invalid")), None);
+    assert_eq!(task_notification_target("waku-task:not-a-uuid"), None);
+    assert_eq!(task_notification_target(&session_id.to_string()), None);
 }
 
 #[test]
@@ -10865,6 +10871,7 @@ mod live_employee_approvals {
             coordinator_turns: Default::default(),
             recovery_prompts: Default::default(),
             internal_reports: Default::default(),
+            handoff_turns: Default::default(),
             resumed_prompts: Default::default(),
             delegated_prompts: Default::default(),
             planning_sessions: Vec::new(),
@@ -14200,6 +14207,7 @@ mod live_employee_approvals {
         retired.blocker = Some("Provider unavailable".into());
         retired.assignment = Some(Assignment {
             outcome_id,
+            delivery: None,
             after_success: String::new(),
             finishes_outcome: true,
             prerequisites: Vec::new(),
@@ -15947,9 +15955,9 @@ mod live_employee_approvals {
             waku.state.boss_experiment_enabled = true;
             let state = waku.boss_ui.states.get_mut(&key).unwrap();
             state.chat_events = vec![
-                event(update, EventContent::Outcome { text: "Work started".into() }),
+                event(update, EventContent::Outcome { completion: None, text: "Work started".into() }),
                 event(blocker, EventContent::Blocker { text: "Resolved".into(), urgent: false }),
-                event(next, EventContent::Outcome { text: "Work resumed".into() }),
+                event(next, EventContent::Outcome { completion: None, text: "Work resumed".into() }),
             ];
             state.chat_appearances = [update, blocker, next].into_iter().map(|id| Appearance {
                 id,
@@ -16236,7 +16244,7 @@ mod live_employee_approvals {
                 task_id: None,
                 outcome_id: None,
                 parent_id: Some(event_id),
-                content: EventContent::Outcome { text: "Report ready".into() },
+                content: EventContent::Outcome { completion: None, text: "Report ready".into() },
             });
             state.chat_appearances.push(Appearance {
                 id: event_id,
@@ -16378,6 +16386,13 @@ mod live_employee_approvals {
         let request_id = events[0].request_id;
         {
             let mut state = daemon.boss.lock();
+            let employees = events.iter().filter(|event| event.is_assignment_result())
+                .filter_map(|event| event.task_id).collect::<Vec<_>>();
+            for employee in &mut state.employees {
+                if employees.contains(&employee.session_id) {
+                    employee.supervisor_id = coordinator;
+                }
+            }
             state.chat_requests.push(Request {
                 id: request_id,
                 project_id: events[0].project_id,
@@ -16387,13 +16402,14 @@ mod live_employee_approvals {
                 coordinator_session: Some(coordinator),
                 recovery_prompts: Default::default(),
                 internal_reports: Default::default(),
+                handoff_turns: Default::default(),
                 coordinator_turns: Default::default(),
                 resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
                 planning_sessions: Vec::new(),
                 unconfirmed_turns: Default::default(),
                 current_employees_from: 0,
-                employees: Vec::new(),
+                employees,
             });
             state.chat_appearances = events.iter().map(|event| Appearance {
                 id: event.id,
@@ -16411,6 +16427,100 @@ mod live_employee_approvals {
         wait_for(vcx, view, |waku| {
             waku.boss_ui.states.get(&DaemonKey::Local)
                 .is_some_and(|state| state.chat_events.len() == count)
+        });
+    }
+
+    fn assignment_result_event(ids: &TwoEmployees) -> waku_protocol::boss_chat::Event {
+        use waku_protocol::boss_chat::{CompletionScope, Event, EventContent};
+        Event {
+            id: Uuid::new_v4(),
+            request_id: Uuid::new_v4(),
+            created_at: 1,
+            project_id: Some(ids.project.id),
+            task_id: Some(ids.second),
+            outcome_id: Some(Uuid::new_v4()),
+            parent_id: None,
+            content: EventContent::Outcome {
+                text: "Promotion completed".into(),
+                completion: Some(CompletionScope::Assignment),
+            },
+        }
+    }
+
+    #[gpui::test]
+    fn boss_chat_assignment_result_alerts_once_while_selected_but_inactive(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, window, cx| {
+            cx.set_app_identity("com.example.goddard", "Goddard");
+            waku.state.boss_experiment_enabled = true;
+            waku.state.notify_turn_finished = true;
+            window.activate_window();
+        });
+        vcx.deactivate_window();
+        let event = assignment_result_event(&ids);
+        let result = event.id;
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![event]);
+        vcx.run_until_parked();
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.state.selected_session, Some(ids.boss));
+            assert!(!waku.state.boss_chat_seen_events.contains(&result));
+            assert!(waku.state.unseen_completions.contains_key(&ids.boss));
+            let handoff = waku.state.sessions.iter().find(|s| s.id == ids.first)
+                .unwrap().messages.last().unwrap().id;
+            waku.boss_ui.states.get_mut(&DaemonKey::Local).unwrap()
+                .chat_requests.last_mut().unwrap().handoff_turns.insert(handoff);
+            for id in [ids.second, ids.first] {
+                assert!(waku.finish_active_turn_with_analytics(
+                    id, crate::model::TurnStatus::Completed, crate::analytics::TurnOutcome::Completed,
+                ).is_some());
+            }
+            assert_eq!(waku.state.unseen_completions.len(), 1);
+            let state = waku.boss_ui.states[&DaemonKey::Local].clone();
+            waku.boss_tx.send((DaemonKey::Local, state)).unwrap();
+            waku.drain_boss_events(cx);
+        });
+        vcx.run_until_parked();
+        let alerts = cx.shown_system_notifications();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].tag.as_str(), crate::app::assignment_result_notification_tag(ids.boss, result));
+    }
+
+    #[gpui::test]
+    fn boss_chat_assignment_result_marks_the_chat_once_with_banners_disabled(cx: &mut gpui::TestAppContext) {
+        use waku_client::DaemonKey;
+        let (_env, daemon, view, vcx, _supervisor, ids) = two_employee_app(cx);
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.notify_turn_finished = false;
+            waku.select_session(ids.second, cx);
+        });
+        vcx.run_until_parked();
+        let event = assignment_result_event(&ids);
+        let result = event.id;
+        install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![event]);
+        update_app(vcx, &view, |waku, _, cx| {
+            let actor = waku.state.sessions.iter().find(|session| session.id == ids.second).unwrap();
+            assert!(waku.boss_owns_completion_alert(actor));
+            let other = waku.state.sessions.iter().find(|session| session.id == ids.first).unwrap();
+            assert!(!waku.boss_owns_completion_alert(other));
+            assert!(!waku.state.boss_chat_seen_events.contains(&result));
+            assert!(!waku.boss_ui.attention.contains(&ids.second));
+            // Boss Chat can have timeline results without a provider turn.
+            let mut catalog = AgentSession::new(ids.project.id, ProviderKind::Codex);
+            catalog.id = ids.boss;
+            catalog.detail_loaded = true;
+            assert_eq!(next_unread_completion(
+                &[catalog], &waku.state.unseen_completions, &waku.boss_ui.states,
+                &[SidebarRow::Boss(DaemonKey::Local)], Some(ids.second), None,
+                &HashSet::new(), None, None,
+            ), Some(UnreadTarget::Session(ids.boss)));
+            waku.clear_task_unread(ids.boss, cx);
+            let state = waku.boss_ui.states[&DaemonKey::Local].clone();
+            waku.boss_tx.send((DaemonKey::Local, state)).unwrap();
+            waku.drain_boss_events(cx);
+            assert!(!waku.state.unseen_completions.contains_key(&ids.boss));
+            assert!(!waku.state.boss_chat_seen_events.contains(&result));
         });
     }
 
@@ -16499,7 +16609,7 @@ mod live_employee_approvals {
             project_id: Some(ids.project.id),
             task_id: Some(ids.first),
             outcome_id: None,
-            content: EventContent::Outcome { text: format!("Finished {index}") },
+            content: EventContent::Outcome { completion: None, text: format!("Finished {index}") },
         }).collect();
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
         vcx.run_until_parked();
@@ -16557,7 +16667,7 @@ mod live_employee_approvals {
             content,
         };
         let answer = event(EventContent::Answer { intent: None, text: "First unread".into() }, Some(question));
-        let backlog = event(EventContent::Outcome { text: "Later result".into() }, None);
+        let backlog = event(EventContent::Outcome { completion: None, text: "Later result".into() }, None);
         let blocker = event(EventContent::Blocker { text: "Choose a branch".into(), urgent: true }, None);
         let (answer_id, backlog_id, blocker_id) = (answer.id, backlog.id, blocker.id);
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![answer, backlog, blocker]);
@@ -16633,7 +16743,7 @@ mod live_employee_approvals {
                 outcome_id: None,
                 parent_id: None,
                 content: match index % 3 {
-                    0 => EventContent::Outcome { text: format!("Outcome {index}") },
+                    0 => EventContent::Outcome { completion: None, text: format!("Outcome {index}") },
                     1 => EventContent::Answer { intent: None, text: format!("Answer {index}") },
                     _ => EventContent::Blocker { text: format!("Decision {index}"), urgent: true },
                 },
@@ -16801,7 +16911,7 @@ mod live_employee_approvals {
             content: if index % 5 == 0 {
                 EventContent::Answer { intent: None, text: "A longer reply.\n\n".repeat(8) }
             } else {
-                EventContent::Outcome { text: format!("Result {index}") }
+                EventContent::Outcome { completion: None, text: format!("Result {index}") }
             },
         }).collect();
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
@@ -16875,7 +16985,7 @@ mod live_employee_approvals {
             task_id: Some(ids.first),
             outcome_id: None,
             parent_id: None,
-            content: EventContent::Outcome { text: format!("Result {index}") },
+            content: EventContent::Outcome { completion: None, text: format!("Result {index}") },
         }).collect();
         let reference = TranscriptRowKind::BossChatContext(events[101].id);
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, events);
@@ -16945,7 +17055,7 @@ mod live_employee_approvals {
                 task_id: Some(ids.first),
                 outcome_id: None,
                 parent_id: None,
-                content: EventContent::Outcome { text },
+                content: EventContent::Outcome { text, completion: None },
             }
         }).collect();
         let tall = events[0].id;
@@ -17111,6 +17221,7 @@ mod live_employee_approvals {
                 outcome_id: None,
                 parent_id: None,
                 content: EventContent::Outcome {
+                    completion: None,
                     text: format!("Result {index}"),
                 },
             })
@@ -17206,7 +17317,7 @@ mod live_employee_approvals {
             task_id: Some(ids.first),
             outcome_id: None,
             parent_id: None,
-            content: EventContent::Outcome { text: format!("Result {index}") },
+            content: EventContent::Outcome { completion: None, text: format!("Result {index}") },
         }).collect();
         let unread = events[5].id;
         let message = TranscriptRowKind::BossChatContext(unread);
@@ -17289,7 +17400,7 @@ mod live_employee_approvals {
             task_id: None,
             outcome_id: None,
             parent_id: None,
-            content: EventContent::Outcome { text: "Earlier outcome".into() },
+            content: EventContent::Outcome { completion: None, text: "Earlier outcome".into() },
         });
         boss.chat_appearances.push(Appearance {
             id: unread,
@@ -17413,6 +17524,7 @@ mod live_employee_approvals {
                 coordinator_session: Some(ids.first),
                 recovery_prompts: Default::default(),
                 internal_reports: Default::default(),
+                handoff_turns: Default::default(),
                 coordinator_turns: [(request, Some(true)), (follow_up, None)].into(),
                 resumed_prompts: [follow_up].into(),
                 delegated_prompts: Default::default(),
@@ -17701,7 +17813,7 @@ mod live_employee_approvals {
                 project_id: None,
                 task_id: None,
                 outcome_id: Some(outcome),
-                content: EventContent::Outcome { text: title.into() },
+                content: EventContent::Outcome { completion: None, text: title.into() },
             });
             snapshot.chat_timeline.events.insert(event_id);
             snapshot.chat_appearances.push(Appearance {
@@ -17755,6 +17867,7 @@ mod live_employee_approvals {
                 employee.set_lifecycle(EmployeeLifecycle::Queued, 0);
                 employee.assignment = Some(Assignment {
                     outcome_id: outcome,
+                    delivery: None,
                     after_success: String::new(),
                     finishes_outcome: false,
                     prerequisites: Vec::new(),
@@ -17769,6 +17882,7 @@ mod live_employee_approvals {
                 coordinator_session: None,
                 recovery_prompts: Default::default(),
                 internal_reports: Default::default(),
+                handoff_turns: Default::default(),
                 coordinator_turns: Default::default(),
                 resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
@@ -17831,6 +17945,7 @@ mod live_employee_approvals {
                 .find(|state| state.session_id == Some(ids.boss)).unwrap();
             state.employees.retain(|employee| employee.session_id != ids.first);
             state.employees[0].supervisor_id = ids.first;
+            let handoff = Uuid::new_v4();
             state.chat_requests.push(Request {
                 id: Uuid::new_v4(),
                 project_id: Some(ids.project.id),
@@ -17840,7 +17955,8 @@ mod live_employee_approvals {
                 coordinator_session: Some(ids.first),
                 recovery_prompts: Default::default(),
                 internal_reports: Default::default(),
-                coordinator_turns: Default::default(),
+                handoff_turns: [handoff].into(),
+                coordinator_turns: [(handoff, None)].into(),
                 resumed_prompts: Default::default(),
                 delegated_prompts: Default::default(),
                 planning_sessions: Vec::new(),
@@ -17849,9 +17965,13 @@ mod live_employee_approvals {
                 employees: vec![ids.second],
             });
             state.revision += 1;
+            let request = state.chat_requests.last().unwrap().clone();
+            assert!(request.following_up());
+            assert_eq!(waku.boss_request_display_status(&request), RequestStatus::Active);
             for session_id in [ids.first, ids.second] {
                 waku.runtimes.get_mut(&session_id).unwrap().pending_permission =
                     Some(pending_permission("request-approval"));
+                assert_eq!(waku.boss_request_display_status(&request), RequestStatus::Blocked);
             }
             waku.index_boss_chat_rows();
             waku.render_employee_requests(window, cx).len()
