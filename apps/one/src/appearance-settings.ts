@@ -87,6 +87,7 @@ export const appearanceTitles = {
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
+  showResponseTokenSpeed: 'settings.show_response_token_speed',
   markdown: 'settings.markdown_files',
 } as const
 
@@ -102,10 +103,18 @@ export function appearanceRows(
   function row(
     field: AppearanceField,
     description: Parameters<typeof desktopText>[1],
-    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type' | 'file',
+    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type' | 'file' | 'gauge',
     options: { value: string; label: string }[] = [],
   ) {
-    return { field, label: t(appearanceTitles[field]), description: t(description), icon, options }
+    const transcript = field === 'markdown' || field === 'showResponseTokenSpeed'
+    return {
+      field,
+      label: t(appearanceTitles[field]),
+      description: t(description),
+      icon,
+      options,
+      transcript,
+    }
   }
   function slotOptions(slot: 'light' | 'dark') {
     return [
@@ -151,6 +160,7 @@ export function appearanceRows(
       'terminal',
       sizes(fonts.terminalFontSize),
     ),
+    row('showResponseTokenSpeed', 'settings.show_response_token_speed_description', 'gauge'),
     row('markdown', 'settings.markdown_files_description', 'file', [
       option('true', t('settings.markdown_files_preview')),
       option('false', t('settings.markdown_files_source')),
@@ -158,15 +168,9 @@ export function appearanceRows(
   ]
   const terms = query.trim().toLowerCase().split(/\s+/)
   const page = t('settings.appearance').toLowerCase()
-  const transcript = t('settings.group_transcript')
-  return rows.filter(({ field, label, description, options }) => {
-    const text = [
-      page,
-      field === 'markdown' ? transcript : '',
-      label,
-      description,
-      ...options.map((o) => o.label),
-    ]
+  const group = t('settings.group_transcript')
+  return rows.filter(({ transcript, label, description, options }) => {
+    const text = [page, transcript ? group : '', label, description, ...options.map((o) => o.label)]
       .join(' ')
       .toLowerCase()
     return terms.every((term) => text.includes(term))

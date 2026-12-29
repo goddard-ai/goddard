@@ -37,6 +37,8 @@ import {
 } from '@waku/client'
 import { One, type VirtualListHandle } from 'one'
 import { annotationSelection } from './annotation-offer'
+import { MessageFooter } from './message-footer'
+import footer from './message-footer.style'
 import { MessageMenu } from './message-menu'
 import { MessageBubble } from './user-message-bubble'
 import { TranscriptMarkdown } from './transcript-code-block'
@@ -1083,7 +1085,7 @@ export function TranscriptView({
         <div
           data-testid="transcript-message"
           data-annotation-message={row.message.role === 'assistant' ? row.message.id : undefined}
-          className={`transcript-row transcript-row-${row.message.role}`}
+          className={`transcript-row transcript-row-${row.message.role} ${footer.row}`}
         >
           {row.message.role === 'user' && (row.message.sent_by_task ||
             (!row.partial && (row.message.display_content ?? row.message.content).startsWith(autoPromptPrefix))) && (
@@ -1173,60 +1175,64 @@ export function TranscriptView({
           <StatusFooter client={client} task={task}
             measurement={row.key === markerKey ? { index: markerIndex, viewport: markerView } : undefined}
             turn={row.message.role === 'assistant' && responseCopies.has(row.message.id) ? turnId : null}>
-            {copyText !== undefined && <CopyMessage content={copyText} />}
             {row.message.role === 'user' && (
               <WorkItemReferenceChips client={client} cwd={referencePath ?? workspacePath} content={content} />
             )}
-            {beginRewind && (
-              <Tooltip.Root>
-                <Tooltip.Trigger
-                  className={styles.copyButton()}
-                  aria-label="Revert to here"
-                  onClick={beginRewind}
-                >
-                  <svg
-                    width="14"
-                    height="14"
-                    viewBox="0 0 14 14"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.2"
-                    strokeLinecap="round"
-                    aria-hidden="true"
+            {(copyText !== undefined || beginRewind || fork) && !notice && (
+              <MessageFooter message={row.message} completedAt={rewindTurn?.completed_at}>
+                {copyText !== undefined && <CopyMessage content={copyText} />}
+                {beginRewind && (
+                  <Tooltip.Root>
+                    <Tooltip.Trigger
+                      className={styles.copyButton()}
+                      aria-label="Revert to here"
+                      onClick={beginRewind}
+                    >
+                      <svg
+                        width="14"
+                        height="14"
+                        viewBox="0 0 14 14"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="1.2"
+                        strokeLinecap="round"
+                        aria-hidden="true"
+                      >
+                        <g transform="translate(1.7999 1.7996)">
+                          <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
+                          <path d="m6.7601 1.5602 2.0801 2.0801" />
+                        </g>
+                      </svg>
+                    </Tooltip.Trigger>
+                    <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
+                      Revert to here
+                    </Tooltip.Popup>
+                  </Tooltip.Root>
+                )}
+                {fork && (
+                  <CopyButton
+                    type="button"
+                    aria-label="Fork from response"
+                    disabled={forking}
+                    onClick={fork}
                   >
-                    <g transform="translate(1.7999 1.7996)">
-                      <path d="M9.9707 2.5025a1.466 1.466 0 0 0-2.0728-2.0733L.9578 7.3708a1 1 0 0 0-.26.4316L.0109 10.0655a.26.26 0 0 0 .3299.3235l2.2577-.6864a1 1 0 0 0 .4322-.2585z" />
-                      <path d="m6.7601 1.5602 2.0801 2.0801" />
-                    </g>
-                  </svg>
-                </Tooltip.Trigger>
-                <Tooltip.Popup className={styles.tooltip} side="bottom" sideOffset={6}>
-                  Revert to here
-                </Tooltip.Popup>
-              </Tooltip.Root>
-            )}
-            {fork && (
-              <CopyButton
-                type="button"
-                aria-label="Fork from response"
-                disabled={forking}
-                onClick={fork}
-              >
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M2 12h9L21 2" />
-                  <path d="M13 2h8v8" />
-                  <path d="m13 14 8 8" />
-                  <path d="M13 22h8v-8" />
-                </svg>
-              </CopyButton>
+                    <svg
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M2 12h9L21 2" />
+                      <path d="M13 2h8v8" />
+                      <path d="m13 14 8 8" />
+                      <path d="M13 22h8v-8" />
+                    </svg>
+                  </CopyButton>
+                )}
+              </MessageFooter>
             )}
           </StatusFooter>
           {row.partial &&

@@ -5,6 +5,7 @@ export type Language = (typeof languages)[number]
 export const draftColors = ['subtle', 'accent', 'loud'] as const
 export type DisplayPreferences = {
   language: Language
+  showResponseTokenSpeed: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: (typeof draftColors)[number]
   sidebarGroupRelatedTasks: boolean
@@ -52,6 +53,7 @@ export function restoreDisplayPreferences(
 ) {
   const next = {
     language: base.language,
+    showResponseTokenSpeed: base.showResponseTokenSpeed,
     sidebarComposerDrafts: base.sidebarComposerDrafts,
     sidebarDraftPreviewColor: base.sidebarDraftPreviewColor,
     sidebarGroupRelatedTasks: base.sidebarGroupRelatedTasks,

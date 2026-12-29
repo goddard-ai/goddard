@@ -1,0 +1,1 @@
+- In the One desktop preview, hover over a message or focus its actions to see the timestamp. Enable estimated response speed in Appearance settings.

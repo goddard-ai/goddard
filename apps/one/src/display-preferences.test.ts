@@ -11,6 +11,7 @@ import { paletteSettings } from './palette-settings'
 
 const base: DisplayPreferences = {
   language: 'system',
+  showResponseTokenSpeed: false,
   sidebarComposerDrafts: false,
   sidebarDraftPreviewColor: 'accent',
   sidebarGroupRelatedTasks: true,
@@ -125,4 +126,14 @@ test('localized palette links reach sidebar and language rows, with draft color 
       }
     }
   }
+})
+
+test('the response speed override preserves both opt-in and opt-out per profile', () => {
+  const { save, read } = fixture()
+  expect(read().showResponseTokenSpeed).toBe(false)
+  save('showResponseTokenSpeed', 'true')
+  expect(read().showResponseTokenSpeed).toBe(true)
+  expect(read('b').showResponseTokenSpeed).toBe(false)
+  save('showResponseTokenSpeed', 'false')
+  expect(read().showResponseTokenSpeed).toBe(false)
 })

@@ -713,12 +713,14 @@ export function DaemonSettingsPage({
         </>,
       )
     const transcriptGroup = desktopText(locale, 'settings.group_transcript')
-    const appearanceCards = appearance.filter(row => row.field !== 'markdown' && belongs(row))
-    const transcriptCards = appearance.filter(row => row.field === 'markdown' && belongs(row, transcriptGroup))
+    const appearanceCards = appearance.filter(row => !row.transcript && belongs(row))
+    const transcriptCards = appearance.filter(row => row.transcript && belongs(row, transcriptGroup))
     function appearanceCard(row: typeof appearance[number]) {
       const { field, label, description, icon } = row
       const failed = appearanceError?.field === field ? appearanceError : null
       const change = (value: string) => changeAppearance(field, value)
+      const enabled = field === 'showResponseTokenSpeed'
+        ? displayPreferences.showResponseTokenSpeed : workspacePreferences.accent
       const retry = field === 'markdown' && markdown.unsaved
         ? () => change(String(markdown.enabled))
         : failed ? () => change(failed.value) : undefined
@@ -730,9 +732,9 @@ export function DaemonSettingsPage({
           icon={icon === 'languages' ? commandIcons.languages(16) : appearanceIcons[icon](16)}
           retry={retry}
           error={desktopText(locale, 'common.retry')}
-          enabled={workspacePreferences.accent}
-          toggle={() => change(String(!workspacePreferences.accent))}
-          control={field === 'accent' ? undefined : field === 'uiFontFamily' || field === 'codeFontFamily' ? (
+          enabled={enabled}
+          toggle={() => change(String(!enabled))}
+          control={field === 'accent' || field === 'showResponseTokenSpeed' ? undefined : field === 'uiFontFamily' || field === 'codeFontFamily' ? (
             <FontPicker field={field} label={label} value={families[field]} change={change} />
           ) : (
             <AppearanceMenu

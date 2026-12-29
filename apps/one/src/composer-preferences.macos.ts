@@ -47,6 +47,7 @@ export function readMacDesktopPreferences(): {
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
   sidebarGroupRelatedTasks: boolean
+  showResponseTokenSpeed: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
   sidebarPullRequests: boolean
@@ -94,6 +95,7 @@ export function readMacDesktopPreferences(): {
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
     sidebarGroupRelatedTasks: false,
+    showResponseTokenSpeed: false,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
     sidebarPullRequests: false,
@@ -156,6 +158,7 @@ export function readMacDesktopPreferences(): {
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
       sidebar_group_related_tasks?: unknown
+      show_response_token_speed?: unknown
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
       github_task_pull_requests_enabled?: unknown
@@ -221,6 +224,7 @@ export function readMacDesktopPreferences(): {
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      showResponseTokenSpeed: value.show_response_token_speed === true,
       sidebarComposerDrafts: value.sidebar_composer_drafts === true,
       sidebarPullRequests:
         typeof value.github_task_pull_requests_enabled === 'boolean'

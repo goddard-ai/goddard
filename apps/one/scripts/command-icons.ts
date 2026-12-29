@@ -21,6 +21,7 @@ export function appearanceIcons() {
       hourglass: 'hourglass',
       type: 'type',
       file: 'file',
+      gauge: 'gauge',
       sun: 'sun',
       moon: 'moon',
       size: 'case-sensitive',

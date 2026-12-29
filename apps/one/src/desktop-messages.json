@@ -1884,6 +1884,16 @@
     "ja": "内蔵ターミナルの文字サイズ。コードのフォントサイズと同じ間は連動します",
     "zh-CN": "内置终端的文字大小。与代码字号相同时随之变化"
   },
+  "settings.show_response_token_speed": {
+    "en": "Show response token speed",
+    "ja": "応答のトークン速度を表示",
+    "zh-CN": "显示回复的令牌速度"
+  },
+  "settings.show_response_token_speed_description": {
+    "en": "Show an estimated tokens-per-second rate in each response's footer",
+    "ja": "各応答のフッターに推定トークン/秒を表示します",
+    "zh-CN": "在每条回复的页脚中显示估算的每秒令牌数"
+  },
   "settings.markdown_files": {
     "en": "Markdown files",
     "ja": "Markdown ファイル",
@@ -2843,6 +2853,61 @@
     "en": "Send",
     "ja": "送信",
     "zh-CN": "发送"
+  },
+  "time.yesterday_at": {
+    "en": "Yesterday %{time}",
+    "ja": "昨日 %{time}",
+    "zh-CN": "昨天 %{time}"
+  },
+  "time.weekday_at": {
+    "en": "%{weekday} %{time}",
+    "ja": "%{weekday} %{time}",
+    "zh-CN": "%{weekday} %{time}"
+  },
+  "time.date_at": {
+    "en": "%{month}/%{day}, %{time}",
+    "ja": "%{month}月%{day}日 %{time}",
+    "zh-CN": "%{month}月%{day}日 %{time}"
+  },
+  "time.full_date_at": {
+    "en": "%{year}/%{month}/%{day}, %{time}",
+    "ja": "%{year}年%{month}月%{day}日 %{time}",
+    "zh-CN": "%{year}年%{month}月%{day}日 %{time}"
+  },
+  "time.monday": {
+    "en": "Monday",
+    "ja": "月曜日",
+    "zh-CN": "周一"
+  },
+  "time.tuesday": {
+    "en": "Tuesday",
+    "ja": "火曜日",
+    "zh-CN": "周二"
+  },
+  "time.wednesday": {
+    "en": "Wednesday",
+    "ja": "水曜日",
+    "zh-CN": "周三"
+  },
+  "time.thursday": {
+    "en": "Thursday",
+    "ja": "木曜日",
+    "zh-CN": "周四"
+  },
+  "time.friday": {
+    "en": "Friday",
+    "ja": "金曜日",
+    "zh-CN": "周五"
+  },
+  "time.saturday": {
+    "en": "Saturday",
+    "ja": "土曜日",
+    "zh-CN": "周六"
+  },
+  "time.sunday": {
+    "en": "Sunday",
+    "ja": "日曜日",
+    "zh-CN": "周日"
   },
   "activity.open_file": {
     "en": "Open file",
