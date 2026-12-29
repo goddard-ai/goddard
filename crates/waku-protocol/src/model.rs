@@ -1854,6 +1854,15 @@ pub enum LandConflictActivity {
     Resolving,
 }
 
+/// Identity of the latest reply eligible for the task's unread dot.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+pub struct TaskCompletion {
+    pub turn_id: Uuid,
+    pub turn_count: usize,
+    #[ts(type = "number")]
+    pub at: u64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, TS)]
 pub struct AgentSession {
     pub id: Uuid,
@@ -1981,6 +1990,13 @@ pub struct AgentSession {
     /// then refreshed when the turn settles, whatever its outcome.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_reply_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_completion: Option<TaskCompletion>,
+    /// The daemon's read receipt. Only catalog responses need to carry it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub seen_task_completion: Option<Uuid>,
     /// When the session was archived, unix seconds. `None` while the session
     /// is active. Archived sessions are hidden from task lists and search,
     /// and are purged entirely once the archive outlives its retention
@@ -2207,6 +2223,8 @@ impl AgentSession {
             created_at: now,
             updated_at: now,
             last_reply_at: None,
+            task_completion: None,
+            seen_task_completion: None,
             archived_at: None,
             pinned_at: None,
             dormant_at: None,
@@ -2286,6 +2304,8 @@ impl AgentSession {
             created_at: self.created_at,
             updated_at: self.updated_at,
             last_reply_at: self.last_reply_at,
+            task_completion: self.task_completion,
+            seen_task_completion: self.seen_task_completion,
             archived_at: self.archived_at,
             pinned_at: self.pinned_at,
             dormant_at: self.dormant_at,
@@ -3414,7 +3434,37 @@ impl AgentSession {
         turn.completed_at = Some(completed_at);
         let result = (turn.id, turn.turn_count);
         self.last_reply_at = Some(completed_at);
+        if matches!(status, TurnStatus::Completed | TurnStatus::Failed)
+            && let Some(completion) = self.latest_readable_completion()
+        {
+            self.task_completion = Some(completion);
+        }
         Some(result)
+    }
+
+    /// Find the turn a read action can acknowledge in loaded conversation detail.
+    pub fn latest_readable_completion(&self) -> Option<TaskCompletion> {
+        if self.incognito
+            || self.boss_managed
+            || self.internal_research
+            || self.friend_peer_id.is_some()
+            || self
+                .thread_goal
+                .as_ref()
+                .is_some_and(|goal| goal.status == ThreadGoalStatus::Active)
+        {
+            return None;
+        }
+        let turn = self
+            .turns
+            .iter()
+            .rev()
+            .find(|turn| matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed))?;
+        Some(TaskCompletion {
+            turn_id: turn.id,
+            turn_count: turn.turn_count,
+            at: turn.completed_at?,
+        })
     }
 
     /// Finish the running turn as interrupted by `who` — daemon and
@@ -3529,6 +3579,12 @@ impl AgentSession {
             .map(|turn| turn.id)
             .collect::<std::collections::HashSet<_>>();
         self.turns.truncate(turn_count);
+        if self
+            .task_completion
+            .is_some_and(|completion| !retained.contains(&completion.turn_id))
+        {
+            self.task_completion = None;
+        }
         self.messages.retain(|message| {
             message
                 .turn_id
@@ -3595,6 +3651,8 @@ impl AgentSession {
         let mut fork = self.clone();
         fork.truncate_after_turn(turn_count);
         fork.work_activity = None;
+        fork.task_completion = None;
+        fork.seen_task_completion = None;
         let fork_id = Uuid::new_v4();
         let turn_ids = fork
             .turns

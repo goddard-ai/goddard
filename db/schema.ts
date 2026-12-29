@@ -81,6 +81,8 @@ export const sessions = sqliteTable(
     /** When the session's workspace landed on its base, unix seconds. */
     landedAt: integer("landed_at"),
     workActivity: text("work_activity"),
+    taskCompletion: text("task_completion"),
+    seenTaskCompletion: text("seen_task_completion"),
     /**
      * JSON-serialized SessionWorkspace, duplicated from `session_details.data`
      * so list rows can show worktree state without hydrating the session.

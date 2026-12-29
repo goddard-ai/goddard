@@ -1591,6 +1591,15 @@ pub(super) fn forward_driver_events(
         } else {
             events.send(wire)
         };
+        if matches!(
+            settle,
+            Some(waku_protocol::boss::EmployeeSettle::TurnFinished)
+        ) && !managed
+            && !stale
+            && let Some(backend) = auto_prompts.backend()
+        {
+            backend.notify_task_state();
+        }
         if delivered.is_err() {
             break;
         }

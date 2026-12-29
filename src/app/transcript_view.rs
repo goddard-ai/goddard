@@ -2785,12 +2785,15 @@ impl Waku {
                         );
                     ctx = self.message_atom_markdown_ctx(ctx, &message, cx);
                     if message.role == MessageRole::Assistant {
-                        ctx = ctx.with_reference_context(message.turn_id.and_then(|turn| {
-                            self.transcript_reference_contexts
-                                .borrow()
-                                .get(&turn)
-                                .cloned()
-                        }));
+                        let reference_context = message
+                            .reference_context
+                            .clone()
+                            .or_else(|| {
+                                let turn = message.turn_id?;
+                                self.transcript_reference_contexts.borrow().get(&turn).cloned()
+                            })
+                            .or_else(|| self.boss_event_reference_context(message.id));
+                        ctx = ctx.with_reference_context(reference_context);
                     }
                     if message.role == MessageRole::User {
                         ctx = ctx
@@ -6480,8 +6483,7 @@ impl Waku {
             .aria_label(aria_label)
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .on_activation(cx, move |this, _, cx| {
-                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
-                cx.notify();
+                this.select_session(session, cx);
             })
             .child(
                 div()
@@ -6683,6 +6685,45 @@ impl Waku {
             .chat_events
             .get(*self.boss_ui.chat_reading.events.get(&id)?)
             .filter(|e| e.id == id)
+    }
+
+    fn boss_event_reference_context(&self, id: Uuid) -> Option<crate::model::ReferenceContext> {
+        let event = self.boss_context_event(id)?;
+        let state = self.boss_ui.states.get(&self.transcript_boss_chat_key()?)?;
+        let reader = &self.boss_ui.chat_reading;
+        let prompt = |id| state.chat_prompts.get(*reader.prompts.get(&id)?);
+        let parent = event.parent_id.and_then(prompt);
+        let origin = prompt(event.request_id);
+        let task = event
+            .task_id
+            .and_then(|id| self.state.sessions.iter().find(|session| session.id == id));
+        let boss_project = self.transcript_session()?.project_id;
+        let project_id = event
+            .project_id
+            .or_else(|| {
+                task.map(|task| task.project_id)
+                    .filter(|id| *id != boss_project)
+            })
+            .or_else(|| parent.and_then(|prompt| prompt.project_id))
+            .or_else(|| origin.and_then(|prompt| prompt.project_id));
+        if let Some(project_id) = project_id {
+            let project = self
+                .state
+                .projects
+                .iter()
+                .find(|project| project.id == project_id)
+                .or_else(|| self.boss_ui.projects.get(&project_id))?;
+            return Some(crate::model::ReferenceContext {
+                project_root: project.path.clone(),
+                worktree: task
+                    .filter(|task| task.project_id == project_id)
+                    .and_then(|task| task.workspace.path())
+                    .map(Path::to_path_buf),
+            });
+        }
+        parent
+            .or(origin)
+            .and_then(|prompt| super::transcript::single_project_prompt_context(&prompt.text))
     }
 
     #[track_caller]
@@ -6922,8 +6963,7 @@ impl Waku {
             .hover(|style| style.text_color(theme.text))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
-                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
-                cx.notify();
+                this.select_session(session, cx);
             })
             .child(div().min_w_0().child(title))
             .child(icon("icons/chevron-right.svg", 10.0, theme.text_secondary).flex_none())

@@ -1492,3 +1492,123 @@ fn test_start_options() -> WireDriverStartOptions {
         provider_cursor: None,
     }
 }
+
+#[test]
+fn task_completion_reads_sync_over_websocket_without_clearing_a_newer_reply() {
+    use crate::model::TurnStatus;
+
+    let root = std::env::temp_dir().join(format!("waku-task-completion-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let database = root.join("app.db");
+    let backend = WakuBackend::new(
+        DaemonSettingsStore::open(root.join("settings.json")).unwrap(),
+        StateStore::daemon(database.clone()),
+    )
+    .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let server_shutdown = shutdown.clone();
+    let server = std::thread::spawn(move || {
+        serve(
+            listener,
+            "secret".into(),
+            Arc::new(backend),
+            server_shutdown,
+            ServerOptions {
+                allow_shutdown: true,
+                ..ServerOptions::default()
+            },
+        )
+        .unwrap()
+    });
+
+    let reader = DaemonClient::connect(&address, "secret".into()).unwrap();
+    let observer = DaemonClient::connect(&address, "secret".into()).unwrap();
+    let project = Project::from_path(root.join("repo"));
+    let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+    let id = session.id;
+    let save = |session: &AgentSession| {
+        reader
+            .request(
+                Uuid::nil(),
+                Uuid::nil(),
+                Command::SaveTaskState {
+                    projects: vec![project.clone()],
+                    live_session_ids: vec![id],
+                    sessions: vec![session.clone()],
+                    session_tails: Vec::new(),
+                },
+            )
+            .unwrap();
+    };
+    let catalog_row = |client: &DaemonClient| {
+        let ResponsePayload::TaskState { sessions, .. } = client
+            .request(Uuid::nil(), Uuid::nil(), Command::LoadTaskState)
+            .unwrap()
+        else {
+            panic!("expected task state");
+        };
+        sessions
+            .into_iter()
+            .find(|session| session.id == id)
+            .unwrap()
+    };
+    let set_read = |client: &DaemonClient, turn_id, read| {
+        client
+            .request(
+                id,
+                Uuid::nil(),
+                Command::SetTaskCompletionRead { turn_id, read },
+            )
+            .unwrap();
+    };
+
+    let first = session.begin_turn("first");
+    session.finish_active_turn(TurnStatus::Completed);
+    // An existing chat can have a local unread dot without a catalog summary.
+    session.task_completion = None;
+    save(&session);
+    assert!(catalog_row(&observer).task_completion.is_none());
+
+    let revisions = observer.subscribe_task_state();
+    let reader_revisions = reader.subscribe_task_state();
+    let _ = catalog_row(&observer);
+    set_read(&reader, first, true);
+    revisions.recv_timeout(Duration::from_secs(2)).unwrap();
+    reader_revisions
+        .recv_timeout(Duration::from_secs(2))
+        .unwrap();
+    let first_row = catalog_row(&observer);
+    assert_eq!(first_row.task_completion.unwrap().turn_id, first);
+    assert_eq!(first_row.seen_task_completion, Some(first));
+
+    let second = session.begin_turn("second");
+    session.finish_active_turn(TurnStatus::Completed);
+    save(&session);
+    set_read(&observer, first, true);
+    let second_row = catalog_row(&reader);
+    assert_eq!(second_row.task_completion.unwrap().turn_id, second);
+    assert_ne!(second_row.seen_task_completion, Some(second));
+
+    set_read(&reader, second, true);
+    set_read(&observer, first, false);
+    assert_eq!(catalog_row(&observer).seen_task_completion, Some(second));
+    set_read(&observer, second, false);
+    assert_eq!(catalog_row(&reader).seen_task_completion, None);
+    set_read(&reader, second, true);
+    let reconnected = DaemonClient::connect(&address, "secret".into()).unwrap();
+    assert_eq!(catalog_row(&reconnected).seen_task_completion, Some(second));
+    assert_eq!(
+        StateStore::daemon(database)
+            .seen_task_completions()
+            .unwrap()
+            .get(&id),
+        Some(&second),
+    );
+
+    shutdown.store(true, Ordering::Relaxed);
+    drop((reader, observer, reconnected));
+    server.join().unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}

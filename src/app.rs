@@ -2742,7 +2742,8 @@ pub struct Waku {
     /// continues down the sidebar from the departed row's slot instead.
     attention_when_selected: Option<Uuid>,
     /// Each visible transcript owns one countdown for its current visit.
-    task_read_visits: [Option<(Uuid, TaskReadDelay, gpui::Task<()>)>; 2],
+    task_read_visits: [Option<sessions::TaskReadVisit>; 2],
+    task_completion_read_writes: HashSet<Uuid>,
     /// A turn settled while this session was on screen — selected or
     /// pending activation — the other half of that signal. Kept across the
     /// pending activation's landing, cleared when a different session is
@@ -3568,13 +3569,6 @@ pub struct Waku {
     transcript_control_focuses: RefCell<HashMap<String, FocusHandle>>,
     memory_cards: RefCell<HashMap<String, memory_card::MemoryCardState>>,
     session_navigation: SessionNavigation,
-    /// ⌘N's two competing recencies: the daemon whose boss chat last took a
-    /// user message and when, against the last time a send started a task
-    /// from the New Task page. The fresher one is where the chord lands.
-    /// Runtime-only — a relaunch falls back to the New Task page until the
-    /// next boss message.
-    boss_last_message: Option<(waku_client::DaemonKey, u64)>,
-    new_task_last_started_at: Option<u64>,
     /// Sidebar task currently showing its inline rename field.
     session_rename: Option<Uuid>,
     /// Sidebar terminal currently showing its inline rename field — the
@@ -4693,8 +4687,8 @@ mod close_dialog;
 mod command_palette;
 mod commit_dialog;
 mod components;
-mod composer;
 mod chat_intro;
+mod composer;
 mod counsel;
 mod daemon_degraded;
 mod deep_link;
@@ -4806,8 +4800,8 @@ pub use file_finder::init as init_file_finder;
 pub use full_access_dialog::init as init_full_access_dialog_keys;
 pub use git_panel::init as init_git_panel_keys;
 pub use goal_dialog::init as init_goal_dialog_keys;
-pub use image_preview::init as init_image_preview_keys;
 pub use chat_intro::init as init_chat_intro_keys;
+pub use image_preview::init as init_image_preview_keys;
 pub use incognito_dialog::init as init_incognito_dialog_keys;
 pub use issue_dialog::init as init_issue_dialog_keys;
 pub use provider_switch_dialog::init as init_provider_switch_dialog_keys;
@@ -7701,6 +7695,7 @@ impl Waku {
                 attention_when_selected: None,
                 weekly: weekly::Weekly::load(&store),
                 task_read_visits: [None, None],
+                task_completion_read_writes: HashSet::new(),
                 turn_settled_while_visible: None,
                 analytics,
                 state,
@@ -8052,8 +8047,6 @@ impl Waku {
                 transcript_control_focuses: RefCell::new(HashMap::new()),
                 memory_cards: RefCell::new(HashMap::new()),
                 session_navigation,
-                boss_last_message: None,
-                new_task_last_started_at: None,
                 session_rename: None,
                 terminal_rename: None,
                 sidebar_multi_selection: HashSet::new(),

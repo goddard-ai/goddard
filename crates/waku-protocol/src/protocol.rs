@@ -491,6 +491,10 @@ pub enum Command {
         dirs: Vec<PathBuf>,
     },
     LoadTaskState,
+    SetTaskCompletionRead {
+        turn_id: Uuid,
+        read: bool,
+    },
     ApplySidebarIntent {
         intent: crate::sidebar_intent::SidebarIntent,
     },

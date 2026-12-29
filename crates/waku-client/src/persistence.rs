@@ -26,6 +26,13 @@ use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// A local read or unread action waiting for the owning daemon.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct PendingTaskCompletionRead {
+    pub turn_id: Uuid,
+    pub read: bool,
+}
+
 use crate::daemons::{DaemonKey, DaemonMap};
 use crate::{
     Command, DaemonExposureSettings, DaemonSettings, DaemonSupervisor, ResponsePayload,
@@ -594,12 +601,12 @@ fn default_computer_use_enabled() -> bool {
     false
 }
 
+
 /// Experiments default on in development builds (`bun run dev`); release
 /// builds keep them opt-in. An explicit `false` in the file wins either way.
 fn default_experiment_enabled() -> bool {
     cfg!(debug_assertions)
 }
-
 
 fn default_employee_chat_search_days() -> u32 {
     waku_protocol::settings::DEFAULT_EMPLOYEE_CHAT_SEARCH_DAYS
@@ -2083,6 +2090,8 @@ struct AppState {
     selected_session: Option<Uuid>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     unseen_completions: HashMap<Uuid, u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pending_task_completion_reads: HashMap<Uuid, PendingTaskCompletionRead>,
     /// Tasks in last-activated order, newest first — the shared "recently
     /// used" source for the task and project switchers.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2312,9 +2321,12 @@ pub struct PersistedState {
     pub selected_session: Option<Uuid>,
     /// Tasks whose turn settled while another task was on screen, stamped
     /// with the finish time; the sidebar draws an unread dot until the task
-    /// is activated. App-local like the selection, not task state.
+    /// is read. This local display cache also covers dots without a shared
+    /// completion, such as incoming transfers.
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
     pub unseen_completions: HashMap<Uuid, u64>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub pending_task_completion_reads: HashMap<Uuid, PendingTaskCompletionRead>,
     /// Tasks in last-activated order, newest first — the "recently used"
     /// ordering the task and project switchers restore from. App-local
     /// like the selection, not task state.
@@ -3096,6 +3108,7 @@ impl PersistedState {
             selected_project: None,
             selected_session: None,
             unseen_completions: HashMap::new(),
+            pending_task_completion_reads: HashMap::new(),
             recent_sessions: Vec::new(),
             recent_projects: Vec::new(),
             recent_project_scripts: Vec::new(),
@@ -3874,6 +3887,7 @@ impl PersistedState {
             selected_project: self.selected_project,
             selected_session: self.persistable_selected_session(),
             unseen_completions: self.unseen_completions.clone(),
+            pending_task_completion_reads: self.pending_task_completion_reads.clone(),
             recent_sessions: self.recent_sessions.clone(),
             recent_projects: self.recent_projects.clone(),
             recent_project_scripts: self.recent_project_scripts.clone(),
@@ -4103,6 +4117,7 @@ impl PersistedState {
         self.selected_project = app_state.selected_project;
         self.selected_session = app_state.selected_session;
         self.unseen_completions = app_state.unseen_completions;
+        self.pending_task_completion_reads = app_state.pending_task_completion_reads;
         self.recent_sessions = app_state.recent_sessions;
         self.recent_projects = app_state.recent_projects;
         self.recent_project_scripts = app_state.recent_project_scripts;
@@ -7208,6 +7223,13 @@ mod tests {
         let session_id = state.sessions[0].id;
         state.unseen_completions.insert(session_id, 42);
         state.unseen_completions.insert(Uuid::new_v4(), 7);
+        let pending_read = PendingTaskCompletionRead {
+            turn_id: Uuid::new_v4(),
+            read: true,
+        };
+        state
+            .pending_task_completion_reads
+            .insert(session_id, pending_read);
         let report_id = Uuid::new_v4();
         state.boss_chat_received_results.insert(report_id);
 
@@ -7221,6 +7243,10 @@ mod tests {
         // the app was away is pruned on load.
         assert_eq!(restored.unseen_completions.len(), 1);
         assert_eq!(restored.unseen_completions[&session_id], 42);
+        assert_eq!(
+            restored.pending_task_completion_reads[&session_id],
+            pending_read
+        );
         assert!(restored.boss_chat_received_results.contains(&report_id));
         assert!(!restored.boss_chat_seen_events.contains(&report_id));
     }

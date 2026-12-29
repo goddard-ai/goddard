@@ -215,6 +215,55 @@ impl Waku {
         )
     }
 
+    pub(in crate::app) fn render_boss_request_row(
+        &self,
+        id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(session) = self.selected_session().filter(|session| session.id == id) else {
+            return div().into_any_element();
+        };
+        let theme = Theme::current(cx);
+        div()
+            .id(format!("boss-request-row-{id}"))
+            .debug_selector(|| format!("boss-request-row-{id}"))
+            .tab_index(0)
+            .h(px(NavigationRow::STANDARD.height(self.state.ui_font_size)))
+            .w_full()
+            .pl(px(sidebar::SIDEBAR_GROUP_CHILD_PADDING - 2.0))
+            .pr(px(sidebar::SIDEBAR_ROW_PADDING))
+            .flex()
+            .items_center()
+            .gap(px(NavigationRow::AVATAR_GAP))
+            .rounded(px(9.0))
+            .cursor_pointer()
+            .sidebar_selection(&theme, true, false)
+            .on_activation(cx, move |this, _, cx| this.select_session(id, cx))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(NavigationRow::AVATAR))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon("icons/message-square.svg", 16.0, theme.text_secondary)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .ui_text(TextRole::RowTitle)
+                    .text_color(theme.text)
+                    .child(session.display_title().to_owned()),
+            )
+            .when_some(
+                self.session_status_indicator(session, &theme),
+                |row, status| row.child(Waku::sidebar_status_slot(status)),
+            )
+            .into_any_element()
+    }
+
     pub(in crate::app) fn render_boss_employee_row(
         &self,
         id: Uuid,

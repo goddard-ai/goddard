@@ -4920,6 +4920,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SetSkillsEnabled { .. } => "setSkillsEnabled",
         Command::TrashSkills { .. } => "trashSkills",
         Command::LoadTaskState => "loadTaskState",
+        Command::SetTaskCompletionRead { .. } => "setTaskCompletionRead",
         Command::SaveTaskState { .. } => "saveTaskState",
         Command::SaveLandingReceipt { .. } => "saveLandingReceipt",
         Command::ApplySidebarIntent { .. } => "applySidebarIntent",

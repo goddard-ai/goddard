@@ -1,1 +1,1 @@
-- Send follow-ups from a Boss request panel even after the request has finished.
+- Boss requests open in the main view and appear directly under Boss in the sidebar while selected. Use Back to return to Boss Chat, or send a follow-up from the request even after it finishes.

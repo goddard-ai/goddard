@@ -1,4 +1,6 @@
 use super::*;
+
+pub(super) type TaskReadVisit = (Uuid, TaskReadDelay, Option<Uuid>, gpui::Task<()>);
 use waku_protocol::transcript::TranscriptWindow;
 
 const SESSION_NAVIGATION_WAIT: Duration = Duration::from_millis(100);
@@ -1141,6 +1143,7 @@ impl Waku {
                 .find(|session| session.id == session_id && session.archived_at.is_some())
                 .is_some_and(|session| {
                     !self.session_is_employee(session)
+                        && !self.boss_ui.request_sessions.contains(&session.id)
                         && !self.session_is_retired_boss_chat(session)
                 });
         if visit_restores {
@@ -1659,20 +1662,22 @@ impl Waku {
             .into_iter()
             .enumerate()
         {
+            let visit = visible.and_then(|id| {
+                let session = self
+                    .state
+                    .sessions
+                    .iter()
+                    .find(|session| session.id == id && session.detail_loaded)?;
+                Some((id, delay, Self::viewable_task_completion(session)))
+            });
             if self.task_read_visits[slot]
                 .as_ref()
-                .map(|(id, delay, _)| (*id, *delay))
-                == visible.map(|id| (id, delay))
+                .map(|(id, delay, turn, _)| (*id, *delay, *turn))
+                == visit
             {
                 continue;
             }
-            let visible = visible.filter(|id| {
-                self.state
-                    .sessions
-                    .iter()
-                    .any(|session| session.id == *id && session.detail_loaded)
-            });
-            self.task_read_visits[slot] = visible.map(|id| {
+            self.task_read_visits[slot] = visit.map(|(id, delay, turn)| {
                 let task = cx.spawn(async move |waku, cx| {
                     cx.background_executor().timer(delay.duration()).await;
                     let _ = handle.update(cx, |_, window, cx| {
@@ -1680,7 +1685,9 @@ impl Waku {
                             if waku.visible_task_read_sessions(window)[slot] == Some(id)
                                 && waku.state.task_read_delay == delay
                                 && waku.state.sessions.iter().any(|session| {
-                                    session.id == id && session.detail_loaded
+                                    session.id == id
+                                        && session.detail_loaded
+                                        && Self::viewable_task_completion(session) == turn
                                 })
                             {
                                 waku.weekly.view(id);
@@ -1689,17 +1696,129 @@ impl Waku {
                         });
                     });
                 });
-                (id, delay, task)
+                (id, delay, turn, task)
             });
         }
     }
 
     pub(super) fn clear_task_unread(&mut self, id: Uuid, cx: &mut Context<Self>) {
         self.mark_employee_viewed_for_session(id, cx);
-        if self.state.unseen_completions.remove(&id).is_some() {
-            self.save();
+        let has_unseen_reply = self
+            .state
+            .sessions
+            .iter()
+            .find(|session| session.id == id)
+            .is_some_and(|session| {
+                session.task_completion.is_some()
+                    && Self::viewable_task_completion(session).is_none()
+            });
+        if has_unseen_reply {
+            return;
+        }
+        let queued = self.queue_task_completion_read(id, true, true, cx);
+        if self.state.unseen_completions.remove(&id).is_some() || queued {
+            if let Err(error) = self.store.defer_app_state(&self.state) {
+                eprintln!("could not save task read state: {error}");
+            }
             cx.notify();
         }
+    }
+
+    fn viewable_task_completion(session: &AgentSession) -> Option<Uuid> {
+        let completion = session.task_completion?;
+        let index = session
+            .turns
+            .binary_search_by_key(&completion.turn_count, |turn| turn.turn_count)
+            .ok()?;
+        let turn = &session.turns[index];
+        (turn.id == completion.turn_id
+            && matches!(turn.status, TurnStatus::Completed | TurnStatus::Failed))
+        .then_some(turn.id)
+    }
+
+    fn queue_task_completion_read(
+        &mut self,
+        id: Uuid,
+        read: bool,
+        require_detail: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(session) = self.state.sessions.iter().find(|session| session.id == id) else {
+            return false;
+        };
+        if session.incognito || session.boss_managed || self.friend_sessions.contains_key(&id) {
+            return false;
+        }
+        let turn_id = if session.task_completion.is_some() {
+            if require_detail {
+                Self::viewable_task_completion(session)
+            } else {
+                session.task_completion.map(|completion| completion.turn_id)
+            }
+        } else if self.state.unseen_completions.contains_key(&id) {
+            session
+                .latest_readable_completion()
+                .map(|completion| completion.turn_id)
+        } else {
+            None
+        };
+        let Some(turn_id) = turn_id else { return false };
+        let pending = waku_client::persistence::PendingTaskCompletionRead { turn_id, read };
+        let previous = self.state.pending_task_completion_reads.get(&id).copied();
+        if previous == Some(pending)
+            || (previous.is_none() && read && session.seen_task_completion == Some(turn_id))
+        {
+            return false;
+        }
+        self.state.pending_task_completion_reads.insert(id, pending);
+        self.send_task_completion_read(id, cx);
+        true
+    }
+
+    pub(super) fn send_task_completion_read(&mut self, id: Uuid, cx: &mut Context<Self>) {
+        let Some(change) = self.state.pending_task_completion_reads.get(&id).copied() else {
+            return;
+        };
+        let Some(daemon) = self
+            .daemon_for_session(id)
+            .filter(|daemon| daemon.is_connected())
+        else {
+            return;
+        };
+        if !self.task_completion_read_writes.insert(id) {
+            return;
+        }
+        let client = daemon.client();
+        cx.spawn(async move |waku, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    client.request(
+                        id,
+                        Uuid::nil(),
+                        waku_client::Command::SetTaskCompletionRead {
+                            turn_id: change.turn_id,
+                            read: change.read,
+                        },
+                    )
+                })
+                .await;
+            let _ = waku.update(cx, |waku, cx| {
+                waku.task_completion_read_writes.remove(&id);
+                if !matches!(result, Ok(waku_client::ResponsePayload::Ack)) {
+                    return;
+                }
+                if waku.state.pending_task_completion_reads.get(&id) == Some(&change) {
+                    waku.state.pending_task_completion_reads.remove(&id);
+                    if let Err(error) = waku.store.defer_app_state(&waku.state) {
+                        eprintln!("could not save task read acknowledgement: {error}");
+                    }
+                } else {
+                    waku.send_task_completion_read(id, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn record_selected_session_attention(&mut self, session_changed: bool) -> bool {
@@ -4393,10 +4512,20 @@ impl Waku {
         // On the Projects page the destination is the project on screen,
         // not the session the page covers — the page keeps it selected
         // underneath like every other page does.
-        let current_project = self
+        let project_id = self
             .projects_page
             .or(self.focused_project_id())
-            .or(self.state.selected_project)
+            .or(self.state.selected_project);
+        self.open_new_task_for_project(project_id, window, cx);
+    }
+
+    pub(super) fn open_new_task_for_project(
+        &mut self,
+        project_id: Option<Uuid>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current_project = project_id
             .and_then(|id| self.state.projects.iter().find(|project| project.id == id))
             .map(|project| (project.id, project.is_projectless()));
         match current_project {
@@ -5434,6 +5563,7 @@ impl Waku {
         self.state
             .unseen_completions
             .insert(session_id, unix_time());
+        self.queue_task_completion_read(session_id, false, false, cx);
         self.save();
         cx.notify();
         true
@@ -5444,6 +5574,10 @@ impl Waku {
     pub(super) fn mark_all_sessions_read(&mut self, cx: &mut Context<Self>) {
         if self.state.unseen_completions.is_empty() {
             return;
+        }
+        let unseen: Vec<_> = self.state.unseen_completions.keys().copied().collect();
+        for id in unseen {
+            self.queue_task_completion_read(id, true, false, cx);
         }
         self.state.unseen_completions.clear();
         self.sweep_visited.clear();
