@@ -1,7 +1,8 @@
-import type { CustomCommand, CustomCommandIcon, WakuClient } from '@waku/client'
+import type { CustomCommand, WakuClient } from '@waku/client'
 import { Input, TextArea } from 'one/ui'
 import { useEffect, useRef, useState } from 'react'
 import { createButton } from 'onyxia/pandacss'
+import { commandIconNames } from './command-icon-names'
 import { commandIcons } from './command-icons'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import {
@@ -11,46 +12,6 @@ import {
   loadCustomCommands,
 } from './custom-commands'
 import styles from './custom-commands-page.style'
-
-const icons: CustomCommandIcon[] = [
-  'terminal',
-  'command',
-  'zap',
-  'wrench',
-  'gauge',
-  'package',
-  'git_branch',
-  'git_hub',
-  'folder',
-  'file',
-  'search',
-  'globe',
-  'server',
-  'cloud_upload',
-  'download',
-  'bot',
-  'sparkle',
-  'star',
-  'target',
-  'queue',
-  'compose',
-  'chart',
-  'refresh',
-  'archive',
-  'bug',
-  'languages',
-  'database',
-  'circle_check',
-  'beaker',
-  'git_merge',
-  'eye',
-  'pencil',
-  'folder_search',
-  'file_text',
-  'lock',
-  'fork',
-  'brain',
-]
 
 type Edit = { fromPalette?: boolean; original: CustomCommand | null; draft: CustomCommand }
 
@@ -202,11 +163,11 @@ function CommandEditor({ locale, edit, pending, update, save, cancel }: Props & 
             disabled={pending}
             value={draft.icon}
             onChange={(event) => {
-              const icon = icons.find((item) => item === event.target.value)
+              const icon = commandIconNames.find((item) => item === event.target.value)
               if (icon) update({ icon })
             }}
           >
-            {icons.map((icon) => (
+            {commandIconNames.map((icon) => (
               <option key={icon} value={icon}>
                 {icon.replaceAll('_', ' ')}
               </option>

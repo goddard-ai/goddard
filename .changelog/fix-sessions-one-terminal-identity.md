@@ -1,0 +1,1 @@
+- In the One desktop preview, restored command tabs keep their icons and remote command names without saving scripts in the terminal layout.

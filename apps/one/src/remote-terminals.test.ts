@@ -311,6 +311,38 @@ test('a remote code block runs in a new task-root pane and its script is never p
   expect(restored.restore(pane.id, '/repo', owner, [])).toBe(false)
 })
 
+test('restored remote commands keep their name and icon without saving live output or script fallback', () => {
+  const dock = remoteDock({}, 'task', '/repo')
+  const command = {
+    id: crypto.randomUUID(), icon: 'git_hub' as const, name: '  Check  ',
+    shell: '/private/shell', script: 'echo private-script', close_on_success: true,
+  }
+  const named = dock.runSavedCommand(command)!
+  const unnamed = dock.runSavedCommand({ ...command, id: crypto.randomUUID(), name: null })!
+  named.started = unnamed.started = true
+  dock.commandPreview(named.id)!.text = 'private-output'
+  unnamed.title = 'dynamic-title'
+  let raw = ''
+  const storage = {
+    getItem: () => raw || null,
+    setItem: (_key: string, value: string) => { raw = value },
+  } as Storage
+  dock.saveLayout(storage, 'transport')
+  for (const text of ['private-output', 'private-script', '/private/shell', 'dynamic-title', command.id])
+    expect(raw).not.toContain(text)
+  for (let i = 0; i < 2; i++) {
+    const next = remoteDock({}, 'task', '/repo')
+    next.restoreLayout(storage, 'transport')
+    expect(next.state.panes.map(item => item.title)).toEqual(['Check', 'Terminal'])
+    for (const pane of next.state.panes) {
+      expect(pane).toMatchObject({ commandIcon: 'git_hub', commandTerminal: true, started: true })
+      expect(pane.command).toBeUndefined()
+      expect(next.finishCommand(pane.id, 0)).toBeUndefined()
+    }
+    next.saveLayout(storage, 'transport')
+  }
+})
+
 test('splitting a secondary pane uses its geometry and the anchor shell directory', () => {
   const dock = remoteDock({}, 'task', '/repo')
   dock.open()

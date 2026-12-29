@@ -1,4 +1,5 @@
 import type { proxy } from 'onyxia/valtio'
+import { commandIconNames } from './command-icon-names'
 import type { CustomCommand } from '@waku/client'
 import { paneLimit, type PaneTree } from './terminal-panes'
 import type { DetachedTerminalReason } from './terminal-ownership'
@@ -34,6 +35,8 @@ export type DesktopTerminal = {
   launchDirectory?: string
   command?: CustomCommand
   commandTerminal?: boolean
+  /** Restored command tabs carry display metadata only, never a launch definition. */
+  commandIcon?: CustomCommand['icon']
   backgroundCommand?: boolean
   commandPreview?: ReturnType<typeof proxy<{ text: string }>>
   syncCommand?: boolean
@@ -192,6 +195,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       resume,
       command,
       commandTerminal,
+      commandIcon,
     }) => ({
       id,
       // Older readers require cwd. Never let them launch a remote path locally.
@@ -202,6 +206,7 @@ export function encodeTerminalLayout(layout: Layout, sessions: readonly Owner[])
       openedAt,
       directory: shell.workingDirectory,
       commandTerminal: command || commandTerminal ? true : undefined,
+      commandIcon: command?.icon ?? (commandTerminal ? commandIcon : undefined),
       scrollbackId: scrollbackId ?? id,
       legacyScrollbackId: resume ? legacyScrollbackId : undefined,
       deferred,
@@ -292,6 +297,10 @@ export function readTerminalLayout(
       exited: false,
       resume: true,
       commandTerminal: item.commandTerminal === true ? true : undefined,
+      commandIcon:
+        item.commandTerminal === true && commandIconNames.includes(item.commandIcon)
+          ? item.commandIcon
+          : undefined,
       scrollbackId: validId(item.scrollbackId) ? item.scrollbackId : item.id,
       deferred: item.deferred === true,
       legacyScrollbackId:

@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url'
 import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type McpServerSetting, type Project, type QueuedMessage } from '@waku/client'
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
+import { readTerminalLayout, writeTerminalLayout } from '../src/terminal-layout'
 import { remoteDock } from '../src/remote-terminals'
 import { changeCustomCommand, launchSavedCommand, loadCustomCommands } from '../src/custom-commands'
 import { classifyComposerPaste } from '../src/composer-paste'
@@ -2128,8 +2129,18 @@ async function checkRemoteCodeBlock(
     if (replacement === client) throw new Error('The remote connection was not replaced.')
     const retained = remoteDock(identity, owner, cwd).state.panes.find((item) => item.id === pane.id)
     if (!retained?.started) throw new Error('The command pane lost its reattachment state.')
+    // Rebuild the dock as a fresh app process would. A live pane can retain
+    // the script in memory, but its persisted counterpart must only resume.
+    const storage = fixtureStorage()
+    dock.saveLayout(storage, 'remote')
+    const restored = remoteDock({}, owner, cwd)
+    restored.restoreLayout(storage, 'remote')
+    const tab = restored.state.panes.find(item => item.id === pane.id)
+    if (!tab?.started || !tab.commandTerminal || tab.command || tab.commandIcon !== command.icon ||
+        tab.title !== command.name)
+      throw new Error('The restored remote command lost its display identity or retained a script.')
     const resumed = new TerminalSession(
-      replacement, retained.id, owner, retained.cwd, events, retained.started, retained.command,
+      replacement, tab.id, owner, tab.cwd, events, tab.started, tab.command,
     )
     active = resumed
     await resumed.open(80, 24)
@@ -2670,7 +2681,20 @@ async function checkCommandTerminal(client: WakuClient, owner: string) {
     if (error || await readFile(proof, 'utf8') !== 'ran\n')
       throw new Error(error ?? 'The code block did not run in Bash at the expected directory.')
     terminal.detach()
-    const resumed = new TerminalSession(client, id, owner, cwd, events, true, savedCommand)
+    const storage = fixtureStorage()
+    const owners = [{ id: owner }]
+    writeTerminalLayout(storage, 'local', {
+      terminals: [{
+        id, owner, cwd, command: savedCommand, customTitle: edited.name,
+        title: 'Terminal', shell: initialTerminalShell(cwd, true), error: null, exited: false,
+      }],
+      groups: [], selected: id, expanded: true,
+    }, owners)
+    const [tab] = readTerminalLayout(storage, 'local', owners, () => false).terminals
+    if (!tab?.resume || !tab.commandTerminal || tab.command || tab.commandIcon !== edited.icon ||
+        tab.customTitle !== edited.name)
+      throw new Error('The restored local command lost its display identity or retained a script.')
+    const resumed = new TerminalSession(client, tab.id, tab.owner, tab.cwd, events, tab.resume, tab.command)
     try {
       await resumed.open(80, 24)
       await resumed.write(new TextEncoder().encode('touch resumed\n'))
@@ -2937,13 +2961,23 @@ async function runSmoke() {
     const client = await connect(daemon)
     await checkTerminal(client)
     await checkCommandTerminal(client, crypto.randomUUID())
+    let link = await connect(daemon)
+    try {
+      await checkRemoteCodeBlock(link, {}, crypto.randomUUID(), data, async () => {
+        link.disconnect()
+        link = await connect(daemon)
+        return link
+      })
+    } finally {
+      link.disconnect()
+    }
     await checkInterruptedTerminalReplay(client, data)
     await checkTerminalExit(client)
     await checkProjectScriptTerminal(client, repository)
     await checkProjectRemoval(client, repository)
     client.disconnect()
     await daemon.stop()
-    console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, custom command editing and execution, project scripts and catalog removal checks.')
+    console.log('Bundled daemon passed terminal resize, interrupted and oversized replay, reconnect, checkout, close, final output, custom command editing and execution, local and remote command layout restore, project scripts and catalog removal checks.')
     return
   }
   if (gitOnly) {

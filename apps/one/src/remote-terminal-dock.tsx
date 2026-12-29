@@ -190,7 +190,8 @@ export function RemoteTerminalDock({
   function reportTabs(reveal = false) {
     if (!syncTabs) return
     const rows = terminalRows(state.panes, state.groups).map(({ anchor, members }) => ({
-      id: anchor.id, label: anchor.title, commandIcon: anchor.command?.icon, members: members.map(item => item.id),
+      id: anchor.id, label: anchor.title,
+      commandIcon: anchor.command?.icon ?? anchor.commandIcon, members: members.map(item => item.id),
     }))
     syncTabs(rows, state.visible ? state.selected : null, reveal)
   }
@@ -435,7 +436,7 @@ export function RemoteTerminalDock({
                     else if (armed.id === id) setArmed({ id: '', deadline: 0 })
                   }}
                   onTitle={(title) => {
-                    pane.title = pane.command?.name?.trim() || title.trim() || 'Terminal'
+                    pane.title = pane.customTitle || title.trim() || 'Terminal'
                   }}
                   onShellEvent={(event) => {
                     pane.shell = applyTerminalShellEvent(pane.shell, event)

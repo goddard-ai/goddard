@@ -23,6 +23,8 @@ type Pane = {
   command?: CustomCommand
   backgroundCommand?: boolean
   commandTerminal?: boolean
+  commandIcon?: DesktopTerminal['commandIcon']
+  customTitle?: string
   title: string
   closing: boolean
   started: boolean
@@ -60,7 +62,9 @@ function createDock(owner: string, cwd: string) {
         cwd: item.shell.workingDirectory,
         scrollbackId: item.scrollbackId,
         commandTerminal: item.commandTerminal,
-        title: 'Terminal',
+        commandIcon: item.commandIcon,
+        customTitle: item.customTitle,
+        title: item.customTitle || 'Terminal',
         closing: false,
         started: true,
         exited: false,
@@ -117,7 +121,8 @@ function createDock(owner: string, cwd: string) {
       cwd: directory,
       command,
       backgroundCommand: background,
-      title: command?.name || 'Terminal',
+      customTitle: command?.name?.trim() || undefined,
+      title: command?.name?.trim() || 'Terminal',
       closing: false,
       started: false,
       exited: false,

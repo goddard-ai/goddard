@@ -93,6 +93,50 @@ test('terminal opening time survives a layout restart without persisting command
   expect(restored.openedAt).toBe(a.openedAt)
   expect(restored.commandStartedAt).toBeUndefined()
 })
+
+test('command tabs retain only presentation metadata across repeated layout restores', () => {
+  const { storage, a, save, read } = fixture()
+  a.command = {
+    id: crypto.randomUUID(), icon: 'git_branch', name: 'Build', shell: '/custom/bash',
+    script: 'echo private-script', close_on_success: true, created_by_task: 'author-task',
+  }
+  a.backgroundCommand = true
+  save()
+  const key = storage.key(0)!
+  const encoded = storage.getItem(key)!
+  for (const text of [a.command.id, '/custom/bash', 'private-script', 'author-task', 'close_on_success'])
+    expect(encoded).not.toContain(text)
+  const restored = read()
+  expect(restored.terminals[0]).toMatchObject({
+    commandTerminal: true, commandIcon: 'git_branch', customTitle: 'Build', resume: true,
+  })
+  expect(restored.terminals[0]?.command).toBeUndefined()
+  expect(restored.terminals[0]?.backgroundCommand).toBeUndefined()
+  writeTerminalLayout(storage, 'local', restored, owners)
+  expect(read().terminals[0]?.commandIcon).toBe('git_branch')
+})
+
+test('legacy and invalid icon metadata never turn a saved pane into an executable command', () => {
+  const { storage, save, read } = fixture()
+  save()
+  const key = storage.key(0)!
+  const layout = JSON.parse(storage.getItem(key)!)
+  layout.terminals[0].commandTerminal = true
+  layout.terminals[1].commandIcon = 'zap'
+  Object.assign(layout.terminals[2], {
+    commandTerminal: true, commandIcon: 'constructor', command: { script: 'ignored' },
+  })
+  storage.setItem(key, JSON.stringify(layout))
+  const restored = read()
+  expect(restored.readOnly).toBeFalsy()
+  expect(restored.terminals.map(item => item.commandTerminal)).toEqual([true, undefined, true])
+  for (const item of restored.terminals) {
+    expect(item.commandIcon).toBeUndefined()
+    expect(item.command).toBeUndefined()
+    expect(item.resume).toBe(true)
+  }
+})
+
 test('a saved split keeps panes from different tasks and checkouts', () => {
   const { a, b, layout, save, read } = fixture()
   b.owner = undefined

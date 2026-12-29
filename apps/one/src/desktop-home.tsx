@@ -6619,7 +6619,8 @@ function DesktopWorkspace() {
     const rows = sidebarTerminals.filter(({ anchor }) =>
       anchor.owner === selectedTaskId && !anchor.detached && anchor.cwd === gitCwd,
     ).map(({ anchor, members }) => ({
-      id: anchor.id, label: anchor.customTitle || anchor.title, commandIcon: anchor.command?.icon, members: members.map(item => item.id),
+      id: anchor.id, label: anchor.customTitle || anchor.title,
+      commandIcon: anchor.command?.icon ?? anchor.commandIcon, members: members.map(item => item.id),
     }))
     const selected = terminalPanelVisible ? terminalByTask[selectedTaskId] : null
     const requested = terminalRequest.current === pageScope && !!selected
