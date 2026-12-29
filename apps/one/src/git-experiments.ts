@@ -11,6 +11,7 @@ const gitCardsByField = {
   sidebarPullRequests: 'github_task_pull_requests',
   githubBrowser: 'github_browser',
   githubInbox: 'github_inbox',
+  githubActivity: 'github_activity',
   projectsPage: 'projects_page',
 } as const
 

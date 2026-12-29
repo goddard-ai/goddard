@@ -1024,6 +1024,16 @@
     "ja": "GitHub 通知を受け取り、未読・完了済みのスレッドを管理して、プルリクエストを担当するタスクに戻れます。",
     "zh-CN": "接收 GitHub 通知，管理未读和已完成的话题，并返回拥有某个拉取请求的任务。"
   },
+  "experiments.github_activity_title": {
+    "en": "Repository activity",
+    "ja": "リポジトリのアクティビティ",
+    "zh-CN": "仓库活动"
+  },
+  "experiments.github_activity_description": {
+    "en": "Browse releases and workflow runs, including run details and logs, on the Projects page.",
+    "ja": "Projects ページで、実行の詳細やログを含むリリースとワークフロー実行を確認できます。",
+    "zh-CN": "在“项目”页面浏览发布版本和工作流运行，包括运行详情和日志。"
+  },
   "projects.no_enabled_tabs": {
     "en": "Enable Issues & pull requests, Repository activity, or Dev review in Settings → Experiments.",
     "ja": "設定 → 実験で「Issue とプルリクエスト」「リポジトリのアクティビティ」「開発レビュー」のいずれかを有効にしてください。",
@@ -3024,10 +3034,80 @@
     "ja": "%{path} に移動しました",
     "zh-CN": "已重新定位到 %{path}"
   },
+  "activity.tab": {
+    "en": "Activity",
+    "ja": "アクティビティ",
+    "zh-CN": "活动"
+  },
+  "activity.filter": {
+    "en": "Filter activity",
+    "ja": "アクティビティを絞り込み",
+    "zh-CN": "筛选活动"
+  },
+  "activity.releases": {
+    "en": "Releases",
+    "ja": "リリース",
+    "zh-CN": "发布版本"
+  },
+  "activity.runs": {
+    "en": "Runs",
+    "ja": "実行",
+    "zh-CN": "运行记录"
+  },
+  "activity.details": {
+    "en": "Details",
+    "ja": "詳細",
+    "zh-CN": "详情"
+  },
   "activity.loading": {
     "en": "Loading…",
     "ja": "読み込み中…",
     "zh-CN": "正在加载…"
+  },
+  "activity.unavailable": {
+    "en": "Could not load from GitHub. Check your connection and gh sign-in, then refresh.",
+    "ja": "GitHub から読み込めません。接続と gh の認証を確認して更新してください。",
+    "zh-CN": "无法从 GitHub 加载。请检查连接和 gh 登录状态，然后刷新。"
+  },
+  "activity.no_releases": {
+    "en": "No releases found",
+    "ja": "リリースがありません",
+    "zh-CN": "没有发布版本"
+  },
+  "activity.no_runs": {
+    "en": "No runs found",
+    "ja": "実行がありません",
+    "zh-CN": "没有运行记录"
+  },
+  "activity.draft": {
+    "en": "Draft",
+    "ja": "下書き",
+    "zh-CN": "草稿"
+  },
+  "activity.prerelease": {
+    "en": "Prerelease",
+    "ja": "プレリリース",
+    "zh-CN": "预发布"
+  },
+  "activity.failed_log": {
+    "en": "Failed log",
+    "ja": "失敗したログ",
+    "zh-CN": "失败日志"
+  },
+  "activity.assets": {
+    "en": "Assets",
+    "ja": "アセット",
+    "zh-CN": "附件"
+  },
+  "activity.log_unavailable": {
+    "en": "Failed log unavailable",
+    "ja": "失敗したログを取得できません",
+    "zh-CN": "无法获取失败日志"
+  },
+  "activity.truncated": {
+    "en": "More content was omitted from this view.",
+    "ja": "この表示では残りの内容を省略しました。",
+    "zh-CN": "此视图省略了剩余内容。"
   },
   "projects.tab_worktrees": {
     "en": "Worktrees",

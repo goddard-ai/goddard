@@ -10,6 +10,7 @@ import { desktopLocale, type DesktopLocale } from './desktop-language'
 import { FileManager, ProcessInfo, NSLocale } from 'one/macos/Foundation'
 import { legacyTerminalPreferences, type TerminalPreferences } from './terminal-settings'
 import { terminalFont } from './terminal-font'
+import { activityEnabled } from './github-activity'
 import { githubBrowserEnabled } from './git-branch-pulls'
 import { githubReferencesEnabled } from './github-reference-preference'
 
@@ -64,6 +65,7 @@ export function readMacDesktopPreferences(): {
   githubInbox: boolean
   githubReferences: boolean
   githubBrowser: boolean
+  githubActivity: boolean
   dormantAfterDays: number | null
 } {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
@@ -118,6 +120,7 @@ export function readMacDesktopPreferences(): {
     githubInbox: false,
     githubReferences: development,
     githubBrowser: development,
+    githubActivity: development,
     dormantAfterDays: 7 as number | null,
   }
   const directory = daemonSettingsDirectory()
@@ -186,6 +189,7 @@ export function readMacDesktopPreferences(): {
       github_inbox_enabled?: unknown
       github_references_enabled?: unknown
       github_browser_enabled?: unknown
+      github_activity_enabled?: unknown
       dormant_after_days?: unknown
       sidebar_day_start_hour?: unknown
     }
@@ -274,6 +278,7 @@ export function readMacDesktopPreferences(): {
           : value.github_enabled === true,
       githubReferences: githubReferencesEnabled(value, development),
       githubBrowser: githubBrowserEnabled(value, development),
+      githubActivity: activityEnabled(value, development),
       sidebarDraftPreviewColor:
         value.sidebar_draft_preview_color === 'accent' ||
         value.sidebar_draft_preview_color === 'loud'

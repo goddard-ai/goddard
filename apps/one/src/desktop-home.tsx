@@ -563,6 +563,7 @@ function DesktopWorkspace() {
     githubInbox: false,
     githubReferences: false,
     githubBrowser: false,
+    githubActivity: false,
     dormantAfterDays: 7 as number | null,
   })
   const [defaults] = useState(() => routingDefaults(desktopPreferencesOwner))
@@ -8064,7 +8065,7 @@ function DesktopWorkspace() {
       </SidebarOptionProvider>}
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
-        <GithubProjects browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+        <GithubProjects activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
           close={closeGithubPage}

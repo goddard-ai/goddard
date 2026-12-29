@@ -54,7 +54,7 @@ export function githubBrowser(client: WakuClient, cwd: string, query: WorkItemQu
     generation++
     state.refreshing = false
   }
-  async function refresh() {
+  async function refresh(browsing = true) {
     if (!client.connected) return cancel()
     const version = ++generation
     const { query, repository } = state
@@ -65,8 +65,8 @@ export function githubBrowser(client: WakuClient, cwd: string, query: WorkItemQu
       repository?.repo || repository?.availability === 'ready'
         ? repository
         : resolveRepository(client, cwd),
-      readRepositoryPulls(client, cwd, query),
-      readIssues(client, cwd, query),
+      browsing ? readRepositoryPulls(client, cwd, query) : undefined,
+      browsing ? readIssues(client, cwd, query) : undefined,
     ])
     if (generation !== version) return
     state.refreshing = false
