@@ -4,8 +4,9 @@ import { desktopTheme, previewTheme, type appearanceRows } from './appearance-se
 import { PickerIcon } from './picker-icon'
 import styles from './appearance-menu.style'
 import menu from './desktop-home.style'
+import type { sidebarSettings } from './display-preferences'
 
-type Row = ReturnType<typeof appearanceRows>[number]
+type Row = ReturnType<typeof appearanceRows>[number] | ReturnType<typeof sidebarSettings>[number]
 export function AppearanceMenu({
   row,
   value,
@@ -37,7 +38,8 @@ export function AppearanceMenu({
       <Menu.Trigger
         aria-label={label + ' ' + selected}
         className={styles.trigger}
-        data-wide={slot === 'light' || slot === 'dark'}
+        data-wide={slot === 'light' || slot === 'dark' || field === 'sidebarDraftPreviewColor'}
+        data-day={field === 'sidebarDayStartHour'}
       >
         {selected}
         <svg

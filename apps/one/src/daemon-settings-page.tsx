@@ -18,6 +18,8 @@ import { jevValues, jevMatches, saveJev, type JevEdit, type JevValues } from './
 import type { RoutingMode } from './routing-defaults'
 import { AccessIcon } from './workspace-keyboard-picker'
 import { useSnapshot } from 'onyxia/valtio'
+import { sidebarSettings, type DisplayPreferences } from './display-preferences'
+import { commandIcons } from './command-icons'
 import { AppearanceMenu } from './appearance-menu'
 import { appearanceIcons } from './appearance-icons'
 import { appearanceRows, desktopTheme, saveTheme, type AppearanceField } from './appearance-settings'
@@ -294,6 +296,8 @@ export function DaemonSettingsPage({
   preferencesOwner,
   notificationPreferences,
   changeNotificationPreference,
+  displayPreferences,
+  changeDisplayPreference,
   workspacePreferences,
   changeWorkspacePreference,
   gitPreferences,
@@ -322,6 +326,8 @@ export function DaemonSettingsPage({
   preferencesOwner: string
   notificationPreferences: TaskNotificationPreferences
   changeNotificationPreference(edit: NotificationEdit): boolean
+  displayPreferences: DisplayPreferences
+  changeDisplayPreference(field: keyof DisplayPreferences, value: string): void
   workspacePreferences: WorkspacePreferences
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
   gitPreferences: GitPreferences
@@ -435,15 +441,23 @@ export function DaemonSettingsPage({
   const fonts = useSnapshot(desktopFonts)
   const { terminalFontSize } = fonts
   const { saved: theme } = useSnapshot(desktopTheme)
-  const appearance = appearanceRows(locale, query, fonts)
-  const [appearanceError, setAppearanceError] = useState<{ field: AppearanceField; value: string } | null>(null)
-  function changeAppearance(field: AppearanceField, value: string) {
+  const sidebarRows = sidebarSettings(locale, query)
+  const appearance = appearanceRows(locale, query, fonts, displayPreferences.sidebarComposerDrafts)
+  type SettingField = AppearanceField | keyof DisplayPreferences
+  const [appearanceError, setAppearanceError] = useState<{ field: SettingField; value: string } | null>(null)
+  function changeAppearance(field: SettingField, value: string) {
     try {
       if (field === 'mode' || field === 'light' || field === 'dark')
         saveTheme(preferencesOwner, field, value, localStorage)
       else if (field === 'accent') {
         if (!changeWorkspacePreference({ accent: value === 'true' })) throw new Error()
-      } else setDesktopFontSize(field, Number(value))
+      } else if (field === 'uiFontSize' || field === 'codeFontSize' || field === 'terminalFontSize')
+        setDesktopFontSize(field, Number(value))
+      else {
+        changeDisplayPreference(field, value)
+        // A search in the previous language can hide the picker after the switch.
+        if (field === 'language' && query.trim()) visit('appearance')
+      }
       setAppearanceError(previous => previous?.field === field ? null : previous)
     } catch {
       setAppearanceError({ field, value })
@@ -480,7 +494,7 @@ export function DaemonSettingsPage({
   const archiveVisible = query.trim().toLowerCase().split(/\s+/).every(term => archiveTerms.includes(term))
   const commands = useCommandSettings(client?.connected && (page === 'commands' || !!query.trim()) ? client : null, locale, query,
     initial.page === 'commands' && initial.add ? close : undefined)
-  const pages = { appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -489,8 +503,8 @@ export function DaemonSettingsPage({
   const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
     general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
-    jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
-    archived, integrations: integrationTitle, daemon: 'Daemon', experiments: 'Experiments',
+    jev: desktopText(locale, 'settings.jev'), friends: desktopText(locale, 'settings.friends'), computer: desktopText(locale, 'settings.computer_use'),
+    archived, integrations: integrationTitle, daemon: desktopText(locale, 'settings.daemon'), experiments: desktopText(locale, 'settings.experiments'),
   }
   const showProviders = shows('providers')
   const waitingForPage = !!client && !switches.values && !switches.failed &&
@@ -545,6 +559,7 @@ export function DaemonSettingsPage({
     if (!searching && source !== 'setting') break
     const belongs = (row: { label: string; description?: string }, group?: string) =>
       settingSource(terms, row, group) === source
+    const sidebarCards = sidebarRows.filter(row => belongs(row, sessions))
     const mode = workspace.mode && belongs(workspace.mode, sessions) ? workspace.mode : null
     const base = workspace.base && belongs(workspace.base, gitGroup) ? workspace.base : null
     const sync = workspace.sync && belongs(workspace.sync, gitGroup) ? workspace.sync : null
@@ -553,16 +568,16 @@ export function DaemonSettingsPage({
       .map((group) => group.filter((row) => belongs(row, notificationGroup)))
       .filter((group) => group.length)
     const hasGit = !!base || !!sync || gitRows.length > 0
-    if (shows('general') && (mode || hasGit || cards.length))
+    if (shows('general') && (mode || sidebarCards.length || hasGit || cards.length))
       add(
         'general',
         source,
         <>
-          {mode && (
+          {(mode || sidebarCards.length > 0) && (
             <section className={styles.group}>
               <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_sessions')}</h2>
               <div className={styles.cards}>
-                <SwitchCard
+                {mode && <SwitchCard
                   label={mode.label}
                   description={mode.description}
                   icon="M3 5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
@@ -585,7 +600,26 @@ export function DaemonSettingsPage({
                       ))}
                     </select>
                   }
-                />
+                />}
+                {sidebarCards.map(row => {
+                  const { field, label, description } = row
+                  const failed = appearanceError?.field === field ? appearanceError : null
+                  return <SwitchCard
+                    key={field}
+                    label={label}
+                    description={description}
+                    icon={field === 'sidebarDayStartHour' ? appearanceIcons.hourglass(16)
+                      : field === 'sidebarComposerDrafts' ? commandIcons.compose(16) : commandIcons.fork(16)}
+                    retry={failed ? () => changeAppearance(field, failed.value) : undefined}
+                    error={desktopText(locale, 'common.retry')}
+                    enabled={!!displayPreferences[field]}
+                    toggle={() => changeAppearance(field, String(!displayPreferences[field]))}
+                    control={field === 'sidebarDayStartHour' ? (
+                      <AppearanceMenu row={row} value={String(displayPreferences[field])}
+                        change={value => changeAppearance(field, value)} />
+                    ) : undefined}
+                  />
+                })}
               </div>
             </section>
           )}
@@ -681,7 +715,7 @@ export function DaemonSettingsPage({
               key={field}
               label={label}
               description={description}
-              icon={appearanceIcons[icon](16)}
+              icon={icon === 'languages' ? commandIcons.languages(16) : appearanceIcons[icon](16)}
               retry={failed ? () => changeAppearance(field, failed.value) : undefined}
               error={desktopText(locale, 'common.retry')}
               enabled={workspacePreferences.accent}
@@ -690,7 +724,8 @@ export function DaemonSettingsPage({
                 <AppearanceMenu
                   row={row}
                   value={field === 'mode' || field === 'light' || field === 'dark'
-                    ? theme[field] : String(fonts[field])}
+                    ? theme[field] : field === 'language' || field === 'sidebarDraftPreviewColor'
+                      ? displayPreferences[field] : String(fonts[field])}
                   change={value => changeAppearance(field, value)}
                 />
               )}
@@ -1167,12 +1202,12 @@ export function DaemonSettingsPage({
               >
                 <path d="M20 12H4m7-7-7 7 7 7" />
               </svg>
-              Back
+              {desktopText(locale, 'settings.back')}
             </AlertDialog.Close>
             <Input
-              aria-label="Search Settings"
+              aria-label={desktopText(locale, 'settings.search')}
               className={styles.search}
-              placeholder="Search Settings"
+              placeholder={desktopText(locale, 'settings.search')}
               value={query}
               onValueChange={value => {
                 if (!searching && value.trim()) beforeSearch.current = content.current?.scrollTop ?? 0
@@ -1191,7 +1226,7 @@ export function DaemonSettingsPage({
           <div ref={content} className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={searching ? styles.searchTitle : styles.title}>
-                {active ? labels[active] : 'Search Settings'}
+                {active ? labels[active] : desktopText(locale, 'settings.search')}
               </AlertDialog.Title>
               {ordered.map(({ page: item, key: id, body }) => (
                   <Fragment key={id}>
@@ -1207,7 +1242,7 @@ export function DaemonSettingsPage({
                     </SettingNavigation.Provider>
                   </Fragment>
               ))}
-              {!navigation.length && <div role="status">No settings match your search.</div>}
+              {!navigation.length && <div role="status">{desktopText(locale, 'settings.search_empty')}</div>}
             </div>
           </div>
         </AlertDialog.Popup>

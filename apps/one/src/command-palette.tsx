@@ -964,20 +964,17 @@ export function CommandPalette({
     identifiers,
     onCopyIdentifier,
   ])
-  const prompt =
-    mode === 'remove'
-      ? desktopText(locale, 'command_palette.remove_project_placeholder')
-      : mode === 'base'
-      ? git?.base
-        ? 'Rebase off ' + git.base + ' onto'
-        : 'Rebase onto'
-      : mode === 'recent-prompts'
-        ? 'Recently sent prompts'
-      : mode === 'unarchive'
-        ? 'Search archived chats to restore'
-        : mode === 'focus'
-          ? 'Select a project to focus'
-          : 'Search tasks or run a command'
+  const prompt = mode === 'base'
+    ? git?.base
+      ? desktopText(locale, 'command_palette.rebase_base_placeholder', { base: git.base })
+      : desktopText(locale, 'command_palette.rebase_base_placeholder_unknown')
+    : desktopText(locale, ({
+        main: 'command_palette.placeholder',
+        remove: 'command_palette.remove_project_placeholder',
+        focus: 'command_palette.focus_project_placeholder',
+        unarchive: 'command_palette.unarchive_placeholder',
+        'recent-prompts': 'recent_prompts.menu_header',
+      } as const)[mode])
   const preferred = selectedId ?? currentTranscript?.anchor
   const matchedIndex =
     preferred == null ? -1 : results.findIndex((entry) => entry.id === preferred)
@@ -1030,7 +1027,7 @@ export function CommandPalette({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label="Command palette"
+        aria-label={desktopText(locale, 'a11y.command_palette')}
         className={styles.dialog}
         onClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
@@ -1064,7 +1061,7 @@ export function CommandPalette({
           aria-label={prompt}
           aria-controls="command-results"
           aria-activedescendant={highlighted ? 'command-result-' + index : undefined}
-          placeholder={mode === 'remove' ? prompt : prompt + '…'}
+          placeholder={mode === 'recent-prompts' ? prompt + '…' : prompt}
           value={query}
           onValueChange={(value) => {
             setQuery(value)
@@ -1075,7 +1072,7 @@ export function CommandPalette({
         <div
           id="command-results"
           role="listbox"
-          aria-label="Search results"
+          aria-label={prompt}
           className={styles.list}
         >
           {results.map((entry, position) => (
@@ -1114,7 +1111,7 @@ export function CommandPalette({
           ))}
           {searching && (
             <div className={styles.empty} role="status">
-              Searching…
+              {desktopText(locale, 'find.searching')}
             </div>
           )}
           {searchError && (
@@ -1126,8 +1123,8 @@ export function CommandPalette({
             <div className={styles.empty}>
               {mode === 'base'
                 ? (picker?.error ??
-                  (picker?.choices ? 'No matching branches' : 'Loading branches…'))
-                : 'No matching tasks or commands'}
+                  desktopText(locale, picker?.choices ? 'command_palette.no_branches' : 'command_palette.loading_branches'))
+                : desktopText(locale, 'command_palette.no_results')}
             </div>
           )}
         </div>

@@ -16,7 +16,14 @@ export async function commandIcons() {
 
 export function appearanceIcons() {
   return inlineIcons(
-    { appearance: 'appearance', sun: 'sun', moon: 'moon', size: 'case-sensitive', terminal: 'terminal' },
+    {
+      appearance: 'appearance',
+      hourglass: 'hourglass',
+      sun: 'sun',
+      moon: 'moon',
+      size: 'case-sensitive',
+      terminal: 'terminal',
+    },
     'appearanceIcons',
   )
 }

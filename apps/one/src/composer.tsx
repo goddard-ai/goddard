@@ -1083,7 +1083,7 @@ function EditableComposer({
                   <button
                     className={`retry-button ${attachment.is_image ? styles.removeImage : ''}`}
                     type="button"
-                    aria-label={`Remove ${attachment.name}`}
+                    aria-label={desktopText(locale, 'composer.remove_attachment', { name: attachment.name })}
                     disabled={!editable}
                     onClick={() => removeAttachment(index, attachment as MessageAttachment)}
                   >
@@ -1107,7 +1107,7 @@ function EditableComposer({
         )}
         <TextArea
           ref={input}
-          aria-label="Message"
+          aria-label={desktopText(locale, 'a11y.composer')}
           onFocus={() => { picker.onFocus(); filePicker.onFocus(); workItemPicker.onFocus() }}
           onBlur={() => { picker.onBlur(); filePicker.onBlur(); workItemPicker.onBlur() }}
           onSelect={() => { picker.trackCursor(); filePicker.trackCursor(); workItemPicker.trackCursor() }}
@@ -1115,7 +1115,7 @@ function EditableComposer({
           readOnly={!editable}
           placeholder={employeeRoute ? employeeRoute.direct
             ? desktopText(locale, 'boss.command_placeholder_direct', { name: employeeRoute.employee.name })
-            : desktopText(locale, 'boss.command_placeholder_employee') : 'Message…'}
+            : desktopText(locale, 'boss.command_placeholder_employee') : desktopText(locale, 'input.do_anything')}
           onPaste={(event) => {
             if (!editable) {
               event.preventDefault()
@@ -1412,7 +1412,7 @@ function EditableComposer({
           <div className={footer.spacer} />
           <SendButton
             type="button"
-            aria-label="Attach files"
+            aria-label={desktopText(locale, 'file_picker.attach')}
             disabled={!editable || !client?.connected || picking}
             onClick={() => {
               if (!client?.connected) return
@@ -1436,7 +1436,7 @@ function EditableComposer({
           {busy && (
             <SendButton
               type="button"
-              aria-label="Stop"
+              aria-label={desktopText(locale, 'composer.stop')}
               disabled={stopping || !client?.connected}
               onClick={() => void stopCurrent()}
             >
@@ -1489,7 +1489,7 @@ function EditableComposer({
                   fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true">
                   <path d="M21 12a9 9 0 1 1-9-9" />
                 </svg>
-              ) : sending ? 'Sending…' : 'Send'}
+              ) : desktopText(locale, sending ? 'transcript.sending_prompt' : 'common.send')}
             </SendButton>
           )}
         </div>

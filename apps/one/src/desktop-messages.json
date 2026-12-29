@@ -89,6 +89,11 @@
     "ja": "ウインドウは非表示になります。作業はバックグラウンドで続行します。",
     "zh-CN": "窗口将被隐藏——工作会在后台继续。"
   },
+  "command_palette.placeholder": {
+    "en": "Search tasks or run a command…",
+    "ja": "タスクを検索、またはコマンドを実行…",
+    "zh-CN": "搜索任务或运行命令…"
+  },
   "command_palette.new_task": {
     "en": "New task",
     "ja": "新規タスク",
@@ -148,6 +153,11 @@
     "en": "Select a project to remove…",
     "ja": "削除するプロジェクトを選択…",
     "zh-CN": "选择要移除的项目…"
+  },
+  "command_palette.focus_project_placeholder": {
+    "en": "Select a project to focus…",
+    "ja": "フォーカスするプロジェクトを選択…",
+    "zh-CN": "选择要聚焦的项目…"
   },
   "command_palette.run_script": {
     "en": "Run project script…",
@@ -234,6 +244,26 @@
     "ja": "ブランチを同期するにはプロジェクトを開いてください",
     "zh-CN": "打开一个项目以同步分支"
   },
+  "command_palette.rebase_base_placeholder": {
+    "en": "Rebase off %{base} onto…",
+    "ja": "%{base} からのリベース先…",
+    "zh-CN": "从 %{base} 变基到…"
+  },
+  "command_palette.rebase_base_placeholder_unknown": {
+    "en": "Rebase onto…",
+    "ja": "リベース先…",
+    "zh-CN": "变基到…"
+  },
+  "command_palette.loading_branches": {
+    "en": "Loading branches…",
+    "ja": "ブランチを読み込み中…",
+    "zh-CN": "正在加载分支…"
+  },
+  "command_palette.no_branches": {
+    "en": "No other branches",
+    "ja": "他のブランチはありません",
+    "zh-CN": "没有其他分支"
+  },
   "command_palette.sync_branch": {
     "en": "Sync branch…",
     "ja": "ブランチを同期…",
@@ -304,6 +334,11 @@
     "ja": "一致するタスクやコマンドはありません",
     "zh-CN": "未找到匹配的任务或命令"
   },
+  "recent_prompts.menu_header": {
+    "en": "Recently sent prompts",
+    "ja": "最近送信したプロンプト",
+    "zh-CN": "最近发送的提示"
+  },
   "file_finder.loading": {
     "en": "Loading files…",
     "ja": "ファイルを読み込み中…",
@@ -328,6 +363,21 @@
     "en": "Search projects to open a terminal in…",
     "ja": "ターミナルを開くプロジェクトを検索…",
     "zh-CN": "搜索要在其中打开终端的项目…"
+  },
+  "language.title": {
+    "en": "Language",
+    "ja": "言語",
+    "zh-CN": "语言"
+  },
+  "language.system": {
+    "en": "System",
+    "ja": "システム",
+    "zh-CN": "跟随系统"
+  },
+  "language.description": {
+    "en": "Choose the language used throughout Goddard",
+    "ja": "Goddard 全体で使用する言語を選択します",
+    "zh-CN": "选择 Goddard 的界面语言"
   },
   "settings.general": {
     "en": "General",
@@ -698,6 +748,21 @@
     "en": "Landed",
     "ja": "取り込み済み",
     "zh-CN": "已合入"
+  },
+  "settings.back": {
+    "en": "Back",
+    "ja": "戻る",
+    "zh-CN": "返回"
+  },
+  "settings.search": {
+    "en": "Search Settings",
+    "ja": "設定を検索",
+    "zh-CN": "搜索设置"
+  },
+  "settings.search_empty": {
+    "en": "No settings match your search.",
+    "ja": "検索に一致する設定はありません。",
+    "zh-CN": "没有匹配的设置。"
   },
   "commands.title": {
     "en": "Custom commands",
@@ -1779,6 +1844,36 @@
     "ja": "内蔵ターミナルの文字サイズ。コードのフォントサイズと同じ間は連動します",
     "zh-CN": "内置终端的文字大小。与代码字号相同时随之变化"
   },
+  "settings.sidebar_day_start": {
+    "en": "Day starts at",
+    "ja": "1日の開始時刻",
+    "zh-CN": "一天开始于"
+  },
+  "settings.sidebar_day_start_description": {
+    "en": "Local time when Today and Yesterday roll over in the sidebar. A later start keeps late-night work together.",
+    "ja": "サイドバーの「今日」と「昨日」が切り替わる現地時刻です。遅い時刻にすると、深夜の作業を同じ日にまとめられます。",
+    "zh-CN": "侧边栏中“今天”和“昨天”切换的本地时间。设置较晚的时间可将深夜的工作归到同一天。"
+  },
+  "settings.sidebar_day_start_midnight": {
+    "en": "Midnight",
+    "ja": "午前0時",
+    "zh-CN": "午夜"
+  },
+  "settings.sidebar_day_start_am": {
+    "en": "%{hour} AM",
+    "ja": "午前%{hour}時",
+    "zh-CN": "上午 %{hour} 点"
+  },
+  "settings.sidebar_group_related_tasks": {
+    "en": "Group related tasks",
+    "ja": "関連タスクをまとめる",
+    "zh-CN": "将相关任务分组"
+  },
+  "settings.sidebar_group_related_tasks_description": {
+    "en": "Keep tasks together in the sidebar when one agent creates another task.",
+    "ja": "エージェントが別のタスクを作成すると、サイドバーで関連するタスクをまとめて表示します。",
+    "zh-CN": "当智能体创建另一个任务时，在侧边栏中将相关任务显示在一起。"
+  },
   "settings.sync_strategy": {
     "en": "Sync strategy",
     "ja": "同期方法",
@@ -1919,6 +2014,41 @@
     "ja": "develop, release/1.2",
     "zh-CN": "develop, release/1.2"
   },
+  "settings.sidebar_composer_drafts": {
+    "en": "Sidebar draft previews",
+    "ja": "サイドバーの下書きプレビュー",
+    "zh-CN": "侧边栏草稿预览"
+  },
+  "settings.sidebar_composer_drafts_description": {
+    "en": "Show a task's unsent composer draft under its title in the sidebar",
+    "ja": "タスクの未送信の下書きをサイドバーのタイトルの下に表示します",
+    "zh-CN": "在侧边栏的任务标题下显示未发送的输入框草稿"
+  },
+  "settings.sidebar_draft_preview_color": {
+    "en": "Draft preview color",
+    "ja": "下書きプレビューの色",
+    "zh-CN": "草稿预览颜色"
+  },
+  "settings.sidebar_draft_preview_color_description": {
+    "en": "The color of a task's unsent draft line in the sidebar",
+    "ja": "サイドバーに表示するタスクの未送信の下書き行の色",
+    "zh-CN": "侧边栏中任务未发送草稿行的颜色"
+  },
+  "settings.sidebar_draft_preview_color_subtle": {
+    "en": "Subtle",
+    "ja": "控えめ",
+    "zh-CN": "低调"
+  },
+  "settings.sidebar_draft_preview_color_accent": {
+    "en": "Accent",
+    "ja": "アクセント",
+    "zh-CN": "强调色"
+  },
+  "settings.sidebar_draft_preview_color_loud": {
+    "en": "Loud",
+    "ja": "強調",
+    "zh-CN": "醒目"
+  },
   "settings.terminal_mouse_mode_click": {
     "en": "%{modifier}-click in mouse-aware programs",
     "ja": "マウス対応プログラムでの %{modifier}-クリック",
@@ -2024,6 +2154,11 @@
     "ja": "ダーク",
     "zh-CN": "深色"
   },
+  "input.do_anything": {
+    "en": "Do anything…",
+    "ja": "何でも依頼できます…",
+    "zh-CN": "做什么都可以…"
+  },
   "input.search_models": {
     "en": "Search models…",
     "ja": "モデルを検索…",
@@ -2053,6 +2188,16 @@
     "en": "Line or line:column",
     "ja": "行番号または 行:列",
     "zh-CN": "行号或 行:列"
+  },
+  "a11y.composer": {
+    "en": "Composer",
+    "ja": "入力欄",
+    "zh-CN": "输入框"
+  },
+  "a11y.command_palette": {
+    "en": "Command palette",
+    "ja": "コマンドパレット",
+    "zh-CN": "命令面板"
   },
   "a11y.sync_branch": {
     "en": "Sync branch",
@@ -2628,6 +2773,11 @@
     "en": "Save",
     "ja": "保存",
     "zh-CN": "保存"
+  },
+  "common.send": {
+    "en": "Send",
+    "ja": "送信",
+    "zh-CN": "发送"
   },
   "activity.open_file": {
     "en": "Open file",
@@ -3254,6 +3404,11 @@
     "ja": "%{current} / %{total}",
     "zh-CN": "%{current} / %{total}"
   },
+  "composer.stop": {
+    "en": "Stop",
+    "ja": "停止",
+    "zh-CN": "停止"
+  },
   "composer.steer_current": {
     "en": "Steer current turn",
     "ja": "現在のターンに指示を追加",
@@ -3273,6 +3428,11 @@
     "en": "Continue queued",
     "ja": "続行をキューに追加しました",
     "zh-CN": "已排队继续"
+  },
+  "composer.remove_attachment": {
+    "en": "Remove %{name}",
+    "ja": "%{name} を削除",
+    "zh-CN": "移除 %{name}"
   },
   "branches.create_hint": {
     "en": "Press Return to create · Esc to cancel",
@@ -4354,6 +4514,11 @@
     "ja": "ファイルの内容をコピーできませんでした",
     "zh-CN": "无法复制文件内容"
   },
+  "file_picker.attach": {
+    "en": "Attach",
+    "ja": "添付",
+    "zh-CN": "添加附件"
+  },
   "diff.no_changes": {
     "en": "No changes",
     "ja": "変更はありません",
@@ -5074,6 +5239,11 @@
     "ja": "%{name} をコピー",
     "zh-CN": "复制%{name}"
   },
+  "transcript.sending_prompt": {
+    "en": "Sending prompt…",
+    "ja": "プロンプトを送信中…",
+    "zh-CN": "正在发送提示…"
+  },
   "transcript.employee_prompt_unconfirmed": {
     "en": "Delivery could not be confirmed. Check the transcript before sending again.",
     "ja": "送信を確認できませんでした。再送信する前に会話履歴を確認してください。",
@@ -5223,6 +5393,11 @@
     "en": "Copy Error",
     "ja": "エラーをコピー",
     "zh-CN": "复制错误信息"
+  },
+  "settings.friends": {
+    "en": "Friends",
+    "ja": "フレンド",
+    "zh-CN": "好友"
   },
   "keyboard_options.choose_model": {
     "en": "Choose a model",
@@ -5728,6 +5903,11 @@
     "en": "Stop rushing current task",
     "ja": "現在のタスクの優先モードを解除",
     "zh-CN": "取消当前任务的加急"
+  },
+  "command_palette.unarchive_placeholder": {
+    "en": "Search archived chats to restore…",
+    "ja": "復元するアーカイブ済みチャットを検索…",
+    "zh-CN": "搜索要恢复的已归档聊天…"
   },
   "counsel.title": {
     "en": "Counsel",

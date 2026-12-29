@@ -10,6 +10,7 @@ import { desktopText, type DesktopLocale } from './desktop-language'
 import { friendsExperiment } from './friend-settings'
 import { gitCardsByField } from './git-experiments'
 
+import { sidebarTitles } from './display-preferences'
 import { appearanceTitles } from './appearance-settings'
 
 export type SettingsPage =
@@ -27,6 +28,7 @@ export type PaletteSettings = {
   debugBuild: boolean
   open(visit: SettingsVisit): void
   commands?: boolean
+  sidebarDrafts?: boolean
 }
 
 type Setting = {
@@ -87,6 +89,7 @@ const titles = {
   appearance: Object.values(appearanceTitles),
   general: [
     'settings.default_workspace',
+    ...Object.values(sidebarTitles),
     'settings.new_worktree_base',
     'settings.sync_strategy',
     'settings.auto_fetch_remotes',
@@ -144,8 +147,10 @@ export function paletteSettings(
       })
     }
     if (page === 'appearance' || page === 'general' || page === 'terminal' || page === 'providers' || page === 'jev') {
-      for (const field of titles[page])
+      for (const field of titles[page]) {
+        if (field === appearanceTitles.sidebarDraftPreviewColor && !access.sidebarDrafts) continue
         setting(field, desktopText(locale, field, { modifier: '⌘' }))
+      }
       if (page === 'general' && access.sound) {
         for (const field of [
           'settings.completion_sound_starred',

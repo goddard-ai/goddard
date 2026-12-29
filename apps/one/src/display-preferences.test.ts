@@ -1,0 +1,128 @@
+import { expect, test } from 'bun:test'
+import { appearanceRows } from './appearance-settings'
+import { defaultFonts } from './desktop-font'
+import {
+  restoreDisplayPreferences,
+  saveDisplayPreference,
+  sidebarSettings,
+  type DisplayPreferences,
+} from './display-preferences'
+import { paletteSettings } from './palette-settings'
+
+const base: DisplayPreferences = {
+  language: 'system',
+  sidebarComposerDrafts: false,
+  sidebarDraftPreviewColor: 'accent',
+  sidebarGroupRelatedTasks: true,
+  sidebarDayStartHour: 4,
+}
+function fixture() {
+  const values = new Map<string, string>()
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value)
+    },
+  }
+  return {
+    values,
+    save: (field: keyof DisplayPreferences, value: string) =>
+      saveDisplayPreference('a', field, value, 'ja-JP', storage),
+    read: (owner = 'a') => restoreDisplayPreferences(owner, base, 'zh-Hans', storage),
+  }
+}
+
+test('explicit language stays fixed across system changes and System follows the current locale', () => {
+  const { save, read } = fixture()
+  expect(save('language', 'japanese')).toEqual({ language: 'japanese', locale: 'ja' })
+  expect(read().locale).toBe('ja')
+  expect(read('b')).toEqual({ ...base, locale: 'zh-CN' })
+  expect(save('language', 'simplified-chinese')).toMatchObject({ locale: 'zh-CN' })
+  expect(save('language', 'english')).toMatchObject({ locale: 'en' })
+  expect(save('language', 'system')).toMatchObject({ locale: 'ja' })
+  expect(read().locale).toBe('zh-CN')
+})
+
+test('hidden preview colors and explicit false values survive independently of damaged settings', () => {
+  const { save, read, values } = fixture()
+  save('sidebarGroupRelatedTasks', 'false')
+  save('sidebarComposerDrafts', 'true')
+  save('sidebarDraftPreviewColor', 'loud')
+  save('sidebarComposerDrafts', 'false')
+  for (let i = 0; i <= 6; i++) {
+    save('sidebarDayStartHour', String(i))
+    expect(read().sidebarDayStartHour).toBe(i)
+  }
+  for (const invalid of ['7', '-1', '01', '1.5', ''])
+    expect(() => save('sidebarDayStartHour', invalid)).toThrow()
+  expect(() => save('sidebarDraftPreviewColor', 'invalid')).toThrow()
+  expect(() => save('sidebarComposerDrafts', '0')).toThrow()
+  expect(() => save('language', 'ja')).toThrow()
+  expect(read().sidebarDayStartHour).toBe(6)
+  for (const [key, value] of values) if (value === '6') values.set(key, 'broken')
+  expect(read()).toEqual({
+    ...base,
+    locale: 'zh-CN',
+    sidebarGroupRelatedTasks: false,
+    sidebarDraftPreviewColor: 'loud',
+  })
+  expect(read('b')).toEqual({ ...base, locale: 'zh-CN' })
+})
+
+test('unavailable storage falls back to imported values and surfaces failed saves', () => {
+  const unavailable = () => {
+    throw new Error('unavailable')
+  }
+  expect(restoreDisplayPreferences('a', base, 'ja', { getItem: unavailable })).toEqual({
+    ...base,
+    locale: 'ja',
+  })
+  expect(() =>
+    saveDisplayPreference('a', 'language', 'english', 'ja', { setItem: unavailable }),
+  ).toThrow('unavailable')
+})
+
+test('localized palette links reach sidebar and language rows, with draft color gated by previews', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    for (const sidebarDrafts of [true, false]) {
+      const links = paletteSettings(
+        locale,
+        {
+          external: false,
+          listener: null,
+          debugBuild: false,
+          friends: false,
+          computerUse: false,
+          integrations: false,
+          sound: false,
+          open() {},
+          sidebarDrafts,
+        },
+        true,
+      )
+      const rows = sidebarSettings(locale, '')
+      expect(rows).toHaveLength(3)
+      expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
+      for (const row of rows) {
+        const link = links.find((l) => l.page === 'general' && l.label === row.label)
+        expect(link?.query).toBeTruthy()
+        expect(sidebarSettings(locale, link!.query!)).toContainEqual(row)
+      }
+      const appearance = appearanceRows(locale, '', defaultFonts, true)
+      for (const row of appearance.filter(
+        (r) => r.field === 'language' || r.field === 'sidebarDraftPreviewColor',
+      )) {
+        const visible = row.field === 'language' || sidebarDrafts
+        const link = links.find((l) => l.page === 'appearance' && l.label === row.label)
+        expect(!!link?.query).toBe(visible)
+        for (const option of row.options) {
+          expect(
+            appearanceRows(locale, option.label, defaultFonts, sidebarDrafts).some(
+              (r) => r.field === row.field,
+            ),
+          ).toBe(visible)
+        }
+      }
+    }
+  }
+})

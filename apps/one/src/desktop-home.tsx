@@ -160,7 +160,7 @@ import {
   type MessageAttachment,
   type ResponsePayload,
 } from '@waku/client'
-import { FileManager, NSURL, ProcessInfo } from 'one/macos/Foundation'
+import { FileManager, NSLocale, NSURL, ProcessInfo } from 'one/macos/Foundation'
 import { watchTaskRead } from './task-read.macos'
 import { One, useCommand } from 'one'
 import { ContextMenu } from 'one/ui'
@@ -280,6 +280,7 @@ import { readMacDaemonSettings } from './managed-daemon-settings.macos'
 import { currentCombo, recentModels } from './favorite-cycle'
 import { sidebarProviderModels } from './sidebar-model-detail'
 import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteSlot } from './model-favorites'
+import { restoreDisplayPreferences, saveDisplayPreference, type DisplayPreferences, type Language } from './display-preferences'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { restoreActionJournal } from './action-journal-storage.macos'
 import { readMacDesktopPreferences } from './composer-preferences.macos'
@@ -511,6 +512,7 @@ function DesktopWorkspace() {
     routing: 'show_in_model_picker' as RoutingMode,
     favorites: [] as FavoriteSlot[],
     workspace: workspaceDefaults,
+    language: 'system' as Language,
     locale: 'en' as DesktopLocale,
     autoFetchRemotes: false,
     autoCommitReminderOnLand: false,
@@ -1228,6 +1230,9 @@ function DesktopWorkspace() {
   useEffect(() => {
     restoreActionJournal()
     const preferences = readMacDesktopPreferences()
+    Object.assign(preferences, restoreDisplayPreferences(
+      desktopPreferencesOwner, preferences, NSLocale.preferredLanguages[0] ?? '', localStorage,
+    ))
     restoreTheme(desktopPreferencesOwner, {
       mode: preferences.themeMode, light: preferences.lightPalette, dark: preferences.darkPalette,
     }, localStorage)
@@ -7161,6 +7166,13 @@ function DesktopWorkspace() {
     return true
   }
 
+  function changeDisplayPreference(field: keyof DisplayPreferences, value: string) {
+    const patch = saveDisplayPreference(
+      desktopPreferencesOwner, field, value, NSLocale.preferredLanguages[0] ?? '', localStorage,
+    )
+    setDesktopPreferences(previous => ({ ...previous, ...patch }))
+  }
+
   function changeWorkspacePreference(edit: WorkspaceEdit) {
     try {
       saveWorkspaceEdit(desktopPreferencesOwner, edit, localStorage)
@@ -9826,6 +9838,8 @@ function DesktopWorkspace() {
             setDesktopPreferences((current) => ({ ...current, friendsEnabled: enabled }))
             return true
           }}
+          displayPreferences={desktopPreferences}
+          changeDisplayPreference={changeDisplayPreference}
           workspacePreferences={desktopPreferences.workspace}
           selectedProvider={selectedTask?.provider}
           providerTerminals={providerTerminals}
@@ -10015,6 +10029,7 @@ function DesktopWorkspace() {
             listener: exposure,
             debugBuild: !!ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION,
             commands: !!connectedClient?.connected,
+            sidebarDrafts: desktopPreferences.sidebarComposerDrafts,
           } : undefined}
           onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
           onUndoArchive={archive.undo}

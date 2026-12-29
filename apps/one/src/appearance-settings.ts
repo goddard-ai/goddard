@@ -1,6 +1,7 @@
 import { proxy, useSnapshot } from 'onyxia/valtio'
 import type { TerminalTheme } from '../terminal/palette'
 import { desktopText, type DesktopLocale } from './desktop-language'
+import { draftColors, languageChoices } from './display-preferences'
 import { fontPresets, type FontSizes } from './desktop-font'
 
 // ThemeName::LIGHT and DARK order in crates/waku-protocol/src/theme.rs.
@@ -79,19 +80,26 @@ export const appearanceTitles = {
   light: 'settings.light_theme',
   dark: 'settings.dark_theme',
   accent: 'settings.local_workspace_accent',
+  sidebarDraftPreviewColor: 'settings.sidebar_draft_preview_color',
+  language: 'language.title',
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
 } as const
 
 export type AppearanceField = keyof typeof appearanceTitles
-export function appearanceRows(locale: DesktopLocale, query: string, fonts: FontSizes) {
+export function appearanceRows(
+  locale: DesktopLocale,
+  query: string,
+  fonts: FontSizes,
+  sidebarDrafts = false,
+) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const option = (value: string, label: string) => ({ value, label })
   function row(
     field: AppearanceField,
     description: Parameters<typeof desktopText>[1],
-    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal',
+    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages',
     options: { value: string; label: string }[] = [],
   ) {
     return { field, label: t(appearanceTitles[field]), description: t(description), icon, options }
@@ -117,6 +125,19 @@ export function appearanceRows(locale: DesktopLocale, query: string, fonts: Font
     row('light', 'settings.light_theme_description', 'sun', slotOptions('light')),
     row('dark', 'settings.dark_theme_description', 'moon', slotOptions('dark')),
     row('accent', 'settings.local_workspace_accent_description', 'appearance'),
+    ...(sidebarDrafts
+      ? [
+          row(
+            'sidebarDraftPreviewColor',
+            'settings.sidebar_draft_preview_color_description',
+            'appearance',
+            draftColors.map((color) =>
+              option(color, t(`settings.sidebar_draft_preview_color_${color}`)),
+            ),
+          ),
+        ]
+      : []),
+    row('language', 'language.description', 'languages', languageChoices(locale)),
     row('uiFontSize', 'settings.ui_font_size_description', 'size', sizes(fonts.uiFontSize)),
     row('codeFontSize', 'settings.code_font_size_description', 'size', sizes(fonts.codeFontSize)),
     row(

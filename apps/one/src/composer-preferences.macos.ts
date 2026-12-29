@@ -4,6 +4,7 @@ import { importedPrompts } from './suggested-prompts'
 import { importedSuggestions } from './suggestion-settings'
 import { gitPanelEnabled } from './git-experiments'
 import { daemonSettingsDirectory } from './desktop-directory.macos'
+import { languagePreference, type Language } from './display-preferences'
 import { desktopLocale, type DesktopLocale } from './desktop-language'
 import { FileManager, ProcessInfo, NSLocale } from 'one/macos/Foundation'
 import { legacyTerminalPreferences, type TerminalPreferences } from './terminal-settings'
@@ -25,6 +26,7 @@ export function readMacDesktopPreferences(): {
   enterSteers: boolean
   pasteSubmitWords: string | null
   taskReadDelaySeconds: number
+  language: Language
   locale: DesktopLocale
   themeMode: 'system' | 'light' | 'dark'
   lightPalette: string
@@ -58,6 +60,7 @@ export function readMacDesktopPreferences(): {
   const development = Boolean(ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION)
   const preferred = NSLocale.preferredLanguages[0]
   const defaults = {
+    language: 'system' as const,
     locale: desktopLocale('system', preferred),
     titleRewrites: false,
     routing: 'show_in_model_picker' as const,
@@ -197,6 +200,7 @@ export function readMacDesktopPreferences(): {
       pasteSubmitWords: value.composer_paste_submit_enabled === true
         ? typeof value.composer_paste_submit_word === 'string' ? value.composer_paste_submit_word : 'bo'
         : null,
+      language: languagePreference(value.language),
       locale: desktopLocale(value.language, preferred),
       themeMode,
       uiFontSize: fontSize(value.ui_font_size, 14),
