@@ -73,9 +73,10 @@ import { promptText, submittedPrompt, suggestedPrompts } from './suggested-promp
 import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
+import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  ensureBossCommits, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -962,6 +963,7 @@ function DesktopWorkspace() {
   const [remoteDockVisible, setRemoteDockVisible] = useState(false)
   const pageTabs = useMemo(() => panelTabs.tabs.filter(tab => tab.scope === pageScope), [panelTabs.tabs, pageScope])
   const selectedTab = pageTabs.find(tab => tab.id === panelTabs.selected[pageScope])
+  const commitsTab = pageTabs.find(tab => tab.kind === 'bossCommits')
   // Undefined follows the selected tab. Null hides the strip without closing its contents.
   const mode = panelModes[pageScope]
   const activeTab = mode === undefined ? selectedTab : undefined
@@ -6767,6 +6769,10 @@ function DesktopWorkspace() {
   }
 
   function toggleTaskPanel(next: TaskPanel) {
+    if (next === 'right' && !selectedTab && commitsTab && mode !== 'chooser') {
+      selectPanelTab(commitsTab)
+      return
+    }
     if (next === 'right' && selectedTab &&
         (!activeTab || (activeTab.kind === 'terminal' && !showSideTerminal)) && mode !== 'chooser') {
       selectPanelTab(selectedTab)
@@ -7046,6 +7052,7 @@ function DesktopWorkspace() {
       case 'hide': setMode(null); break
       case 'tab':
         if (!selectedTab || selectedTab.kind === 'plan') return
+        if (selectedTab.kind === 'bossCommits') { setMode(null); break }
         closeTab(selectedTab)
         if (pageTabs.length > 1 || selectedTab.kind === 'terminal' || selectedTab.kind === 'paste') return
         break
@@ -7542,12 +7549,21 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
-  const overlayPanelWidth = browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
+  const bossPanel = activeTab?.kind === 'bossCommits' || activeTab?.kind === 'submittedDiff'
+  const rightVisible = bossPanel || browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
+  const overlayPanelWidth = rightVisible
     ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
   const member = panelTask && !selectedTerminalId && !projectFile && !githubPageOpen
     ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
     : undefined
+  const currentSubmissionCatalogs = useCallback(() => workspaceCatalogs.current, [])
+  const currentSubmissionClient = useCallback(() => connectedClientRef.current, [])
+  const bossChat = member?.role === 'boss'
+  useEffect(() => {
+    if (bossChat) setPanelTabs(state => ensureBossCommits(state, pageScope,
+      desktopText(desktopPreferences.locale, 'boss.commits')))
+  }, [pageScope, bossChat, desktopPreferences.locale])
   const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
   const noticeGeneration = panelTask?.history_generation ?? 0
   const rotationLog = useMemo(
@@ -8352,7 +8368,7 @@ function DesktopWorkspace() {
             terminalCommand={remoteTerminal}
             cardHeight={cardHeight}
             focusComposer={remoteFocus}
-            panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel}
+            panel={rightVisible ? 'right' : taskPanel}
             togglePanel={toggleTaskPanel}
             workspace={remoteWorkspace}
             body={remoteTranscriptBody}
@@ -8406,8 +8422,8 @@ function DesktopWorkspace() {
                 toggle={toggleTaskTerminal}
               />
             )}
-          {gitCwd && connectedClient && (
-            <TaskPanelToggles panel={browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel) ? 'right' : taskPanel} toggle={toggleTaskPanel} />
+          {(gitCwd || bossChat) && connectedClient && (
+            <TaskPanelToggles panel={rightVisible ? 'right' : taskPanel} toggle={toggleTaskPanel} />
           )}
           {activeLanding && !showTranscript && (
             <button
@@ -9536,6 +9552,28 @@ function DesktopWorkspace() {
         <LinkedPlanPanel key={activeTab.id} client={approval.client}
           path={activeTab.path} location={activeTab.location} openFile={openLinkedPlanFile} openTask={openDesktopTaskLink} />
       )}
+      {bossChat && commitsTab && (
+        <BossCommitsPanel key={commitsTab.id} visible={activeTab?.kind === 'bossCommits'}
+          local={connectedClient} currentLocal={currentSubmissionClient}
+          currentCatalogs={currentSubmissionCatalogs} catalogs={remoteWorkspace?.catalogs}
+          primaryRemote={daemonConfig.kind !== 'unconfigured'}
+          review={row => setPanelTabs(state => openSubmittedDiff(state, pageScope, row))}
+          sourceTask={({ owner, commit }) => {
+            if (!commit.taskId || !owner.current()) return
+            if (!owner.host) {
+              if (taskState?.sessions.some(task => task.id === commit.taskId))
+                void openTaskVisit(commit.taskId, undefined, undefined, 'inspect')
+              return
+            }
+            const identity = remoteWorkspace?.catalogs.identityFor(owner.host)
+            const task = remoteWorkspace?.catalogs.hosts[owner.host]?.catalog?.sessions.find(item => item.id === commit.taskId)
+            if (identity && task) void openRemoteTask(remoteTaskVisit(owner.host, identity, task))
+          }}
+        />
+      )}
+      {bossChat && activeTab?.kind === 'submittedDiff' && (
+        <SubmittedDiffPanel key={activeTab.row.key} row={activeTab.row} primaryRemote={daemonConfig.kind !== 'unconfigured'} />
+      )}
       {backgroundVisible && (
         <BackgroundPanel key={activeTab.id} taskId={panelTask?.id} runtimeId={activeTab.runtimeId}
           runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
@@ -10261,8 +10299,8 @@ function DesktopWorkspace() {
           }}
           compact={compactTarget()}
           git={paletteGitCommands()}
-          rightPanel={taskPanelAvailable ? {
-            open: browserVisible || planVisible || backgroundVisible || pullRequestVisible || pasteVisible || showSideTerminal || rightPanelOpen(taskPanel),
+          rightPanel={taskPanelAvailable || bossChat ? {
+            open: rightVisible,
             toggle: () => toggleTaskPanel('right'),
           } : undefined}
           onAddRemoteHost={remoteWorkspace ? () => setDaemonSettings({ page: 'daemon', add: true }) : undefined}

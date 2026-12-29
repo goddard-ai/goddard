@@ -1,3 +1,4 @@
+import type { Submission } from './boss-commits'
 import { workId, type WorkItem } from './background-work'
 import type { TaskPullRequestTab } from './task-pull-request-tab'
 import type { PlanLocation } from './plan-links'
@@ -28,6 +29,8 @@ export type PanelTab = {
   document?: boolean
   file?: { owner: string; target: GitFileTarget }
 } & (
+  | { kind: 'bossCommits' }
+  | { kind: 'submittedDiff'; row: Submission }
   | { kind: 'plan'; path: string; location?: PlanLocation }
   | { kind: 'planFile'; path: string; plan: string; location?: PlanLocation }
   | { kind: 'background'; workId: string; runtimeId: string }
@@ -138,7 +141,7 @@ export function syncPlanTab(
 }
 
 export function closePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
-  return tab.kind === 'plan' ? state : removePanelTab(state, tab)
+  return tab.kind === 'plan' || tab.kind === 'bossCommits' ? state : removePanelTab(state, tab)
 }
 
 export function removePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
@@ -347,4 +350,24 @@ export function expandBackgroundTab(state: PanelTabs, active: PanelTab, item: Wo
     tabs: state.tabs.map((tab) => (tab.id === active.id ? next : tab)),
     selected: { ...state.selected, [active.scope]: next.id },
   }
+}
+
+export function ensureBossCommits(state: PanelTabs, scope: string, label: string): PanelTabs {
+  const tab = state.tabs.find(item => item.scope === scope && item.kind === 'bossCommits')
+  if (tab) return tab.label === label ? state : labelPanelTab(state, tab.id, label)
+  return {
+    ...state,
+    tabs: [{ kind: 'bossCommits', scope, id: 'bossCommits:' + scope, label }, ...state.tabs],
+  }
+}
+
+export function openSubmittedDiff(state: PanelTabs, scope: string, row: Submission): PanelTabs {
+  if (!row.owner.current() || !state.tabs.some(tab => tab.scope === scope && tab.kind === 'bossCommits'))
+    return state
+  const id = 'submittedDiff:' + scope
+  const tab: PanelTab = { id, scope, kind: 'submittedDiff', label: 'Review', row }
+  const tabs = state.tabs.some(item => item.id === id)
+    ? state.tabs.map(item => item.id === id ? tab : item)
+    : [...state.tabs, tab]
+  return { tabs, selected: { ...state.selected, [scope]: id } }
 }

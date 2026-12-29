@@ -6679,6 +6679,46 @@
     "ja": "Boss 権限",
     "zh-CN": "Boss 权限"
   },
+  "boss.commits": {
+    "en": "Commits",
+    "ja": "Commits",
+    "zh-CN": "Commits"
+  },
+  "boss.commits_search": {
+    "en": "Search commit subjects",
+    "ja": "Search commit subjects",
+    "zh-CN": "Search commit subjects"
+  },
+  "boss.commits_loading": {
+    "en": "Loading commits…",
+    "ja": "Loading commits…",
+    "zh-CN": "Loading commits…"
+  },
+  "boss.commits_empty": {
+    "en": "No employee commits were submitted in the last 30 days.",
+    "ja": "No employee commits were submitted in the last 30 days.",
+    "zh-CN": "No employee commits were submitted in the last 30 days."
+  },
+  "boss.commits_no_matches": {
+    "en": "No commits match your filters in the last 30 days.",
+    "ja": "No commits match your filters in the last 30 days.",
+    "zh-CN": "No commits match your filters in the last 30 days."
+  },
+  "boss.commits_unavailable": {
+    "en": "Submitted commits from some projects are unavailable.",
+    "ja": "Submitted commits from some projects are unavailable.",
+    "zh-CN": "Submitted commits from some projects are unavailable."
+  },
+  "boss.commits_source_task": {
+    "en": "Go to Source Task",
+    "ja": "Go to Source Task",
+    "zh-CN": "Go to Source Task"
+  },
+  "boss.commits_open_in_browser": {
+    "en": "Open Commit in Browser",
+    "ja": "Open Commit in Browser",
+    "zh-CN": "Open Commit in Browser"
+  },
   "boss.trigger_employee": {
     "en": "Employee",
     "ja": "従業員",
@@ -6853,6 +6893,11 @@
     "en": "The design is approved — finalize it and hand implementation to the boss.",
     "ja": "設計は承認されました——確定して実装をボスに引き継ぎます。",
     "zh-CN": "设计已获批准——定稿并把实现交给老板。"
+  },
+  "boss.history_all_projects": {
+    "en": "All projects",
+    "ja": "すべてのプロジェクト",
+    "zh-CN": "所有项目"
   },
   "boss.resume_queued": {
     "en": "Resume queued — the employee picks up where it left off.",
