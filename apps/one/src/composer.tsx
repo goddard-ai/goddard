@@ -145,6 +145,7 @@ function EditableComposer({
   enterSteers = false,
   steerOldest,
   escapeBlocked = false,
+  disableEscapeStop = false,
   onSetIncognito,
   capturePasteAdvance,
   openPastedText,
@@ -197,6 +198,7 @@ function EditableComposer({
   enterSteers?: boolean
   steerOldest?: (turnId: string | null) => Promise<void>
   escapeBlocked?: boolean
+  disableEscapeStop?: boolean
   onSetIncognito?: (taskId: string, previous: boolean, next: boolean) => boolean
   capturePasteAdvance?: () => () => void
   openPastedText?: (attachment: MessageAttachment, restoreFocus: () => void) => void
@@ -445,7 +447,7 @@ function EditableComposer({
   const stopAction = useRef(stopCurrent)
   stopAction.current = stopCurrent
   useEffect(() => {
-    if (!busy || !client?.connected || escapeBlocked) {
+    if (!busy || !client?.connected || escapeBlocked || disableEscapeStop) {
       escapeDeadline.current = 0
       setEscapeArmed(false)
       return
@@ -482,7 +484,7 @@ function EditableComposer({
       document.removeEventListener('keydown', onEscape)
       if (timer !== undefined) clearTimeout(timer)
     }
-  }, [busy, client?.connected, escapeBlocked, task.id])
+  }, [busy, client?.connected, escapeBlocked, disableEscapeStop, task.id])
   useEffect(
     () => () => {
       if (timer.current !== undefined) clearTimeout(timer.current)

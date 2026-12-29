@@ -218,8 +218,7 @@ import {
 } from './send-prompt'
 import { restoreRewindDraft } from './restore-rewind-draft'
 import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
-import { FollowUpList } from './follow-up-list'
-import { restoreQueuedFollowUp } from './queued-follow-up-edit'
+import { TaskFollowUps } from './task-follow-ups'
 import { activateLocalDraft, newTask, prepareNewTask } from './new-task'
 import { commandPresentation, resolveAnnotatedCommand } from './command-submission'
 import { projectDisplayNames, type ProjectCatalog } from './project-display-names'
@@ -6803,7 +6802,11 @@ function DesktopWorkspace() {
         setPanelModes(modes => ({ ...modes, [scope]: desktopPreferences.gitPanel ? 'git' : 'landing' }))
       })
     }
+    const roster = host ? chatHosts.find(row => row.hostId === host.hostId &&
+      row.identity === host.identity && row.client === client)?.chats.state : localRoster
     return <RushModal key={rushPage.key} target={rushTarget} remote={!!host}
+      boss={roster?.members[task.id]?.role === 'boss'}
+      employee={!!roster?.recipients[task.id]}
       taskCurrent={() => {
         if (rushVisit.signal.aborted) return false
         const row = rushCatalog()?.sessions.find(item => item.id === task.id)
@@ -8875,42 +8878,21 @@ function DesktopWorkspace() {
           )
         )}
         {selectedTask && draftTask?.id !== selectedTask.id && (
-          <FollowUpList
+          <TaskFollowUps
             key={selectedTask.id}
+            task={selectedTask}
             client={connectedClient}
-            taskId={selectedTask.id}
+            queue={followUps$}
+            drafts={drafts$}
             live={activeLive?.session}
             saved={savedTranscript}
             boss={member?.role === 'boss'}
             employee={!!employeeRoute}
-            busy={needsFollowUpQueue(selectedTask)}
-            pendingWrites={followUps.pendingWrites[selectedTask.id] as readonly QueuedMessage[] | undefined}
-            messages={(followUps.queues[selectedTask.id] ?? []) as readonly QueuedMessage[]}
             transcriptMessageIds={transcriptMessageIds}
-            error={followUps.errors[selectedTask.id]}
-            remove={(id) => followUps$.remove(selectedTask.id, id)}
-            canEditAnnotations={(message) =>
-              followUps$.annotationDraft(selectedTask.id, message) !== null
-            }
-            edit={async (message) => {
-              await followUps$.edit(selectedTask.id, message.id, (remove) =>
-                restoreQueuedFollowUp(
-                  drafts$,
-                  selectedTask,
-                  message,
-                  remove,
-                  followUps$.annotationDraft(selectedTask.id, message),
-                ),
-              )
-              setComposerFocus((current) => ({
-                taskId: selectedTask.id,
-                sequence: (current?.sequence ?? 0) + 1,
-              }))
-            }}
-            steer={(id, sendNow) => followUps$.steer(selectedTask.id, id, sendNow)}
-            steering={followUps.steering}
             canSteer={live.taskId === selectedTask.id && live.supportsSteer}
-            retry={() => followUps$.retry(selectedTask.id)}
+            focus={() => setComposerFocus(current => ({
+              taskId: selectedTask.id, sequence: (current?.sequence ?? 0) + 1,
+            }))}
           />
         )}
         {selectedTask && draftTask?.id === selectedTask.id && (

@@ -1,4 +1,4 @@
-import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { One } from 'one'
 import { transcriptFileLink } from './transcript-file-link'
 import { transcriptTaskLink } from './transcript-task-link'
@@ -6,7 +6,7 @@ import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { Dialog, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
-import type { PendingPermission, PendingUserInput } from '@waku/client'
+import type { PendingPermission, PendingUserInput, QueuedMessage } from '@waku/client'
 import { desktopText, DesktopLanguage } from './desktop-language'
 import { type RushTarget } from './rush-attention'
 import { createLiveRuntimeStore, bindAttention } from './live-runtime-store'
@@ -23,7 +23,11 @@ import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-sear
 import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
 import { useRemoteTreeScope } from './workspace-tree-persistence'
 import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
-import { useTranscriptCheckpoint } from './checkpoint-alert'
+import { composerGoal } from './goal-command'
+import { useEmployeePreviews } from './employee-preview'
+import { TaskFollowUps } from './task-follow-ups'
+import { transcriptQueue } from './transcript-queue'
+import { CheckpointAlert, useTranscriptCheckpoint } from './checkpoint-alert'
 import type { RushTranscriptAction } from './rush-transcript-action'
 import { rushLanding } from './rush-landing'
 import { dispatchComposerLand } from './landing-submission'
@@ -60,6 +64,8 @@ export function RushModal({
   covered,
   recovery,
   checkout,
+  boss,
+  employee,
   taskCurrent,
   forkOwner,
   transcriptAction,
@@ -89,6 +95,8 @@ export function RushModal({
 }: {
   recovery: RewindOwner
   checkout: ReturnType<typeof rushCheckout>
+  boss: boolean
+  employee: boolean
   taskCurrent: () => boolean
   forkOwner: RushForkOwner
   transcriptAction: (action: RushTranscriptAction) => void
@@ -222,7 +230,11 @@ export function RushModal({
         notify: (message) => {
           if (valid()) setNotice(message)
         },
-        goalChanged: refresh,
+        goalChanged: (next) => {
+          if (!valid() || next.id !== task.id) return
+          queue.observeGoal(next)
+          refresh()
+        },
         saveModelOptions: async (next) => {
           if (!valid()) throw new Error('The task changed.')
           await saveModelSettings(client, next, task)
@@ -231,11 +243,21 @@ export function RushModal({
       }
     : null
   const followUps = useSnapshot(queue)
-  const checkpoint = useTranscriptCheckpoint(
-    checkpoints,
-    task.id,
-    followUps.queues[task.id] as Parameters<typeof useTranscriptCheckpoint>[2],
+  const employeeRows = useEmployeePreviews(client, task.id, session?.session)
+  const messages = (followUps.queues[task.id] ?? []) as readonly QueuedMessage[]
+  const { previews, visibleIds } = transcriptQueue(
+    data,
+    (followUps.previews[task.id] ?? []) as readonly QueuedMessage[],
+    employeeRows,
+    historical,
   )
+  useEffect(() => {
+    if (!remote && valid()) void queue.refresh(task.id)
+  }, [queue, client, task.id, remote])
+  useEffect(() => {
+    if (session?.session.id === task.id && valid()) queue.observeLive(session.session)
+  }, [queue, task.id, session])
+  const checkpoint = useTranscriptCheckpoint(checkpoints, task.id, messages)
   const host = 'workspace' in recovery ? recovery : null
   const scope = useRemoteTreeScope(
     host?.workspace.remotes ?? null,
@@ -390,6 +412,9 @@ export function RushModal({
                     }
                   : undefined
               }
+              steerPreviews={previews}
+              removablePreviews={new Set(messages.map((message) => message.id))}
+              onRemovePreview={(id) => queue.remove(task.id, id)}
               onLinkPress={openLink}
               reportTasks={directory.sessions}
               revealLocalAttachments={localFiles}
@@ -509,6 +534,28 @@ export function RushModal({
               />
             )
           )}
+          {checkpoints && (
+            <CheckpointAlert
+              checkpoints={checkpoints}
+              taskId={task.id}
+              queueError={followUps.errors[task.id]}
+            />
+          )}
+          <TaskFollowUps
+            task={task}
+            client={client}
+            queue={queue}
+            drafts={drafts}
+            live={session?.session}
+            saved={tail.data as SavedTranscript | null}
+            boss={boss}
+            employee={employee}
+            transcriptMessageIds={visibleIds}
+            canSteer={runtime.taskId === task.id && runtime.supportsSteer}
+            focus={() => {
+              if (currentTask()) setFocusRequest((value) => (value ?? 0) + 1)
+            }}
+          />
           {notice && <div role="status">{notice}</div>}
           <ModelOptions
             task={task}
@@ -551,7 +598,15 @@ export function RushModal({
                     pendingDraft,
                   )}
                   enterSteers={steers}
-                  escapeBlocked
+                  steerOldest={
+                    runtime.runtimeId && !runtime.supportsSteer
+                      ? undefined
+                      : async (turnId) => {
+                          if (currentTask()) await queue.steerOldest(task.id, visibleIds, turnId)
+                        }
+                  }
+                  disableEscapeStop
+                  escapeBlocked={!!(find || input || permission)}
                   compact={compact}
                   landCheckout={landing?.key}
                   landTurn={landCandidate(
@@ -565,7 +620,7 @@ export function RushModal({
                   onRename={rename}
                   usageLive={session}
                   savedTranscript={tail.data as SavedTranscript | null}
-                  goalState={task.thread_goal}
+                  goalState={composerGoal(task, followUps.goals[task.id], session?.session)}
                 />
               </LandingFollowUpAction.Provider>
             </GitSuggestionAction.Provider>

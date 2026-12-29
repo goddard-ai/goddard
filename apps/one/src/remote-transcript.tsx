@@ -48,8 +48,8 @@ import type { LiveTranscript } from './live-transcript'
 import type { RemoteWorkspace } from './remote-workspace-mount'
 import type { SavedTranscript } from './transcript-data'
 import type { RemoteQueue } from './remote-follow-ups'
-import { FollowUpList } from './follow-up-list'
-import { restoreQueuedFollowUp } from './queued-follow-up-edit'
+import { TaskFollowUps } from './task-follow-ups'
+import { transcriptQueue } from './transcript-queue'
 import { TranscriptAnnotationOffer } from './annotation-offer'
 import { Composer, type ComposerPromptHandle } from './composer'
 import { pickMacAttachments } from './attachment-picker.macos'
@@ -411,15 +411,7 @@ export function RemoteTranscript({
   const TaskComposer = task.incognito ? Composer : RemoteSessionComposer
   const messages = (queue?.queues[sessionId] ?? []) as readonly QueuedMessage[]
   const steers = (queue?.previews[sessionId] ?? []) as readonly QueuedMessage[]
-  const previews = employeeRows && !searching ? [...steers, ...employeeRows] : steers
-  const visibleIds = new Set(
-    data?.kind === 'legacy'
-      ? data.session.messages.map((message) => message.id)
-      : (data?.window.entries.flatMap(({ data }) =>
-          data.kind === 'message' ? [data.message.id] : [],
-        ) ?? []),
-  )
-  if (data) for (const preview of previews) visibleIds.add(preview.id)
+  const { previews, visibleIds } = transcriptQueue(data, steers, employeeRows, searching)
   const key = JSON.stringify([hostId, sessionId])
   const forkKey = forks.key(identity, sessionId)
   const attention =
@@ -753,32 +745,19 @@ export function RemoteTranscript({
           />
         )}
         {queue && client && (
-          <FollowUpList
+          <TaskFollowUps
             key={key + ':queue'}
             client={client}
-            taskId={sessionId}
+            task={task as AgentSession}
+            queue={queue}
+            drafts={drafts}
             live={activeLive?.session}
             saved={data}
             boss={!!clearChat && !counsel}
-            busy={['connecting', 'working', 'waiting', 'background'].includes(task.status)}
             employee={!!employeeRoute}
-            canEditAnnotations={message => queue.annotationDraft(sessionId, message) !== null}
-            pendingWrites={queue.pendingWrites[sessionId] as readonly QueuedMessage[] | undefined}
-            messages={messages}
             transcriptMessageIds={visibleIds}
-            error={queue.errors[sessionId]}
-            remove={(id) => queue.remove(sessionId, id)}
-            edit={async (message) => {
-              const restore = (remove: () => Promise<void>) =>
-                restoreQueuedFollowUp(drafts, task as AgentSession, message, remove, queue.annotationDraft(sessionId, message))
-              if ('edit' in queue && typeof queue.edit === 'function')
-                await queue.edit(sessionId, message.id, restore)
-              else await restore(() => queue.remove(sessionId, message.id))
-            }}
-            steer={(id, sendNow) => queue.steer(sessionId, id, sendNow)}
-            steering={queue.steering}
             canSteer={runtime.taskId === sessionId && runtime.supportsSteer}
-            retry={() => queue.retry(sessionId)}
+            focus={() => { if (current()) setFocus(n => (n ?? 0) + 1) }}
           />
         )}
         <TranscriptAnnotationOffer
