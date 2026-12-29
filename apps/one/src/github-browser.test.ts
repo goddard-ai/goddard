@@ -1,6 +1,12 @@
 import { expect, test } from 'bun:test'
 import type { WakuClient, WorkspaceOperation } from '@waku/client'
-import { filterGithubRows, githubBrowser } from './github-browser'
+import {
+  filterGithubRows,
+  githubBrowser,
+  projectsTarget,
+  repositoryHint,
+  githubItemUrl,
+} from './github-browser'
 
 const repo = { owner: 'team', name: 'repo', webUrl: 'https://github.com/team/repo' }
 const issue = { number: 32, title: 'Undo changes', author: 'Jo', labels: ['UI bug'], assignees: ['Dev'] }
@@ -105,4 +111,32 @@ test('uncertain resolution retries independently of lists and confirmed missing 
   await canceled
   expect(browser.state.refreshing).toBe(false)
   expect(browser.state.issues).toBeUndefined()
+})
+
+test('Projects skips vanished targets and prefers the last visit, recent tasks, selection, then first project', () => {
+  const projects = [{ id: 'first' }, { id: 'selected' }, { id: 'recent' }, { id: 'last' }]
+  expect(projectsTarget(projects, 'last', ['recent'], 'selected')).toBe('last')
+  expect(projectsTarget(projects, 'gone', ['removed', 'recent'], 'selected')).toBe('recent')
+  expect(projectsTarget(projects, undefined, [], 'selected')).toBe('selected')
+  expect(projectsTarget(projects, undefined, [], 'gone')).toBe('first')
+  expect(projectsTarget([], undefined, [])).toBeUndefined()
+})
+
+test('Projects distinguishes CLI, sign-in, missing remote, retry and first load', () => {
+  expect(repositoryHint(undefined)).toBe('github.loading')
+  expect(repositoryHint({ repo: null, availability: 'missingCli' })).toBe('github.install_gh')
+  expect(repositoryHint({ repo: null, availability: 'unauthenticated' })).toBe('github.auth_gh')
+  expect(repositoryHint({ repo: null, availability: 'ready' })).toBe('github.not_a_repo')
+  expect(repositoryHint({ repo: null, availability: 'unavailable' })).toBe('github.unavailable')
+  expect(repositoryHint({ repo, availability: 'ready' })).toBeNull()
+})
+
+test('Projects detail targets are scoped to a resolved HTTPS repository and positive item number', () => {
+  expect(githubItemUrl(repo.webUrl, 'issue', 32)).toBe(repo.webUrl + '/issues/32')
+  expect(githubItemUrl('https://enterprise.test/team/repo/', 'pullRequest', 17)).toBe(
+    'https://enterprise.test/team/repo/pull/17',
+  )
+  for (const url of ['file:///tmp/project', 'https://user@host.test/repo', 'invalid'])
+    expect(githubItemUrl(url, 'issue', 32)).toBeUndefined()
+  expect(githubItemUrl(repo.webUrl, 'issue', -1)).toBeUndefined()
 })

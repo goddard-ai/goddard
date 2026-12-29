@@ -11,6 +11,7 @@ const gitCardsByField = {
   sidebarPullRequests: 'github_task_pull_requests',
   githubBrowser: 'github_browser',
   githubInbox: 'github_inbox',
+  projectsPage: 'projects_page',
 } as const
 
 export function gitCard(field: GitExperiment, locale: DesktopLocale) {
@@ -33,7 +34,7 @@ export type GitPreferences = Record<GitPreference, boolean>
 export const gitFields = Object.keys(gitCardsByField) as GitExperiment[]
 
 function preferenceKey(owner: string, field: GitPreference) {
-  return JSON.stringify([field === 'gitPanel' || field === 'worktreeManagement' || !(field in gitCardsByField) ? 'goddard.one.git.v1' : 'goddard.one.github.v1', owner, field])
+  return JSON.stringify([field === 'gitPanel' || field === 'worktreeManagement' || field === 'projectsPage' || !(field in gitCardsByField) ? 'goddard.one.git.v1' : 'goddard.one.github.v1', owner, field])
 }
 
 // Store only explicitly changed flags so other features retain their GPUI defaults.

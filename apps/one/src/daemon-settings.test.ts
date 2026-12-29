@@ -125,7 +125,7 @@ test('the composer drafts switch preserves unrelated settings and skips redundan
 test('GitHub switches respect the experiments warning, group and individual search terms', () => {
   expect(gitExperiments('GitHub', false)).toEqual([])
   expect(gitExperiments('Git & review', true)).toEqual([
-    'gitPanel', 'worktreeManagement', 'githubReferences', 'sidebarPullRequests', 'githubBrowser', 'githubInbox',
+    'gitPanel', 'worktreeManagement', 'githubReferences', 'sidebarPullRequests', 'githubBrowser', 'githubInbox', 'projectsPage',
   ])
   expect(gitExperiments('GitHub inbox', true)).toEqual(['githubInbox'])
   expect(gitExperiments('review comments', true)).toEqual(['sidebarPullRequests'])
@@ -215,4 +215,19 @@ test('daemon search respects listener ownership, confirmation and debug build av
   const builds = debugBuildRows('daemon', 'v1', 'v2')
   const groups = daemonResults('daemon', true, null, builds)
   expect(groups.flatMap((group) => group.builds)).toEqual([{ name: 'Daemon', value: 'v2' }])
+})
+
+test('Projects page access is independent of GitHub browsing and worktree management', () => {
+  const values = new Map<string, string>()
+  const storage = {
+    setItem(key: string, value: string) { values.set(key, value) },
+    getItem(key: string) { return values.get(key) ?? null },
+  }
+  saveGitOverride('desktop', 'projectsPage', true, storage)
+  saveGitOverride('desktop', 'githubBrowser', false, storage)
+  expect(readGitOverrides('desktop', storage)).toEqual({ projectsPage: true, githubBrowser: false })
+  saveGitOverride('desktop', 'projectsPage', false, storage)
+  saveGitOverride('desktop', 'githubBrowser', true, storage)
+  expect(readGitOverrides('desktop', storage)).toEqual({ projectsPage: false, githubBrowser: true })
+  expect(readGitOverrides('other', storage)).toEqual({})
 })

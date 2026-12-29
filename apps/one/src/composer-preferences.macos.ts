@@ -60,6 +60,7 @@ export function readMacDesktopPreferences(): {
   workspace: import('./workspace-picker').WorkspacePreferences
   gitPanel: boolean
   worktreeManagement: boolean
+  projectsPage: boolean
   githubInbox: boolean
   githubReferences: boolean
   githubBrowser: boolean
@@ -113,6 +114,7 @@ export function readMacDesktopPreferences(): {
     workspace: { accent: true, syncDefault: false, syncBranches: [] },
     gitPanel: development,
     worktreeManagement: development,
+    projectsPage: development,
     githubInbox: false,
     githubReferences: development,
     githubBrowser: development,
@@ -179,6 +181,7 @@ export function readMacDesktopPreferences(): {
       friends_enabled?: unknown
       git_panel_enabled?: unknown
       git_worktree_management_enabled?: unknown
+      projects_page_enabled?: unknown
       github_enabled?: unknown
       github_inbox_enabled?: unknown
       github_references_enabled?: unknown
@@ -264,6 +267,7 @@ export function readMacDesktopPreferences(): {
       },
       gitPanel: gitPanelEnabled(value.git_panel_enabled, development),
       worktreeManagement: gitPanelEnabled(value.git_worktree_management_enabled, development),
+      projectsPage: gitPanelEnabled(value.projects_page_enabled, development),
       githubInbox:
         typeof value.github_inbox_enabled === 'boolean'
           ? value.github_inbox_enabled

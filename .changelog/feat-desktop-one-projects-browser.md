@@ -1,0 +1,1 @@
+- One adds Projects to the sidebar for browsing GitHub issues and pull requests, opening details and preparing tasks.

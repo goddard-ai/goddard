@@ -297,6 +297,9 @@ import { readGitOverrides, saveGitOverride, type GitPreference } from './git-exp
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
+import { GithubProjects, ProjectsSidebar } from './github-projects'
+import { projectsTarget } from './github-browser'
+import { useGitShortcuts } from './use-git-shortcuts'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
 import type { InboxDetail } from './github-inbox-detail-data'
 import { githubTaskPrompt, seedExistingGithubFixDraft, seedGithubFixDraft, seedGithubTaskDraft } from './github-task-draft'
@@ -436,7 +439,9 @@ function DesktopWorkspace() {
   const remoteTerminal = useRef<((action: RemoteTerminalCommand) => void) | null>(null)
   const turnHandle = useRef<TurnNavigation['handle']['current']>(null)
   const remoteFocus = useRef<(() => void) | null>(null)
-  const [inboxOpen, setInboxOpen] = useState(false)
+  const [githubPage, setGithubPage] = useState<'inbox' | 'projects' | null>(null)
+  const githubPageOpen = githubPage !== null
+  const [browserProjectId, setBrowserProjectId] = useState<string>()
   const [reclaimSources, setReclaimSources] = useState<ReclaimSource[] | null>(null)
   const transcriptBody = useRef<HTMLDivElement>(null)
   const remoteTranscriptBody = useRef<HTMLDivElement>(null)
@@ -552,6 +557,7 @@ function DesktopWorkspace() {
     sidebarPullRequests: false,
     gitPanel: false,
     worktreeManagement: false,
+    projectsPage: false,
     friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
@@ -776,7 +782,7 @@ function DesktopWorkspace() {
     }
   }, [])
   function setSelectedTaskId(id: string | null) {
-    setInboxOpen(false)
+    setGithubPage(null)
     workspaceCatalogs.current?.selection.clear()
     terminalHomeGeneration.current++
     finderProjectRequest.current++
@@ -953,16 +959,16 @@ function DesktopWorkspace() {
   const mode = panelModes[pageScope]
   const activeTab = mode === undefined ? selectedTab : undefined
   const browserVisible = activeTab?.kind === 'browser'
-  const planVisible = (activeTab?.kind === 'plan' || activeTab?.kind === 'planFile') && !inboxOpen && !projectFile && !selectedTerminalId
+  const planVisible = (activeTab?.kind === 'plan' || activeTab?.kind === 'planFile') && !githubPageOpen && !projectFile && !selectedTerminalId
   const pastedTextTabs = pageTabs.filter(tab => tab.kind === 'paste').filter(tab => tab.current())
   useEffect(() => {
     if (!desktopPreferences.sidebarPullRequests)
       setPanelTabs(state => state.tabs.reduce((next, tab) =>
         tab.kind === 'pullRequest' ? closePanelTab(next, tab) : next, state))
   }, [desktopPreferences.sidebarPullRequests])
-  const backgroundVisible = activeTab?.kind === 'background' && !inboxOpen && !projectFile && !selectedTerminalId
-  const pullRequestVisible = desktopPreferences.sidebarPullRequests && activeTab?.kind === 'pullRequest' && !inboxOpen && !projectFile && !selectedTerminalId
-  const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !inboxOpen && !projectFile && !selectedTerminalId
+  const backgroundVisible = activeTab?.kind === 'background' && !githubPageOpen && !projectFile && !selectedTerminalId
+  const pullRequestVisible = desktopPreferences.sidebarPullRequests && activeTab?.kind === 'pullRequest' && !githubPageOpen && !projectFile && !selectedTerminalId
+  const pasteVisible = activeTab?.kind === 'paste' && activeTab.current() && !githubPageOpen && !projectFile && !selectedTerminalId
   useEffect(() => {
     if (panelTabs.tabs.some(tab => tab.kind === 'paste' && !tab.current()))
       setPanelTabs(dropStalePastes)
@@ -2184,7 +2190,7 @@ function DesktopWorkspace() {
     } else store.rotateBossDraft(from, to)
     const selected = host ? remoteSelected === JSON.stringify([host.hostId, from])
       : !remoteSelected && selectedTaskId === from
-    if (selected && !selectedTerminalId && !projectFile && !inboxOpen && !draftTask &&
+    if (selected && !selectedTerminalId && !projectFile && !githubPageOpen && !draftTask &&
       openingChat.current !== client) void visitManagedChat('boss', host)
   }
   async function visitManagedChat(role: ChatRole, host?: RemoteChatHost, reset?: ChatReset) {
@@ -2485,7 +2491,7 @@ function DesktopWorkspace() {
     return selection.select(target, messageId, current).then((opened) => {
       if (!opened || !current() || selection.state.hostId !== target.hostId ||
         selection.state.sessionId !== target.sessionId) return false
-      setInboxOpen(false)
+      setGithubPage(null)
       setBatch(emptySelection)
       setSelectedTerminalId(null)
       setSelectedTask(null)
@@ -4062,7 +4068,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!transcriptFindOwner || commandPaletteOpen || fileFinderOpen || remoteFinderOpen ||
         finderProjectPickerOpen || projectPickerOpen || imageViewerOpen || daemonSettings ||
-        inboxOpen || focusedTerminalId) return
+        githubPageOpen || focusedTerminalId) return
     const keys = transcriptFindShortcuts(desktopShortcutProfile())
     const onKeyDown = (raw: Event) => {
       const event = raw as KeyboardEvent
@@ -4108,7 +4114,7 @@ function DesktopWorkspace() {
     }
   }, [
     daemonSettings,
-    inboxOpen,
+    githubPageOpen,
     focusedTerminalId,
     transcriptFindOwner,
     transcriptFindOpen,
@@ -4601,7 +4607,7 @@ function DesktopWorkspace() {
     if (action === 'previous-turn' || action === 'next-turn') {
       const binding = turnHandle.current
       if (!binding || binding.owner !== pageScope || selectedTerminalId || focusedTerminalId ||
-          remoteTerminalFocused.current || daemonSettings || inboxOpen || projectFile ||
+          remoteTerminalFocused.current || daemonSettings || githubPageOpen || projectFile ||
           showWatch) return false
       binding.move(action)
       return true
@@ -5574,7 +5580,7 @@ function DesktopWorkspace() {
   }
 
   function selectTerminal(terminal: (typeof terminals)[number]) {
-    setInboxOpen(false)
+    setGithubPage(null)
     workspaceCatalogs.current?.selection.clear()
     setPaneZoom(null)
     setPaneFocus(terminal.id)
@@ -6362,10 +6368,10 @@ function DesktopWorkspace() {
 
   const sideTerminal = sideTerminalScopes.has(pageScope) && !selectedTerminalId &&
     (remoteSelected ? remoteDockVisible : !standaloneDock && !!frames.size)
-  const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !inboxOpen && !projectFile
+  const showSideTerminal = sideTerminal && activeTab?.kind === 'terminal' && !githubPageOpen && !projectFile
   const sideWidthLimit = filesWidthLimit(workspaceWidth, sidebarVisible ? sidebarWidth : 0)
   const terminalWidth = Math.min(sideWidthLimit, desktopFilesWidth ?? 320)
-  const taskPanelAvailable = !selectedTerminalId && !inboxOpen && !projectFile &&
+  const taskPanelAvailable = !selectedTerminalId && !githubPageOpen && !projectFile &&
     (remoteSelected ? !!paletteRemoteTarget : !!(gitCwd && connectedClient && selectedTask))
 
   const panelTask = remoteSelected ? remoteRow?.task : selectedTask
@@ -6435,7 +6441,7 @@ function DesktopWorkspace() {
       : undefined
     : taskState?.projects.find(project => project.id === panelTask?.project_id)?.path
   const pullControl = desktopPreferences.sidebarPullRequests && panelTask && !panelTask.boss_managed &&
-    panelClient && pullProjectPath && !selectedTerminalId && !inboxOpen && !projectFile ? (
+    panelClient && pullProjectPath && !selectedTerminalId && !githubPageOpen && !projectFile ? (
       <TaskPullRequest key={pageScope} task={panelTask as AgentSession} client={panelClient} cwd={pullProjectPath}
         open={entry => activateTab(taskPullRequestTab(pageScope, panelTask.project_id, pullProjectPath, entry))} />
     ) : null
@@ -6589,7 +6595,7 @@ function DesktopWorkspace() {
       return
     }
     if (!panelTask || panelTask.archived_at != null || !panelClient?.connected ||
-        selectedTerminalId || inboxOpen || projectFile || daemonSettings) return
+        selectedTerminalId || githubPageOpen || projectFile || daemonSettings) return
     if (remoteSelected && (!remoteFinderVisit?.() || remoteRow?.target.identity !== panelIdentity)) return
     if (!planPath && (!fileWireframes || (remoteSelected && !remoteFinderCurrentVisit()))) return
     const path = wireframes.take(panelClient, panelTask.id)
@@ -6611,7 +6617,7 @@ function DesktopWorkspace() {
       }
     }
   }, [wireframesEnabled, wireframeRevision, wireframes, panelClient, panelTask?.id, panelTask?.archived_at,
-    selectedTerminalId, inboxOpen, projectFile, daemonSettings, remoteSelected, panelIdentity, wireframeCwd, pageScope, planPath])
+    selectedTerminalId, githubPageOpen, projectFile, daemonSettings, remoteSelected, panelIdentity, wireframeCwd, pageScope, planPath])
   useEffect(() => {
     if (!layoutOwner || loadedPanel !== layoutOwner || mode === 'files' || !terminalStorage || terminalDrag.current) return
     const key = panelLayoutKey(layoutOwner)
@@ -6815,7 +6821,7 @@ function DesktopWorkspace() {
     }
     return targets
   }, [rushed, taskState, connectedClient, remoteWorkspace, remoteRows, remoteRushed, rushPage])
-  const rushSelection = selectedTerminalId || projectFile || inboxOpen ? null : remoteSelected ?? selectedTaskId
+  const rushSelection = selectedTerminalId || projectFile || githubPageOpen ? null : remoteSelected ?? selectedTaskId
   useEffect(() => {
     rushAttention.observe(rushTargets, rushSelection, rushBlocked)
   }, [rushAttention, rushTargets, rushSelection, rushBlocked])
@@ -6999,7 +7005,7 @@ function DesktopWorkspace() {
     const target = workspaceCloseTarget({
       blocked: !!(commandPaletteOpen || scriptPicker || projectPickerOpen ||
         promptTemplateBody !== null || finderProjectPickerOpen || imageViewerOpen || terminalToClose ||
-        fileFinderOpen || remoteFinderOpen || inboxOpen || (daemonSettings && !projectFile) ||
+        fileFinderOpen || remoteFinderOpen || githubPageOpen || (daemonSettings && !projectFile) ||
         document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')),
       projectFile: !!projectFile,
       floating, paneFocused: !!pane, panel: taskPanel,
@@ -7201,26 +7207,27 @@ function DesktopWorkspace() {
       return false
     }
     if (field === 'githubReferences') setGithubReferences(enabled)
-    if (field === 'githubInbox' && !enabled) {
-      inboxReturnFocus.current = null
-      setInboxOpen(false)
+    if (!enabled && ((field === 'githubInbox' && githubPage === 'inbox') ||
+        (field === 'projectsPage' && githubPage === 'projects'))) {
+      githubReturnFocus.current = null
+      setGithubPage(null)
     }
     setDesktopPreferences((current) => ({ ...current, [field]: enabled }))
     return true
   }
 
-  const inboxReturnFocus = useRef<HTMLElement | null>(null)
-  function closeInbox() {
-    setInboxOpen(false)
-    const previous = inboxReturnFocus.current
-    inboxReturnFocus.current = null
+  const githubReturnFocus = useRef<HTMLElement | null>(null)
+  function closeGithubPage() {
+    setGithubPage(null)
+    const previous = githubReturnFocus.current
+    githubReturnFocus.current = null
     if (previous) queueMicrotask(() => previous.focus())
   }
   function toggleInbox() {
-    if (inboxOpen) closeInbox()
+    if (githubPage === 'inbox') closeGithubPage()
     else {
-      inboxReturnFocus.current = document.activeElement as HTMLElement | null
-      setInboxOpen(true)
+      githubReturnFocus.current = document.activeElement as HTMLElement | null
+      setGithubPage('inbox')
     }
   }
   useEffect(() => {
@@ -7234,7 +7241,46 @@ function DesktopWorkspace() {
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [desktopPreferences.githubInbox, inboxOpen])
+  }, [desktopPreferences.githubInbox, githubPage])
+
+  const browserProjects = useMemo(() => allOrdinaryProjects.filter(project => project.kind !== 'friends'), [allOrdinaryProjects])
+  const browserProject = browserProjects.find(project => project.id === browserProjectId) ?? browserProjects[0]
+  const projectsKeys = useGitShortcuts('', daemonScope)
+  function toggleProjects() {
+    if (githubPage === 'projects') return closeGithubPage()
+    openProjects()
+  }
+  function openProjects() {
+    if (githubPage === 'projects') return
+    if (!desktopPreferences.projectsPage || !browserProjects.length) return
+    const recent = projectVisitOrder(undefined, switchTasks, recentTaskIds())
+    setBrowserProjectId(projectsTarget(browserProjects, browserProjectId, recent.keys(),
+      focusedProjectId ?? viewedTask?.project_id))
+    githubReturnFocus.current = document.activeElement as HTMLElement | null
+    setSelectedTerminalId(null)
+    setGithubPage('projects')
+  }
+  useEffect(() => {
+    if (githubPage === 'projects' && (!desktopPreferences.projectsPage || !browserProject)) setGithubPage(null)
+  }, [githubPage, desktopPreferences.projectsPage, browserProject])
+  useEffect(() => {
+    if (!desktopPreferences.projectsPage || !browserProject || daemonSettings) return
+    const keyDown = (raw: Event) => {
+      const event = raw as KeyboardEvent
+      const action = projectsKeys.match(event, event.isComposing, false)
+      if (!action) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (action === 'toggleProjects') toggleProjects()
+    }
+    document.addEventListener('keydown', keyDown)
+    document.addEventListener('focusout', projectsKeys.reset)
+    return () => {
+      document.removeEventListener('keydown', keyDown)
+      document.removeEventListener('focusout', projectsKeys.reset)
+    }
+  }, [projectsKeys, desktopPreferences.projectsPage, browserProjects, browserProjectId, githubPage,
+    switchTasks, daemonSettings, focusedProjectId, viewedTask?.project_id, selectionScope])
 
   const [, refreshHistory] = useState(0)
   const remoteHistorySelection = remoteWorkspace?.catalogs.selection.state
@@ -7251,7 +7297,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     setSettingsReturn(null)
   }, [selectionScope, selectedTerminalId, historyLocalTask, historyRemoteTask, navigationHistoryHost,
-    navigationHistoryIdentity, inboxOpen, projectFile])
+    navigationHistoryIdentity, githubPageOpen, projectFile])
   useEffect(() => {
     if (daemonSettings) setSettingsReturn(null)
   }, [daemonSettings])
@@ -7346,7 +7392,7 @@ function DesktopWorkspace() {
   const overlayPanelWidth = browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
     ? terminalWidth : taskPanel ? Math.min(sideWidthLimit, desktopGitWidth ?? 320) : 0
-  const member = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
+  const member = panelTask && !selectedTerminalId && !projectFile && !githubPageOpen
     ? remoteSelected ? selectedChatHost?.chats.state.members[panelTask.id] : localRoster.members[panelTask.id]
     : undefined
   const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
@@ -7372,7 +7418,7 @@ function DesktopWorkspace() {
   const employeeChats = remoteSelected ? selectedChatHost?.chats : chats
   const employeeRoster = remoteSelected ? selectedChatHost?.chats.state : localRoster
   const supervisor = employeeRoster?.rows.find(row => row.role === 'boss')
-  const recipient = panelTask && !selectedTerminalId && !projectFile && !inboxOpen
+  const recipient = panelTask && !selectedTerminalId && !projectFile && !githubPageOpen
     ? employeeRoster?.recipients[panelTask.id] : undefined
   const direct = !!recipient && employeeRoster?.direct === recipient.sessionId
   const control = direct && panelTask ? employeeControl(recipient, panelTask) : undefined
@@ -7458,7 +7504,7 @@ function DesktopWorkspace() {
       report={setWorkspaceError}
     />
   )
-  const introduction = !selectedTerminalId && !inboxOpen && !projectFile && !showWatch &&
+  const introduction = !selectedTerminalId && !githubPageOpen && !projectFile && !showWatch &&
     chatRows.some(row => row.role === 'boss') && panelTask?.boss_managed &&
     chatIntroFor(remoteSelected ? selectedChatHost?.rows ?? [] : chatRows, panelTask.id, chatIntros)
   const chatIntro = introduction && (
@@ -7588,7 +7634,8 @@ function DesktopWorkspace() {
             </svg>
             Search
           </button>
-          {desktopPreferences.githubInbox && <GithubInboxSidebar open={inboxOpen} toggle={toggleInbox} />}
+          {desktopPreferences.projectsPage && browserProject && <ProjectsSidebar open={githubPage === 'projects'} toggle={toggleProjects} />}
+          {desktopPreferences.githubInbox && <GithubInboxSidebar open={githubPage === 'inbox'} toggle={toggleInbox} />}
           {phase === 'connected' && (
             <section className="project-group">
               <div className={styles.terminalGroupHeader}>
@@ -7686,8 +7733,8 @@ function DesktopWorkspace() {
           {phase === 'connected' && taskState && !focusedProject && (
             <ManagedChatRows rows={chatRows} sessions={taskState.sessions}
               hosts={chatHosts} workspace={remoteWorkspace}
-              remoteSelected={!selectedTerminalId && !inboxOpen ? remoteSelected : null}
-              selected={!remoteSelected && !selectedTerminalId && !inboxOpen ? selectedTaskId : null}
+              remoteSelected={!selectedTerminalId && !githubPageOpen ? remoteSelected : null}
+              selected={!remoteSelected && !selectedTerminalId && !githubPageOpen ? selectedTaskId : null}
               unread={task => hasUnseenReply(task, unseen.watermarks)} open={visitManagedChat} />
           )}
           {displayedRush.length > 0 && (
@@ -7995,9 +8042,17 @@ function DesktopWorkspace() {
         </aside>
       </SidebarOptionProvider>}
 
-      {inboxOpen && desktopPreferences.githubInbox && (
+      {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
+        <GithubProjects browsing={desktopPreferences.githubBrowser} client={connectedClient} owner={daemonScope}
+          projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
+          close={closeGithubPage}
+          startTask={(item, checks) => startGithubTask(item, checks, false)}
+          fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
+        />
+      )}
+      {githubPage === 'inbox' && desktopPreferences.githubInbox && (
         <GithubInboxPage
-          close={closeInbox}
+          close={closeGithubPage}
           client={connectedClient}
           projects={taskState?.projects ?? []}
           tasks={taskState?.sessions ?? []}
@@ -8071,7 +8126,7 @@ function DesktopWorkspace() {
       {connectedClient && watchTargets.map(target => (
         <FriendWatchView
           key={target.sessionId}
-          visible={showWatch && watching?.selected === target && !inboxOpen}
+          visible={showWatch && watching?.selected === target && !githubPageOpen}
           target={target}
           client={connectedClient}
           onOpen={pendingWatch?.target === target ? success => {
@@ -8089,7 +8144,7 @@ function DesktopWorkspace() {
         panelControls={!taskPanel && !browserVisible && !showSideTerminal && !planVisible && !backgroundVisible && !pullRequestVisible && !pasteVisible && panelClient && panelCwd
           ? <TaskPanelToggles panel={null} toggle={toggleTaskPanel} /> : null}
         terminalWidth={showSideTerminal ? terminalWidth : 0}
-        hidden={showWatch || (inboxOpen && desktopPreferences.githubInbox)}
+        hidden={showWatch || githubPageOpen}
       >
         {remoteSelected && remoteWorkspace && !selectedTerminalId && (
           <RemoteTranscript
@@ -8154,14 +8209,14 @@ function DesktopWorkspace() {
             </span>
           ))}
           {gitCwd && connectedClient && selectedTask && !selectedTask.boss_managed &&
-            !selectedTerminalId && !remoteSelected && !inboxOpen && !projectFile && (
+            !selectedTerminalId && !remoteSelected && !githubPageOpen && !projectFile && (
               <TaskChangeButton client={connectedClient} task={selectedTask} cwd={gitCwd} onReview={openTaskReview} />
             )}
           {!remoteSelected && pullControl}
           {openProjectPath && (
             <ProjectOpenIn key={openProjectPath} path={openProjectPath} onError={setWorkspaceError} />
           )}
-          {!remoteSelected && !selectedTerminalId && !inboxOpen && !projectFile && viewedTask && (
+          {!remoteSelected && !selectedTerminalId && !githubPageOpen && !projectFile && viewedTask && (
             <TaskEnvironment key={pageScope} task={activeLive?.session ?? viewedTask}
               work={live.taskId === viewedTask.id ? live.work : null}
               onWork={(runtime, item) => activateTab(backgroundTab(pageScope, runtime, item))}
@@ -8928,7 +8983,7 @@ function DesktopWorkspace() {
           </div>
         )}
         {selectedTask && connectedClient && phase === 'connected' && !remoteSelected &&
-        !selectedTerminalId && !inboxOpen && draftTask?.id !== selectedTask.id && (
+        !selectedTerminalId && !githubPageOpen && draftTask?.id !== selectedTask.id && (
           <TranscriptAnnotationOffer
             key={JSON.stringify([daemonIdentity, selectedTask.id, !!selectedTask.incognito])}
             owner={transcriptBody}
@@ -9342,7 +9397,7 @@ function DesktopWorkspace() {
           close={closeTab}
         />
       )}
-      {!inboxOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
+      {!githubPageOpen && remoteSelected && remoteWorkspace && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' &&
         !(allowFilePreview && remoteFileRequest?.standalone) && (
         <RemoteGitPanel
           projectName={projectName}
@@ -9362,7 +9417,7 @@ function DesktopWorkspace() {
           onClose={closeWorkspacePanel}
         />
       )}
-      {!inboxOpen && remoteSelected && !selectedTerminalId && taskPanel &&
+      {!githubPageOpen && remoteSelected && !selectedTerminalId && taskPanel &&
         allowFilePreview && remoteFileRequest?.standalone && remoteFileRequest.current() && (
         <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
           <SurfaceStrip />
@@ -9427,7 +9482,7 @@ function DesktopWorkspace() {
         }}
         confirm={() => { if (terminalToClose) closeTerminal(terminalToClose) }}
       />
-      {!inboxOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
+      {!githubPageOpen && !projectFile && !standaloneFileCwd && !selectedTerminalId && taskPanel && taskPanel !== 'chooser' && gitCwd && connectedClient && selectedTask && (
         <GitPanel
           key={JSON.stringify([daemonIdentity, selectedTask.id, gitCwd, taskPanel, activeTab?.id])}
           onBackgroundWarning={reportGitWarning}
@@ -9485,7 +9540,7 @@ function DesktopWorkspace() {
           onClose={closeWorkspacePanel}
         />
       )}
-      {!inboxOpen && !projectFile && !selectedTerminalId &&
+      {!githubPageOpen && !projectFile && !selectedTerminalId &&
         taskPanel &&
         standaloneFileCwd &&
         connectedClient &&
@@ -9727,7 +9782,7 @@ function DesktopWorkspace() {
           }}
         />
       )}
-      {!inboxOpen && projectFile && previewOwner && (
+      {!githubPageOpen && projectFile && previewOwner && (
           <DesktopSidePanel aria-label="Files" className={gitPanelStyles.panel}>
             <GitFilePreview
               key={JSON.stringify([previewOwner.scope, projectFile.projectId, projectFile.cwd])}
@@ -10002,13 +10057,13 @@ function DesktopWorkspace() {
         <GitCommitDialog context={paletteMode} onClose={() => setCommandPaletteOpen(false)} />
       ) : commandPaletteOpen && (
         <CommandPalette
-          rush={remoteRow && !projectFile && !inboxOpen
+          rush={remoteRow && !projectFile && !githubPageOpen
             ? remoteRushFor(remoteRow.task as AgentSession, remoteRow.target, remoteRow.status)
-            : viewedTask && !remoteSelected && !projectFile && !inboxOpen && !managedIds.has(viewedTask.id)
+            : viewedTask && !remoteSelected && !projectFile && !githubPageOpen && !managedIds.has(viewedTask.id)
             ? { enabled: rushed.has(viewedTask.id), toggle: () => toggleRush(viewedTask) }
             : undefined}
           identifiers={(() => {
-            if (!panelTask || selectedTerminalId || projectFile || inboxOpen || (!remoteSelected && !viewedTask)) return
+            if (!panelTask || selectedTerminalId || projectFile || githubPageOpen || (!remoteSelected && !viewedTask)) return
             const runtime = remoteSelected ? remoteWorkspace?.catalogs.selection.live : live
             const current = runtime?.taskId === panelTask.id ? runtime.live?.session : null
             return taskIdentifiers((current ?? panelTask) as AgentSession)
@@ -10059,7 +10114,8 @@ function DesktopWorkspace() {
             commands: !!connectedClient?.connected,
             sidebarDrafts: desktopPreferences.sidebarComposerDrafts,
           } : undefined}
-          onGoToInbox={desktopPreferences.githubInbox ? () => setInboxOpen(true) : undefined}
+          onGoToProjects={desktopPreferences.projectsPage && browserProject ? openProjects : undefined}
+          onGoToInbox={desktopPreferences.githubInbox ? () => setGithubPage('inbox') : undefined}
           onUndoArchive={archive.undo}
           terminalBindings={terminalKeys.current?.bindings}
           onSplitTerminal={(down) => {
@@ -10114,7 +10170,7 @@ function DesktopWorkspace() {
           worktrees={{
             target: terminalRoot
               ? { cwd: terminalRoot.path, hostId: terminalHost?.hostId }
-              : inboxOpen || daemonSettings || projectFile || finderProject ? {}
+              : githubPageOpen || daemonSettings || projectFile || finderProject ? {}
               : remoteSelected ? {
                 hostId: remoteFinderHostId,
                 projectId: JSON.stringify([remoteFinderHostId, remoteRow?.target.projectId ?? activeRemoteDraft?.projectId]),
@@ -10141,8 +10197,8 @@ function DesktopWorkspace() {
             name: remoteSameWorktree.name, open: () => startRemoteDraftInSameWorktree(),
             openIncognito: () => startRemoteDraftInSameWorktree(true),
           } : undefined}
-          branchCommand={!daemonSettings && !selectedTerminalId && !inboxOpen ? branchCommand.current : null}
-          workspaceCommand={!daemonSettings && !selectedTerminalId && !inboxOpen ? workspaceCommand.current : null}
+          branchCommand={!daemonSettings && !selectedTerminalId && !githubPageOpen ? branchCommand.current : null}
+          workspaceCommand={!daemonSettings && !selectedTerminalId && !githubPageOpen ? workspaceCommand.current : null}
           onMoveToWorktree={activeRemoteDraft?.moveToWorktree && activeRemoteDraft.current()
             ? () => void activeRemoteDraft.moveToWorktree?.().catch((error) =>
               setWorkspaceError(error instanceof Error ? error.message : 'Could not move the remote draft.'),
@@ -10303,7 +10359,7 @@ function DesktopWorkspace() {
       )}
       <ComputerOverlay
         runtime={remoteSelected && remoteWorkspace ? remoteWorkspace.catalogs.selection.live : live$}
-        taskId={selectedTerminalId || inboxOpen || projectFile ? null : panelTask?.id}
+        taskId={selectedTerminalId || githubPageOpen || projectFile ? null : panelTask?.id}
         panel={overlayPanelWidth}
         focusComposer={focusPanelTask}
       />

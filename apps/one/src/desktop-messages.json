@@ -99,6 +99,11 @@
     "ja": "新規タスク",
     "zh-CN": "新建任务"
   },
+  "command_palette.go_to_projects": {
+    "en": "Go to Projects",
+    "ja": "プロジェクトへ移動",
+    "zh-CN": "前往项目"
+  },
   "command_palette.manage_friends": {
     "en": "Manage friends",
     "ja": "フレンドを管理",
@@ -1018,6 +1023,21 @@
     "en": "Receive GitHub notifications, manage unread and done threads, and return to the task that owns a pull request.",
     "ja": "GitHub 通知を受け取り、未読・完了済みのスレッドを管理して、プルリクエストを担当するタスクに戻れます。",
     "zh-CN": "接收 GitHub 通知，管理未读和已完成的话题，并返回拥有某个拉取请求的任务。"
+  },
+  "projects.no_enabled_tabs": {
+    "en": "Enable Issues & pull requests, Repository activity, or Dev review in Settings → Experiments.",
+    "ja": "設定 → 実験で「Issue とプルリクエスト」「リポジトリのアクティビティ」「開発レビュー」のいずれかを有効にしてください。",
+    "zh-CN": "请在“设置 → 实验”中启用“Issue 和拉取请求”“仓库活动”或“开发审查”。"
+  },
+  "experiments.projects_page_title": {
+    "en": "Projects page",
+    "ja": "プロジェクトページ",
+    "zh-CN": "项目页面"
+  },
+  "experiments.projects_page_description": {
+    "en": "Press ⌘⇧P for a per-project page listing its worktrees, branches, issues, and pull requests, with ⌘⌥1–4 jumping straight to a tab.",
+    "ja": "⌘⇧P でプロジェクトごとのページを開き、ワークツリー、ブランチ、Issue、プルリクエストを一覧します。⌘⌥1–4 でタブに直接移動できます。",
+    "zh-CN": "按 ⌘⇧P 打开每个项目的页面，列出其工作树、分支、issue 和拉取请求，⌘⌥1–4 可直接跳转到对应标签页。"
   },
   "experiments.integrations_title": {
     "en": "MCP integrations",
@@ -2734,6 +2754,11 @@
     "ja": "%{name} をアーカイブしますか？",
     "zh-CN": "归档 %{name}？"
   },
+  "sidebar.projects": {
+    "en": "Projects",
+    "ja": "プロジェクト",
+    "zh-CN": "项目"
+  },
   "sidebar.options": {
     "en": "Sidebar options",
     "ja": "サイドバーオプション",
@@ -2844,10 +2869,60 @@
     "ja": "失敗",
     "zh-CN": "失败"
   },
+  "github.tab_pull_requests": {
+    "en": "Pull requests",
+    "ja": "プルリクエスト",
+    "zh-CN": "拉取请求"
+  },
+  "github.tab_issues": {
+    "en": "Issues",
+    "ja": "Issue",
+    "zh-CN": "问题"
+  },
+  "github.state_open": {
+    "en": "Open",
+    "ja": "オープン",
+    "zh-CN": "开放"
+  },
+  "github.state_closed": {
+    "en": "Closed",
+    "ja": "クローズ済み",
+    "zh-CN": "已关闭"
+  },
+  "github.state_all": {
+    "en": "All",
+    "ja": "すべて",
+    "zh-CN": "全部"
+  },
+  "github.refresh": {
+    "en": "Refresh",
+    "ja": "更新",
+    "zh-CN": "刷新"
+  },
+  "github.back_to_list": {
+    "en": "Back to list",
+    "ja": "一覧に戻る",
+    "zh-CN": "返回列表"
+  },
   "github.more_pull_requests": {
     "en": "More pull requests",
     "ja": "その他のプルリクエスト",
     "zh-CN": "更多拉取请求"
+  },
+  "github.install_gh": {
+    "en": "Install the GitHub CLI to browse this repo",
+    "ja": "このリポジトリを見るには GitHub CLI をインストールしてください",
+    "zh-CN": "安装 GitHub CLI 以浏览此仓库"
+  },
+  "github.auth_gh": {
+    "en": "Run `gh auth login` to browse this repo",
+    "ja": "`gh auth login` を実行するとこのリポジトリを見られます",
+    "zh-CN": "运行 `gh auth login` 以浏览此仓库"
+  },
+  "github.not_a_repo": {
+    "en": "This project is not a GitHub repository",
+    "ja": "このプロジェクトは GitHub リポジトリではありません",
+    "zh-CN": "此项目不是 GitHub 仓库"
   },
   "github.loading": {
     "en": "Loading…",
@@ -2858,6 +2933,21 @@
     "en": "Couldn't reach GitHub — check `gh`",
     "ja": "GitHub に接続できません — `gh` を確認してください",
     "zh-CN": "无法访问 GitHub — 请检查 `gh`"
+  },
+  "github.no_matches": {
+    "en": "No matches",
+    "ja": "一致する項目がありません",
+    "zh-CN": "无匹配项"
+  },
+  "github.no_pull_requests": {
+    "en": "No pull requests",
+    "ja": "プルリクエストはありません",
+    "zh-CN": "没有拉取请求"
+  },
+  "github.no_issues": {
+    "en": "No issues",
+    "ja": "Issue はありません",
+    "zh-CN": "没有问题"
   },
   "project.new_project": {
     "en": "New project…",
@@ -2943,6 +3033,16 @@
     "en": "Filter branches",
     "ja": "ブランチを絞り込み",
     "zh-CN": "筛选分支"
+  },
+  "projects.filter_issues": {
+    "en": "Filter issues",
+    "ja": "Issue を絞り込み",
+    "zh-CN": "筛选 Issue"
+  },
+  "projects.filter_pull_requests": {
+    "en": "Filter pull requests",
+    "ja": "プルリクエストを絞り込み",
+    "zh-CN": "筛选拉取请求"
   },
   "projects.no_worktrees": {
     "en": "No worktrees",

@@ -114,6 +114,7 @@ export function CommandPalette({
   onRestoreRecentPrompt,
   onAddRemoteHost,
   settings,
+  onGoToProjects,
   onGoToInbox,
   identifiers,
   onCopyIdentifier,
@@ -169,6 +170,7 @@ export function CommandPalette({
   onRestoreRecentPrompt?: (draft: ComposerDraft) => void
   onAddRemoteHost?: () => void
   settings?: PaletteSettings
+  onGoToProjects?: () => void
   onGoToInbox?: () => void
   identifiers?: readonly TaskIdentifier[]
   onCopyIdentifier(item: TaskIdentifier): void
@@ -736,6 +738,18 @@ export function CommandPalette({
           onCopyIdentifier(item)
         }, item.keywords)
       }
+      if (onGoToProjects)
+        add(
+          'go-to-projects',
+          desktopText(locale, 'command_palette.go_to_projects'),
+          undefined,
+          0,
+          () => {
+            onClose()
+            onGoToProjects()
+          },
+          'go to projects github issues pull requests',
+        )
       if (onGoToInbox)
         add(
           'go-to-inbox',
@@ -960,6 +974,7 @@ export function CommandPalette({
     commands,
     onAddRemoteHost,
     settings,
+    onGoToProjects,
     onGoToInbox,
     identifiers,
     onCopyIdentifier,

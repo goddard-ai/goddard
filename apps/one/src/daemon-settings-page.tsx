@@ -907,6 +907,7 @@ export function DaemonSettingsPage({
                           key={field}
                           {...gitCard(field, locale)}
                           icon={
+                            field === 'projectsPage' ? appearanceIcons.projects(16) :
                             field === 'worktreeManagement' ? <GitActionIcon name="branch" size={16} /> :
                             field === 'gitPanel'
                               ? 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v18'

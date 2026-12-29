@@ -205,3 +205,23 @@ test('Git settings honors scoped chords, Option letters and unbinding', () => {
   expect(match({ ...cmd('π'), code: 'KeyP', metaKey: false, altKey: true })).toBe('focusFilter')
   expect(match({ ...cmd('Escape'), metaKey: false })).toBeNull()
 })
+
+test('Projects toggle, tab and filter bindings stay separate from Git settings', () => {
+  const global = gitShortcuts(gitShortcutProfile(''))
+  expect(global.match({ ...cmd('p'), shiftKey: true }, false, false)).toBe('toggleProjects')
+  const data = profile({
+    command_id: 'projects.focus_filter',
+    context: 'ProjectsPage',
+    operation: 'replace',
+    sequence: [['cmd', 'j']],
+  })
+  const page = gitShortcuts(gitShortcutProfile('ProjectsPage', data))
+  expect(page.match(cmd('f'), false, false)).toBeNull()
+  expect(page.match(cmd('j'), false, true)).toBe('filterProjects')
+  expect(page.match({ ...cmd('1'), altKey: true }, false, true)).toBe('issues')
+  expect(page.match({ ...cmd('2'), altKey: true }, false, false)).toBe('pulls')
+  expect(page.match({ ...cmd('Escape'), metaKey: false }, false, true)).toBe('dismissProjects')
+  expect(gitShortcuts(gitShortcutProfile('GitSettingsPage', data)).match(cmd('f'), false, true)).toBe(
+    'focusFilter',
+  )
+})

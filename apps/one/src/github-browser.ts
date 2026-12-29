@@ -104,3 +104,40 @@ export function filterGithubRows<T extends FilterRow>(rows: readonly T[], filter
       row.labels?.some(matches),
   )
 }
+
+export function projectsTarget(
+  projects: readonly { id: string }[],
+  last: string | undefined,
+  recent: Iterable<string>,
+  selected?: string | null,
+) {
+  const available = new Set(projects.map((project) => project.id))
+  return [last, ...recent, selected].find((id) => id && available.has(id)) ?? projects[0]?.id
+}
+
+export function repositoryHint(repository: Repository | undefined) {
+  if (!repository) return 'github.loading'
+  if (repository.repo) return null
+  return (
+    {
+      missingCli: 'github.install_gh',
+      unauthenticated: 'github.auth_gh',
+      ready: 'github.not_a_repo',
+      unavailable: 'github.unavailable',
+    } as const
+  )[repository.availability]
+}
+
+export function githubItemUrl(webUrl: string, kind: 'issue' | 'pullRequest', number: number) {
+  if (!Number.isSafeInteger(number) || number < 1) return
+  try {
+    const url = new URL(webUrl)
+    if (url.protocol !== 'https:' || url.username || url.password) return
+    url.search = ''
+    url.hash = ''
+    url.pathname = url.pathname.replace(/\/$/, '') + (kind === 'issue' ? '/issues/' : '/pull/') + number
+    return url.href
+  } catch {
+    return
+  }
+}

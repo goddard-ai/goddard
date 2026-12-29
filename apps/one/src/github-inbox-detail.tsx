@@ -13,6 +13,7 @@ const emptySnapshot = () => empty
 const emptySubscribe = () => () => {}
 
 export function GithubInboxDetail({
+  backLabel,
   panelComment,
   thread,
   result,
@@ -26,6 +27,7 @@ export function GithubInboxDetail({
   startTask,
   fixTask,
 }: {
+  backLabel?: string
   panelComment?: ReturnType<typeof githubCommentStore>
   thread: Pick<NotificationThread, 'repo' | 'url' | 'repoUrl'>
   result: InboxDetail | null
@@ -74,7 +76,7 @@ export function GithubInboxDetail({
         <div className={styles.header}>
           {back && (
             <button type="button" className={styles.action} onClick={back} autoFocus>
-              Back to Inbox
+              {backLabel ?? 'Back to Inbox'}
             </button>
           )}
           {summary && (
