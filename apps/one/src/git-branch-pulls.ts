@@ -1,3 +1,4 @@
+import { readRepositoryPulls } from './github-browser'
 import type { PullRequestSummary, WakuClient } from '@waku/client'
 
 // This is the Projects browser preference, independent of sidebar PR badges.
@@ -28,18 +29,9 @@ function isPullLink(entry: PullRequestSummary) {
 export async function branchPullRequests(client: WakuClient, cwd: string, enabled: boolean) {
   const pulls = new Map<string, PullRequestSummary>()
   if (!enabled || !client.connected) return pulls
-  try {
-    const response = await client.request({
-      type: 'workspace',
-      operation: { type: 'listRepoPullRequests', cwd, state: 'open', query: null },
-    })
-    if (response.type === 'workspace' && response.result.type === 'pullRequests') {
-      for (const entry of response.result.entries ?? []) {
-        if (entry.headBranch && isPullLink(entry)) pulls.set(entry.headBranch, entry)
-      }
-    }
-  } catch {
-    // GitHub is optional. Local branches remain usable without CLI access.
+  const entries = await readRepositoryPulls(client, cwd, 'open')
+  for (const entry of entries ?? []) {
+    if (entry.headBranch && isPullLink(entry)) pulls.set(entry.headBranch, entry)
   }
   return pulls
 }
