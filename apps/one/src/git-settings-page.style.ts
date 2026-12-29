@@ -87,6 +87,7 @@ export default {
     _hover: { background: 'var(--hover)' },
     _focusVisible: { outline: '2px solid var(--accent)', outlineOffset: '-2px' },
   }),
+  appIcon: css({ width: '14px', height: '14px', flexShrink: 0 }),
   icon: css({
     width: '13px',
     flexShrink: 0,

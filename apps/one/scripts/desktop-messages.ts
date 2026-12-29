@@ -281,6 +281,7 @@ const keys = [
   'projects.new_task_in_worktree',
   'projects.new_task_on',
   'projects.new_worktree_from',
+  'projects.open_in',
   'projects.reveal_in_finder',
   'projects.view_pull_request',
   'session.worktree_lfs_skipped',

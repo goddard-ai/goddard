@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { treeMenuTarget, workspaceMenuActions } from './workspace-menu-actions'
+import { treeMenuTarget, workspaceMenuActions, workspaceOpenActions } from './workspace-menu-actions'
 import { reviewMenuEntry } from './git-reveal'
 import { desktopText } from './desktop-language'
 
@@ -51,9 +51,7 @@ test('a replaced conflict makes every previously opened file action inert', () =
 })
 
 test('conflict links stay relative to the stopped checkout and remote paths have no local menu', () => {
-  expect(reviewMenuEntry('/base', 'src/日本語 file.ts')?.absolutePath).toBe(
-    '/base/src/日本語 file.ts',
-  )
+  expect(reviewMenuEntry('/base', 'src/日本語 file.ts')?.absolutePath).toBe('/base/src/日本語 file.ts')
   expect(reviewMenuEntry(null, 'src/file.ts')).toBeNull()
   expect(reviewMenuEntry('/base', '../topic/file.ts')).toBeNull()
   expect(desktopText('ja', 'errors.remote_host_path')).toContain('デーモンホスト')
@@ -92,4 +90,34 @@ test('a Files menu belongs to the current local entry, even if the replacement h
   expect(treeMenuTarget(entry, true, true, null)).toBeUndefined()
   expect(treeMenuTarget(entry, true, false, 'offline')).toBeUndefined()
   expect(treeMenuTarget(undefined, true, false, null)).toBeUndefined()
+})
+
+test('worktree app menus preserve catalog order and reject delayed choices after switching projects', () => {
+  const editor = { id: 'editor', label: 'Editor' }
+  const terminal = { id: 'terminal', label: 'Terminal' }
+  const opened: string[] = []
+  let active = true
+  const actions = workspaceOpenActions(
+    'ja',
+    { apps: [editor, terminal], preferred: terminal },
+    () => active,
+    (app) => opened.push(app.id),
+  )
+  expect(actions.apps.map((action) => action.app.label)).toEqual(['Editor', 'Terminal'])
+  const keyboard = actions.keyboardApps()
+  expect(keyboard.map((action) => action.label)).toEqual(['Terminal で開く', 'Editor で開く'])
+  actions.apps[0]!.run()
+  keyboard[0]!.run()
+  active = false
+  actions.apps[1]!.run()
+  keyboard[1]!.run()
+  expect(opened).toEqual(['editor', 'terminal'])
+  expect(
+    workspaceOpenActions(
+      'en',
+      { apps: [] },
+      () => true,
+      () => {},
+    ).keyboardApps(),
+  ).toEqual([])
 })

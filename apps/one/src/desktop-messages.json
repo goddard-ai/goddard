@@ -2929,6 +2929,11 @@
     "ja": "%{name} で新しいタスク",
     "zh-CN": "在 %{name} 上新建任务"
   },
+  "projects.open_in": {
+    "en": "Open in…",
+    "ja": "次で開く…",
+    "zh-CN": "打开方式…"
+  },
   "projects.reveal_in_finder": {
     "en": "Reveal in Finder",
     "ja": "Finder に表示",

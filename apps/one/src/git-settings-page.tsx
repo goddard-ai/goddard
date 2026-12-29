@@ -6,7 +6,9 @@ import {
   pruneGitWorktrees,
   type GitCleanup,
 } from './git-settings-cleanup'
-import { GitRowMenu, type GitRowAction } from './git-row-menu'
+import { openProjectInApp, useWorkspaceOpenApps, type WorkspaceOpenApp } from './workspace-open-in.macos'
+import { workspaceOpenActions } from './workspace-menu-actions'
+import { GitRowMenu, type GitMenuEntry } from './git-row-menu'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import {
   createGitCheckout,
@@ -202,6 +204,7 @@ function RepositoryRows({
   }>()
   const [copyError, setCopyError] = useState(false)
   const connected = !!client?.connected
+  const openApps = useWorkspaceOpenApps(connected && context.daemon === 'local' && tab === 'worktrees')
   const [pulls, setPulls] = useState<{
     client: WakuClient
     byHead: Awaited<ReturnType<typeof branchPullRequests>>
@@ -339,7 +342,7 @@ function RepositoryRows({
     targets: RepositoryEntry[],
     pull?: { url: string; number: number },
   ) {
-    const items: GitRowAction[] = []
+    const items: GitMenuEntry[] = []
     if (targets.length === 1) {
       if (row.kind === 'branch') {
         const name = rowRef(row)
@@ -370,12 +373,35 @@ function RepositoryRows({
           disabled: busy || row.entry.isMain,
           run: () => void perform({ kind: 'start', row }),
         })
-        if (context.daemon === 'local')
+        if (context.daemon === 'local' && client) {
+          const current = () =>
+            active.current && client.connected && context.current(client, project, cwd)
+          const path = row.entry.path
+          if (openApps.apps.length) {
+            const choices = workspaceOpenActions(locale, openApps, current, (app) => {
+              void openProjectInApp(path, app).catch(() => {
+                if (current()) setFailure('Could not open the worktree in ' + app.label + '.')
+              })
+            })
+            const icon = (app: WorkspaceOpenApp) => (
+              <img className={styles.appIcon} src={app.icon} alt="" />
+            )
+            items.push({
+              label: t('projects.open_in'),
+              submenu: choices.apps.map(({ app, run }) => ({ label: app.label, icon: icon(app), run })),
+              keyboard: choices
+                .keyboardApps()
+                .map(({ app, label, run }) => ({ label, icon: icon(app), run })),
+            })
+          }
           items.push({
             label: t('projects.reveal_in_finder'),
             icon: icons.folderOpen(14),
-            run: () => revealWorkspacePath(row.entry.path),
+            run: () => {
+              if (current()) revealWorkspacePath(path)
+            },
           })
+        }
       }
     }
     items.push({

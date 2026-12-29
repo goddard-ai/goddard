@@ -1,0 +1,1 @@
+- Use Open In from Settings → Git to open a local worktree in an installed app in the One desktop preview.

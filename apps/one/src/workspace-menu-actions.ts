@@ -19,11 +19,6 @@ export function workspaceMenuActions<T extends App>(
   const guarded = (run: () => void) => () => {
     if (current()) run()
   }
-  const open = (app: T) => ({
-    app,
-    label: desktopText(locale, 'files.open_in', { app: app.label }),
-    run: guarded(() => handlers.open(app)),
-  })
   const files = [
     ...(!directory
       ? [{ id: 'save', label: desktopText(locale, 'files.save_as'), run: guarded(handlers.save) }]
@@ -48,18 +43,31 @@ export function workspaceMenuActions<T extends App>(
       run: guarded(handlers.reveal),
     },
   ]
+  return { files, ...workspaceOpenActions(locale, apps, current, handlers.open) }
+}
+
+export function workspaceOpenActions<T extends App>(
+  locale: DesktopLocale,
+  apps: { apps: T[]; preferred?: T },
+  current: () => boolean,
+  launch: (app: T) => void,
+) {
+  const open = (app: T) => ({
+    app,
+    label: desktopText(locale, 'files.open_in', { app: app.label }),
+    run: () => {
+      if (current()) launch(app)
+    },
+  })
   const preferred = apps.preferred && open(apps.preferred)
   const choices = apps.apps.map(open)
   return {
     preferred,
     apps: choices,
-    files,
     // The pointer menu has an Open With submenu. List its choices once
     // in the keyboard popup, starting with the preferred app.
     keyboardApps: () =>
-      preferred
-        ? [preferred, ...choices.filter((item) => item.app.id !== preferred.app.id)]
-        : choices,
+      preferred ? [preferred, ...choices.filter((item) => item.app.id !== preferred.app.id)] : choices,
   }
 }
 

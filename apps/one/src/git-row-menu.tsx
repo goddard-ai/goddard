@@ -1,3 +1,4 @@
+import { appearanceIcons } from './appearance-icons'
 import { GitActionIcon } from './git-action-icon'
 import { ContextMenu, Popover } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -17,32 +18,64 @@ export type GitRowAction = {
 
 const Item = createButton(() => styles.keyboardItem)
 
-type MenuProps = {
+export type GitMenuEntry =
+  | GitRowAction
+  | {
+      label: string
+      submenu: GitRowAction[]
+      keyboard: GitRowAction[]
+    }
+
+type MenuProps<T = GitRowAction> = {
   children: ReactElement
   label: string
-  actions: GitRowAction[]
+  actions: T[]
   onOpenChange?: (visible: boolean) => void
 }
 
-export function GitRowMenu({ children, label, actions, onOpenChange }: MenuProps) {
+export function GitRowMenu({ children, label, actions, onOpenChange }: MenuProps<GitMenuEntry>) {
+  const keyboard = actions.flatMap((action) => ('submenu' in action ? action.keyboard : [action]))
   return (
-    <KeyboardRowMenu label={label} actions={actions} onOpenChange={onOpenChange}>
+    <KeyboardRowMenu label={label} actions={keyboard} onOpenChange={onOpenChange}>
       <ContextMenu.Root onOpenChange={onOpenChange}>
         <ContextMenu.Trigger>{children}</ContextMenu.Trigger>
         <ContextMenu.Popup className={styles.menu}>
-          {actions.map((action) => (
-            <Fragment key={action.label}>
-              {action.separatorBefore && <ContextMenu.Separator className={styles.separator} />}
-              <ContextMenu.Item
-                className={styles.item}
-                disabled={action.disabled}
-                onClick={action.run}
-              >
-                {action.icon}
-                {action.label}
-              </ContextMenu.Item>
-            </Fragment>
-          ))}
+          {actions.map((action) =>
+            'submenu' in action ? (
+              <ContextMenu.SubmenuRoot key={action.label}>
+                <ContextMenu.SubmenuTrigger className={styles.item}>
+                  {action.label}
+                  <span className={styles.shortcut}>{appearanceIcons.chevron(14)}</span>
+                </ContextMenu.SubmenuTrigger>
+                <ContextMenu.Popup className={styles.menu}>
+                  {action.submenu.map((item) => (
+                    <ContextMenu.Item
+                      key={item.label}
+                      label={item.label}
+                      className={styles.item}
+                      disabled={item.disabled}
+                      onClick={item.run}
+                    >
+                      {item.icon}
+                      {item.label}
+                    </ContextMenu.Item>
+                  ))}
+                </ContextMenu.Popup>
+              </ContextMenu.SubmenuRoot>
+            ) : (
+              <Fragment key={action.label}>
+                {action.separatorBefore && <ContextMenu.Separator className={styles.separator} />}
+                <ContextMenu.Item
+                  className={styles.item}
+                  disabled={action.disabled}
+                  onClick={action.run}
+                >
+                  {action.icon}
+                  {action.label}
+                </ContextMenu.Item>
+              </Fragment>
+            ),
+          )}
         </ContextMenu.Popup>
       </ContextMenu.Root>
     </KeyboardRowMenu>
@@ -78,9 +111,7 @@ export function KeyboardRowMenu({ children, label, actions, onOpenChange }: Menu
       >
         {children}
       </div>
-      {anchor && (
-        <KeyboardMenuPopup anchor={anchor} label={label} actions={actions} close={close} />
-      )}
+      {anchor && <KeyboardMenuPopup anchor={anchor} label={label} actions={actions} close={close} />}
     </>
   )
 }
@@ -163,7 +194,11 @@ export function KeyboardMenuPopup({
             >
               {action.icon}
               {action.label}
-              {action.checked && <span className={styles.shortcut}><GitActionIcon name="check" size={14} /></span>}
+              {action.checked && (
+                <span className={styles.shortcut}>
+                  <GitActionIcon name="check" size={14} />
+                </span>
+              )}
               {action.shortcut && <span className={styles.shortcut}>{action.shortcut}</span>}
             </Item>
           </Fragment>
