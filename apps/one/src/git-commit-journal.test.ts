@@ -4,6 +4,7 @@ import type { WakuClient } from '@waku/client'
 import {
   acknowledgeCommit,
   commitBranchWarning,
+  confirmedPanelDraft,
   readPendingCommit,
   clearCommitIntent,
   parseCommitIntent,
@@ -76,6 +77,32 @@ test('branch-bound draft recovery requires the reviewed branch even before the f
   expect(commitBranchWarning(intent, 'other')).toContain('other')
   for (const branchBefore of ['', null, 42])
     expect(parseCommitIntent(JSON.stringify({ ...intent, branchBefore }), task.id)).toBeNull()
+})
+
+test('panel confirmation discards rejected attempts and preserves explicit edits', () => {
+  const task = { id: 'owner', incognito: false }
+  const intent = {
+    version: 1 as const,
+    taskId: task.id,
+    message: 'Topic work',
+    includeUnstaged: false,
+    headBefore: 'abc',
+    branchBefore: 'topic',
+  }
+  const restored = confirmedPanelDraft(null, intent, task, 'abc', 'topic')
+  if (typeof restored === 'string') throw new Error('Draft lost its checkout guards')
+  expect(restored).toBe(intent)
+  expect(recoverCommitDraft(restored, task, 'abc', 'other').message).toBe('')
+  for (const rejected of [
+    confirmedPanelDraft(null, intent, task, 'def', 'topic'),
+    confirmedPanelDraft(null, intent, task, 'abc', 'other'),
+    confirmedPanelDraft(null, intent, { ...task, incognito: true }, 'abc', 'topic'),
+    confirmedPanelDraft(restored, null, task, 'abc', 'topic'),
+  ]) {
+    expect(rejected).toBeNull()
+  }
+  for (const edit of ['', 'My edit'])
+    expect(confirmedPanelDraft(edit, intent, task, 'abc', 'topic')).toBe(edit)
 })
 
 test('recovers a pending commit message without persisting incognito text', () => {

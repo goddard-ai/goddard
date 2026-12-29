@@ -51,6 +51,7 @@ import { GitLanding } from './git-landing'
 import {
   clearCommitIntent,
   commitBranchWarning,
+  confirmedPanelDraft,
   readPendingCommit,
   recoverCommitDraft,
   parseCommitIntent,
@@ -826,7 +827,15 @@ function ReadyGitPanel({
       }, baseline, localStorage, pendingCommit)
       if (!activeCheckout()) return
       setBaseline(refreshed)
-      setMessage(previous => typeof previous === 'string' ? previous : commitIntent)
+      setMessage((previous) =>
+        confirmedPanelDraft(
+          previous,
+          commitIntent,
+          task,
+          refreshed.reviewed.head ?? refreshed.historyHead,
+          refreshed.reviewed.branch,
+        ),
+      )
     } catch (cause) {
       if (activeCheckout())
         setActionError(cause instanceof Error ? cause.message : 'Could not confirm commit history.')

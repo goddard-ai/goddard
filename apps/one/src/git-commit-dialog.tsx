@@ -48,6 +48,7 @@ export function GitCommitDialog({
   const [pending, setPending] = useState<CommitAction | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [receipt, setReceipt] = useState<string | null | undefined>(context.pendingCommit)
+  const recoveryMessage = branchWarning ? '' : (recovery?.intent?.message ?? '')
   const alive = useRef(true)
   const busy = useRef(false)
   const cancelGeneration = useRef<(() => void) | null>(null)
@@ -213,7 +214,7 @@ export function GitCommitDialog({
             className={styles.message}
             aria-label={desktopText(locale, 'commit.message')}
             placeholder={desktopText(locale, 'commit.message_placeholder')}
-            value={branchWarning ? '' : (recovery?.intent?.message ?? message)}
+            value={receipt === null ? message : recoveryMessage}
             onValueChange={setMessage}
             readOnly={!enabled}
           />

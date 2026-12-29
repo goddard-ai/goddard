@@ -35,6 +35,19 @@ export function recoverCommitDraft(
   }
 }
 
+// Keep the receipt's branch and parent guards on a restored draft. Once
+// rejected at confirmation, it must not reappear after a later checkout.
+export function confirmedPanelDraft(
+  previous: string | CommitIntent | null,
+  intent: CommitIntent | null,
+  task: Pick<AgentSession, 'id' | 'incognito'>,
+  head: string | null | undefined,
+  branch: string | undefined,
+) {
+  if (typeof previous === 'string') return previous
+  return recoverCommitDraft(intent, task, head, branch).message ? intent : null
+}
+
 /** An empty history is distinct from an unavailable history. */
 export async function readCommitTip(client: WakuClient, cwd: string) {
   const response = await client

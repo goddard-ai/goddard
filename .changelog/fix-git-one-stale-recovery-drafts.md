@@ -1,0 +1,1 @@
+- One keeps stale commit messages out of recovery dialogs and drops rejected drafts when you confirm history on another branch or revision.
