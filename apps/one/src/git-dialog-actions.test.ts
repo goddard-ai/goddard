@@ -646,6 +646,15 @@ test('recovery restores only the owning task subject on an unchanged HEAD', asyn
       f.state.next = { ...f.state.next, head: 'def' }
     }
     const recovery = await loadCommitRecovery(f.context, receipt, f.storage)
+    if (mode === 'same' || mode === 'moved') {
+      expect(recovery.intent?.message).toBe('My subject')
+      expect(recovery.subject).toBe(f.state.tip.subject)
+    } else {
+      expect(recovery.intent).toBeNull()
+      expect(recovery.subject).toBeUndefined()
+    }
+    await expect(f.run('both')).rejects.toThrow('pending Git')
+    expect([...f.values.values()]).toEqual([receipt])
     const resumed = await resumeCommitReview(f.context, recovery, f.storage, receipt)
     expect(resumed.message).toBe(mode === 'same' ? 'My subject' : '')
     expect(resumed.include).toBe(['other', 'private', 'legacy'].includes(mode))

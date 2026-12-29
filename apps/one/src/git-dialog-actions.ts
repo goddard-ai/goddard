@@ -61,7 +61,7 @@ export async function loadCommitRecovery(context: CommitContext, receipt: string
     const [tip, snapshot] = await Promise.all([readCommitTip(client, cwd), panel(context)])
     if (!visit.current() || (snapshot.head && tip !== undefined && tip?.sha !== snapshot.head))
       throw new Error(changed)
-    const intent = task && !task.incognito ? parseCommitIntent(receipt, task.id) : null
+    const intent = task?.id && !task.incognito ? parseCommitIntent(receipt, task.id) : null
     return {
       intent,
       branch: snapshot.branch,

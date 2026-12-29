@@ -140,6 +140,8 @@ for (const incognito of [false, true]) {
 test('legacy and unreadable commit records remain pending until explicitly checked', () => {
   const legacy = '{"version":1,"message":"old","includeUnstaged":true}'
   expect(parseCommitIntent(legacy)?.message).toBe('old')
+  expect(parseCommitIntent(legacy, 'task')).toBeNull()
+  expect(parseCommitIntent(JSON.stringify({ ...JSON.parse(legacy), taskId: '' }), '')).toBeNull()
   expect(parseCommitIntent('pending')).toBeNull()
   for (const raw of [legacy, 'pending', '{']) {
     let entry: string | null = raw

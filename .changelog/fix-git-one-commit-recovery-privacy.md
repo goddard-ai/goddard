@@ -1,0 +1,1 @@
+- One keeps older interrupted commit messages without a task ID private while still requiring a history check before another commit.

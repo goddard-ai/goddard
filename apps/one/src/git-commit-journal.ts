@@ -138,7 +138,8 @@ export function parseCommitIntent(
     if (!value || typeof value !== 'object') return null
     const intent = value as Partial<CommitIntent>
     return intent.version === 1 &&
-      (intent.taskId === undefined || (typeof intent.taskId === 'string' && intent.taskId === taskId)) &&
+      intent.taskId === taskId &&
+      (taskId === undefined || (typeof taskId === 'string' && taskId.length > 0)) &&
       (intent.branchBefore === undefined ||
         (typeof intent.branchBefore === 'string' && intent.branchBefore.length > 0)) &&
       (intent.push === undefined || typeof intent.push === 'boolean') &&

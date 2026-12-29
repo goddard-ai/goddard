@@ -303,7 +303,7 @@ function ReadyGitPanel({
     [enabled, checkout, landingBusy, pending, uncertain, syncState],
   )
   const commitIntent = useMemo(
-    () => (task.incognito ? null : parseCommitIntent(pendingCommit, task.id)),
+    () => (task.id && !task.incognito ? parseCommitIntent(pendingCommit, task.id) : null),
     [task.id, task.incognito, pendingCommit],
   )
   // A user edit (including clearing the input) always wins over receipt text.
