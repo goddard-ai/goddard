@@ -42,7 +42,8 @@ export function AppearanceMenu({
           slot === 'light' ||
           slot === 'dark' ||
           field === 'sidebarDraftPreviewColor' ||
-          field === 'markdown'
+          field === 'markdown' ||
+          field === 'compactOnSend'
         }
         data-day={field === 'sidebarDayStartHour'}
       >

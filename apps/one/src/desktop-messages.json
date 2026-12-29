@@ -2094,6 +2094,36 @@
     "ja": "タスクの未送信の下書きをサイドバーのタイトルの下に表示します",
     "zh-CN": "在侧边栏的任务标题下显示未发送的输入框草稿"
   },
+  "settings.transcript_prompt_position": {
+    "en": "Sent prompt position",
+    "ja": "送信したプロンプトの表示位置",
+    "zh-CN": "发送提示的位置"
+  },
+  "settings.transcript_prompt_position_description": {
+    "en": "Start at top reserves a screen for each new turn. Compact places the prompt above the composer and follows new activity immediately. Applies when you next send a prompt",
+    "ja": "「上部から開始」では新しいターンごとに1画面分の余白を確保します。「コンパクト」ではプロンプトを入力欄の上に置き、新しいアクティビティをすぐに追います。次回プロンプト送信時から適用されます。",
+    "zh-CN": "“从顶部开始”为每个新回合预留一屏空间。“紧凑”会将提示放在输入框上方，并立即跟随新活动。更改将在下次发送提示时生效。"
+  },
+  "settings.transcript_prompt_position_top": {
+    "en": "Start at top",
+    "ja": "上部から開始",
+    "zh-CN": "从顶部开始"
+  },
+  "settings.transcript_prompt_position_compact": {
+    "en": "Compact",
+    "ja": "コンパクト",
+    "zh-CN": "紧凑"
+  },
+  "settings.transcript_keep_scroll_on_send": {
+    "en": "Keep scroll position when sending",
+    "ja": "送信時にスクロール位置を保持",
+    "zh-CN": "发送时保持滚动位置"
+  },
+  "settings.transcript_keep_scroll_on_send_description": {
+    "en": "Sending a prompt preserves your position while reading earlier turns and follows the new message when you are viewing the latest turn",
+    "ja": "過去のターンを読んでいる間は、プロンプトを送信してもスクロール位置を維持します。最新のターンを表示している場合は、新しいメッセージに移動します",
+    "zh-CN": "发送提示词时，阅读较早轮次会保持滚动位置；查看最新轮次时会跳转到新消息"
+  },
   "settings.sidebar_draft_preview_color": {
     "en": "Draft preview color",
     "ja": "下書きプレビューの色",

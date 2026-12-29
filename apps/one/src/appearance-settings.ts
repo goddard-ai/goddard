@@ -87,6 +87,7 @@ export const appearanceTitles = {
   uiFontSize: 'settings.ui_font_size',
   codeFontSize: 'settings.code_font_size',
   terminalFontSize: 'settings.terminal_font_size',
+  compactOnSend: 'settings.transcript_prompt_position',
   showResponseTokenSpeed: 'settings.show_response_token_speed',
   markdown: 'settings.markdown_files',
 } as const
@@ -103,10 +104,21 @@ export function appearanceRows(
   function row(
     field: AppearanceField,
     description: Parameters<typeof desktopText>[1],
-    icon: 'appearance' | 'sun' | 'moon' | 'size' | 'terminal' | 'languages' | 'type' | 'file' | 'gauge',
+    icon:
+      | 'appearance'
+      | 'sun'
+      | 'moon'
+      | 'size'
+      | 'terminal'
+      | 'languages'
+      | 'type'
+      | 'file'
+      | 'gauge'
+      | 'pin',
     options: { value: string; label: string }[] = [],
   ) {
-    const transcript = field === 'markdown' || field === 'showResponseTokenSpeed'
+    const transcript =
+      field === 'compactOnSend' || field === 'markdown' || field === 'showResponseTokenSpeed'
     return {
       field,
       label: t(appearanceTitles[field]),
@@ -160,6 +172,10 @@ export function appearanceRows(
       'terminal',
       sizes(fonts.terminalFontSize),
     ),
+    row('compactOnSend', 'settings.transcript_prompt_position_description', 'pin', [
+      option('false', t('settings.transcript_prompt_position_top')),
+      option('true', t('settings.transcript_prompt_position_compact')),
+    ]),
     row('showResponseTokenSpeed', 'settings.show_response_token_speed_description', 'gauge'),
     row('markdown', 'settings.markdown_files_description', 'file', [
       option('true', t('settings.markdown_files_preview')),

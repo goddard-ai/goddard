@@ -1,3 +1,4 @@
+import { watchPromptSubmissions, type SentPrompt } from './prompt-landing'
 import { promptConfigurationForSession } from '@waku/client'
 import { transcriptRows } from './transcript-rows'
 import type { SavedTranscript } from './transcript-data'
@@ -234,6 +235,10 @@ test('a replacement refuses changed checkout, cursor, settings or generation', a
 
 test('a replacement continues when its reviewed history stays current', async () => {
   const item = fixture(null)
+  const submitted: SentPrompt[] = []
+  const accepted: SentPrompt[] = []
+  const stop = watchPromptSubmissions(item.client, item.selected.id,
+    prompt => submitted.push(prompt), prompt => accepted.push(prompt))
   await sendPrompt(
     item.client,
     item.selected,
@@ -245,6 +250,9 @@ test('a replacement continues when its reviewed history stays current', async ()
     true,
     replacement,
   )
+  stop()
+  expect(submitted).toEqual([{ ...replacement, hidden: false }])
+  expect(accepted).toEqual(submitted)
   expect(item.calls.filter((type) => type === 'hydrateSession')).toHaveLength(3)
   expect(item.calls.at(-1)).toBe('rewindReplacementPrompt')
   expect(item.requests.at(-1)).toMatchObject({

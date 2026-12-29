@@ -284,6 +284,7 @@ import { currentCombo, recentModels } from './favorite-cycle'
 import { sidebarProviderModels } from './sidebar-model-detail'
 import { DesktopFavorites, type ModelFavorite, rememberedWindows, type FavoriteSlot } from './model-favorites'
 import { restoreDisplayPreferences, saveDisplayPreference, type DisplayPreferences, type Language } from './display-preferences'
+import { PromptPosition } from './use-prompt-landing'
 import { ResponseSpeed } from './message-footer'
 import { DesktopLanguage, desktopText, type DesktopLocale } from './desktop-language'
 import { restoreActionJournal } from './action-journal-storage.macos'
@@ -542,6 +543,8 @@ function DesktopWorkspace() {
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
     sidebarGroupRelatedTasks: false,
+    compactOnSend: false,
+    keepScrollOnSend: false,
     showResponseTokenSpeed: false,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
@@ -7474,6 +7477,7 @@ function DesktopWorkspace() {
     !error
   return (
     <DesktopLanguage.Provider value={desktopPreferences.locale}>
+    <PromptPosition.Provider value={desktopPreferences}>
     <ResponseSpeed.Provider value={desktopPreferences.showResponseTokenSpeed}>
     <DesktopFavorites.Provider value={favorites}>
     <BranchCommandHost.Provider value={branchCommand}>
@@ -10298,6 +10302,7 @@ function DesktopWorkspace() {
     </BranchCommandHost.Provider>
     </DesktopFavorites.Provider>
     </ResponseSpeed.Provider>
+    </PromptPosition.Provider>
     </DesktopLanguage.Provider>
   )
 }

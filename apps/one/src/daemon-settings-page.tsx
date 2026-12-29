@@ -617,6 +617,7 @@ export function DaemonSettingsPage({
                     label={label}
                     description={description}
                     icon={field === 'sidebarDayStartHour' ? appearanceIcons.hourglass(16)
+                      : field === 'keepScrollOnSend' ? appearanceIcons.pin(16)
                       : field === 'sidebarComposerDrafts' ? commandIcons.compose(16) : commandIcons.fork(16)}
                     retry={failed ? () => changeAppearance(field, failed.value) : undefined}
                     error={desktopText(locale, 'common.retry')}
@@ -741,7 +742,8 @@ export function DaemonSettingsPage({
               row={row}
               value={field === 'mode' || field === 'light' || field === 'dark'
                 ? theme[field] : field === 'language' || field === 'sidebarDraftPreviewColor'
-                  ? displayPreferences[field] : field === 'markdown' ? String(markdown.enabled) : String(fonts[field])}
+                  ? displayPreferences[field] : field === 'markdown' ? String(markdown.enabled)
+                    : field === 'compactOnSend' ? String(displayPreferences.compactOnSend) : String(fonts[field])}
               change={change}
             />
           )}

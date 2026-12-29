@@ -103,7 +103,7 @@ test('localized palette links and palette names locate settings including nonsta
       true,
     )
     const links = results.filter((row) => row.page === 'appearance' && row.query)
-    expect(links).toHaveLength(12)
+    expect(links).toHaveLength(13)
     for (const link of links)
       expect(
         appearanceRows(locale, link.query!, defaultFonts).some((row) => row.label === link.label),

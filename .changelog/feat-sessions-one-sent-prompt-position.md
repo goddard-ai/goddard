@@ -1,0 +1,1 @@
+- In the One desktop preview, choose whether a sent prompt starts at the top or above the composer, and optionally keep your place while reading earlier turns.

@@ -11,6 +11,8 @@ import { paletteSettings } from './palette-settings'
 
 const base: DisplayPreferences = {
   language: 'system',
+  compactOnSend: false,
+  keepScrollOnSend: false,
   showResponseTokenSpeed: false,
   sidebarComposerDrafts: false,
   sidebarDraftPreviewColor: 'accent',
@@ -102,7 +104,7 @@ test('localized palette links reach sidebar and language rows, with draft color 
         true,
       )
       const rows = sidebarSettings(locale, '')
-      expect(rows).toHaveLength(3)
+      expect(rows).toHaveLength(4)
       expect(rows[0]!.options.map((o) => o.value)).toEqual(['0', '1', '2', '3', '4', '5', '6'])
       for (const row of rows) {
         const link = links.find((l) => l.page === 'general' && l.label === row.label)
@@ -136,4 +138,14 @@ test('the response speed override preserves both opt-in and opt-out per profile'
   expect(read('b').showResponseTokenSpeed).toBe(false)
   save('showResponseTokenSpeed', 'false')
   expect(read().showResponseTokenSpeed).toBe(false)
+})
+
+test('send positioning and keep-scroll preferences can be changed independently', () => {
+  const { read, save } = fixture()
+  save('compactOnSend', 'true')
+  expect(read()).toMatchObject({ compactOnSend: true, keepScrollOnSend: false })
+  save('keepScrollOnSend', 'true')
+  save('compactOnSend', 'false')
+  expect(read()).toMatchObject({ compactOnSend: false, keepScrollOnSend: true })
+  expect(read('b')).toMatchObject({ compactOnSend: false, keepScrollOnSend: false })
 })

@@ -22,6 +22,7 @@ export function appearanceIcons() {
       type: 'type',
       file: 'file',
       gauge: 'gauge',
+      pin: 'pin',
       sun: 'sun',
       moon: 'moon',
       size: 'case-sensitive',

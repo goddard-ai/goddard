@@ -5,6 +5,8 @@ export type Language = (typeof languages)[number]
 export const draftColors = ['subtle', 'accent', 'loud'] as const
 export type DisplayPreferences = {
   language: Language
+  compactOnSend: boolean
+  keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: (typeof draftColors)[number]
@@ -53,6 +55,8 @@ export function restoreDisplayPreferences(
 ) {
   const next = {
     language: base.language,
+    compactOnSend: base.compactOnSend,
+    keepScrollOnSend: base.keepScrollOnSend,
     showResponseTokenSpeed: base.showResponseTokenSpeed,
     sidebarComposerDrafts: base.sidebarComposerDrafts,
     sidebarDraftPreviewColor: base.sidebarDraftPreviewColor,
@@ -85,6 +89,7 @@ export const sidebarTitles = {
   sidebarDayStartHour: 'settings.sidebar_day_start',
   sidebarGroupRelatedTasks: 'settings.sidebar_group_related_tasks',
   sidebarComposerDrafts: 'settings.sidebar_composer_drafts',
+  keepScrollOnSend: 'settings.transcript_keep_scroll_on_send',
 } as const
 export function sidebarSettings(locale: DesktopLocale, query: string) {
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)

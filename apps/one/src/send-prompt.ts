@@ -1,3 +1,4 @@
+import { promptSubmitted } from './prompt-landing'
 import { checkManagedQueue, checkReview, counselReviewPrompt, managedProject } from './managed-chats'
 import { recordRetry } from './prompt-retries'
 import { checkContinuation, continuePrompt } from './continue-turn'
@@ -429,6 +430,8 @@ async function submitPrompt(
     throw new Error('The task changed before submission.')
   beforePrompt?.({ taskId: task.id, turnId, messageId })
   if (resend) recordRetry(task, resend, messageId)
+  const hidden = resend ? !!resend.hidden : !!continuing
+  const accepted = promptSubmitted(client, task.id, { messageId, turnId, hidden }, !!prepared)
   try {
     response = await client.request(
       rewindReplacement
@@ -453,7 +456,7 @@ async function submitPrompt(
             prompt: providerPrompt,
             turnId,
             messageId,
-            hidden: resend ? !!resend.hidden : !!continuing,
+            hidden,
             attachments: stored?.attachments ?? attachments,
             presentation,
           },
@@ -475,6 +478,7 @@ async function submitPrompt(
       )
     throw new Error('The daemon did not acknowledge the message.')
   }
+  accepted()
   if (move) {
     // Keep the provider notice pending on uncertain delivery. Once acknowledged,
     // consume it through the same detail-save path as the Rust desktop.

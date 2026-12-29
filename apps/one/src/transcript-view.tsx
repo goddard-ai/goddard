@@ -1,3 +1,4 @@
+import { usePromptLanding } from './use-prompt-landing'
 import { FloatingStatus, StatusFooter } from './status-markers'
 import { markerViewport } from './marker-viewport'
 import { statusStore } from './status-store'
@@ -411,10 +412,24 @@ export function TranscriptView({
     onSavePosition({ ...saved, tailWhileBusy })
   }
   const foldAnchor = useRef<{ key: string; fallback: string; offset: number } | null>(null)
+  const landing = usePromptLanding({
+    client, task: task.id, rows: visibleRows, keys, tailTurn: tailTurn?.id,
+    historical: !!onTurnTail || hasMoreAfter, latest: onTurnTail,
+    viewport: rail, frames: frames.current, list,
+    follow() {
+      foldAnchor.current = null
+      restore.current = 'done'
+      position.current = { kind: 'tail' }
+      scroll.current.followingEnd = rail.tail = true
+      setFollowTail(true)
+      savePosition.current(position.current)
+    },
+  })
   const toggleTurn = useCallback((id: string, fallback: string) => {
     const { first, y } = scroll.current
     const key = keys[first] ?? fallback
     foldAnchor.current = { key, fallback, offset: (frames.current.get(key)?.y ?? y) - y }
+    landing.interrupt()
     setFollowTail(false)
     setOpenTurns((previous) => {
       const next = new Set(previous)
@@ -507,6 +522,7 @@ export function TranscriptView({
     savePosition.current(position.current)
   }, [onTurnTail, rail])
   const jumpToPrompt = useCallback((index: number) => {
+    landing.interrupt()
     setFollowTail(false)
     rail.tail = false
     list.current?.scrollToIndex({ index, animated: false, viewOffset: 0 })
@@ -567,6 +583,7 @@ export function TranscriptView({
       frame: frames.current.get(markerKey),
     }), (index, y) => {
       if (!list.current || restore.current !== 'done' || refreshing || loadingEarlier) return
+      landing.interrupt()
       setFollowTail(false)
       scroll.current.followingEnd = rail.tail = false
       if (y === undefined) list.current.scrollToIndex({ index, viewPosition: 1, animated: false })
@@ -767,6 +784,7 @@ export function TranscriptView({
       const key = rows[index]!.key
       setExpanded((previous) => new Set([...previous, key]))
     }
+    landing.interrupt()
     setFollowTail(false)
     if (liveFindTimer.current !== undefined) clearTimeout(liveFindTimer.current)
     liveFindTimer.current = setTimeout(() => {
@@ -1411,12 +1429,14 @@ export function TranscriptView({
           onViewportLayout={({ width, height }) => {
             rail.width = width
             rail.height = height
+            landing.remeasure()
             markerView.update()
           }}
           onContentLayout={({ height }) => {
             rail.content = height
             markerView.update()
           }}
+          footer={landing.space > 0 ? <div aria-hidden style={{ height: landing.space }} /> : null}
           items={visibleRows}
           itemKey={(row) => row.key}
           renderItem={renderRow}
@@ -1431,6 +1451,7 @@ export function TranscriptView({
             const key = keys[index]
             if (!key) return
             frames.current.set(key, { y: frame.y, height: frame.height })
+            landing.remeasure()
             if (
               restore.current === 'pending' &&
               initial.current?.kind === 'row' &&
@@ -1447,7 +1468,10 @@ export function TranscriptView({
           }}
           onScroll={(event) => {
             if (event.phase !== 'scroll') return
-            if (event.userInitiated) markerView.cancelReveal()
+            if (event.userInitiated) {
+              landing.interrupt()
+              markerView.cancelReveal()
+            }
             lastTranscriptScroll.current = Date.now()
             if (restore.current === 'scrolling') restore.current = 'done'
             const atEnd = event.content.height - event.viewport.height - event.offset.y <=

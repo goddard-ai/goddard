@@ -47,6 +47,8 @@ export function readMacDesktopPreferences(): {
   preferStarredWhenNothingUnread: boolean
   sidebarDayStartHour: number
   sidebarGroupRelatedTasks: boolean
+  compactOnSend: boolean
+  keepScrollOnSend: boolean
   showResponseTokenSpeed: boolean
   sidebarComposerDrafts: boolean
   sidebarDraftPreviewColor: 'subtle' | 'accent' | 'loud'
@@ -95,6 +97,8 @@ export function readMacDesktopPreferences(): {
     preferStarredWhenNothingUnread: true,
     sidebarDayStartHour: 4,
     sidebarGroupRelatedTasks: false,
+    compactOnSend: false,
+    keepScrollOnSend: false,
     showResponseTokenSpeed: false,
     sidebarComposerDrafts: false,
     sidebarDraftPreviewColor: 'subtle' as const,
@@ -158,6 +162,8 @@ export function readMacDesktopPreferences(): {
       starred_idle_before_unseen?: unknown
       prefer_starred_when_nothing_unread?: unknown
       sidebar_group_related_tasks?: unknown
+      transcript_compact_on_send?: unknown
+      transcript_keep_scroll_on_send?: unknown
       show_response_token_speed?: unknown
       sidebar_composer_drafts?: unknown
       sidebar_draft_preview_color?: unknown
@@ -224,6 +230,8 @@ export function readMacDesktopPreferences(): {
       starredIdleBeforeUnseen: value.starred_idle_before_unseen === true,
       preferStarredWhenNothingUnread: value.prefer_starred_when_nothing_unread !== false,
       sidebarGroupRelatedTasks: value.sidebar_group_related_tasks === true,
+      compactOnSend: value.transcript_compact_on_send === true,
+      keepScrollOnSend: value.transcript_keep_scroll_on_send === true,
       showResponseTokenSpeed: value.show_response_token_speed === true,
       sidebarComposerDrafts: value.sidebar_composer_drafts === true,
       sidebarPullRequests:
