@@ -12,13 +12,39 @@ export const settingsPageOrder: readonly SettingsPage[] = [
   'experiments',
 ]
 
-export function cycleSettings(
-  pages: readonly SettingsPage[],
-  current: SettingsPage | undefined,
+export function cycleSettings<T extends string>(
+  pages: readonly T[],
+  current: T | undefined,
   direction: -1 | 1,
 ) {
   if (!pages.length) return
   const index = current ? pages.indexOf(current) : -1
   if (index < 0) return direction === 1 ? pages[0] : pages.at(-1)
   return pages[(index + direction + pages.length) % pages.length]
+}
+
+export const matchSources = ['setting', 'group', 'page'] as const
+export type MatchSource = (typeof matchSources)[number]
+
+// The page-specific filters already require every term to match. Of those
+// terms, the most specific hit determines where this row is displayed.
+export function settingSource(
+  terms: readonly string[],
+  row: { label: string; description?: string },
+  group = '',
+): MatchSource {
+  const text = [row.label, row.description].join(' ').toLowerCase()
+  if (!terms.length || terms.some((term) => text.includes(term))) return 'setting'
+  const name = group.toLowerCase()
+  return terms.some((term) => name.includes(term)) ? 'group' : 'page'
+}
+
+export function rankedSettings<T extends { page: SettingsPage; source: MatchSource }>(
+  sections: readonly T[],
+) {
+  return [...sections].sort(
+    (a, b) =>
+      matchSources.indexOf(a.source) - matchSources.indexOf(b.source) ||
+      settingsPageOrder.indexOf(a.page) - settingsPageOrder.indexOf(b.page),
+  )
 }

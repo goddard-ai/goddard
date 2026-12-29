@@ -1,0 +1,1 @@
+- In One, Settings search lists matching controls before results that match only a group or page name. The sidebar jumps to the first result for each page.

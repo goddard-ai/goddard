@@ -1,4 +1,4 @@
-import { cycleSettings, settingsPageOrder } from './settings-search'
+import { cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
 import { HistoryButtons } from './history-buttons'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import { taskNavigationMatcher } from './task-navigation-shortcuts'
@@ -35,7 +35,7 @@ import { ComputerSettingsPage } from './computer-settings-page'
 import { computerValues, editComputerSettings, matchingComputerRows, type ComputerEdit } from './computer-settings'
 import type { DaemonSettings, WakuClient } from '@waku/client'
 import { AlertDialog, Input } from 'one/ui'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { RemoteHostSettings, type WorkspaceCatalogs } from './remote-host-settings'
 import { SyncAlerts } from './friend-message-provider'
 import { matchesSyncAlert,type ResolveSyncAlert } from './friend-sync-alerts'
@@ -398,7 +398,7 @@ export function DaemonSettingsPage({
   const locale = useContext(DesktopLanguage)
   const general = desktopText(locale, 'settings.general')
   const generalCards = generalGitCards(locale, query)
-  const { mode, base, sync } = workspaceSettings(locale, query)
+  const workspace = workspaceSettings(locale, query)
   const syncInput = useRef<HTMLInputElement>(null)
   const [syncText, setSyncText] = useState(() => workspacePreferences.syncBranches.join(', '))
   const [failedWorkspace, setFailedWorkspace] = useState<
@@ -412,7 +412,7 @@ export function DaemonSettingsPage({
   function retryWorkspace(edit?: WorkspaceEdit) {
     return edit ? () => applyWorkspace(edit) : undefined
   }
-  const gitVisible = !!base || !!sync || generalCards.length > 0
+  const gitVisible = !!workspace.base || !!workspace.sync || generalCards.length > 0
   const notifications = notificationCards(locale, query, notificationPreferences.completionSoundEnabled)
   const terminal = useSnapshot(terminalPreferences)
   const { terminalFontSize } = useSnapshot(desktopFonts)
@@ -435,32 +435,17 @@ export function DaemonSettingsPage({
   const promptChoices = useSnapshot(suggestedPrompts.state)
   const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled),
     [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
-  const pages = { general: !!mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
   const shows = (item: SettingsPage) => searching ? pages[item] : active === item
-  const headings = useRef<Partial<Record<SettingsPage, HTMLButtonElement | null>>>({})
-  const target = useRef<SettingsPage | undefined>(undefined)
+  const headings = useRef<Record<string, HTMLButtonElement | null>>({})
+  const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
     general, terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: 'Friends', computer: 'Computer Use',
     daemon: 'Daemon', experiments: 'Experiments',
-  }
-  function navigate(item: SettingsPage) {
-    if (!searching) return visit(item)
-    target.current = item
-    headings.current[item]?.scrollIntoView({ block: 'start' })
-  }
-  function heading(item: SettingsPage) {
-    if (!searching || !pages[item]) return null
-    return (
-      <button type="button" className={styles.resultHeading}
-        ref={element => { headings.current[item] = element }}
-        onClick={() => visit(item)}>
-        {labels[item]}
-      </button>
-    )
   }
   const showProviders = shows('providers')
   const waitingForPage = !!client && !switches.values && !switches.failed &&
@@ -491,6 +476,536 @@ export function DaemonSettingsPage({
       if (page === 'friends') setQuery('')
     }
   }, [page, computer, friendsEnabled, switches.values, switches.failed, client])
+  const terms = searching ? query.trim().toLowerCase().split(/\s+/) : []
+  const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
+  function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
+    // A single editor must retain its draft even when its rank changes.
+    const split = item === 'general' || item === 'terminal' || item === 'experiments'
+    results.push({ page: item, source, body, key: split ? item + '-' + source : item })
+  }
+  const gitGroup = desktopText(locale, 'settings.group_git')
+  const sessions = desktopText(locale, 'settings.group_sessions')
+  const notificationGroup = desktopText(locale, 'settings.group_notifications')
+  for (const source of matchSources) {
+    if (!searching && source !== 'setting') break
+    const belongs = (row: { label: string; description?: string }, group?: string) =>
+      settingSource(terms, row, group) === source
+    const mode = workspace.mode && belongs(workspace.mode, sessions) ? workspace.mode : null
+    const base = workspace.base && belongs(workspace.base, gitGroup) ? workspace.base : null
+    const sync = workspace.sync && belongs(workspace.sync, gitGroup) ? workspace.sync : null
+    const gitRows = generalCards.filter((row) => belongs(row, gitGroup))
+    const cards = notifications
+      .map((group) => group.filter((row) => belongs(row, notificationGroup)))
+      .filter((group) => group.length)
+    const hasGit = !!base || !!sync || gitRows.length > 0
+    if (shows('general') && (mode || hasGit || cards.length))
+      add(
+        'general',
+        source,
+        <>
+          {mode && (
+            <section className={styles.group}>
+              <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_sessions')}</h2>
+              <div className={styles.cards}>
+                <SwitchCard
+                  label={mode.label}
+                  description={mode.description}
+                  icon="M3 5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
+                  retry={retryWorkspace(failedWorkspace.defaultWorkspace)}
+                  error="Could not save this setting. Retry"
+                  control={
+                    <select
+                      aria-label={mode.label}
+                      className={styles.workspaceMode}
+                      value={workspacePreferences.defaultWorkspace ?? 'last_used'}
+                      onChange={(event) => {
+                        const value = workspaceModes.find((item) => item === event.target.value)
+                        if (value) applyWorkspace({ defaultWorkspace: value })
+                      }}
+                    >
+                      {workspaceModes.map((value, index) => (
+                        <option key={value} value={value}>
+                          {mode.options[index]}
+                        </option>
+                      ))}
+                    </select>
+                  }
+                />
+              </div>
+            </section>
+          )}
+          {hasGit && (
+            <section className={styles.group}>
+              <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_git')}</h2>
+              <div className={styles.cards}>
+                {base && (
+                  <SwitchCard
+                    label={base.label}
+                    description={base.description}
+                    icon="M6 3v12M18 9a9 9 0 0 1-9 9M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6"
+                    retry={retryWorkspace(failedWorkspace.defaultBase)}
+                    error="Could not save this setting. Retry"
+                    control={
+                      <select
+                        aria-label={base.label}
+                        className={styles.workspaceBase}
+                        value={workspacePreferences.defaultBase ? 'default' : 'last'}
+                        onChange={(event) =>
+                          applyWorkspace({ defaultBase: event.target.value === 'default' })
+                        }
+                      >
+                        <option value="default">{base.options[0]}</option>
+                        <option value="last">{base.options[1]}</option>
+                      </select>
+                    }
+                  />
+                )}
+                {sync && (
+                  <SwitchCard
+                    label={sync.label}
+                    description={sync.description}
+                    icon="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 2v6h-6"
+                    enabled={workspacePreferences.syncDefault}
+                    toggle={() => applyWorkspace({ syncDefault: !workspacePreferences.syncDefault })}
+                    retry={retryWorkspace(failedWorkspace.syncBranches ?? failedWorkspace.syncDefault)}
+                    error="Could not save this setting. Retry"
+                  >
+                    <Input
+                      className={styles.syncBranches}
+                      aria-label={desktopText(locale, 'settings.new_worktree_sync_branches')}
+                      placeholder={desktopText(locale, 'settings.new_worktree_sync_branches_placeholder')}
+                      ref={syncInput}
+                      onFocus={() => syncInput.current?.select()}
+                      value={syncText}
+                      onValueChange={(value) => {
+                        setSyncText(value)
+                        applyWorkspace({ syncBranches: syncBranchNames(value) })
+                      }}
+                    />
+                  </SwitchCard>
+                )}
+                {gitRows.map(({ field, label, description, icon, options }) => {
+                  const enabled = gitPreferences[field]
+                  const toggle = () =>
+                    setFailedGitPreference(changeGitPreference(field, !enabled) ? null : field)
+                  return (
+                    <SwitchCard
+                      key={field}
+                      label={label}
+                      description={description}
+                      icon={icon}
+                      enabled={enabled}
+                      toggle={toggle}
+                      options={options}
+                      narrow={field === 'syncWithMerge'}
+                      retry={failedGitPreference === field ? toggle : undefined}
+                      error="Could not save this setting. Retry"
+                    />
+                  )
+                })}
+              </div>
+            </section>
+          )}
+          {cards.length > 0 && (
+            <NotificationSettingsGroup
+              cards={cards}
+              preferences={notificationPreferences}
+              change={changeNotificationPreference}
+            />
+          )}
+        </>,
+      )
+    const terminalCards = terminalRows.filter((row) => belongs(row))
+    if (shows('terminal') && terminalCards.length)
+      add(
+        'terminal',
+        source,
+        <div className={styles.cards}>
+          {terminalCards.map(({ field, label, description, options, icon }) => (
+            <SwitchCard
+              key={field}
+              label={label}
+              description={description}
+              icon={icon}
+              retry={terminalError?.field === field ? () => changeTerminal(terminalError) : undefined}
+              error="Could not save this setting. Retry"
+              enabled={terminal.copyOnSelect}
+              toggle={() => changeTerminal({ field: 'copyOnSelect', value: !terminal.copyOnSelect })}
+              control={
+                field === 'copyOnSelect' ? undefined : (
+                  <select
+                    aria-label={label}
+                    className={
+                      field === 'font'
+                        ? styles.terminalFont
+                        : field === 'modifier'
+                          ? styles.workspaceMode
+                          : styles.resolution
+                    }
+                    value={String(field === 'font' ? terminalFontSize : terminal[field])}
+                    onChange={(event) => {
+                      const value = event.target.value
+                      if (!options.some((option) => option.value === value)) return
+                      if (field === 'font') changeTerminal({ field, value: Number(value) })
+                      else if (field === 'modifier')
+                        changeTerminal({ field, value: value === 'alt' ? 'alt' : 'cmd_or_ctrl' })
+                      else changeTerminal({ field, value: value === 'true' })
+                    }}
+                  >
+                    {options.map((option) => (
+                      <option key={option.value} value={option.value}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                )
+              }
+            />
+          ))}
+        </div>,
+      )
+    const agentRows = sessionCards.filter((field) => belongs(switchCards[field], 'Sessions & agents'))
+    const reviewRows = gitCards.filter((field) => belongs(gitCardsByField[field], 'Git & review'))
+    const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
+    if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showFriends))
+      add(
+        'experiments',
+        source,
+        <>
+          {!acknowledged && (
+            <section className={styles.warning}>
+              <h2 className={styles.warningTitle}>
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  fill="none"
+                  aria-hidden="true"
+                >
+                  <path d="M10.3 3.9 2 18.2A2 2 0 0 0 3.7 21h16.6a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 3v1" />
+                </svg>
+                Experiments can break things
+              </h2>
+              These are unfinished features. They may be buggy, change or disappear without notice, and in the
+              worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.
+              <button type="button" className={styles.confirm} onClick={acceptWarning}>
+                I understand the risks — show experiments
+              </button>
+            </section>
+          )}
+          {acknowledged && (
+            <>
+              {!query.trim() && (
+                <div className={styles.intro}>
+                  Unfinished features you can try early. Each is off by default, may change or disappear, and
+                  can be turned off at any time.
+                </div>
+              )}
+              {agentRows.length > 0 && (
+                <section className={styles.group}>
+                  <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
+                  <div className={styles.cards}>
+                    {agentRows.map((field) => (
+                      <SettingsSwitch key={field} switches={switches} field={field} />
+                    ))}
+                  </div>
+                </section>
+              )}
+              {reviewRows.length > 0 && (
+                <section className={styles.group}>
+                  <h2 className={styles.groupTitle}>Git &amp; review</h2>
+                  <div className={styles.cards}>
+                    {reviewRows.map((field) => {
+                      const toggle = () =>
+                        setFailedGitPreference(
+                          changeGitPreference(field, !gitPreferences[field]) ? null : field,
+                        )
+                      return (
+                        <SwitchCard
+                          key={field}
+                          {...gitCardsByField[field]}
+                          icon={
+                            field === 'gitPanel'
+                              ? 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v18'
+                              : githubIcon
+                          }
+                          enabled={gitPreferences[field]}
+                          toggle={toggle}
+                          retry={failedGitPreference === field ? toggle : undefined}
+                          error="Could not save this setting. Retry"
+                        />
+                      )
+                    })}
+                  </div>
+                </section>
+              )}
+              {showFriends && (
+                <section className={styles.group}>
+                  <h2 className={styles.groupTitle}>App surfaces</h2>
+                  <div className={styles.cards}>
+                    <SwitchCard
+                      {...friendsExperiment}
+                      enabled={friendsEnabled}
+                      toggle={toggleFriends}
+                      retry={friendsFailed ? toggleFriends : undefined}
+                      error="Could not save this setting. Retry"
+                    />
+                  </div>
+                </section>
+              )}
+            </>
+          )}
+        </>,
+      )
+  }
+
+  // Keep stateful editors mounted only once, including their drafts during search.
+  function panelSource(item: SettingsPage): MatchSource {
+    return searching && terms.every((term) => labels[item].toLowerCase().includes(term)) ? 'page' : 'setting'
+  }
+  if (showProviders || visitedProviders)
+    add(
+      'providers',
+      panelSource('providers'),
+      <div hidden={!showProviders} className={styles.daemonCards}>
+        {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
+          <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+            Could not confirm provider settings. Reload
+          </button>
+        )}
+        {client && switches.values ? (
+          <>
+            <CodingProvidersCard
+              kinds={codingRows}
+              client={client}
+              terminals={providerTerminals}
+              visible={showProviders}
+              external={external}
+              values={switches.values.coding}
+              pending={switches.pending}
+              save={(edit) => void switches.update(edit)}
+            />
+            {inferenceRows.length > 0 && (
+              <InferenceSettingsCard
+                kinds={inferenceRows}
+                values={switches.values.inference}
+                draft={staged}
+                save={(remove) => void switches.update({ draft: staged, remove })}
+                pending={switches.pending}
+                revision={switches.inferenceRevision}
+              />
+            )}
+          </>
+        ) : (
+          <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>
+        )}
+      </div>,
+    )
+  add(
+    'daemon',
+    panelSource('daemon'),
+    <div hidden={!shows('daemon')} className={styles.daemonCards}>
+      {listener && (
+        <ListenerSettings rows={rows} listener={listener} client={client} searching={!!query.trim()} />
+      )}
+      <div hidden={!sections.hosts}>
+        <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
+      </div>
+      {sections.external && (
+        <section className={styles.card}>
+          <svg
+            width="16"
+            height="16"
+            viewBox="0 0 24 24"
+            stroke="currentColor"
+            strokeWidth="2"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
+          </svg>
+          <div className={styles.info}>
+            <h2 className={styles.label}>External daemon</h2>
+            <div className={styles.description}>
+              This desktop is connected to a daemon managed outside Goddard. Configure its listener, browser
+              origins, and token on that host.
+            </div>
+          </div>
+        </section>
+      )}
+      {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
+      {sections.commands && (
+        <section className={styles.card}>
+          <div className={styles.info}>
+            <h2 className={styles.label}>Custom commands</h2>
+          </div>
+          <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
+            Manage commands
+          </button>
+        </section>
+      )}
+      {builds.length > 0 && <BuildCard rows={builds} />}
+    </div>,
+  )
+  if (shows('friends'))
+    add(
+      'friends',
+      panelSource('friends'),
+      <FriendSettingsPage
+        resolveAlert={resolveAlert}
+        projects={projects}
+        pairing={pairing}
+        local={localFiles}
+        openChat={openFriendChat}
+        client={client}
+        query={query}
+      />,
+    )
+  if (showComputerPage && computer && client)
+    add(
+      'computer',
+      panelSource('computer'),
+      <ComputerSettingsPage
+        client={client}
+        local={!external}
+        values={computer}
+        rows={computerRows}
+        searching={!!query.trim()}
+        pending={switches.pending}
+        failed={switches.failed === 'computer'}
+        update={switches.update}
+      />,
+    )
+  if (shows('jev'))
+    add(
+      'jev',
+      panelSource('jev'),
+      <>
+        {(switches.failed === 'jev' || switches.failed === 'load') && (
+          <button type="button" className={styles.retry} onClick={() => void switches.update()}>
+            Could not update Jev settings. Reload
+          </button>
+        )}
+        {client && switches.values ? (
+          <JevSettingsPage
+            previewTaskId={previewTaskId}
+            staged={staged}
+            client={client}
+            values={switches.values.jev}
+            change={(edit) => switches.update(edit)}
+            pending={switches.pending}
+            mode={routingMode}
+            setMode={changeRoutingMode}
+            query={query}
+            sections={jevContent}
+            stats={stats}
+          />
+        ) : (
+          <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>
+        )}
+      </>,
+    )
+  const ordered = rankedSettings(results)
+  const matches = ordered.filter((row) => pages[row.page])
+  const ids = matches.map((row) => row.key)
+  const sidebar = searching ? [...new Set(matches.map((row) => row.page))] : navigation
+  const icons: Record<SettingsPage, ReactNode> = {
+    general: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
+      </svg>
+    ),
+    providers: <AccessIcon icon="server" size={16} />,
+    terminal: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        fill="none"
+        aria-hidden="true"
+      >
+        <rect x="3" y="3" width="18" height="18" rx="2" />
+        <path d="m7 8 4 4-4 4m6 0h4" />
+      </svg>
+    ),
+    daemon: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        fill="none"
+        aria-hidden="true"
+      >
+        <rect x="2" y="2" width="20" height="8" rx="2" />
+        <rect x="2" y="14" width="20" height="8" rx="2" />
+        <path d="M6 6h1M6 18h1" />
+      </svg>
+    ),
+    friends: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d={friendsExperiment.icon} />
+      </svg>
+    ),
+    computer: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        strokeLinejoin="round"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d="m3 3 7 18 2-8 8-2ZM16 2v6m-3-3h6m-4 10 6 6" />
+      </svg>
+    ),
+    jev: <AccessIcon icon="provider-typesafe" size={16} />,
+    experiments: (
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        stroke="currentColor"
+        strokeWidth="2"
+        fill="none"
+        aria-hidden="true"
+      >
+        <path d="M4 3h16M6 3v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V3M6 14h12" />
+      </svg>
+    ),
+  }
+  function reveal(id: string) {
+    target.current = id
+    headings.current[id]?.scrollIntoView({ block: 'start' })
+  }
+  function navigate(item: SettingsPage) {
+    if (!searching) return visit(item)
+    const id = ids[matches.findIndex(row => row.page === item)]
+    if (id) reveal(id)
+  }
   return (
     <AlertDialog.Root
       open
@@ -518,11 +1033,17 @@ export function DaemonSettingsPage({
           <aside className={styles.sidebar} onKeyDown={event => {
             if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey ||
                 event.altKey || event.shiftKey || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
-            const next = cycleSettings(navigation, searching ? target.current : active, event.key === 'ArrowDown' ? 1 : -1)
-            if (!next) return
+            const direction = event.key === 'ArrowDown' ? 1 : -1
+            if (!navigation.length) return
             event.preventDefault()
             event.stopPropagation()
-            navigate(next)
+            if (searching) {
+              const next = cycleSettings(ids, target.current, direction)
+              if (next) reveal(next)
+            } else {
+              const next = cycleSettings(navigation, active, direction)
+              if (next) visit(next)
+            }
           }}>
             <div className={styles.history}>
               <HistoryButtons
@@ -555,418 +1076,32 @@ export function DaemonSettingsPage({
                 setQuery(value)
               }}
             />
-            {pages.general && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'general' ? 'page' : undefined}
-                onClick={() => navigate('general')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                  <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
-                </svg>
-                {general}
+            {sidebar.map(item => (
+              <button key={item} type="button" className={styles.nav}
+                aria-current={active === item ? 'page' : undefined}
+                onClick={() => navigate(item)}>
+                {icons[item]}
+                {labels[item]}
               </button>
-            )}
-            {pages.providers && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'providers' ? 'page' : undefined}
-                onClick={() => navigate('providers')}>
-                <AccessIcon icon="server" size={16}/>
-                {desktopText(locale, 'settings.providers')}
-              </button>
-            )}
-            {pages.terminal && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'terminal' ? 'page' : undefined}
-                onClick={() => navigate('terminal')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                  <rect x="3" y="3" width="18" height="18" rx="2" />
-                  <path d="m7 8 4 4-4 4m6 0h4" />
-                </svg>
-                {terminalTitle}
-              </button>
-            )}
-            {visible && (
-              <button
-                type="button"
-                aria-current={active === 'daemon' ? 'page' : undefined}
-                className={styles.nav}
-                onClick={() => navigate('daemon')}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  fill="none"
-                  aria-hidden="true"
-                >
-                  <rect x="2" y="2" width="20" height="8" rx="2" />
-                  <rect x="2" y="14" width="20" height="8" rx="2" />
-                  <path d="M6 6h1M6 18h1" />
-                </svg>
-                Daemon
-              </button>
-            )}
-            {friendsVisible && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'friends' ? 'page' : undefined}
-                onClick={() => navigate('friends')}>
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                  <path d={friendsExperiment.icon} />
-                </svg>
-                Friends
-              </button>
-            )}
-            {computerVisible && (
-              <button
-                type="button"
-                aria-current={active === 'computer' ? 'page' : undefined}
-                className={styles.nav}
-                onClick={() => navigate('computer')}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" fill="none" aria-hidden="true">
-                  <path d="m3 3 7 18 2-8 8-2ZM16 2v6m-3-3h6m-4 10 6 6" />
-                </svg>
-                Computer Use
-              </button>
-            )}
-            {pages.jev && (
-              <button type="button" className={styles.nav}
-                aria-current={active === 'jev' ? 'page' : undefined}
-                onClick={() => navigate('jev')}>
-                <AccessIcon icon="provider-typesafe" size={16}/>
-                {desktopText(locale, 'settings.jev')}
-              </button>
-            )}
-            {experimentsVisible && (
-              <button
-                type="button"
-                aria-current={active === 'experiments' ? 'page' : undefined}
-                className={styles.nav}
-                onClick={() => navigate('experiments')}
-              >
-                <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                  <path d="M4 3h16M6 3v16a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V3M6 14h12" />
-                </svg>
-                Experiments
-              </button>
-            )}
+            ))}
           </aside>
           <div ref={content} className={styles.content}>
             <div className={styles.inner}>
               <AlertDialog.Title className={searching ? styles.searchTitle : styles.title}>
                 {active ? labels[active] : 'Search Settings'}
               </AlertDialog.Title>
-              {heading('general')}
-              {shows('general') && mode && (
-                <section className={styles.group}>
-                  <h2 className={styles.groupTitle}>
-                    {desktopText(locale, 'settings.group_sessions')}
-                  </h2>
-                  <div className={styles.cards}>
-                    <SwitchCard
-                      label={mode.label}
-                      description={mode.description}
-                      icon="M3 5a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"
-                      retry={retryWorkspace(failedWorkspace.defaultWorkspace)}
-                      error="Could not save this setting. Retry"
-                      control={
-                        <select
-                          aria-label={mode.label}
-                          className={styles.workspaceMode}
-                          value={workspacePreferences.defaultWorkspace ?? 'last_used'}
-                          onChange={(event) => {
-                            const value = workspaceModes.find((item) => item === event.target.value)
-                            if (value) applyWorkspace({ defaultWorkspace: value })
-                          }}
-                        >
-                          {workspaceModes.map((value, index) => (
-                            <option key={value} value={value}>
-                              {mode.options[index]}
-                            </option>
-                          ))}
-                        </select>
-                      }
-                    />
-                  </div>
-                </section>
-              )}
-              {shows('general') && gitVisible && (
-                <section className={styles.group}>
-                  <h2 className={styles.groupTitle}>{desktopText(locale, 'settings.group_git')}</h2>
-                  <div className={styles.cards}>
-                    {base && (
-                      <SwitchCard
-                        label={base.label}
-                        description={base.description}
-                        icon="M6 3v12M18 9a9 9 0 0 1-9 9M6 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6"
-                        retry={retryWorkspace(failedWorkspace.defaultBase)}
-                        error="Could not save this setting. Retry"
-                        control={
-                          <select
-                            aria-label={base.label}
-                            className={styles.workspaceBase}
-                            value={workspacePreferences.defaultBase ? 'default' : 'last'}
-                            onChange={(event) =>
-                              applyWorkspace({ defaultBase: event.target.value === 'default' })
-                            }
-                          >
-                            <option value="default">{base.options[0]}</option>
-                            <option value="last">{base.options[1]}</option>
-                          </select>
-                        }
-                      />
+              {ordered.map(({ page: item, key: id, body }) => (
+                  <Fragment key={id}>
+                    {searching && pages[item] && (
+                      <button type="button" className={styles.resultHeading}
+                        ref={element => { headings.current[id] = element }}
+                        onClick={() => visit(item)}>
+                        {labels[item]}
+                      </button>
                     )}
-                    {sync && (
-                      <SwitchCard
-                        label={sync.label}
-                        description={sync.description}
-                        icon="M21 12a9 9 0 1 1-2.6-6.4L21 8M21 2v6h-6"
-                        enabled={workspacePreferences.syncDefault}
-                        toggle={() =>
-                          applyWorkspace({ syncDefault: !workspacePreferences.syncDefault })
-                        }
-                        retry={retryWorkspace(
-                          failedWorkspace.syncBranches ?? failedWorkspace.syncDefault,
-                        )}
-                        error="Could not save this setting. Retry"
-                      >
-                        <Input
-                          className={styles.syncBranches}
-                          aria-label={desktopText(locale, 'settings.new_worktree_sync_branches')}
-                          placeholder={desktopText(
-                            locale,
-                            'settings.new_worktree_sync_branches_placeholder',
-                          )}
-                          ref={syncInput}
-                          onFocus={() => syncInput.current?.select()}
-                          value={syncText}
-                          onValueChange={(value) => {
-                            setSyncText(value)
-                            applyWorkspace({ syncBranches: syncBranchNames(value) })
-                          }}
-                        />
-                      </SwitchCard>
-                    )}
-                    {generalCards.map(({field, label, description, icon, options}) => {
-                      const enabled = gitPreferences[field]
-                      const toggle = () => setFailedGitPreference(changeGitPreference(field, !enabled) ? null : field)
-                      return <SwitchCard key={field} label={label} description={description}
-                        icon={icon} enabled={enabled} toggle={toggle} options={options} narrow={field === 'syncWithMerge'}
-                        retry={failedGitPreference === field ? toggle : undefined}
-                        error="Could not save this setting. Retry" />
-                    })}
-                  </div>
-                </section>
-              )}
-              {shows('general') && notifications.length > 0 && (
-                <NotificationSettingsGroup
-                  cards={notifications}
-                  preferences={notificationPreferences}
-                  change={changeNotificationPreference}
-                />
-              )}
-              {heading('providers')}
-              {(showProviders || visitedProviders) && (
-                <div hidden={!showProviders} className={styles.daemonCards}>
-                  {(switches.failed === 'coding' || switches.failed === 'inference' || switches.failed === 'load') && (
-                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
-                      Could not confirm provider settings. Reload
-                    </button>
-                  )}
-                  {client && switches.values ? (
-                    <>
-                    <CodingProvidersCard kinds={codingRows} client={client}
-                      terminals={providerTerminals} visible={showProviders}
-                      external={external} values={switches.values.coding} pending={switches.pending}
-                      save={edit => void switches.update(edit)}/>
-                    {inferenceRows.length > 0 && <InferenceSettingsCard kinds={inferenceRows} values={switches.values.inference}
-                      draft={staged} save={remove => void switches.update({ draft: staged, remove })}
-                      pending={switches.pending} revision={switches.inferenceRevision}/>}
-                    </>
-                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
-                </div>
-              )}
-              {heading('terminal')}
-              {shows('terminal') && (
-                <div className={styles.cards}>
-                  {terminalRows.map(({field, label, description, options, icon}) => (
-                    <SwitchCard
-                      key={field}
-                      label={label}
-                      description={description}
-                      icon={icon}
-                      retry={terminalError?.field === field ? () => changeTerminal(terminalError) : undefined}
-                      error="Could not save this setting. Retry"
-                      enabled={terminal.copyOnSelect}
-                      toggle={() => changeTerminal({field: 'copyOnSelect', value: !terminal.copyOnSelect})}
-                      control={field === 'copyOnSelect' ? undefined : (
-                        <select
-                          aria-label={label}
-                          className={field === 'font' ? styles.terminalFont : field === 'modifier' ? styles.workspaceMode : styles.resolution}
-                          value={String(field === 'font' ? terminalFontSize : terminal[field])}
-                          onChange={event => {
-                            const value = event.target.value
-                            if (!options.some(option => option.value === value)) return
-                            if (field === 'font') changeTerminal({field, value: Number(value)})
-                            else if (field === 'modifier') changeTerminal({field, value: value === 'alt' ? 'alt' : 'cmd_or_ctrl'})
-                            else changeTerminal({field, value: value === 'true'})
-                          }}
-                        >
-                          {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                        </select>
-                      )}
-                    />
-                  ))}
-                </div>
-              )}
-              {heading('daemon')}
-              <div hidden={!shows('daemon')} className={styles.daemonCards}>
-                {listener && (
-                  <ListenerSettings
-                    rows={rows}
-                    listener={listener}
-                    client={client}
-                    searching={!!query.trim()}
-                  />
-                )}
-                <div hidden={!sections.hosts}>
-                  <RemoteHostSettings catalogs={catalogs} add={!!initial.add} />
-                </div>
-                {sections.external && (
-                  <section className={styles.card}>
-                    <svg
-                      width="16"
-                      height="16"
-                      viewBox="0 0 24 24"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      fill="none"
-                      aria-hidden="true"
-                    >
-                      <path d="m2 22 4-4m12-12 4-4M8 12l4 4-2 2a3 3 0 0 1-4-4zM16 12l-4-4 2-2a3 3 0 0 1 4 4zM9 13l2-2m0 4 2-2" />
-                    </svg>
-                    <div className={styles.info}>
-                      <h2 className={styles.label}>External daemon</h2>
-                      <div className={styles.description}>
-                        This desktop is connected to a daemon managed outside Goddard. Configure its
-                        listener, browser origins, and token on that host.
-                      </div>
-                    </div>
-                  </section>
-                )}
-                {sections.awake && <SettingsSwitch switches={switches} field="keep_awake" />}
-                {sections.commands && (
-                  <section className={styles.card}>
-                    <div className={styles.info}>
-                      <h2 className={styles.label}>Custom commands</h2>
-                    </div>
-                    <button type="button" disabled={!client?.connected} onClick={onCustomCommands}>
-                      Manage commands
-                    </button>
-                  </section>
-                )}
-                {builds.length > 0 && <BuildCard rows={builds} />}
-              </div>
-              {heading('friends')}
-              {shows('friends') && <FriendSettingsPage resolveAlert={resolveAlert} projects={projects} pairing={pairing} local={localFiles} openChat={openFriendChat} client={client} query={query} />}
-              {heading('computer')}
-              {showComputerPage && computer && client && (
-                <ComputerSettingsPage
-                  client={client}
-                  local={!external}
-                  values={computer}
-                  rows={computerRows}
-                  searching={!!query.trim()}
-                  pending={switches.pending}
-                  failed={switches.failed === 'computer'}
-                  update={switches.update}
-                />
-              )}
-              {heading('jev')}
-              {shows('jev') && (
-                <>
-                  {(switches.failed === 'jev' || switches.failed === 'load') && (
-                    <button type="button" className={styles.retry} onClick={() => void switches.update()}>
-                      Could not update Jev settings. Reload
-                    </button>
-                  )}
-                  {client && switches.values ? (
-                    <JevSettingsPage previewTaskId={previewTaskId} staged={staged} client={client} values={switches.values.jev}
-                      change={edit => switches.update(edit)} pending={switches.pending}
-                      mode={routingMode} setMode={changeRoutingMode} query={query} sections={jevContent} stats={stats}/>
-                  ) : <div role="status">{client ? 'Loading…' : 'The daemon is disconnected.'}</div>}
-                </>
-              )}
-              {heading('experiments')}
-              {showExperimentsPage && !acknowledged && (
-                <section className={styles.warning}>
-                  <h2 className={styles.warningTitle}>
-                    <svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" strokeWidth="2" fill="none" aria-hidden="true">
-                      <path d="M10.3 3.9 2 18.2A2 2 0 0 0 3.7 21h16.6a2 2 0 0 0 1.7-2.8L13.7 3.9a2 2 0 0 0-3.4 0ZM12 9v4m0 3v1" />
-                    </svg>
-                    Experiments can break things
-                  </h2>
-                  These are unfinished features. They may be buggy, change or disappear without notice,
-                  and in the worst case corrupt your data. Unless you know what you're doing, it's best to leave them off.
-                  <button type="button" className={styles.confirm} onClick={acceptWarning}>
-                    I understand the risks — show experiments
-                  </button>
-                </section>
-              )}
-              {showExperimentsPage && acknowledged && (
-                <>
-                  {!query.trim() && (
-                    <div className={styles.intro}>
-                      Unfinished features you can try early. Each is off by default, may change or disappear,
-                      and can be turned off at any time.
-                    </div>
-                  )}
-                  {sessionCards.length > 0 && (
-                    <section className={styles.group}>
-                      <h2 className={styles.groupTitle}>Sessions &amp; agents</h2>
-                      <div className={styles.cards}>
-                        {sessionCards.map((field) => (
-                          <SettingsSwitch key={field} switches={switches} field={field} />
-                        ))}
-                      </div>
-                    </section>
-                  )}
-                  {gitCards.length > 0 && (
-                    <section className={styles.group}>
-                      <h2 className={styles.groupTitle}>Git &amp; review</h2>
-                      <div className={styles.cards}>
-                        {gitCards.map((field) => {
-                          const toggle = () => setFailedGitPreference(changeGitPreference(field, !gitPreferences[field]) ? null : field)
-                          return (
-                            <SwitchCard
-                              key={field}
-                              {...gitCardsByField[field]}
-                              icon={field === 'gitPanel'
-                                ? 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v18'
-                                : githubIcon}
-                              enabled={gitPreferences[field]}
-                              toggle={toggle}
-                              retry={failedGitPreference === field ? toggle : undefined}
-                              error="Could not save this setting. Retry"
-                            />
-                          )
-                        })}
-                      </div>
-                    </section>
-                  )}
-                  {friendsCard && (
-                    <section className={styles.group}>
-                      <h2 className={styles.groupTitle}>App surfaces</h2>
-                      <div className={styles.cards}>
-                        <SwitchCard {...friendsExperiment} enabled={friendsEnabled}
-                          toggle={toggleFriends} retry={friendsFailed ? toggleFriends : undefined}
-                          error="Could not save this setting. Retry" />
-                      </div>
-                    </section>
-                  )}
-                </>
-              )}
+                    {body}
+                  </Fragment>
+              ))}
               {!navigation.length && <div role="status">No settings match your search.</div>}
             </div>
           </div>
