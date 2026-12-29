@@ -178,12 +178,12 @@ mod platform {
                             Ok(read) => {
                                 let data = base64::engine::general_purpose::STANDARD
                                     .encode(&buffer[..read]);
-                                {
-                                    let mut tail = reader_tail.lock();
-                                    tail.extend_from_slice(&buffer[..read]);
-                                    let excess = tail.len().saturating_sub(OUTPUT_TAIL_BYTES);
-                                    tail.drain(..excess);
-                                }
+                                // Keep tail updates and live delivery on the same side
+                                // of a reclaim. The sink only queues the event.
+                                let mut tail = reader_tail.lock();
+                                tail.extend_from_slice(&buffer[..read]);
+                                let excess = tail.len().saturating_sub(OUTPUT_TAIL_BYTES);
+                                tail.drain(..excess);
                                 let _ = events.send_ephemeral(WireDriverEvent::new(
                                     "terminalOutput",
                                     json!({ "data": data }),
@@ -256,8 +256,9 @@ mod platform {
 
         /// Drain the retained output tail — replayed to a client claiming
         /// the channel after a reconnect so its fresh emulator repaints.
-        pub fn take_tail(&self) -> Vec<u8> {
-            std::mem::take(&mut *self.tail.lock())
+        pub fn claim_output(&self, claim: impl FnOnce(Vec<u8>)) {
+            let mut tail = self.tail.lock();
+            claim(std::mem::take(&mut *tail));
         }
     }
 
@@ -362,8 +363,8 @@ impl DaemonTerminal {
 
     pub fn resize(&self, _cols: u16, _rows: u16) {}
 
-    pub fn take_tail(&self) -> Vec<u8> {
-        Vec::new()
+    pub fn claim_output(&self, claim: impl FnOnce(Vec<u8>)) {
+        claim(Vec::new());
     }
 
     pub fn child_pid(&self) -> u32 {

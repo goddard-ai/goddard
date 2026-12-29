@@ -1,0 +1,1 @@
+- Fixed duplicate terminal output when reconnecting after an SSH connection dropped.

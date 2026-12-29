@@ -1943,6 +1943,11 @@ impl Hub {
         if state.active_runtimes.get(&session_id) != Some(&runtime_id) {
             return;
         }
+        // While disconnected, only the PTY tail should retain these bytes.
+        // Broadcasting would expose them to other clients and duplicate replay.
+        if event.kind == "terminalOutput" && !state.terminal_owners.contains_key(&session_id) {
+            return;
+        }
         state
             .task_attention
             .entry(session_id)
@@ -6368,6 +6373,45 @@ mod tests {
             matches!(closing_reply, Ok(Message::Close(_))),
             "daemon dropped TCP without replying to Close: {closing_reply:?}"
         );
+    }
+
+    #[test]
+    fn terminal_output_waits_for_reclaim_then_follows_the_tail() {
+        let hub = Arc::new(Hub::default());
+        let session = Uuid::new_v4();
+        let runtime = Uuid::new_v4();
+        hub.begin_runtime(session, runtime);
+        let (tx, _old) = bounded(8);
+        let owner = hub.subscribe(&[], Subscriber::new(tx).0);
+        hub.claim_terminal(session, runtime, owner, Vec::new());
+        let sink = hub
+            .event_sink(session, runtime)
+            .with_source_subscriber(owner);
+        hub.unsubscribe(owner);
+
+        let (tx, unrelated) = bounded(8);
+        hub.subscribe(&[], Subscriber::new(tx).0);
+        let (tx, messages) = bounded(8);
+        let replacement = hub.subscribe(&[], Subscriber::new(tx).0);
+        let output = |data: &str| {
+            sink.send_ephemeral(WireDriverEvent::new(
+                "terminalOutput",
+                serde_json::json!({ "data": data }),
+            ))
+            .unwrap();
+        };
+        output("YWJj");
+        assert!(messages.is_empty());
+        hub.claim_terminal(session, runtime, replacement, b"abc".to_vec());
+        output("ZGVm");
+        for expected in ["YWJj", "ZGVm"] {
+            let ServerMessage::Event(message) = messages.try_recv().unwrap() else {
+                panic!("expected terminal output")
+            };
+            assert_eq!(message.event.payload["data"], expected);
+        }
+        assert!(messages.is_empty());
+        assert!(unrelated.is_empty());
     }
 
     #[test]

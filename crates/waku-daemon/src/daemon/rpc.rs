@@ -3432,7 +3432,9 @@ impl Backend for WakuBackend {
                 }
                 if events.terminal_channel_owner(session_id) != Some(events.source_subscriber_id())
                 {
-                    events.claim_terminal_channel(entry.terminal.take_tail());
+                    entry
+                        .terminal
+                        .claim_output(|tail| events.claim_terminal_channel(tail));
                 }
                 entry.terminal.write(data)?;
                 Ok(ResponsePayload::Ack)
@@ -3450,7 +3452,9 @@ impl Backend for WakuBackend {
                 }
                 if events.terminal_channel_owner(session_id) != Some(events.source_subscriber_id())
                 {
-                    events.claim_terminal_channel(entry.terminal.take_tail());
+                    entry
+                        .terminal
+                        .claim_output(|tail| events.claim_terminal_channel(tail));
                 }
                 entry.terminal.resize(cols, rows);
                 Ok(ResponsePayload::Ack)
