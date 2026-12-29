@@ -1247,7 +1247,7 @@ function ReadyGitPanel({
                   {desktopText(locale, 'git_panel.merge_instead')}
                 </button>
               )}
-              {!conflict?.resolvingBase && (conflict?.completed ? (
+              {!conflict?.resolvingBase && (!conflict?.picker || conflict.conflict) && (conflict?.completed ? (
                 conflict.canSave && (
                   <button type="button" disabled={pending} onClick={() => void sync('save')}>
                     Retry saving base branch

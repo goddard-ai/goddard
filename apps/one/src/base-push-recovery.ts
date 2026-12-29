@@ -1,8 +1,9 @@
+import { WakuRpcError } from '@waku/client'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { invalidateCheckout } from './workspace-invalidation'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { beginGitOperation, gitPanelFor, watchGitCheckout } from './git-operation'
-import { recordSyncConflict } from './git-sync'
+import { recordSyncConflict, replaceSyncRecord } from './git-sync'
 import {
   loadSyncTargets,
   pickerConflict,
@@ -80,6 +81,18 @@ export async function retryBasePush(
         lock(target)
       }
       check()
+      // A lost reply can leave a sibling checkout in a detached rebase. Store
+      // the attempt before dispatch so reopening that checkout requires review.
+      const key = 'goddard.one.pending-sync:' + target
+      const attempt = {
+        attempt: crypto.randomUUID(),
+        target: { branch: base, upstream },
+        picker: cwd,
+      }
+      const receipt = JSON.stringify(attempt)
+      const uncertain = 'Could not confirm the sync. Check ' + branch.cwd + ' before retrying.'
+      replaceSyncRecord(storage, key, null, receipt)
+      if (storage.getItem(key) !== receipt) throw new Error('Could not save the pending sync.')
       affected.add(cwd)
       affected.add(branch.cwd)
       const response = await client
@@ -88,44 +101,40 @@ export async function retryBasePush(
           operation: { type: 'syncBase', cwd, base, strategy: merge ? 'merge' : 'rebase' },
         })
         .catch((cause) => {
-          throw new BasePushFailure(
-            'sync',
-            client,
-            cwd,
-            base,
-            upstream,
-            cause instanceof Error ? cause.message : 'Could not confirm the sync.',
-          )
+          if (!(cause instanceof WakuRpcError) || visit.interrupted() || !owned(target))
+            throw new Error(uncertain, { cause })
+          // A daemon rejection can still use the normal Sync and retry dialog.
+          replaceSyncRecord(storage, key, receipt, null)
+          throw new BasePushFailure('sync', client, cwd, base, upstream, cause.message)
         })
-      if (response.type !== 'workspace' || response.result.type !== 'syncBase')
-        throw new Error('Could not confirm the sync.')
+      if (
+        response.type !== 'workspace' ||
+        response.result.type !== 'syncBase' ||
+        visit.interrupted() ||
+        !owned(target)
+      )
+        throw new Error(uncertain)
       const { checkout, outcome } = response.result
       affected.add(checkout)
       if (checkout !== branch.cwd)
         throw new Error('The base checkout changed. Check ' + checkout + ' before retrying.')
       if (typeof outcome === 'object' && 'conflict' in outcome) {
-        if (!owned(target))
-          throw new Error('Check the remote checkout owner before resolving the conflict.')
         await recordSyncConflict(
           client,
           checkout,
           storage,
-          'goddard.one.pending-sync:' + target,
-          null,
-          {
-            attempt: crypto.randomUUID(),
-            target: { branch: base, upstream },
-            conflict: outcome.conflict,
-            picker: cwd,
-          },
+          key,
+          receipt,
+          { ...attempt, conflict: outcome.conflict },
           () => !visit.interrupted() && owned(target),
         )
         const conflict = pickerConflict(scope, checkout, storage)
         if (!conflict) throw new Error('Sync stopped on conflicts in ' + checkout + '.')
         return conflict
       }
-      if (outcome !== 'clean' && outcome.upToDate.upstream !== upstream)
+      if (outcome !== 'clean' && outcome.upToDate?.upstream !== upstream)
         throw new Error('The upstream changed. Review the push target.')
+      replaceSyncRecord(storage, key, receipt, null)
       check()
     }
     affected.add(cwd)

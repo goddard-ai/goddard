@@ -1,0 +1,1 @@
+- Fixed a lost sync reply after a rejected push allowing another sync before you checked the base checkout.

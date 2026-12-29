@@ -41,7 +41,7 @@ function decode(raw: string): SyncRecord | null {
     if ('resolvingBase' in row &&
         (row.resolvingBase !== true || !row.conflict || !('destination' in row.target))) return null
     if ('picker' in row && (typeof row.picker !== 'string' || !row.picker ||
-        'destination' in row.target || !row.conflict)) return null
+        'destination' in row.target)) return null
     const conflict = row.conflict
     if (
       conflict &&
@@ -303,6 +303,8 @@ export async function runGitSync(
   }
   requireCurrent()
   const previous = raw ? decode(raw) : null
+  if (previous?.picker && !previous.conflict)
+    throw new Error('Check the base checkout before clearing the unconfirmed sync.')
   if (previous?.resolvingBase)
     throw new Error('Finish saving the base branch with Resolve in chat.')
   if (

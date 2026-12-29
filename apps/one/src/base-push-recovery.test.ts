@@ -1,6 +1,7 @@
+import { runGitSync, syncDetails } from './git-sync'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { expect, test } from 'bun:test'
-import type { WakuClient, PullOutcome } from '@waku/client'
+import { WakuRpcError, type WakuClient, type PullOutcome } from '@waku/client'
 import { BasePushFailure, pushLandedBase } from './landed-push-action'
 import { retryBasePush } from './base-push-recovery'
 import { pendingGitOperation } from './git-operation'
@@ -46,7 +47,7 @@ function fixture() {
           })
         case 'syncBase':
           state.afterSync()
-          if (state.failSync) throw new Error('sync stopped')
+          if (state.failSync) throw new WakuRpcError('sync stopped')
           return reply({ type: 'syncBase', checkout: '/base', outcome: state.outcome })
         case 'inspectBranchMetadata':
           return reply({
@@ -144,7 +145,7 @@ test('changed upstream, navigation and reconnect prevent stale retries', async (
       if (change === 'selection') f.state.active = false
       if (change === 'connection') f.state.disconnect()
     }
-    await expect(f.retry()).rejects.toThrow('changed')
+    await expect(f.retry()).rejects.toThrow(change === 'connection' ? 'Check /base' : 'changed')
     expect(f.types()).not.toContain('pushBase')
   }
 })
@@ -177,4 +178,64 @@ test('base recovery refreshes both checkouts after sync failure and only the ori
   expect(paths.splice(0)).toEqual(['/task', '/base'])
   await f.retry('push')
   expect(paths).toEqual(['/task'])
+})
+
+test('a lost base sync reply leaves the owning checkout pending before any retry', async () => {
+  const f = fixture()
+  const key = 'goddard.one.pending-sync:' + JSON.stringify(['local', '/base'])
+  let dispatched: string | null = null
+  f.state.afterSync = () => {
+    dispatched = f.storage.getItem(key)
+    throw new Error('connection closed')
+  }
+  await expect(f.retry()).rejects.toThrow('Check /base')
+  expect(JSON.parse(dispatched!)).toMatchObject({
+    target: { branch: 'main', upstream: 'origin/main' },
+    picker: '/task',
+  })
+  expect(f.storage.getItem(key)).toBe(dispatched)
+  expect(syncDetails(dispatched)?.picker).toBe('/task')
+  expect(includeStoppedTargets(f.scope, [], f.storage)).toEqual([])
+  await expect(
+    runGitSync(
+      f.scope.client,
+      '/base',
+      null,
+      { kind: 'abort', record: dispatched! },
+      f.storage,
+      key,
+      () => true,
+    ),
+  ).rejects.toThrow('unconfirmed sync')
+  expect(f.types()).not.toContain('abortSync')
+  await expect(f.retry('sync')).rejects.toThrow('needs attention')
+  expect(f.types().filter((type) => type === 'syncBase')).toHaveLength(1)
+  expect(f.types()).not.toContain('pushBase')
+})
+
+test('sync confirmation and conflict cannot overwrite a replacement receipt', async () => {
+  for (const conflict of [false, true]) {
+    const f = fixture()
+    const key = 'goddard.one.pending-sync:' + JSON.stringify(['local', '/base'])
+    if (conflict) f.state.outcome = { conflict: { in_progress: 'merge', files: ['file'] } }
+    f.state.afterSync = () => f.storage.setItem(key, 'replacement')
+    await expect(f.retry()).rejects.toThrow('pending sync changed')
+    expect(f.storage.getItem(key)).toBe('replacement')
+    expect(f.types()).not.toContain('pushBase')
+  }
+})
+
+test('unavailable journal blocks dispatch and confirmed daemon rejection allows a retry', async () => {
+  const f = fixture()
+  f.storage.setItem = () => {}
+  await expect(f.retry()).rejects.toThrow('Could not save')
+  expect(f.types()).toEqual(['listRepoBranches'])
+  const retry = fixture()
+  retry.state.failSync = true
+  await expect(retry.retry()).rejects.toMatchObject({ kind: 'sync' })
+  expect(retry.storage.length).toBe(0)
+  retry.state.failSync = false
+  await retry.retry('sync')
+  expect(retry.storage.length).toBe(0)
+  expect(retry.types().at(-1)).toBe('pushBase')
 })
