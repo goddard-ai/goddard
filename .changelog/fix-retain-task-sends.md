@@ -1,0 +1,1 @@
+- Messages stay pending through routine turn and runtime changes. If the task’s history, workspace, provider, or permissions change, review the retained draft before sending again.

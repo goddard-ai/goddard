@@ -337,6 +337,13 @@
       "when": 1798398420038,
       "tag": "0047_incremental_session_detail",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1798575279066,
+      "tag": "0048_submission_receipts",
+      "breakpoints": true
     }
   ]
 }

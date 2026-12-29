@@ -492,7 +492,7 @@ fn durable_desktop_follow_ups_survive_stale_saves_and_runtime_replacement() {
     assert!(capture.prompts.lock().is_empty());
     assert_eq!(queue_ids(), [first.id, second.id]);
     assert!(matches!(send(runtime_id).unwrap(), ResponsePayload::Ack));
-    assert!(send(runtime_id).is_err());
+    assert!(matches!(send(runtime_id).unwrap(), ResponsePayload::Ack));
     assert_eq!(
         &*capture.prompts.lock(),
         std::slice::from_ref(&first.content)

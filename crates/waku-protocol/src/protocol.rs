@@ -253,6 +253,10 @@ pub enum Command {
     /// second app. It observes the session actor without starting, replacing,
     /// or otherwise mutating the provider process.
     AttachSession,
+    /// Read the daemon's receipt for a stable prompt message ID.
+    LookupSubmission {
+        submission_id: Uuid,
+    },
     /// Validate a composer send under the session lifecycle gate. The request
     /// runtime is the expected owner (nil for a cold start). A missing tail
     /// requests a fresh, bounded latest page.
@@ -1804,6 +1808,9 @@ pub struct SubprocessLabelSample {
     rename_all_fields = "camelCase"
 )]
 pub enum ResponsePayload {
+    SubmissionAcceptance {
+        accepted: bool,
+    },
     SidebarIntent {
         result: crate::sidebar_intent::SidebarIntentResult,
     },

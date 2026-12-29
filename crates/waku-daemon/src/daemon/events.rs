@@ -15,7 +15,15 @@ pub(super) fn record_boss_event(
     session_id: Uuid,
     event: &DriverEvent,
 ) -> anyhow::Result<()> {
-    record_event_with_prompt(task_state, task_store, session_id, event, &[], None)
+    record_event_locked(
+        &mut task_state.lock(),
+        task_store,
+        session_id,
+        event,
+        &[],
+        None,
+        false,
+    )
 }
 
 /// Persist composer presentation with the submission, before publishing it.
@@ -34,6 +42,7 @@ pub(super) fn record_event_with_prompt(
         event,
         attachments,
         presentation,
+        true,
     )
 }
 
@@ -44,6 +53,7 @@ fn record_event_locked(
     event: &DriverEvent,
     attachments: &[crate::model::MessageAttachment],
     presentation: Option<&waku_protocol::PromptPresentation>,
+    record_receipt: bool,
 ) -> anyhow::Result<()> {
     use crate::model::{ActivityItem, MessageRole, ReasoningBlock, TranscriptBlock};
     let Some(session) = state
@@ -394,10 +404,16 @@ fn record_event_locked(
         }
     }
     session.updated_at = crate::model::unix_time();
+    let incognito = session.incognito;
     state.mark_session_dirty(session_id);
-    if !stream_projection_event(event)
-        && let Err(error) = task_store.save(state)
-    {
+    let save = match event {
+        DriverEvent::PromptSubmitted { message_id, .. } if record_receipt && !incognito => {
+            task_store.save_submission(state, session_id, *message_id)
+        }
+        _ if !stream_projection_event(event) => task_store.save(state),
+        _ => Ok(()),
+    };
+    if let Err(error) = save {
         if let Some(previous) = durable_submission
             && let Some(session) = state.session_mut(session_id)
         {
@@ -729,7 +745,7 @@ fn checkpoint_stream(
     let restore = stream_rollback(session, batch);
     let result = batch
         .iter()
-        .try_for_each(|event| record_event_locked(state, store, id, event, &[], None))
+        .try_for_each(|event| record_event_locked(state, store, id, event, &[], None, false))
         .and_then(|()| Ok(store.save_stable_stream(state, owner, sequence)?));
     if result.is_err() {
         restore(

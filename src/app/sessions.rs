@@ -3189,7 +3189,7 @@ impl Waku {
         };
         let was_selected = self.state.selected_session == Some(session_id);
         self.submission_preparations.remove(&session_id);
-        self.runtime_submission_checks.remove(&session_id);
+        let pending_send = self.runtime_submission_checks.remove(&session_id);
         self.pending_runtime_resumes.remove(&session_id);
         self.runtime_attach_misses.remove(&session_id);
         self.submission_stages.remove(&session_id);
@@ -3306,6 +3306,13 @@ impl Waku {
         } else {
             self.save();
             cx.notify();
+        }
+
+        if let Some(check) = pending_send {
+            self.recover_runtime_submissions(session_id, project_id, check.submissions, cx);
+            self.show_toast(
+                "The task is no longer available. Your message was kept in Saved Drafts.",
+            );
         }
 
         // Only now is the row gone, so the sweep can see which blobs are

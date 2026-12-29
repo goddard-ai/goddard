@@ -13295,7 +13295,9 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn retired_runtime_send_refreshes_history_before_queueing(cx: &mut gpui::TestAppContext) {
+    fn runtime_owner_check_requires_confirmation_after_history_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
         let mut cached = AgentSession::new(project.id, ProviderKind::Claude);
@@ -13321,7 +13323,6 @@ mod live_employee_approvals {
             session_id: Uuid::new_v4().to_string(),
             resume_at: None,
         });
-        let expected_cursor = canonical.provider_cursor.clone();
         let daemon = FakeDaemon::start(
             dir,
             project.clone(),
@@ -13342,9 +13343,11 @@ mod live_employee_approvals {
             let runtime = attach_runtime(waku, &supervisor, session_id, obsolete_runtime);
             waku.runtimes.insert(session_id, runtime);
             // Its old response is still in flight when the user sends again.
-            let identity = waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 3)
-                .unwrap();
-            waku.checkpoint_captures_in_flight.insert((session_id, identity));
+            let identity =
+                waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 3)
+                    .unwrap();
+            waku.checkpoint_captures_in_flight
+                .insert((session_id, identity));
             waku.submit_submission_for_session(
                 session_id,
                 ComposerSubmission::plain("new user action".into()),
@@ -13352,43 +13355,20 @@ mod live_employee_approvals {
             );
         });
         wait_for(vcx, &view, |waku| {
-            let session = waku
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .unwrap();
-            session.history_generation == 1
-                || session
-                    .queued_messages
-                    .iter()
-                    .any(|message| message.content == "new user action")
-                || session
-                    .messages
-                    .iter()
-                    .any(|message| message.content == "new user action")
+            !waku.runtime_submission_checks.contains_key(&session_id)
         });
-        read_app(vcx, &view, |waku| {
-            let session = waku
-                .state
-                .sessions
-                .iter()
-                .find(|session| session.id == session_id)
-                .unwrap();
-            assert_eq!(
-                session.history_generation, 1,
-                "a fresh user action must refresh retired ownership before entering a checkpoint queue"
-            );
-            assert!(waku.transcript_views.contains_key(&session_id));
+        update_app(vcx, &view, |waku, _, cx| {
+            assert_eq!(waku.composer.read(cx).content(cx), "new user action");
+            assert!(waku.state.sessions[0].queued_messages.is_empty());
             assert!(
-                !daemon
-                    .commands
-                    .lock()
+                daemon
+                    .commands_for(session_id)
                     .iter()
-                    .any(|record| matches!(record.command, Command::HydrateSession { .. }))
+                    .all(|command| !matches!(
+                        command,
+                        Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+                    ))
             );
-            assert_eq!(session.provider_cursor, expected_cursor);
-            assert!(session.turns.iter().all(|turn| turn.id != removed_turn));
         });
     }
 
@@ -13438,8 +13418,9 @@ mod live_employee_approvals {
             let runtime = attach_runtime(waku, &supervisor, id, runtime_id);
             waku.runtimes.insert(id, runtime);
             // A valid owner's pending checkpoint should still hold sends.
-            let identity = waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 1)
-                .unwrap();
+            let identity =
+                waku_protocol::TurnCheckpointIdentity::for_turn(&waku.state.sessions[0], 1)
+                    .unwrap();
             waku.checkpoint_captures_in_flight.insert((id, identity));
         });
         (env, daemon, view, vcx, id)
@@ -13469,21 +13450,20 @@ mod live_employee_approvals {
             let saved = serde_json::to_string(&saved).unwrap();
             assert!(saved.find("first unsent").unwrap() < saved.find("second unsent").unwrap());
             assert!(waku.state.sessions[0].queued_messages.is_empty());
-            assert!(
-                daemon
-                    .commands_for(id)
-                    .iter()
-                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
-            );
+            assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                command,
+                Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+            )));
         });
     }
 
     #[gpui::test]
-    fn runtime_owner_check_rejects_changed_options_without_overwriting_selection(
+    fn runtime_owner_check_preserves_send_time_model_and_newer_selection(
         cx: &mut gpui::TestAppContext,
     ) {
         let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
         update_app(vcx, &view, |waku, _, cx| {
+            waku.state.sessions[0].model = Some("send-time model".into());
             waku.submit_submission_for_session(
                 id,
                 ComposerSubmission::plain("keep my message".into()),
@@ -13499,20 +13479,160 @@ mod live_employee_approvals {
         wait_for(vcx, &view, |waku| {
             !waku.runtime_submission_checks.contains_key(&id)
         });
-        update_app(vcx, &view, |waku, _, cx| {
+        read_app(vcx, &view, |waku| {
             assert_eq!(
                 waku.state.sessions[0].model.as_deref(),
                 Some("new selection")
             );
-            assert_eq!(waku.composer.read(cx).content(cx), "keep my message");
-            assert!(waku.state.sessions[0].queued_messages.is_empty());
-            assert!(
-                daemon
-                    .commands_for(id)
-                    .iter()
-                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
+            let queued = &waku.state.sessions[0].queued_messages;
+            assert_eq!(queued.len(), 1);
+            assert_eq!(queued[0].content, "keep my message");
+            assert_eq!(
+                queued[0]
+                    .configuration
+                    .as_ref()
+                    .unwrap()
+                    .options
+                    .model
+                    .as_deref(),
+                Some("send-time model")
+            );
+            assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                command,
+                Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+            )));
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_rechecks_turn_completion_and_stop_wins(cx: &mut gpui::TestAppContext) {
+        for stop in [false, true] {
+            let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.state.sessions[0].status = SessionStatus::Working;
+                waku.submit_submission_for_session(
+                    id,
+                    ComposerSubmission::plain("after turn".into()),
+                    cx,
+                );
+                waku.state.sessions[0].status = SessionStatus::Idle;
+            });
+            wait_for(vcx, &view, |waku| {
+                waku.runtime_submission_checks
+                    .get(&id)
+                    .is_some_and(|check| check.retries == 1)
+            });
+            read_app(vcx, &view, |waku| {
+                assert_eq!(waku.pending_transcript_prompts(id).count(), 1)
+            });
+            if stop {
+                update_app(vcx, &view, |waku, _, cx| waku.cancel_session_turn(id, cx));
+            }
+            vcx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_secs(1));
+            if stop {
+                assert_eq!(
+                    daemon
+                        .commands_for(id)
+                        .iter()
+                        .filter(|command| matches!(command, Command::CheckSubmission { .. }))
+                        .count(),
+                    1
+                );
+            }
+            wait_for(vcx, &view, |waku| {
+                !waku.runtime_submission_checks.contains_key(&id)
+            });
+            update_app(vcx, &view, |waku, _, cx| {
+                if stop {
+                    assert_eq!(waku.composer.read(cx).content(cx), "after turn");
+                    assert!(waku.state.sessions[0].queued_messages.is_empty());
+                } else {
+                    assert_eq!(
+                        waku.state.sessions[0].queued_messages[0].content,
+                        "after turn"
+                    );
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_reattaches_equivalent_runtime(cx: &mut gpui::TestAppContext) {
+        let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+        let replacement = Uuid::new_v4();
+        let canonical = daemon.sessions.lock()[0].clone();
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| match command {
+            Command::CheckSubmission { .. } => {
+                Some(checked_submission(&canonical, Some(replacement), true))
+            }
+            Command::AttachSession => Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::SessionRuntime {
+                    runtime_id: Some(replacement),
+                    supports_steer: false,
+                    supports_user_input_actions: false,
+                },
+            }),
+            _ => None,
+        }));
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_submission_for_session(
+                id,
+                ComposerSubmission::plain("same task".into()),
+                cx,
             );
         });
+        wait_for(vcx, &view, |waku| {
+            waku.runtimes
+                .get(&id)
+                .and_then(|runtime| runtime.driver.daemon_runtime_id())
+                == Some(replacement)
+        });
+        read_app(vcx, &view, |waku| {
+            assert!(
+                waku.state.sessions[0]
+                    .queued_messages
+                    .iter()
+                    .any(|message| message.content == "same task")
+                    || waku.state.sessions[0]
+                        .messages
+                        .iter()
+                        .any(|message| message.content == "same task")
+            );
+        });
+    }
+
+    #[gpui::test]
+    fn runtime_owner_check_retains_draft_when_permissions_or_workspace_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        for workspace_changed in [false, true] {
+            let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
+            update_app(vcx, &view, |waku, _, cx| {
+                waku.submit_submission_for_session(
+                    id,
+                    ComposerSubmission::plain("review me".into()),
+                    cx,
+                );
+                let session = &mut waku.state.sessions[0];
+                if workspace_changed {
+                    session.project_id = Uuid::new_v4();
+                } else {
+                    session.runtime_mode = waku_protocol::model::RuntimeMode::FullAccess;
+                }
+            });
+            wait_for(vcx, &view, |waku| {
+                !waku.runtime_submission_checks.contains_key(&id)
+            });
+            update_app(vcx, &view, |waku, _, cx| {
+                assert_eq!(waku.composer.read(cx).content(cx), "review me");
+                assert!(waku.state.sessions[0].queued_messages.is_empty());
+                assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                    command,
+                    Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+                )));
+            });
+        }
     }
 
     #[gpui::test]
@@ -13520,7 +13640,18 @@ mod live_employee_approvals {
         let (_env, daemon, view, vcx, id) = owner_check_app(cx, false);
         update_app(vcx, &view, |waku, _, cx| {
             for text in ["first follow up", "second follow up"] {
-                waku.submit_submission_for_session(id, ComposerSubmission::plain(text.into()), cx);
+                let mut submission = ComposerSubmission::plain(text.into());
+                submission.attachments.push(MessageAttachment {
+                    path: PathBuf::from(text),
+                    mention: text.into(),
+                    name: text.into(),
+                    is_dir: false,
+                    is_image: false,
+                    blob_reference: None,
+                    pasted_text_preview: None,
+                    session_id: None,
+                });
+                waku.submit_submission_for_session(id, submission, cx);
             }
         });
         wait_for(vcx, &view, |waku| {
@@ -13538,6 +13669,9 @@ mod live_employee_approvals {
                     .collect::<Vec<_>>(),
                 ["first follow up", "second follow up"]
             );
+            for queued in &session.queued_messages {
+                assert_eq!(queued.attachments[0].name, queued.content);
+            }
             assert_eq!(
                 daemon
                     .commands_for(id)
@@ -13546,12 +13680,10 @@ mod live_employee_approvals {
                     .count(),
                 1
             );
-            assert!(
-                daemon
-                    .commands_for(id)
-                    .iter()
-                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
-            );
+            assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                command,
+                Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+            )));
         });
     }
 
@@ -13592,12 +13724,10 @@ mod live_employee_approvals {
                     .iter()
                     .any(|command| matches!(command, Command::Cancel))
             );
-            assert!(
-                daemon
-                    .commands_for(id)
-                    .iter()
-                    .all(|command| !matches!(command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. }))
-            );
+            assert!(daemon.commands_for(id).iter().all(|command| !matches!(
+                command,
+                Command::Prompt { .. } | Command::PromptWithConfiguration { .. }
+            )));
         });
     }
 

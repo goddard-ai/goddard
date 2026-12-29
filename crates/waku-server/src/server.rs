@@ -4406,6 +4406,7 @@ fn command_targets_runtime(command: &Command) -> bool {
         command,
         Command::AttachSession
             | Command::CheckSubmission { .. }
+            | Command::LookupSubmission { .. }
             | Command::Start { .. }
             | Command::PromptWithConfiguration { .. }
             | Command::Prompt { .. }
@@ -4876,6 +4877,7 @@ fn command_kind(command: &Command) -> &'static str {
         Command::SetTaskView { .. } => "setTaskView",
         Command::AttachSession => "attachSession",
         Command::CheckSubmission { .. } => "checkSubmission",
+        Command::LookupSubmission { .. } => "lookupSubmission",
         Command::Start { .. } => "start",
         Command::PromptWithConfiguration { .. } => "promptWithConfiguration",
         Command::Prompt { .. } => "prompt",

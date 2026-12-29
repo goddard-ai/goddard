@@ -3708,6 +3708,54 @@ pub(crate) fn surface_test_backend(root: &Path) -> (WakuBackend, Uuid) {
 }
 
 #[test]
+fn replay_after_lost_prompt_acknowledgment_submits_to_provider_once() {
+    let root = std::env::temp_dir().join(format!("waku-submission-receipt-{}", Uuid::new_v4()));
+    let (backend, session_id) = surface_test_backend(&root);
+    let capture = Arc::new(CaptureDriver::default());
+    let runtime_id = Uuid::new_v4();
+    let submission_id = Uuid::new_v4();
+    let turn_id = Uuid::new_v4();
+    backend.sessions.lock().insert(
+        session_id,
+        runtime_generation_entry(runtime_id, capture.clone(), &root),
+    );
+    let send = |command| {
+        backend.handle(
+            Request {
+                request_id: Uuid::new_v4(),
+                session_id,
+                runtime_id,
+                command,
+            },
+            EventSink::detached(),
+            None,
+        )
+    };
+    let prompt = Command::Prompt {
+        prompt: "send once".into(),
+        turn_id: Some(turn_id),
+        message_id: Some(submission_id),
+        hidden: false,
+        attachments: Vec::new(),
+        runtime_mode: None,
+    };
+    let _lost_reply = send(prompt.clone()).unwrap();
+    assert!(matches!(
+        send(Command::LookupSubmission { submission_id }).unwrap(),
+        ResponsePayload::SubmissionAcceptance { accepted: true }
+    ));
+    assert!(matches!(send(prompt).unwrap(), ResponsePayload::Ack));
+    assert_eq!(*capture.prompts.lock(), ["send once"]);
+    assert!(
+        StateStore::daemon(root.join("app.db"))
+            .submission_accepted(session_id, submission_id)
+            .unwrap()
+    );
+    drop(backend);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn the_agent_surface_instruction_rides_the_context_steer_once() {
     let root = std::env::temp_dir().join(format!("waku-context-steer-{}", Uuid::new_v4()));
     let (backend, session_id) = surface_test_backend(&root);

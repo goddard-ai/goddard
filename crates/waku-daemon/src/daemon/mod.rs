@@ -621,6 +621,7 @@ pub struct WakuBackend {
     /// a visible prompt to each boss principal session — the attribution a
     /// `terminal` op needs, since the agent-scoped `goddard-agent`
     /// connection that delivers the op carries no subscriber of its own.
+    accepted_submissions: Mutex<std::collections::HashSet<(Uuid, Uuid)>>,
     boss_prompt_subscribers: Mutex<HashMap<Uuid, u64>>,
     /// Summon-queue wake channel — the scheduler thread parks on the
     /// condvar between passes; summons, policy writes, releases, and the

@@ -427,3 +427,8 @@ export const bossChatAppearances = sqliteTable("boss_chat_appearances", {
   primaryKey({ columns: [table.bossId, table.id] }),
   index("boss_chat_order").on(table.bossId, table.position),
 ]);
+
+export const submissionReceipts = sqliteTable("submission_receipts", {
+  sessionId: text("session_id").notNull().references(() => sessions.id, { onDelete: "cascade" }),
+  submissionId: text("submission_id").notNull(),
+}, (table) => [primaryKey({ columns: [table.sessionId, table.submissionId] })]);

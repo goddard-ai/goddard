@@ -432,6 +432,7 @@ impl WakuBackend {
             automations,
             boss,
             auto_prompts,
+            accepted_submissions: Mutex::new(Default::default()),
             boss_prompt_subscribers: Mutex::new(HashMap::new()),
             summon_wake: Arc::new((Mutex::new(false), Condvar::new())),
             summon_scheduler_started: std::sync::atomic::AtomicBool::new(false),

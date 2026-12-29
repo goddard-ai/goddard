@@ -56,7 +56,7 @@ import type { WorkspaceInspection } from "./WorkspaceInspection";
 import type { WorkspaceOperation } from "./WorkspaceOperation";
 import type { JsonValue } from "./serde_json/JsonValue";
 
-export type Command = { "type": "transcribe", pcm: Array<number>, language?: string | null, keywords?: string | null, } | { "type": "getWhistleStatus" } | { "type": "downloadWhistleModel" } | { "type": "boss", operation: BossOperation, } | { "type": "employeeComposerPrompt", viewedEmployeeId: string, submissionId: string, prompt: string, delivery: AgentPromptDelivery, } | { "type": "attachSession" } | { "type": "checkSubmission", projectId: string, provider: ProviderKind, historyGeneration: number, lastTurnId: string | null, lastTurnCount: number, interrupted: boolean, } | { "type": "setTaskView", detail: boolean, generation: number,
+export type Command = { "type": "transcribe", pcm: Array<number>, language?: string | null, keywords?: string | null, } | { "type": "getWhistleStatus" } | { "type": "downloadWhistleModel" } | { "type": "boss", operation: BossOperation, } | { "type": "employeeComposerPrompt", viewedEmployeeId: string, submissionId: string, prompt: string, delivery: AgentPromptDelivery, } | { "type": "attachSession" } | { "type": "lookupSubmission", submissionId: string, } | { "type": "checkSubmission", projectId: string, provider: ProviderKind, historyGeneration: number, lastTurnId: string | null, lastTurnCount: number, interrupted: boolean, } | { "type": "setTaskView", detail: boolean, generation: number,
 /**
  * `Compact` strips bulk fields from detail events — the viewer
  * range-reads expanded payloads instead. Absent (`All`) preserves

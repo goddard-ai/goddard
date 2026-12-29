@@ -2705,6 +2705,39 @@ impl StateStore {
         Ok(())
     }
 
+    pub fn submission_accepted(&self, session_id: Uuid, submission_id: Uuid) -> io::Result<bool> {
+        self.with_reader(|connection| {
+            connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM submission_receipts WHERE session_id = ?1 AND submission_id = ?2)",
+                rusqlite::params![session_id.to_string(), submission_id.to_string()],
+                |row| row.get(0),
+            ).map_err(to_io_error)
+        })
+    }
+
+    /// Commit the acceptance receipt atomically with its transcript event.
+    pub fn save_submission(
+        &self,
+        state: &mut PersistedState,
+        session_id: Uuid,
+        submission_id: Uuid,
+    ) -> io::Result<()> {
+        let batch = self.borrow_save_batch(state, None);
+        self.write_batch_joint(
+            &batch,
+            None,
+            Some(&mut |transaction| {
+                transaction.execute(
+                    "INSERT INTO submission_receipts (session_id, submission_id) VALUES (?1, ?2)",
+                    rusqlite::params![session_id.to_string(), submission_id.to_string()],
+                )?;
+                Ok(())
+            }),
+        )?;
+        state.dirty_sessions.clear();
+        Ok(())
+    }
+
     /// Commit the transcript and its host replay cursor in the same SQLite
     /// transaction. The caller holds the state lock while checkpointing.
     pub fn save_stable_checkpoint(

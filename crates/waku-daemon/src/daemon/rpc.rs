@@ -766,6 +766,18 @@ impl Backend for WakuBackend {
                 }
                 Ok(ResponsePayload::Ack)
             }
+            Command::LookupSubmission { submission_id } => {
+                anyhow::ensure!(agent.is_none(), "submission lookup requires user authority");
+                Ok(ResponsePayload::SubmissionAcceptance {
+                    accepted: self
+                        .accepted_submissions
+                        .lock()
+                        .contains(&(session_id, submission_id))
+                        || self
+                            .task_store
+                            .submission_accepted(session_id, submission_id)?,
+                })
+            }
             Command::CheckSubmission {
                 project_id,
                 provider,
@@ -801,30 +813,42 @@ impl Backend for WakuBackend {
                         .ok_or_else(|| anyhow!("the task is no longer available"))?;
                     anyhow::ensure!(
                         header.id == session_id
-                            && header.project_id == project_id
-                            && header.provider == provider
-                            && header.history_generation >= history_generation
                             && header.archived_at.is_none()
                             && !header.quarantined
-                            && !header.boss_managed
+                            && !header.boss_managed,
+                        "the task is no longer available"
+                    );
+                    anyhow::ensure!(
+                        header.project_id == project_id,
+                        "the task workspace changed"
+                    );
+                    anyhow::ensure!(header.provider == provider, "the task provider changed");
+                    anyhow::ensure!(
+                        header.history_generation >= history_generation
                             && !window.invalid_cursor
                             && !window.has_more_after,
-                        "the task changed before the message was sent"
+                        "the task history changed"
                     );
                     Ok((header, window))
                 };
                 let (mut header, window) = read_latest()?;
+                if header.history_generation != history_generation {
+                    return Ok(ResponsePayload::SubmissionState {
+                        runtime_id: actual,
+                        header,
+                        refresh: Some(window),
+                    });
+                }
                 let latest = window.turns.iter().max_by_key(|turn| turn.turn_count);
                 let same_tail = header.history_generation == history_generation
                     && latest.is_some_and(|turn| {
                         Some(turn.id) == last_turn_id && turn.turn_count == last_turn_count
                     });
-                // The saved status can lag a completed turn. Trust the resident
-                // task only for the same owner, history and settled tail.
-                if same_tail
-                    && header.is_busy()
-                    && actual == (!runtime_id.is_nil()).then_some(runtime_id)
-                    && latest.is_some_and(|turn| turn.status != TurnStatus::Running)
+                // The saved status can lag a completed turn. Match the
+                // resident state to the page's tail, including on forced
+                // refresh and after attaching to an equivalent replacement.
+                if header.is_busy()
+                    && let Some(settled) = latest.filter(|turn| turn.status != TurnStatus::Running)
                 {
                     let state = self.task_state.lock();
                     if let Some(live) = state.sessions.iter().find(|s| s.id == session_id)
@@ -836,8 +860,8 @@ impl Backend for WakuBackend {
                         && !live.boss_managed
                         && live.status == SessionStatus::Idle
                         && live.turns.last().is_some_and(|turn| {
-                            Some(turn.id) == last_turn_id
-                                && turn.turn_count == last_turn_count
+                            turn.id == settled.id
+                                && turn.turn_count == settled.turn_count
                                 && turn.status != TurnStatus::Running
                         })
                     {
@@ -3436,6 +3460,18 @@ impl Backend for WakuBackend {
                 )
             }
             command => {
+                if let Command::Prompt {
+                    message_id: Some(id),
+                    ..
+                } = &command
+                    && (self
+                        .accepted_submissions
+                        .lock()
+                        .contains(&(session_id, *id))
+                        || self.task_store.submission_accepted(session_id, *id)?)
+                {
+                    return Ok(ResponsePayload::Ack);
+                }
                 // The user's next prompt or steer is the resume the held
                 // deliveries waited for — release the hold.
                 if matches!(command, Command::Prompt { .. } | Command::Steer { .. }) {
@@ -3703,6 +3739,18 @@ impl Backend for WakuBackend {
                     } = &submitted
                     {
                         driver.trace_submission(*turn_id, *message_id);
+                    }
+                    if message_id.is_some()
+                        && self
+                            .task_state
+                            .lock()
+                            .sessions
+                            .iter()
+                            .any(|session| session.id == session_id && session.incognito)
+                    {
+                        self.accepted_submissions
+                            .lock()
+                            .insert((session_id, submitted_message_id));
                     }
                     events.send(event_to_wire(submitted)?)?;
                     if prompt_stopped {
