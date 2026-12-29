@@ -19,13 +19,14 @@ import { checkResponseFork } from './smoke-response-fork'
 import { checkComputerSettings, checkComputerUse } from './smoke-computer-use'
 import { discoverTaskCommands } from '../src/command-submission'
 import { Database } from 'bun:sqlite'
+import { isDeepStrictEqual } from 'node:util'
 import { rejects } from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type Project, type QueuedMessage } from '@waku/client'
+import { landingStore, loadComposerDrafts, observedLanding, WakuClient, type AgentSession, type McpServerSetting, type Project, type QueuedMessage } from '@waku/client'
 import { importPastedFiles, importPastedText, readPastedText } from '../src/attachments'
 import { codeBlockCommand } from '../src/code-block-command'
 import { remoteDock } from '../src/remote-terminals'
@@ -2738,7 +2739,36 @@ const legacyTaskDraft = 'Unsent GPUI follow-up\nKeep the café example.'
 const legacyProjectDraft = 'Unsent GPUI new task'
 const updatedTaskDraft = legacyTaskDraft + '\nEdited in One.'
 
-async function checkUpgradeDrafts(client: WakuClient, task: AgentSession, expected: string) {
+// Preserve per-server grants without enabling the proxy, running an external
+// program or contacting a service in the disposable upgrade store.
+const upgradeServers: McpServerSetting[] = [
+  {
+    id: 'local-fixture', name: 'Local tools', providers: ['codex'],
+    transport: 'stdio', command: '/usr/bin/false', args: ['--folder', 'Two words'],
+    env: { FIXTURE_MODE: 'offline' },
+  },
+  {
+    id: 'remote-fixture', name: 'Remote tools', providers: ['claude'],
+    transport: 'http', url: 'https://fixture.invalid/mcp',
+    headers: { 'X-Fixture': 'offline' },
+  },
+]
+
+async function seedUpgradeServers(client: WakuClient) {
+  const current = await client.request({ type: 'getSettings' })
+  if (current.type !== 'settings') throw new Error('Could not read the GPUI integration settings.')
+  const saved = await client.request({
+    type: 'updateSettings',
+    settings: { ...current.settings, integrations_enabled: false, mcp_servers: upgradeServers },
+  })
+  if (saved.type !== 'ack') throw new Error('Could not configure the GPUI integration fixture.')
+}
+
+async function checkUpgradeSettings(client: WakuClient, task: AgentSession, expected: string) {
+  const current = await client.request({ type: 'getSettings' })
+  if (current.type !== 'settings' || current.settings.integrations_enabled !== false ||
+      !isDeepStrictEqual(current.settings.mcp_servers, upgradeServers))
+    throw new Error('The integration opt-in, MCP servers or provider grants changed across the daemon switch.')
   const result = await loadTaskDrafts(client)
   if (!result.enabled) throw new Error('The composer drafts setting did not survive the daemon switch.')
   if (result.drafts.get(task.id)?.text !== expected ||
@@ -2890,12 +2920,13 @@ async function runSmoke() {
     })
     if (saved.type !== 'taskStateSaved' || !saved.sessions.some((row) => row.id === legacy.task.id))
       throw new Error('The GPUI daemon did not save the upgrade fixture.')
+    await seedUpgradeServers(previous)
     await setFixtureDrafts(previous, true)
     await saveTaskDraft(previous, legacy.task, { text: legacyTaskDraft })
     await saveTaskDraft(previous, { id: 'new:' + project.id, draftProjectId: project.id }, {
       text: legacyProjectDraft,
     })
-    await checkUpgradeDrafts(previous, legacy.task, legacyTaskDraft)
+    await checkUpgradeSettings(previous, legacy.task, legacyTaskDraft)
     previous.disconnect()
     await previousDaemon.stop()
   }
@@ -2904,7 +2935,7 @@ async function runSmoke() {
   const first = await connect(daemon)
   await checkComputerUse(bundle, data)
   if (legacy) {
-    await checkUpgradeDrafts(first, legacy.task, legacyTaskDraft)
+    await checkUpgradeSettings(first, legacy.task, legacyTaskDraft)
     await saveTaskDraft(first, legacy.task, { text: updatedTaskDraft })
   } else await setFixtureDrafts(first, true)
   const catalog = await first.request({ type: 'loadTaskState' }, undefined, undefined, { timeoutMs: 5000 })
@@ -3004,7 +3035,7 @@ async function runSmoke() {
   const checkpointRevision = simulateMissingIndexedCheckpoint(parkedTask) + 1
   const restarted = makeDaemon()
   const second = await connect(restarted)
-  if (legacy) await checkUpgradeDrafts(second, legacy.task, updatedTaskDraft)
+  if (legacy) await checkUpgradeSettings(second, legacy.task, updatedTaskDraft)
   await checkRepairedCheckpoint(second, parkedTask, checkpointRevision)
   await checkParkedTranscript(second, parkedTask)
   await checkRetainedSearch(second, parkedTask)
@@ -3200,7 +3231,7 @@ async function runSmoke() {
     await checkLegacyTask(previous, legacy)
     await checkLandingHistory(previous)
     await verifyRecovery(previous)
-    await checkUpgradeDrafts(previous, legacy.task, updatedTaskDraft)
+    await checkUpgradeSettings(previous, legacy.task, updatedTaskDraft)
     const catalog = await previous.request({ type: 'loadTaskState' })
     const parked = await previous.request({ type: 'hydrateSession', sessionId: parkedTask.id })
     if (catalog.type !== 'taskState' ||
@@ -3213,7 +3244,7 @@ async function runSmoke() {
     // older writer replacing newer drafts or discarding recovery metadata.
     const rollbackDraft = updatedTaskDraft + '\nEdited after rolling back to GPUI.'
     await saveTaskDraft(previous, legacy.task, { text: rollbackDraft })
-    await checkUpgradeDrafts(previous, legacy.task, rollbackDraft)
+    await checkUpgradeSettings(previous, legacy.task, rollbackDraft)
     previous.disconnect()
     await rollback.stop()
     const upgradedAgain = makeDaemon()
@@ -3221,13 +3252,13 @@ async function runSmoke() {
     if (!reopened.checkedRewindAvailable || !reopened.responseForkReceiptsAvailable)
       throw new Error('The preview daemon did not negotiate recovery after rollback.')
     await checkLegacyTask(reopened, legacy)
-    await checkUpgradeDrafts(reopened, legacy.task, rollbackDraft)
+    await checkUpgradeSettings(reopened, legacy.task, rollbackDraft)
     await checkLandingHistory(reopened)
     await verifyRecovery(reopened)
     reopened.disconnect()
     await upgradedAgain.stop()
     console.log('The preview daemon recovered the GPUI rollback edit, attached rewind draft, landing history and fork receipt after reopening the store.')
-    console.log('The GPUI daemon read the upgraded project, tasks, recovered rewind draft and fork history, landing history, parked transcript, draft setting, edited task draft and untouched new-task draft.')
+    console.log('The GPUI daemon read the upgraded project, tasks, recovered rewind draft and fork history, landing history, parked transcript, disabled MCP servers and provider grants, draft setting, edited task draft and untouched new-task draft.')
   }
   // Keep the follow-up's task catalog separate from upgrade and rollback fixtures.
   const followUpData = join(data, 'follow-up-daemon')
