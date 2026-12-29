@@ -3046,9 +3046,11 @@ pub struct BossOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub unattended_since: Option<u64>,
-    /// The last delivered reminder for the current unattended period —
-    /// which period it covered and when it went out, so repeats hold to
-    /// the daily cadence and a reopened period reminds afresh.
+    /// Coordinator responsible for the original request, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reminder_coordinator: Option<Uuid>,
+    /// One reminder per unattended period. A new period re-arms delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub last_reminder: Option<OutcomeReminder>,
@@ -3134,28 +3136,21 @@ impl OutcomeWait {
 
 /// One delivered unattended-task reminder: which unattended period it
 /// covered (`unattended_since` value at send time) and when it went out.
-/// A period repeats at most once per day; a fresh period re-arms the
-/// first-reminder path.
 #[derive(Clone, Debug, Deserialize, Serialize, TS, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OutcomeReminder {
     pub unattended_since: u64,
     pub at: u64,
+    /// When the scheduler flagged this period for human attention.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub escalated_at: Option<u64>,
 }
 
-/// The daemon clock's grace and repeat cadence for unattended-task
-/// reminders — one hour of quiet before the first batched reminder, then
-/// at most one per day per uninterrupted period. The reminder is the
-/// backstop for work nothing owns: stalled chains and interrupted
-/// assignments already surface through their own attention channels the
-/// moment they happen, and a boss mid-orchestration legitimately leaves
-/// an outcome unstaffed for tens of minutes. An hour of quiet is the
-/// smallest window that separates a dropped task from a coordination gap
-/// while still catching abandoned work inside the same work session —
-/// matched to the service's other human-scale grace, the planning
-/// archive window.
+/// Nudge the coordinator after an hour, then flag still-unattended
+/// work for the human a day later without starting another turn.
 pub const OUTCOME_UNATTENDED_GRACE: u64 = 60 * 60;
-pub const OUTCOME_REMINDER_INTERVAL: u64 = 24 * 60 * 60;
+pub const OUTCOME_ESCALATION_DELAY: u64 = 24 * 60 * 60;
 
 /// The `newOutcome` summon input — the parent outcome and success criteria
 /// created atomically with the assignment's first assignment.
@@ -3304,6 +3299,9 @@ impl BossOutcome {
                 attention_at = Some(attention_at.map_or(at, |newest| newest.max(at)));
             }
         };
+        if let Some(at) = self.unattended_attention_at() {
+            flag(Some(at));
+        }
         if let Some(conflict) = &self.completion_conflict {
             flag(Some(conflict.at));
         }
@@ -3408,23 +3406,20 @@ impl BossOutcome {
             .map(|since| since.max(self.last_activity_at))
     }
 
-    /// Whether a reminder should deliver at `now` — the grace period has
-    /// lapsed and either this unattended period has never reminded or the
-    /// daily interval has elapsed since its last delivery.
     pub fn reminder_due(&self, now: u64) -> bool {
-        let Some(start) = self.grace_started() else {
-            return false;
-        };
-        if now < start + OUTCOME_UNATTENDED_GRACE {
-            return false;
-        }
-        match &self.last_reminder {
-            None => true,
-            Some(reminder) => {
-                reminder.unattended_since != self.unattended_since.unwrap_or(0)
-                    || now >= reminder.at + OUTCOME_REMINDER_INTERVAL
-            }
-        }
+        self.grace_started()
+            .is_some_and(|start| now.saturating_sub(start) >= OUTCOME_UNATTENDED_GRACE)
+            && self
+                .last_reminder
+                .as_ref()
+                .is_none_or(|reminder| Some(reminder.unattended_since) != self.unattended_since)
+    }
+
+    pub fn unattended_attention_at(&self) -> Option<u64> {
+        let reminder = self.last_reminder.as_ref()?;
+        (self.unattended_since == Some(reminder.unattended_since) && !self.terminal())
+            .then_some(reminder.escalated_at)
+            .flatten()
     }
 
     /// The specific items standing between the outcome and accepting
@@ -5098,6 +5093,7 @@ mod outcome_wait_tests {
             snoozed_until: None,
             last_activity_at: 0,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: 0,
             completed_at: None,

@@ -6842,6 +6842,10 @@ boss.goals_status_waiting:
   en: Waiting
 boss.goals_status_paused:
   en: Paused
+boss.goals_unattended_detail:
+  en: Ask Boss to resume this task, put it on hold, or close it.
+boss.goals_status_unattended:
+  en: Unattended
 boss.goals_status_blocked:
   en: Needs attention
 boss.goals_status_usage_limited:

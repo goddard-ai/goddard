@@ -251,21 +251,55 @@ impl WakuBackend {
         }
     }
 
-    /// One batched prompt to the boss chat covering every outcome whose
-    /// unattended reminder came due. Delivery precedes the reminded mark
-    /// so a failed enqueue retries next pass instead of losing the nudge;
-    /// before the first chat opens, leave reminders pending. The batch ID
-    /// identifies one request across scans and daemon restarts.
+    /// Batch by original coordinator so unrelated requests never share a
+    /// reminder. The Boss session routes orphaned work to a background turn.
     pub(super) fn deliver_outcome_reminders(&self, now: u64) -> anyhow::Result<()> {
         let _admission = self.idle_shutdown.enter()?;
         let due = self.boss.scan_outcome_reminders(now)?;
         if due.is_empty() {
             return Ok(());
         }
-        let Some(session) = self.boss.identity_and_session().1 else {
-            return Ok(());
-        };
         let document = self.boss.document();
+        let mut batches = std::collections::BTreeMap::<Uuid, Vec<Uuid>>::new();
+        for id in due {
+            let Some(task) = document.outcomes.iter().find(|task| task.id == id) else {
+                continue;
+            };
+            let coordinator = task.reminder_coordinator.or_else(|| {
+                // Older records predate the explicit coordinator link.
+                let first = task.assignments.first()?.session;
+                document
+                    .chat_requests
+                    .iter()
+                    .find(|request| request.employees.contains(&first))?
+                    .coordinator_session
+            });
+            let target = coordinator.filter(|id| {
+                self.boss.is_chat_coordinator(*id)
+                    && self.session_active(*id)
+                    && !self.agent.user_stopped(*id)
+            });
+            if let Some(session) = target.or(document.session_id) {
+                batches.entry(session).or_default().push(id);
+            }
+        }
+        let mut result = Ok(());
+        for (session, ids) in batches {
+            // A provider failure on one request must not starve the others.
+            if let Err(error) = self.deliver_outcome_batch(&document, session, &ids, now) {
+                result = Err(error);
+            }
+        }
+        result
+    }
+
+    fn deliver_outcome_batch(
+        &self,
+        document: &waku_protocol::boss::BossState,
+        session: Uuid,
+        due: &[Uuid],
+        now: u64,
+    ) -> anyhow::Result<()> {
         let references: Vec<_> = due
             .iter()
             .filter_map(|id| document.outcomes.iter().find(|task| task.id == *id))
@@ -277,10 +311,10 @@ impl WakuBackend {
                 })
             })
             .collect();
-        let Some(prompt) = outcome_reminder_prompt(&document, &references, now) else {
+        let Some(prompt) = outcome_reminder_prompt(document, &references, now) else {
             return Ok(());
         };
-        let batch = outcome_reminder_batch(&document.outcomes, &due);
+        let batch = outcome_reminder_batch(&document.outcomes, due);
         let events = self.event_source.lock().clone();
         let result = if self.message_landed(session, batch) {
             Ok(())
@@ -291,7 +325,7 @@ impl WakuBackend {
             self.queue_agent_message(session, message, &events)
         };
         match result {
-            Ok(()) => self.boss.mark_outcomes_reminded(&due, now),
+            Ok(()) => self.boss.mark_outcomes_reminded(due, now),
             Err(error) => {
                 // The mirror lands before the delivery attempt, so an
                 // error can leave the nudge durably queued — the parked
@@ -300,7 +334,7 @@ impl WakuBackend {
                 // another copy. Nothing landed means the reminder never
                 // reached the queue and retries unmarked.
                 if self.message_landed(session, batch) {
-                    self.boss.mark_outcomes_reminded(&due, now)?;
+                    self.boss.mark_outcomes_reminded(due, now)?;
                 }
                 Err(error)
             }
@@ -3345,7 +3379,8 @@ pub(super) fn outcome_reminder_prompt(
                 .outcomes
                 .iter()
                 .find(|task| task.id == reference.task_id)?;
-            if task.unattended_since != Some(reference.unattended_since)
+            if task.unattended_attention_at().is_some()
+                || task.unattended_since != Some(reference.unattended_since)
                 || !task.reminder_eligible(&document.employees, &document.chains, now)
                 || task.last_activity_at != reference.last_activity_at
             {

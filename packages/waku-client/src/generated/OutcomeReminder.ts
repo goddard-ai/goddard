@@ -3,7 +3,9 @@
 /**
  * One delivered unattended-task reminder: which unattended period it
  * covered (`unattended_since` value at send time) and when it went out.
- * A period repeats at most once per day; a fresh period re-arms the
- * first-reminder path.
  */
-export type OutcomeReminder = { unattendedSince: number, at: number, };
+export type OutcomeReminder = { unattendedSince: number, at: number,
+/**
+ * When the scheduler flagged this period for human attention.
+ */
+escalatedAt?: number, };

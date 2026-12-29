@@ -1896,6 +1896,7 @@ enum BossGoalStatus {
     Paused,
     UsageLimited,
     Blocked,
+    Unattended,
     Attention,
     Finishing,
     Active,
@@ -1931,6 +1932,7 @@ impl BossGoalStatus {
             Self::Paused => tr!("boss.goals_status_paused"),
             Self::UsageLimited => tr!("boss.goals_status_usage_limited"),
             Self::Blocked => tr!("boss.goals_status_blocked"),
+            Self::Unattended => tr!("boss.goals_status_unattended"),
             Self::Attention => tr!("boss.goals_status_attention"),
             Self::Finishing => tr!("boss.goals_status_finishing"),
             Self::Active => tr!("boss.goals_status_active"),
@@ -1966,6 +1968,7 @@ impl BossGoalStatus {
             Self::NeedsInput
             | Self::UsageLimited
             | Self::Blocked
+            | Self::Unattended
             | Self::Attention
             | Self::BudgetReached => ("icons/alert.svg", BossGoalTone::Warning, false),
             Self::FollowUp => ("icons/bell.svg", BossGoalTone::Warning, false),
@@ -1987,6 +1990,7 @@ impl BossGoalStatus {
             self,
             Self::Failed
                 | Self::Blocked
+                | Self::Unattended
                 | Self::Attention
                 | Self::NeedsInput
                 | Self::Paused
@@ -2248,7 +2252,12 @@ fn boss_outcome_status(
     // recorded wait the boss wrote after the evidence supersedes it;
     // anything the wait predates still blocks.
     if row.attention && !row.outcome.wait_supersedes(now, row.attention_at) {
-        return (BossGoalBucket::Blocked, BossGoalStatus::Blocked);
+        let status = if row.outcome.unattended_attention_at().is_some() {
+            BossGoalStatus::Unattended
+        } else {
+            BossGoalStatus::Blocked
+        };
+        return (BossGoalBucket::Blocked, status);
     }
     if row.outcome.pending_handoffs().next().is_some() {
         return (BossGoalBucket::Blocked, BossGoalStatus::FollowUp);
@@ -2271,7 +2280,9 @@ fn hide_archived_outcome_row(
     now: u64,
 ) -> bool {
     let (bucket, _) = boss_outcome_status(row, sessions, now);
-    if !matches!(bucket, BossGoalBucket::Pending | BossGoalBucket::Blocked) {
+    if row.outcome.unattended_attention_at().is_some()
+        || !matches!(bucket, BossGoalBucket::Pending | BossGoalBucket::Blocked)
+    {
         return false;
     }
 
@@ -3050,6 +3061,12 @@ mod tests {
                 vec![fresh, boundary]
             );
             assert_eq!(hidden, 2);
+            let mut unattended = row(cx, stale);
+            Arc::get_mut(&mut unattended).unwrap().status = BossGoalStatus::Unattended;
+            let rows = vec![row(cx, fresh), unattended];
+            let (visible, hidden) = boss_goals_section_fold(&rows, now, usize::MAX);
+            assert_eq!((visible.len(), hidden), (2, 0));
+
             // An all-stale section still shows its leading row.
             let rows = vec![row(cx, stale), row(cx, stale), row(cx, stale)];
             let (visible, hidden) = boss_goals_section_fold(&rows, now, usize::MAX);
@@ -4530,6 +4547,7 @@ mod tests {
             snoozed_until: None,
             last_activity_at: 0,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: 0,
             completed_at: None,
@@ -4925,6 +4943,32 @@ mod tests {
             boss_outcome_status(&row, &sessions, now),
             (BossGoalBucket::Pending, BossGoalStatus::Open)
         );
+    }
+
+    #[test]
+    fn unattended_outcome_moves_from_pending_to_blocked_after_escalation() {
+        use waku_protocol::boss::{OutcomeReminder, OutcomeState};
+        let mut row = outcome_row(OutcomeState::Open, Vec::new());
+        row.outcome.unattended_since = Some(1);
+        row.outcome.last_reminder = Some(OutcomeReminder {
+            unattended_since: 1,
+            at: 3601,
+            escalated_at: None,
+        });
+        let sessions = HashMap::new();
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, 3601).0,
+            BossGoalBucket::Pending
+        );
+        row.outcome.last_reminder.as_mut().unwrap().escalated_at = Some(90001);
+        (row.attention, row.attention_at) = row.outcome.attention_evidence([], &[]);
+        assert_eq!(
+            boss_outcome_status(&row, &sessions, 90001),
+            (BossGoalBucket::Blocked, BossGoalStatus::Unattended)
+        );
+        assert!(BossGoalStatus::Unattended.attention());
+        let notes = boss_outcome_note_entries(&row, 90001);
+        assert_eq!(notes[0].detail, tr!("boss.goals_unattended_detail"));
     }
 
     /// A recorded wait the boss wrote after the attention evidence is
@@ -13692,8 +13736,12 @@ impl Waku {
         // labels. An owed-decision count remains useful without exposing
         // the underlying reason.
         let pending_handoffs = row.outcome.pending_handoffs().count();
-        let detail = (!pending && pending_handoffs > 0)
-            .then(|| tr!("boss.goals_handoffs_owed", count = pending_handoffs));
+        let detail = if status == BossGoalStatus::Unattended {
+            Some(status_label.clone())
+        } else {
+            (!pending && pending_handoffs > 0)
+                .then(|| tr!("boss.goals_handoffs_owed", count = pending_handoffs))
+        };
         let expanded = self
             .boss_ui
             .goals_row_expanded
@@ -13994,6 +14042,21 @@ fn boss_outcome_employee_fields(
 /// appear as the corresponding employee's status.
 fn boss_outcome_note_entries(row: &boss::BossOutcomeRow, now: u64) -> Vec<BossOutcomeEntry> {
     let mut entries = Vec::new();
+    if row.outcome.unattended_attention_at().is_some() {
+        let detail = tr!("boss.goals_unattended_detail");
+        entries.push(BossOutcomeEntry {
+            focus: None,
+            key: format!("{}:unattended", row.outcome.id),
+            session: None,
+            icon: "icons/alert.svg",
+            tone: BossGoalTone::Warning,
+            spin: false,
+            title: tr!("boss.goals_status_blocked"),
+            aria: detail.clone(),
+            detail,
+            destination: false,
+        });
+    }
     if let Some(conflict) = &row.outcome.completion_conflict {
         entries.push(BossOutcomeEntry {
             focus: None,
@@ -14043,8 +14106,8 @@ fn boss_outcome_empty_entry(outcome: Uuid) -> BossOutcomeEntry {
 }
 
 /// A section's fold split — the rows that stay above the fold and how many
-/// hide behind its history toggle. Rows untouched for a day fold away in
-/// place; a section never empties completely, keeping its leading row even
+/// hide behind its history toggle. Unattended work stays visible even
+/// after a day. Other stale rows fold away, keeping the leading row even
 /// when every outcome is stale. `cap` bounds how many rows a section can
 /// show (Finished's recent limit); the section's length means no cap.
 fn boss_goals_section_fold(
@@ -14054,7 +14117,10 @@ fn boss_goals_section_fold(
 ) -> (Vec<Arc<BossOutcomePanelRow>>, usize) {
     let mut visible: Vec<Arc<BossOutcomePanelRow>> = rows
         .iter()
-        .filter(|row| now.saturating_sub(row.updated_sort) <= GOALS_PANEL_STALE_AGE_SECS)
+        .filter(|row| {
+            row.status == BossGoalStatus::Unattended
+                || now.saturating_sub(row.updated_sort) <= GOALS_PANEL_STALE_AGE_SECS
+        })
         .take(cap)
         .cloned()
         .collect();

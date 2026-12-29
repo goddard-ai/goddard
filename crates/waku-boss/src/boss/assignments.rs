@@ -21,7 +21,8 @@ impl BossService {
         success_criteria: &str,
     ) -> anyhow::Result<BossOutcome> {
         self.require_owner(caller)?;
-        let task = Self::new_outcome_record(title, success_criteria)?;
+        let mut task = Self::new_outcome_record(title, success_criteria)?;
+        task.reminder_coordinator = caller.filter(|id| self.is_chat_coordinator(*id));
         self.update(|state| {
             state.outcomes.push(task.clone());
             Ok(())
@@ -49,6 +50,7 @@ impl BossService {
             snoozed_until: None,
             last_activity_at: now,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: now,
             completed_at: None,
@@ -155,6 +157,7 @@ impl BossService {
                 OutcomeState::Open => {}
             }
             entry.state = state;
+            entry.unattended_since = None;
             entry.completion_conflict = None;
             entry.last_activity_at = now;
             entry.history.push(OutcomeTransition {
@@ -302,6 +305,9 @@ impl BossService {
                 wait
             });
             entry.snoozed_until = snoozed_until;
+            if entry.wait_shields(now) {
+                entry.unattended_since = None;
+            }
             entry.last_activity_at = now;
             updated = Some(entry.clone());
             Ok(())
@@ -687,8 +693,7 @@ impl BossService {
     /// `unattended_since` — set when the task first enters an eligible
     /// stretch, cleared when it leaves — then return the tasks whose
     /// reminder is due for delivery. Callers deliver and then call
-    /// [`BossService::mark_outcomes_reminded`] so repeats respect the daily
-    /// cadence and a new period re-arms.
+    /// [`BossService::mark_outcomes_reminded`] once per period.
     pub fn scan_outcome_reminders(&self, now: u64) -> anyhow::Result<Vec<Uuid>> {
         let mut due = Vec::new();
         self.update(|state| {
@@ -701,6 +706,14 @@ impl BossService {
                 }
                 if eligible && task.reminder_due(now) {
                     due.push(task.id);
+                } else if eligible
+                    && let Some(reminder) = &mut task.last_reminder
+                    && Some(reminder.unattended_since) == task.unattended_since
+                    && reminder.escalated_at.is_none()
+                    && now.saturating_sub(reminder.at.max(task.last_activity_at))
+                        >= waku_protocol::boss::OUTCOME_ESCALATION_DELAY
+                {
+                    reminder.escalated_at = Some(now);
                 }
             }
             Ok(())
@@ -708,9 +721,7 @@ impl BossService {
         Ok(due)
     }
 
-    /// Record that `tasks` were included in a delivered reminder — pins
-    /// the covered unattended period so the next reminder for the same
-    /// stretch waits the daily interval while a new period re-arms.
+    /// Mark the current period after durable enqueue, even if launch failed.
     pub fn mark_outcomes_reminded(&self, tasks: &[Uuid], now: u64) -> anyhow::Result<()> {
         self.update(|state| {
             for id in tasks {
@@ -720,6 +731,7 @@ impl BossService {
                     task.last_reminder = Some(OutcomeReminder {
                         unattended_since,
                         at: now,
+                        escalated_at: None,
                     });
                 }
             }
@@ -801,6 +813,20 @@ pub(super) fn record_assignment_admission(
     else {
         return;
     };
+    // Inline newOutcome summons create the outcome and its first assignment
+    // together. Keep that coordinator even if another takes over later.
+    if task.reminder_coordinator.is_none() && task.assignments.is_empty() {
+        let supervisor = employee.supervisor_id;
+        task.reminder_coordinator = state
+            .chat_requests
+            .iter()
+            .rev()
+            .find(|request| {
+                request.coordinator_session == Some(supervisor)
+                    || request.employees.contains(&supervisor)
+            })
+            .and_then(|request| request.coordinator_session);
+    }
     let row = OutcomeAssignment {
         session: employee.session_id,
         generation,
@@ -1859,7 +1885,7 @@ mod tests {
 
     /// The reminder scan: eligibility requires an open outcome with no
     /// live work, pending handoff, conflict, or active wait — the grace
-    /// period then delivers once, and the mark sleeps the period a day.
+    /// period then delivers once and a day later the UI takes over.
     #[test]
     fn unattended_reminders_scan_mark_and_suppress() {
         let root = std::env::temp_dir().join(format!("boss-outcome-remind-{}", Uuid::new_v4()));
@@ -1882,7 +1908,7 @@ mod tests {
             .scan_outcome_reminders(now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE + 1)
             .unwrap();
         assert_eq!(due, vec![task.id]);
-        // A delivered mark sleeps repeats for the daily interval.
+        // The first reminder suppresses all repeats for this period.
         service
             .mark_outcomes_reminded(
                 &due,
@@ -1898,18 +1924,24 @@ mod tests {
         let due = service
             .scan_outcome_reminders(
                 now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE
-                    + waku_protocol::boss::OUTCOME_REMINDER_INTERVAL
+                    + waku_protocol::boss::OUTCOME_ESCALATION_DELAY
                     + 2,
             )
             .unwrap();
-        assert_eq!(due, vec![task.id], "the same period re-reminds daily");
+        assert!(due.is_empty());
+        let escalated = outcome(&service, task.id);
+        assert!(escalated.unattended_attention_at().is_some());
+        assert_eq!(
+            escalated.attention_evidence([], &[]),
+            (true, escalated.unattended_attention_at())
+        );
         // A live assignment ends eligibility outright — no reminder.
         let _employee = admit_on(&service, boss, task.id, false, None);
         assert!(
             service
                 .scan_outcome_reminders(
                     now + waku_protocol::boss::OUTCOME_UNATTENDED_GRACE
-                        + waku_protocol::boss::OUTCOME_REMINDER_INTERVAL
+                        + waku_protocol::boss::OUTCOME_ESCALATION_DELAY
                         + 3,
                 )
                 .unwrap()
@@ -1920,6 +1952,7 @@ mod tests {
             None,
             "live work clears the unattended stamp"
         );
+        assert_eq!(outcome(&service, task.id).unattended_attention_at(), None);
         fs::remove_dir_all(root).unwrap();
     }
 

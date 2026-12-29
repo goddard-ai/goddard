@@ -3205,6 +3205,8 @@ boss.goals_status_starting: 開始中
 boss.goals_status_working: 作業中
 boss.goals_status_waiting: 待機中
 boss.goals_status_paused: 一時停止中
+boss.goals_unattended_detail: Boss にタスクの再開、保留、または終了を依頼してください。
+boss.goals_status_unattended: 対応待ち
 boss.goals_status_blocked: 対応が必要
 boss.goals_status_usage_limited: 利用量制限
 boss.goals_status_budget_limited: 予算上限に到達

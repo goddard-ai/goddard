@@ -3156,6 +3156,8 @@ boss.goals_status_starting: 启动中
 boss.goals_status_working: 工作中
 boss.goals_status_waiting: 等待中
 boss.goals_status_paused: 已暂停
+boss.goals_unattended_detail: 请让 Boss 继续、暂停或关闭此任务。
+boss.goals_status_unattended: 无人跟进
 boss.goals_status_blocked: 需要关注
 boss.goals_status_usage_limited: 用量受限
 boss.goals_status_budget_limited: 已达预算上限

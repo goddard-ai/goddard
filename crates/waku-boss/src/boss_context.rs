@@ -1105,6 +1105,7 @@ mod tests {
             snoozed_until: None,
             last_activity_at: 0,
             unattended_since: None,
+            reminder_coordinator: None,
             last_reminder: None,
             created_at: 0,
             completed_at: None,

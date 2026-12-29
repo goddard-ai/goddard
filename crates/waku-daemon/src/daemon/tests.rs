@@ -15459,6 +15459,67 @@ fn queued_tickets_survive_restart_with_their_goals() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn outcome_reminder_reuses_each_original_coordinator_then_escalates_without_a_turn() {
+    use waku_protocol::boss::{OUTCOME_ESCALATION_DELAY, OUTCOME_UNATTENDED_GRACE};
+    let root = std::env::temp_dir().join(format!("reminder-routing-{}", Uuid::new_v4()));
+    let (mut backend, boss) = surface_test_backend(&root);
+    backend.boss.set_session_id(boss).unwrap();
+    backend.runtime_test_cli = Some("/usr/bin/true".into());
+    backend.runtime_test_start = Some(Arc::new(|_, _, _| anyhow::bail!("offline")));
+    let mut expected = Vec::new();
+    for title in ["First request", "Second request"] {
+        let seed = crate::model::QueuedMessage::agent(title, None);
+        let coordinator = backend
+            .background_coordinator(boss, &seed)
+            .unwrap()
+            .unwrap();
+        let task = backend
+            .boss
+            .create_outcome(Some(coordinator), title, "verified")
+            .unwrap();
+        expected.push((coordinator, task.id));
+    }
+    let now = crate::model::unix_time();
+    backend.deliver_outcome_reminders(now).unwrap();
+    let due = now + OUTCOME_UNATTENDED_GRACE;
+    let _ = backend.deliver_outcome_reminders(due);
+    let escalation = due + OUTCOME_ESCALATION_DELAY;
+    backend.deliver_outcome_reminders(escalation - 1).unwrap();
+    assert!(
+        backend.boss.document().outcomes.iter().all(|task| {
+            task.last_reminder.is_some() && task.unattended_attention_at().is_none()
+        })
+    );
+    backend.deliver_outcome_reminders(escalation).unwrap();
+    backend
+        .deliver_outcome_reminders(escalation + OUTCOME_ESCALATION_DELAY)
+        .unwrap();
+    let doc = backend.boss.document();
+    assert_eq!(doc.chat_requests.len(), 2);
+    assert!(
+        doc.outcomes
+            .iter()
+            .all(|task| task.unattended_attention_at() == Some(escalation))
+    );
+    for (coordinator, task) in expected {
+        let mut state = backend.task_state.lock();
+        let session = state.session_mut(coordinator).unwrap();
+        let reminders: Vec<_> = session
+            .queued_messages
+            .iter()
+            .filter(|queued| !queued.outcome_reminder.is_empty())
+            .collect();
+        assert_eq!(reminders.len(), 1);
+        let references = &reminders[0].outcome_reminder;
+        assert_eq!(references.len(), 1);
+        assert_eq!(references[0].task_id, task);
+        assert!(summon::outcome_reminder_prompt(&doc, references, escalation).is_none());
+    }
+    drop(backend);
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// A reminder whose delivery fails after its chip mirrors still counts as
 /// queued: the parked copy drains through the ordinary queue, so the batch
 /// marks and a rescan cannot stack a duplicate per pass — the regression
