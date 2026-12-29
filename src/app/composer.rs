@@ -4652,12 +4652,8 @@ impl Waku {
         else {
             return;
         };
-        // A request opens its existing coordinator in a regular side panel.
-        // It accepts direct messages, but closing the tab must not delete it.
-        let is_side_chat = session.is_side_chat()
-            || self.boss_ui.request_sessions.contains(&session_id);
-        let ready = self.session_detail_is_ready(session);
-        if !is_side_chat {
+        if !session.is_side_chat() {
+            let ready = self.session_detail_is_ready(session);
             if let Some(chat) = self.side_chat_composers.get(&session_id) {
                 chat.composer
                     .update(cx, |composer, cx| composer.set_content(prompt, cx));
@@ -9198,19 +9194,14 @@ impl Waku {
             .iter()
             .find(|project| project.id == session.project_id)
             .cloned();
-        let (project_label, project_icon) = if self.boss_ui.request_sessions.contains(&session_id) {
-            (tr!("project.chat"), "icons/chat.svg")
+        let project_label = project
+            .as_ref()
+            .map(|project| self.composer_project_label(project))
+            .unwrap_or_else(|| tr!("project.choose_project"));
+        let project_icon = if self.is_remote_project(session.project_id) {
+            "icons/server.svg"
         } else {
-            let label = project
-                .as_ref()
-                .map(|project| self.composer_project_label(project))
-                .unwrap_or_else(|| tr!("project.choose_project"));
-            let icon = if self.is_remote_project(session.project_id) {
-                "icons/server.svg"
-            } else {
-                "icons/folder.svg"
-            };
-            (label, icon)
+            "icons/folder.svg"
         };
         let project_chip = MenuChip::new(format!("side-chat-{session_id}-workspace-project"))
             .icon(project_icon, theme.text_tertiary)

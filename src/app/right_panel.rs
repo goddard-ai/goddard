@@ -7166,8 +7166,8 @@ impl Waku {
         ) {
             self.right_panel_pr_states.remove(&(session_id, *number));
         }
-        // Closing a regular side chat deletes its session. A request tab
-        // only closes the view of the coordinator session.
+        // Only a genuine side chat owns its session. Removing a legacy
+        // Boss tab leaves its task intact.
         let side_chat_id = match self.right_panel_surfaces[index] {
             RightPanelSurface::SideChat(id) => Some(id),
             _ => None,
@@ -7213,10 +7213,10 @@ impl Waku {
         cx.notify();
     }
 
-    /// Older builds saved employee tabs as side chats. Once the owning
-    /// Boss state is known, keep actual side chats and request coordinators.
-    pub(super) fn remove_legacy_employee_panel_tabs(&mut self, cx: &mut Context<Self>) {
-        let employee_tabs: HashSet<Uuid> = self
+    /// Remove the side-panel tabs saved before employees and request
+    /// coordinators opened in the main view.
+    pub(super) fn remove_legacy_boss_panel_tabs(&mut self, cx: &mut Context<Self>) {
+        let legacy_tabs: HashSet<Uuid> = self
             .right_panel_surfaces
             .iter()
             .chain(
@@ -7232,6 +7232,9 @@ impl Waku {
                 if !self.boss_ui.states.contains_key(&key) {
                     return None;
                 }
+                if self.boss_ui.request_sessions.contains(id) {
+                    return Some(*id);
+                }
                 self.state
                     .sessions
                     .iter()
@@ -7244,7 +7247,7 @@ impl Waku {
                     .map(|session| session.id)
             })
             .collect();
-        for id in employee_tabs {
+        for id in legacy_tabs {
             self.remove_side_chat_surface(id, cx);
         }
     }
@@ -7330,12 +7333,6 @@ impl Waku {
                 return;
             }
             let panel_had_focus = self.right_panel_focus.contains_focused(window, cx);
-            if let Some(index) = self.right_panel_active_surface
-                && let Some(RightPanelSurface::SideChat(id)) = self.right_panel_surfaces.get(index)
-                && self.boss_ui.request_sessions.contains(id)
-            {
-                self.close_right_panel_surface(index, cx);
-            }
             self.set_right_panel_visible(false, cx);
             if panel_had_focus {
                 let focus = if self.settings_page.is_some() {
@@ -7345,6 +7342,10 @@ impl Waku {
                 };
                 window.focus(&focus, cx);
             }
+        } else if self.active_boss_request_session().is_some()
+            && self.session_navigation.back_target().is_some()
+        {
+            self.navigate_back_action(&NavigateBack, window, cx);
         } else {
             self.request_window_close(window, cx);
         }
@@ -7811,9 +7812,7 @@ impl Waku {
             .sessions
             .iter()
             .find(|session| session.id == session_id)
-            .filter(|session| {
-                session.is_side_chat() || self.boss_ui.request_sessions.contains(&session_id)
-            })
+            .filter(|session| session.is_side_chat())
             .cloned()
         else {
             return self

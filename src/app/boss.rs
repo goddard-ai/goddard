@@ -1766,7 +1766,7 @@ impl Waku {
         self.pump_boss_avatars(cx);
         if changed { self.index_boss_chat_rows(); }
         if changed {
-            self.remove_legacy_employee_panel_tabs(cx);
+            self.remove_legacy_boss_panel_tabs(cx);
             self.sync_boss_tasks_panel(cx);
         }
         changed
@@ -3209,6 +3209,16 @@ impl Waku {
                 .iter()
                 .find(|employee| employee.session_id == session_id)
                 .map(|employee| (*key, employee.identity.clone(), employee.job_title.clone()))
+        })
+    }
+
+    pub(super) fn active_boss_request_session(&self) -> Option<Uuid> {
+        self.state.selected_session.filter(|id| {
+            self.state.boss_experiment_enabled
+                && self.boss_ui.request_sessions.contains(id)
+                && self.settings_page.is_none()
+                && self.main_screen(self.live_deliverable_page().is_some())
+                    == super::render::MainScreen::Session
         })
     }
 

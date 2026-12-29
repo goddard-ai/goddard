@@ -10847,20 +10847,22 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
-    fn close_shortcut_closes_boss_request_tab_and_panel_while_turn_keeps_running(
+    fn close_shortcut_leaves_boss_request_while_turn_keeps_running(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::RightPanelSurface;
         use waku_protocol::boss_chat::{Request, RequestStatus};
 
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.clone());
-        let session = AgentSession::new(project.id, ProviderKind::Codex);
+        let mut session = AgentSession::new(project.id, ProviderKind::Codex);
+        session.boss_managed = true;
+        let origin = session.id;
         let mut coordinator = AgentSession::new(project.id, ProviderKind::Codex);
+        coordinator.boss_managed = true;
         coordinator.detail_loaded = true;
         let turn_id = coordinator.begin_turn("Review the release");
         let coordinator_id = coordinator.id;
-        let mut boss = boss_state(None, Vec::new());
+        let mut boss = boss_state(Some(origin), Vec::new());
         boss.chat_requests.push(Request {
             id: Uuid::new_v4(),
             project_id: Some(project.id),
@@ -10898,21 +10900,19 @@ mod live_employee_approvals {
             waku.state.projects = vec![project];
             waku.state.sessions = vec![session, coordinator];
             waku.sync_right_panel_owner(cx);
-            waku.open_right_panel_surface(RightPanelSurface::Files, cx);
-            waku.open_right_panel_surface(RightPanelSurface::SideChat(coordinator_id), cx);
+            waku.select_session(coordinator_id, cx);
         });
         vcx.run_until_parked();
         update_app(vcx, &view, |waku, window, cx| {
-            let focus = waku.transcript_control_focus(format!("side-chat-{coordinator_id}"), cx);
-            window.focus(&focus, cx);
-            assert!(waku.right_panel_focus.contains_focused(window, cx));
+            assert_eq!(waku.active_boss_request_session(), Some(coordinator_id));
+            assert!(!waku.right_panel_content_visible());
+            waku.refocus_composer(window, cx);
         });
 
         vcx.simulate_keystrokes("secondary-w");
-        vcx.run_until_parked();
+        wait_for(vcx, &view, |waku| waku.state.selected_session == Some(origin));
         read_app(vcx, &view, |waku| {
             assert!(!waku.right_panel_visible);
-            assert_eq!(waku.right_panel_surfaces, vec![RightPanelSurface::Files]);
             let coordinator = waku
                 .state
                 .sessions
@@ -14335,7 +14335,7 @@ mod live_employee_approvals {
             waku.right_panel_surfaces
                 .insert(saved_tab, RightPanelSurface::SideChat(employee_id));
             waku.right_panel_active_surface = Some(saved_tab);
-            waku.remove_legacy_employee_panel_tabs(cx);
+            waku.remove_legacy_boss_panel_tabs(cx);
             assert_eq!(
                 waku.active_right_panel_surface(),
                 Some(&RightPanelSurface::Goals)
@@ -18088,18 +18088,30 @@ mod live_employee_approvals {
         });
         click(vcx, card);
         wait_for(vcx, &view, |waku| {
-            waku.state.selected_session == Some(ids.boss)
-                && waku.active_right_panel_surface() == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
-                && waku.side_chat_composers.contains_key(&ids.first)
+            waku.selected_session().is_some_and(|session| {
+                session.id == ids.first && waku.session_detail_is_ready(session)
+            })
         });
-        update_app(vcx, &view, |waku, window, cx| {
-            waku.send_side_chat_prompt(ids.first, "Focus on shortcuts.".into(), false, cx);
+        read_app(vcx, &view, |waku| {
+            use crate::app::sidebar::SidebarRow;
+
+            assert!(!waku.right_panel_content_visible());
+            let rows = waku.sidebar_rows_cached();
+            let boss = rows
+                .iter()
+                .position(|row| *row == SidebarRow::Boss(DaemonKey::Local))
+                .unwrap();
+            assert_eq!(rows.get(boss + 1), Some(&SidebarRow::BossRequest(ids.first)));
+        });
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.submit_composer_submission(
+                ComposerSubmission::plain("Focus on shortcuts.".into()),
+                cx,
+            );
             // Only Boss Chat queues this input. A second desktop queue entry
             // could replay it after the current coordinator finishes.
             let target = waku.state.session_mut(ids.first).unwrap();
             assert!(!target.queued_messages.iter().any(|message| message.content == "Focus on shortcuts."));
-            let focus = waku.transcript_control_focus(format!("boss-request-stop-{follow_up}"), cx);
-            window.focus(&focus, cx);
         });
         wait_for(vcx, &view, |_| {
             daemon.commands_for(Uuid::nil()).iter().any(|command| matches!(
@@ -18108,6 +18120,17 @@ mod live_employee_approvals {
                     operation: waku_client::boss::BossOperation::SubmitChatPrompt { prompt, .. },
                 } if prompt.reply_to == Some(request) && prompt.text == "Focus on shortcuts."
             ))
+        });
+        click(vcx, "navigate-back");
+        wait_for(vcx, &view, |waku| waku.state.selected_session == Some(ids.boss));
+        read_app(vcx, &view, |waku| {
+            assert!(!waku.sidebar_rows_cached().iter().any(|row| {
+                matches!(row, crate::app::sidebar::SidebarRow::BossRequest(_))
+            }));
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            let focus = waku.transcript_control_focus(format!("boss-request-stop-{follow_up}"), cx);
+            window.focus(&focus, cx);
         });
         vcx.simulate_keystrokes("enter");
         wait_for(vcx, &view, |_| {
@@ -18168,10 +18191,15 @@ mod live_employee_approvals {
         });
         vcx.run_until_parked();
         click(vcx, selector(format!("boss-outcome-body-{event_id}")));
-        wait_for(vcx, &view, |waku| {
-            waku.state.selected_session == Some(ids.boss)
-                && waku.active_right_panel_surface()
-                    == Some(&crate::app::RightPanelSurface::SideChat(ids.first))
+        wait_for(vcx, &view, |waku| waku.active_boss_request_session() == Some(ids.first));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.open_boss_page(DaemonKey::Local, crate::app::boss::BossTab::Memory, window, cx);
+        });
+        read_app(vcx, &view, |waku| {
+            assert_eq!(waku.state.selected_session, Some(ids.first));
+            assert!(!waku.sidebar_rows_cached().iter().any(|row| {
+                matches!(row, crate::app::sidebar::SidebarRow::BossRequest(_))
+            }));
         });
     }
 

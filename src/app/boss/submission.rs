@@ -394,8 +394,8 @@ impl Waku {
         })
     }
 
-    /// Request panels show a task transcript, but their coordinator can
-    /// retire between sends. Boss Chat owns reopening and durable delivery.
+    /// A request's coordinator can retire between sends. Boss Chat owns
+    /// reopening the coordinator and delivering the follow-up.
     pub(in crate::app) fn boss_submission_key_for(&self, session: &AgentSession) -> Option<DaemonKey> {
         if self.boss_ui.request_sessions.contains(&session.id) {
             return Some(self.daemons.session_owner(session.id));
@@ -413,7 +413,7 @@ impl Waku {
         cx: &mut Context<Self>,
     ) {
         use waku_protocol::boss_chat::{APPROVE_PROPOSAL, Prompt, Routing};
-        let panel_request = if self.boss_ui.request_sessions.contains(&session) {
+        let coordinator_request = if self.boss_ui.request_sessions.contains(&session) {
             let Some(request) = self.boss_ui.states.get(&key).and_then(|state| {
                 state.chat_requests.iter().find(|row| row.coordinator_session == Some(session))
             }) else {
@@ -452,7 +452,7 @@ impl Waku {
             submission.queued_id.unwrap_or_else(Uuid::new_v4)
         };
         submission.queued_id = Some(id);
-        let local_chat = panel_request.is_none() && self.transcript_boss_chat_key() == Some(key);
+        let local_chat = coordinator_request.is_none() && self.transcript_boss_chat_key() == Some(key);
         let at_end = local_chat && !self.transcript_scrollbar.is_grabbed()
             && (self.active_transcript_rows().item_count() == 0
                 || self.transcript_rests_at_tail_now().unwrap_or(!self.transcript_is_scrolled.get()));
@@ -466,7 +466,7 @@ impl Waku {
             });
         }
         if let Some(preview) = submission.transcript_preview() {
-            if panel_request.is_some() {
+            if coordinator_request.is_some() {
                 self.show_employee_prompt_preview(session, preview, cx);
                 if self.transcript_session_id() == Some(session) && submission.boss_reply.is_none() {
                     self.scroll_transcript_to_bottom(cx);
@@ -497,7 +497,7 @@ impl Waku {
             reply_to: submission
                 .boss_reply
                 .map(|target| target.event_id)
-                .or(panel_request),
+                .or(coordinator_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
             reply_excerpt: None,
             routing: Routing::Pending,
@@ -602,7 +602,7 @@ impl Waku {
                 if recorded {
                     this.record_sent_annotations(session, id, &submission.annotations);
                 }
-                if panel_request.is_some() {
+                if coordinator_request.is_some() {
                     this.take_employee_prompt_preview(session, id);
                 } else if let Some(previews) = this.boss_ui.chat_previews.get_mut(&key) {
                     if !recorded {
@@ -627,7 +627,7 @@ impl Waku {
                             .boss_ui
                             .states
                             .get(&key)
-                            .is_some_and(|state| panel_request.is_some() || state.session_id == Some(session))
+                            .is_some_and(|state| coordinator_request.is_some() || state.session_id == Some(session))
                     {
                         let retries = this.boss_ui.chat_retry.entry(key).or_default();
                         retries.retain(|(retry_id, _)| *retry_id != id);

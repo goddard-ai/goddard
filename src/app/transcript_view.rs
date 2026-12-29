@@ -6483,8 +6483,7 @@ impl Waku {
             .aria_label(aria_label)
             .tooltip(Tooltip::text(tr!("boss.open_request")))
             .on_activation(cx, move |this, _, cx| {
-                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
-                cx.notify();
+                this.select_session(session, cx);
             })
             .child(
                 div()
@@ -6964,8 +6963,7 @@ impl Waku {
             .hover(|style| style.text_color(theme.text))
             .focus_visible(|style| style.bg(theme.focus_highlight()))
             .on_activation(cx, move |this, _, cx| {
-                this.open_right_panel_surface(RightPanelSurface::SideChat(session), cx);
-                cx.notify();
+                this.select_session(session, cx);
             })
             .child(div().min_w_0().child(title))
             .child(icon("icons/chevron-right.svg", 10.0, theme.text_secondary).flex_none())

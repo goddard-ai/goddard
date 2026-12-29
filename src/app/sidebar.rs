@@ -1707,6 +1707,8 @@ pub(super) enum SidebarRow {
     ErrandsShowMore(waku_client::DaemonKey),
     EmployeesShowMore(waku_client::DaemonKey),
     Boss(waku_client::DaemonKey),
+    /// The active coordinator in its Boss's section while its task is open.
+    BossRequest(Uuid),
     Counsel(waku_client::DaemonKey),
     /// A daemon-managed planning session — the boss's own document, so the
     /// row sits under the boss like an employee but carries the plan's idea
@@ -1932,6 +1934,7 @@ fn sidebar_row_height(row: SidebarRow, font_size: f32) -> Pixels {
         | SidebarRow::Deliverable(..)
         | SidebarRow::Employee(_)
         | SidebarRow::Planning(_)
+        | SidebarRow::BossRequest(_)
         | SidebarRow::Terminal(_) => NavigationRow::STANDARD.step(font_size),
         SidebarRow::Boss(_) | SidebarRow::Counsel(_) => NavigationRow::IDENTITY.step(font_size),
         SidebarRow::BossShowMore(_)
@@ -2415,6 +2418,7 @@ impl Waku {
         };
         div()
             .id(id)
+            .debug_selector(move || id.to_owned())
             .w(px(26.0))
             .h(px(26.0))
             .flex_none()
@@ -4824,6 +4828,15 @@ impl Waku {
         fingerprint = mix(fingerprint, u64::from(dates.day_start_hour));
         fingerprint = mix(fingerprint, dates.calendar_year as u64);
         fingerprint = mix(fingerprint, self.boss_ui.revision);
+        let active_request = self
+            .active_boss_request_session()
+            .map(|id| (self.daemons.session_owner(id), id));
+        if let Some((owner, id)) = active_request {
+            fingerprint = mix_uuid(fingerprint, id);
+            if let waku_client::DaemonKey::Remote(host) = owner {
+                fingerprint = mix_uuid(fingerprint, host);
+            }
+        }
         fingerprint = mix(fingerprint, self.sidebar_intents.revision);
         // Pending archives stay hidden even if another update still carries
         // an unarchived session. HashMap iteration must not affect the cache.
@@ -5177,7 +5190,7 @@ impl Waku {
                 HashMap::new()
             };
             let (rows, collapsed_members, deliverables_unread, sticky_task) =
-                self.sidebar_rows(dates, &roots);
+                self.sidebar_rows(dates, &roots, active_request);
             // A rebuilt snapshot can move the armed group-local Option
             // header — validate it before rows re-render against the drift.
             self.sidebar_group_alt_engagement(&rows);
@@ -5199,6 +5212,7 @@ impl Waku {
         &self,
         dates: SidebarDateContext,
         roots: &HashMap<Uuid, Uuid>,
+        active_request: Option<(waku_client::DaemonKey, Uuid)>,
     ) -> (
         Vec<SidebarRow>,
         HashMap<SidebarGroup, Vec<Uuid>>,
@@ -5363,6 +5377,9 @@ impl Waku {
             let boss_rows_start = rows.len();
             for key in &self.boss_ui.hosts {
                 rows.push(SidebarRow::Boss(*key));
+                if let Some((_, id)) = active_request.filter(|(owner, _)| owner == key) {
+                    rows.push(SidebarRow::BossRequest(id));
+                }
                 // Planning sessions group directly under the boss and above
                 // its employees — they are the boss's own work, not
                 // delegated tasks. The fold flag is shared across hosts like
@@ -5954,6 +5971,7 @@ impl Waku {
                 self.render_boss_employee_show_more(key, SidebarGroup::Employees, cx)
             }
             SidebarRow::Boss(key) => self.render_boss_sidebar_row(key, cx),
+            SidebarRow::BossRequest(id) => self.render_boss_request_row(id, cx),
             SidebarRow::Counsel(key) => self.render_counsel_sidebar_row(key, cx),
             SidebarRow::Planning(session_id) => {
                 let shortcut_index = (self.sidebar_shortcut_hints

@@ -1141,6 +1141,7 @@ impl Waku {
                 .find(|session| session.id == session_id && session.archived_at.is_some())
                 .is_some_and(|session| {
                     !self.session_is_employee(session)
+                        && !self.boss_ui.request_sessions.contains(&session.id)
                         && !self.session_is_retired_boss_chat(session)
                 });
         if visit_restores {
