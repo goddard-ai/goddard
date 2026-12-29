@@ -1,0 +1,1 @@
+- In the One desktop preview, remove linked worktrees and delete local branches after confirmation, or prune stale worktree records from Settings → Git. Git can refuse unsafe removals.

@@ -1,3 +1,11 @@
+import { GitCleanupDialog } from './git-cleanup-dialog'
+import {
+  applyGitCleanup,
+  cleanupLabel,
+  gitCleanup,
+  pruneGitWorktrees,
+  type GitCleanup,
+} from './git-settings-cleanup'
 import { GitRowMenu, type GitRowAction } from './git-row-menu'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import {
@@ -37,6 +45,7 @@ import {
 } from './git-settings'
 import styles from './git-settings-page.style'
 
+const BulkAction = createButton(() => styles.bulkAction)
 const Action = createButton(() => styles.action)
 const Remote = createButton(() => styles.remote)
 const Row = createButton(() => styles.selectRow)
@@ -167,6 +176,8 @@ function RepositoryRows({
   const running = useRef(false)
   const [busy, setBusy] = useState(false)
   const [failure, setFailure] = useState('')
+  const [confirm, setConfirm] = useState<{ client: WakuClient; plan: GitCleanup }>()
+  useLayoutEffect(() => setConfirm(undefined), [client, client?.connected])
   useLayoutEffect(() => {
     active.current = true
     return () => {
@@ -271,7 +282,16 @@ function RepositoryRows({
       setCopyError(true)
     }
   }
-  async function perform(row: RepositoryEntry, create: boolean) {
+  const bulk = useMemo(() => gitCleanup(chosen), [chosen])
+  function ask(plan: GitCleanup | undefined) {
+    if (plan && client?.connected && !running.current) setConfirm({ client, plan })
+  }
+  type ActionRequest =
+    | GitCleanup
+    | { kind: 'prune' }
+    | { kind: 'start'; row: RepositoryEntry }
+    | { kind: 'create'; row: Extract<RepositoryEntry, { kind: 'branch' }> }
+  async function perform(action: ActionRequest) {
     if (!client || running.current) return
     const current = () => active.current && client.connected && context.current(client, project, cwd)
     if (!current()) return
@@ -288,21 +308,30 @@ function RepositoryRows({
       daemon: context.daemon,
     }
     try {
-      if (create && row.kind === 'branch') {
-        const created = await createGitCheckout(scope, row, context.preferences)
+      if (action.kind === 'remove' || action.kind === 'delete') {
+        const failures = await applyGitCleanup(scope, action)
+        if (failures.length) throw Error(failures.join('\n'))
+      } else if (action.kind === 'prune') {
+        await pruneGitWorktrees(scope)
+      } else if (action.kind === 'create') {
+        const created = await createGitCheckout(scope, action.row, context.preferences)
         if (created.lfs_skipped) context.notify(t('session.worktree_lfs_skipped'))
-        if (current()) refresh((value) => value + 1)
       } else {
-        await startGitDraft(scope, row, (draft) => context.start(project, draft))
+        await startGitDraft(scope, action.row, (draft) => context.start(project, draft))
       }
     } catch (cause) {
       const error = cause instanceof Error ? cause.message : String(cause)
-      const message = create ? desktopText(locale, 'errors.create_worktree', { error }) : error
+      const message =
+        action.kind === 'create' ? desktopText(locale, 'errors.create_worktree', { error }) : error
       if (active.current) setFailure(message)
       else context.notify(message)
     } finally {
       running.current = false
       if (active.current) setBusy(false)
+      if (current() && action.kind !== 'start') {
+        if (action.kind === 'delete' || action.kind === 'remove') clear()
+        refresh((value) => value + 1)
+      }
     }
   }
   function menu(
@@ -319,13 +348,13 @@ function RepositoryRows({
             label: desktopText(locale, 'projects.new_worktree_from', { name }),
             icon: commandIcons.folder(14),
             disabled: busy,
-            run: () => void perform(row, true),
+            run: () => void perform({ kind: 'create', row }),
           },
           {
             label: desktopText(locale, 'projects.new_task_on', { name }),
             icon: commandIcons.plus(14),
             disabled: busy,
-            run: () => void perform(row, false),
+            run: () => void perform({ kind: 'start', row }),
           },
         )
         if (pull)
@@ -339,7 +368,7 @@ function RepositoryRows({
           label: t('projects.new_task_in_worktree'),
           icon: commandIcons.plus(14),
           disabled: busy || row.entry.isMain,
-          run: () => void perform(row, false),
+          run: () => void perform({ kind: 'start', row }),
         })
         if (context.daemon === 'local')
           items.push({
@@ -360,6 +389,22 @@ function RepositoryRows({
       icon: <GitActionIcon name="copy" size={14} />,
       run: () => void copy(targets),
     })
+    const plan = targets === chosen ? bulk : gitCleanup(targets)
+    if (row.kind === 'worktree' || plan) {
+      items.push({
+        label: cleanupLabel(locale, row.kind === 'worktree', plan?.entries.length ?? targets.length),
+        icon: commandIcons.trash(14),
+        separatorBefore: true,
+        disabled: busy || !plan,
+        run: () => ask(plan),
+      })
+    }
+    if (row.kind === 'worktree')
+      items.push({
+        label: t('projects.prune_stale'),
+        disabled: busy,
+        run: () => void perform({ kind: 'prune' }),
+      })
     return items
   }
   const clear = () => select({ keys: new Set() })
@@ -370,7 +415,7 @@ function RepositoryRows({
     <div
       className={styles.page}
       onKeyDown={(event) => {
-        if (event.isComposing || event.altKey) return
+        if (confirm || event.isComposing || event.altKey) return
         const command = event.metaKey || event.ctrlKey
         const key = event.key.toLowerCase()
         if (command && key === 'f') {
@@ -573,21 +618,26 @@ function RepositoryRows({
         </>
       )}
       {failure && <div role="alert">{failure}</div>}
+      {copyError && <span role="alert">Could not copy to clipboard.</span>}
       {!!chosen.length && (
-        <div className={styles.toolbar}>
-          {desktopText(locale, 'projects.selected_count', { count: chosen.length })}
-          <Action onClick={clear}>{t('projects.clear_selection')}</Action>
-          <Action onClick={() => void copy()}>
-            {t(
-              worktrees
-                ? chosen.length === 1
-                  ? 'projects.copy_path'
-                  : 'projects.copy_paths'
-                : 'projects.copy_branch_name',
-            )}
-          </Action>
-          {copyError && <span role="alert">Could not copy to clipboard.</span>}
+        <div className={styles.bulk}>
+          <span>{desktopText(locale, 'projects.selected_count', { count: chosen.length })}</span>
+          <BulkAction onClick={clear}>{t('projects.clear_selection')}</BulkAction>
+          <BulkAction data-danger="true" disabled={busy || !bulk} onClick={() => ask(bulk)}>
+            {commandIcons.trash(11)}
+            {cleanupLabel(locale, worktrees, bulk?.entries.length ?? chosen.length)}
+          </BulkAction>
         </div>
+      )}
+      {confirm && confirm.client === client && client.connected && (
+        <GitCleanupDialog
+          plan={confirm.plan}
+          cancel={() => setConfirm(undefined)}
+          confirm={() => {
+            setConfirm(undefined)
+            void perform(confirm.plan)
+          }}
+        />
       )}
     </div>
   )

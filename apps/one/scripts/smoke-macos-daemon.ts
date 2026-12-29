@@ -1,3 +1,4 @@
+import { applyGitCleanup, gitCleanup, pruneGitWorktrees } from '../src/git-settings-cleanup'
 import { createGitCheckout, startGitDraft, type GitDraft } from '../src/git-settings-actions'
 import { repositoryRemotes } from '../src/git-settings-remotes'
 import { readGitSettings, visibleGitRows } from '../src/git-settings'
@@ -275,6 +276,40 @@ async function checkWorktreePreferences(client: WakuClient) {
       !draft.worktree.borrowed || await realpath(draft.worktree.path) !== canonical)
     throw new Error('Git settings lost the existing checkout or claimed ownership.')
   console.log('Git settings deferred a branch draft, created a detached checkout and borrowed it for a task.')
+  const removal = gitCleanup([linked])
+  if (!removal) throw new Error('Missing linked checkout cleanup.')
+  const dirty = join(canonical, 'untracked.txt')
+  await writeFile(dirty, 'keep me')
+  const failures = await applyGitCleanup(scope, removal)
+  if (failures.length !== 1 || await readFile(dirty, 'utf8') !== 'keep me')
+    throw new Error('Dirty worktree removal was not refused.')
+  await rm(dirty)
+  if ((await applyGitCleanup(scope, removal)).length || existsSync(canonical))
+    throw new Error('A clean detached fixture checkout was not removed.')
+
+  git(repo, 'branch', 'merged-fixture')
+  git(repo, 'switch', '-c', 'unmerged-fixture')
+  git(repo, 'commit', '--allow-empty', '-m', 'Unmerged fixture')
+  git(repo, 'switch', 'advance')
+  const localRefs = await readGitSettings(client, repo, 'branches')
+  const batch = gitCleanup((localRefs ?? [])
+    .filter(row => row.kind === 'branch')
+    .filter(row => ['merged-fixture', 'unmerged-fixture', 'advance'].includes(row.entry.name)))
+  if (!batch || batch.entries.length !== 3) throw new Error('Missing branch cleanup targets.')
+  const refused = await applyGitCleanup(scope, batch)
+  const remaining = git(repo, 'branch', '--format=%(refname:short)').trim().split('\n')
+  if (refused.length !== 2 || remaining.includes('merged-fixture') ||
+      !remaining.includes('unmerged-fixture') || !remaining.includes('advance'))
+    throw new Error('Branch cleanup bypassed a Git refusal or skipped a merged branch.')
+
+  const stale = join(data, 'stale-settings-tree')
+  git(repo, 'worktree', 'add', '--detach', stale, 'HEAD')
+  await rm(stale, { recursive: true })
+  git(repo, 'config', 'gc.worktreePruneExpire', 'now')
+  await pruneGitWorktrees(scope)
+  if (git(repo, 'worktree', 'list', '--porcelain').includes('stale-settings-tree'))
+    throw new Error('Pruning left the stale fixture registered.')
+  console.log('Git settings removed clean work, preserved dirty, checked-out and unmerged work, and pruned stale metadata.')
   console.log('Bundled daemon updated the default and listed bases and left the unlisted branch unchanged.')
 }
 

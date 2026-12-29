@@ -2614,6 +2614,11 @@
     "ja": "音声",
     "zh-CN": "语音"
   },
+  "common.delete": {
+    "en": "Delete",
+    "ja": "削除",
+    "zh-CN": "删除"
+  },
   "common.remove": {
     "en": "Remove",
     "ja": "削除",
@@ -2944,6 +2949,31 @@
     "ja": "ブランチ名をコピー",
     "zh-CN": "复制分支名"
   },
+  "projects.remove_worktree": {
+    "en": "Remove worktree",
+    "ja": "ワークツリーを削除",
+    "zh-CN": "移除工作树"
+  },
+  "projects.remove_worktrees": {
+    "en": "Remove %{count} worktrees",
+    "ja": "%{count} 個のワークツリーを削除",
+    "zh-CN": "移除 %{count} 个工作树"
+  },
+  "projects.delete_branch": {
+    "en": "Delete branch",
+    "ja": "ブランチを削除",
+    "zh-CN": "删除分支"
+  },
+  "projects.delete_branches": {
+    "en": "Delete %{count} branches",
+    "ja": "%{count} 個のブランチを削除",
+    "zh-CN": "删除 %{count} 个分支"
+  },
+  "projects.prune_stale": {
+    "en": "Prune stale worktrees",
+    "ja": "古いワークツリーを整理",
+    "zh-CN": "清理过期工作树"
+  },
   "projects.clear_selection": {
     "en": "Clear selection",
     "ja": "選択を解除",
@@ -2953,6 +2983,36 @@
     "en": "%{count} selected",
     "ja": "%{count} 件選択中",
     "zh-CN": "已选择 %{count} 项"
+  },
+  "projects.confirm_remove_one": {
+    "en": "Remove %{name}?",
+    "ja": "%{name} を削除しますか？",
+    "zh-CN": "移除 %{name}？"
+  },
+  "projects.confirm_remove_many": {
+    "en": "Remove %{count} worktrees?",
+    "ja": "%{count} 個のワークツリーを削除しますか？",
+    "zh-CN": "移除 %{count} 个工作树？"
+  },
+  "projects.confirm_remove_detail": {
+    "en": "The folder and any uncommitted changes inside it will be deleted.",
+    "ja": "フォルダと未コミットの変更がすべて削除されます。",
+    "zh-CN": "该文件夹及其中未提交的更改将被删除。"
+  },
+  "projects.confirm_delete_one": {
+    "en": "Delete %{name}?",
+    "ja": "%{name} を削除しますか？",
+    "zh-CN": "删除 %{name}？"
+  },
+  "projects.confirm_delete_many": {
+    "en": "Delete %{count} branches?",
+    "ja": "%{count} 個のブランチを削除しますか？",
+    "zh-CN": "删除 %{count} 个分支？"
+  },
+  "projects.confirm_delete_detail": {
+    "en": "Unmerged work on the branch will be lost.",
+    "ja": "ブランチ上の未マージの作業は失われます。",
+    "zh-CN": "分支上未合并的工作将丢失。"
   },
   "projects.open_pull_request": {
     "en": "Open pull request",
