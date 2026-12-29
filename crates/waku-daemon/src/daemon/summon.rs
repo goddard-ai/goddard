@@ -1929,15 +1929,6 @@ impl WakuBackend {
                     })
             }), "internal delivery requires an active Boss Chat request; dispatch from that request");
         }
-        let assistant_full_access = !internal_research
-            && !existing
-            && assistant_prompt.is_some_and(|id| {
-                self.boss
-                    .document()
-                    .chat_prompts
-                    .iter()
-                    .any(|prompt| prompt.id == id && prompt.full_access_source.is_some())
-            });
         let mut workspace = workspace;
         let mut base_branch = if assistant { None } else { base_branch };
         if assistant
@@ -1978,7 +1969,7 @@ impl WakuBackend {
             composer_receipts: Vec::new(),
             assistant_prompt,
             internal_research,
-            assistant_full_access: assistant_full_access.then_some(true),
+            full_access: self.employee_inherits_full_access(supervisor, resolved.sender_mode),
             pending_prompts: Vec::new(),
             transferred_prompt_ids: Vec::new(),
             group_id,
@@ -2059,6 +2050,14 @@ impl WakuBackend {
         self.post_summon_marker(supervisor, &employee, events)?;
         self.wake_summon_queue();
         Ok((session_id, true))
+    }
+
+    pub(super) fn employee_inherits_full_access(
+        &self,
+        supervisor: Uuid,
+        mode: crate::model::RuntimeMode,
+    ) -> bool {
+        mode == crate::model::RuntimeMode::FullAccess && self.boss.has_boss_authority(supervisor)
     }
 
     /// The durable summon card in the supervisor's transcript — name, seed,
@@ -2288,9 +2287,7 @@ impl WakuBackend {
         session.set_title(&employee.identity.name);
         session.agent_rename_allowed = false;
         session.boss_managed = true;
-        session.runtime_mode = if employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant
-            && ticket.assistant_full_access == Some(true)
-        {
+        session.runtime_mode = if ticket.full_access {
             crate::model::RuntimeMode::FullAccess
         } else if self.verify_employee_launches() {
             crate::model::RuntimeMode::Auto
@@ -3134,7 +3131,7 @@ impl WakuBackend {
                 composer_receipts: Vec::new(),
                 assistant_prompt: None,
                 internal_research: false,
-                assistant_full_access: None,
+                full_access: false,
                 pending_prompts: Vec::new(),
                 transferred_prompt_ids: Vec::new(),
                 group_id: None,

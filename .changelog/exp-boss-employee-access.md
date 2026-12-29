@@ -1,1 +1,1 @@
-- Boss checks Auto access on local Codex whenever employees start or resume. Job cards show the result.
+- Employees inherit Full Access from a supervisor with Boss authority running in Full Access mode. Job cards show the access Codex verified at startup or resume.

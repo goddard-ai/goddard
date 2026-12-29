@@ -549,7 +549,6 @@ pub(super) fn undelivered_turn_resend(
         message.id,
         ComposerSubmission {
             boss_reply: None,
-            boss_chat_access: None,
             configuration: None,
             prompt: message.content.clone(),
             display_content: message.display_content.clone(),
@@ -4383,7 +4382,6 @@ impl Waku {
         self.last_sent_composer = None;
         Some(ComposerSubmission {
             boss_reply,
-            boss_chat_access: None,
             configuration: None,
             prompt: submission,
             display_content,
@@ -4800,7 +4798,6 @@ impl Waku {
         self.last_sent_composer = Some(session_id);
         Some(ComposerSubmission {
             boss_reply: None,
-            boss_chat_access: None,
             configuration: None,
             prompt: submission,
             display_content,

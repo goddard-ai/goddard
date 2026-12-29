@@ -75,9 +75,9 @@ forceStart: boolean,
  */
 composerReceipts?: Array<EmployeeComposerReceipt>, assistantPrompt?: string | null, internalResearch?: boolean,
 /**
- * Fixed at admission from the originating human send.
+ * Inherited from a Boss-authorized supervisor when the employee was summoned.
  */
-assistantFullAccess?: boolean,
+fullAccess?: boolean,
 /**
  * Prompts parked while the ticket waits — they join the dispatch
  * envelope in submission order and survive restart.

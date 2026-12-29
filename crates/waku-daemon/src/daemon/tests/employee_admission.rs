@@ -113,55 +113,33 @@ fn launch(
 }
 
 #[test]
-fn boss_request_access_survives_retry_and_queued_restart() {
-    use waku_protocol::boss_chat::{Prompt, Routing};
-
-    for (selected, later, expected) in [
-        (RuntimeMode::FullAccess, RuntimeMode::Ask, "dangerFullAccess"),
-        (RuntimeMode::Ask, RuntimeMode::FullAccess, "readOnly"),
+fn boss_access_at_summon_survives_queued_restart() {
+    for (role, selected, later, expected) in [
+        (EmployeeGoal::Assistant, RuntimeMode::FullAccess, RuntimeMode::Ask, "dangerFullAccess"),
+        (EmployeeGoal::Actor, RuntimeMode::FullAccess, RuntimeMode::Ask, "dangerFullAccess"),
+        (EmployeeGoal::Assistant, RuntimeMode::Ask, RuntimeMode::FullAccess, "readOnly"),
     ] {
         let (root, backend, boss, _) = fixture();
         set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 0, 0);
-        let message = {
-            let mut state = backend.task_state.lock();
-            let session = state.session_mut(boss).unwrap();
-            backend.task_store.hydrate(session).unwrap();
-            session.runtime_mode = selected;
-            session.messages.last().unwrap().clone()
-        };
-        let mut prompt = Prompt {
-            id: message.id,
-            text: message.content.clone(),
-            submitted_at: 1,
-            project_id: None,
-            reply_to: None,
-            reply_appearance: None,
-            reply_excerpt: None,
-            full_access_source: Some(Uuid::new_v4()),
-            routing: Routing::Pending,
-        };
-        assert!(backend.boss.accept_chat_submission(prompt.clone(), boss, message.clone()).is_err());
+        backend.task_state.lock().session_mut(boss).unwrap().runtime_mode = selected;
+        let (id, status, _) = launch(&root, &backend, boss, role, "main");
+        assert_eq!(status, EmployeeLifecycle::Queued);
         let full_access = selected == RuntimeMode::FullAccess;
-        prompt.full_access_source = full_access.then_some(boss);
-        backend.boss.accept_chat_submission(prompt.clone(), boss, message.clone()).unwrap();
         {
             let mut state = backend.task_state.lock();
             state.session_mut(boss).unwrap().runtime_mode = later;
             state.mark_session_dirty(boss);
             backend.task_store.save(&mut state).unwrap();
         }
-        prompt.full_access_source = (!full_access).then_some(boss);
-        backend.boss.accept_chat_submission(prompt.clone(), boss, message).unwrap();
-        assert_eq!(backend.boss.document().chat_prompts[0].full_access_source, full_access.then_some(boss));
-        backend.boss.route_chat_prompt(prompt.id, Routing::Routed { request_id: prompt.id }).unwrap();
-
-        let (id, status, _) = launch(&root, &backend, boss, EmployeeGoal::Assistant, "main");
-        assert_eq!(status, EmployeeLifecycle::Queued);
         let employee = backend.boss.employee(id).unwrap();
-        assert_eq!(employee.assistant_full_access(), full_access);
-        assert!(!employee.boss_authority && !employee.permissions.summon_employees);
-        assert!(!employee.permissions.computer_use && employee.permissions.integration_ids.is_empty());
-        assert!(employee.permissions.bucket_ids.is_empty());
+        assert_eq!(employee.has_full_access(), full_access);
+        assert!(!employee.boss_authority);
+        assert!(!backend.employee_inherits_full_access(id, RuntimeMode::FullAccess));
+        if role == EmployeeGoal::Assistant {
+            assert!(!employee.permissions.summon_employees && !employee.permissions.computer_use);
+            assert!(employee.permissions.integration_ids.is_empty());
+            assert!(employee.permissions.bucket_ids.is_empty());
+        }
         assert_eq!(backend.task_state.lock().session_mut(id).unwrap().runtime_mode, employee.verified_runtime_mode());
         let provider = std::fs::read(root.join("provider-stub")).unwrap();
         drop(backend);
@@ -184,6 +162,32 @@ fn boss_request_access_survives_retry_and_queued_restart() {
         drop(backend);
         remove_tree(root);
     }
+}
+
+#[test]
+fn full_access_deputy_passes_access_without_passing_boss_authority() {
+    let (root, backend, boss, _) = fixture();
+    set_model_policy(&backend, ProviderKind::Codex, "gpt-5.5", 0, 0);
+    backend.task_state.lock().session_mut(boss).unwrap().runtime_mode = RuntimeMode::FullAccess;
+    let mut op = summon_op(&backend, &root, "Deputy", ProviderKind::Codex, Some("gpt-5.5"));
+    let BossOperation::Summon { boss_authority, work_goal, outcome_id, .. } = &mut op else {
+        unreachable!()
+    };
+    *boss_authority = true;
+    *work_goal = EmployeeGoal::Actor;
+    *outcome_id = Some(backend.boss.create_outcome(None, "Delegate", "Delegated").unwrap().id);
+    let BossResult::Summoned { session_id, .. } = backend
+        .submit_boss_operation(Some(boss), op, &EventSink::detached())
+        .unwrap()
+    else {
+        panic!("missing deputy")
+    };
+    let (id, _, _) = launch(&root, &backend, session_id, EmployeeGoal::Actor, "main");
+    let child = backend.boss.employee(id).unwrap();
+    assert!(child.has_full_access());
+    assert!(!child.boss_authority);
+    drop(backend);
+    remove_tree(root);
 }
 
 #[test]

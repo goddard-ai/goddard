@@ -238,7 +238,6 @@ mod tests {
                     reply_to: None,
                     reply_appearance: None,
                     reply_excerpt: None,
-                    full_access_source: None,
                     routing: waku_protocol::boss_chat::Routing::Pending,
                 },
                 boss,

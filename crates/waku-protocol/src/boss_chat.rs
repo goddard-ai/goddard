@@ -19,10 +19,6 @@ pub struct Prompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply_excerpt: Option<String>,
-    /// Originating Boss Chat session when the human selected Full access at send.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub full_access_source: Option<Uuid>,
     pub routing: Routing,
 }
 

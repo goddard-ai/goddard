@@ -1257,10 +1257,9 @@ pub struct SummonTicket {
     pub assistant_prompt: Option<Uuid>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub internal_research: bool,
-    /// Fixed at admission from the originating human send.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub assistant_full_access: Option<bool>,
+    /// Inherited from a Boss-authorized supervisor when the employee was summoned.
+    #[serde(default, alias = "assistantFullAccess", skip_serializing_if = "std::ops::Not::not")]
+    pub full_access: bool,
     /// Prompts parked while the ticket waits — they join the dispatch
     /// envelope in submission order and survive restart.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1808,15 +1807,14 @@ impl From<EmployeeStatus> for EmployeeLifecycleWire {
 }
 
 impl BossEmployee {
-    pub fn assistant_full_access(&self) -> bool {
-        self.work_goal == EmployeeGoal::Assistant
-            && self.ticket.as_ref().is_some_and(|ticket| ticket.assistant_full_access == Some(true))
+    pub fn has_full_access(&self) -> bool {
+        self.ticket.as_ref().is_some_and(|ticket| ticket.full_access)
     }
 
     /// Restricted employees use Auto's verified launch path, including Assistants
     /// whose separate read-only policy is displayed as Ask.
     pub fn verified_runtime_mode(&self) -> RuntimeMode {
-        if self.assistant_full_access() {
+        if self.has_full_access() {
             RuntimeMode::FullAccess
         } else {
             RuntimeMode::Auto
@@ -3651,7 +3649,7 @@ pub enum BossOperation {
         /// Where the employee's checkout runs; `None` uses the project
         /// itself, `worktree` forks a daemon-managed Git worktree, and
         /// `adopt` hands it a finished employee's worktree. `existing`
-        /// borrows a linked checkout for a read-only Assistant.
+        /// borrows a linked checkout for an Assistant.
         #[serde(default)]
         workspace: Option<AgentWorkspace>,
         /// The ref a worktree summon starts from; required when

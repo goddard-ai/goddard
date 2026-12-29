@@ -299,7 +299,6 @@ mod tests {
             reply_to,
             reply_appearance,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         let mut state = BossService::disabled(Default::default()).document();
@@ -372,7 +371,6 @@ mod tests {
             reply_to: Some(original.event_id),
             reply_appearance: Some(original.id),
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Classified { request_id: Uuid::new_v4(), intent: Intent::Decision },
         };
         state.chat_prompts.push(approval.clone());

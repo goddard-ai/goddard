@@ -213,7 +213,6 @@ fn proposal_approval_uses_the_persisted_coordinator_receipt() {
         reply_to: Some(Uuid::from_u128(3)),
         reply_appearance: Some(Uuid::from_u128(3)),
         reply_excerpt: None,
-        full_access_source: None,
         routing: Routing::Classified { request_id, intent: Intent::Decision },
     };
     assert_eq!(proposal_approval_receipt(&prompt, Some(&request)), None);

@@ -69,7 +69,7 @@ pub(crate) fn test_ticket(outcome_id: Option<Uuid>) -> SummonTicket {
         composer_receipts: Vec::new(),
         assistant_prompt: None,
         internal_research: false,
-        assistant_full_access: None,
+        full_access: false,
         pending_prompts: Vec::new(),
         transferred_prompt_ids: Vec::new(),
         group_id: None,

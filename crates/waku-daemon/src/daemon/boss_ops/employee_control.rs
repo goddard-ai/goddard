@@ -427,7 +427,7 @@ impl WakuBackend {
         let access_mode = self.boss.employee_including_retired(id)
             .filter(|employee| employee.work_goal == waku_protocol::boss::EmployeeGoal::Assistant)
             .map_or(session.runtime_mode, |employee| {
-                if employee.assistant_full_access() {
+                if employee.has_full_access() {
                     crate::model::RuntimeMode::FullAccess
                 } else {
                     crate::model::RuntimeMode::Ask
@@ -468,11 +468,11 @@ impl WakuBackend {
         let employee = self.boss.employee(id).context("employee unavailable")?;
         anyhow::ensure!(
             employee.work_goal != waku_protocol::boss::EmployeeGoal::Assistant,
-            "Assistant access is fixed by the original send. Send a new request to change it"
+            "Assistant access is fixed at launch"
         );
         anyhow::ensure!(
-            !self.verify_employee_launches() || mode == crate::model::RuntimeMode::Auto,
-            "verified employees require Auto access"
+            !self.verify_employee_launches() || mode == employee.verified_runtime_mode(),
+            "verified employee access is fixed at launch"
         );
         anyhow::ensure!(
             matches!(

@@ -5,7 +5,6 @@ use crate::ui::style::{DesktopStyle, TextRole};
 
 pub(super) struct ChatRetryPayload {
     session: Uuid,
-    full_access_source: Option<Uuid>,
     text: String,
     reply: Option<waku_protocol::boss_chat::ReplyTarget>,
     display: Option<String>,
@@ -17,7 +16,6 @@ impl ChatRetryPayload {
     pub(super) fn new(session: Uuid, submission: &ComposerSubmission) -> Self {
         Self {
             session,
-            full_access_source: None,
             text: submission.prompt.clone(),
             reply: submission.boss_reply,
             display: submission.display_content.clone(),
@@ -451,10 +449,6 @@ impl Waku {
             submission.boss_reply = retry_payload.reply;
             id
         } else {
-            let (source, full_access) = submission.boss_chat_access
-                .unwrap_or_else(|| (session, self.boss_chat_has_full_access(session)));
-            // A coordinator's runtime mode cannot grant Boss Chat access.
-            retry_payload.full_access_source = (panel_request.is_none() && full_access).then_some(source);
             submission.queued_id.unwrap_or_else(Uuid::new_v4)
         };
         submission.queued_id = Some(id);
@@ -489,7 +483,6 @@ impl Waku {
                 .or(panel_request),
             reply_appearance: submission.boss_reply.map(|target| target.appearance_id),
             reply_excerpt: None,
-            full_access_source: retry_payload.full_access_source,
             routing: Routing::Pending,
         };
         let operation = BossOperation::SubmitChatPrompt {
@@ -659,16 +652,10 @@ impl Waku {
         cx.notify();
     }
 
-    fn boss_chat_has_full_access(&self, session: Uuid) -> bool {
-        self.state.sessions.iter().any(|chat| {
-            chat.id == session && chat.runtime_mode == crate::model::RuntimeMode::FullAccess
-        })
-    }
-
     pub(in crate::app) fn submit_boss_composer_command(
         &mut self,
         command: BossCommand,
-        mut submission: ComposerSubmission,
+        submission: ComposerSubmission,
         steer: bool,
         cx: &mut Context<Self>,
     ) {
@@ -690,7 +677,6 @@ impl Waku {
         let operation = boss_open_operation();
         let queue_background = self.live_deliverable_page().is_some();
         let old = command.session_id;
-        submission.boss_chat_access = Some((old, self.boss_chat_has_full_access(old)));
         let mut command = command;
         cx.spawn(async move |this, cx| {
             let (command, result) = cx

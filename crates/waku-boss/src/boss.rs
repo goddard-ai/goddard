@@ -1939,9 +1939,9 @@ impl BossService {
         }).unwrap_or_default();
         let role = if let Some(employee) = employee {
             let finish = match employee.work_goal {
-                EmployeeGoal::Assistant if employee.assistant_full_access() => {
+                EmployeeGoal::Assistant if employee.has_full_access() => {
                     "Answer the human's request in your final response. Your answer appears in Boss Chat. \
-                     The originating send selected Full access, so Codex can run commands without sandbox or approval prompts. \
+                     Your supervisor granted Full access, so Codex can run commands without sandbox or approval prompts. \
                      Use that access only to investigate and answer the request. Do not implement changes, modify files, \
                      delegate, or use ungranted capabilities. If a restriction blocks the answer, identify the restriction \
                      and tell the human what they can do."

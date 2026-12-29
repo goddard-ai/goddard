@@ -202,7 +202,7 @@ fn purpose(path: &str) -> &str {
         "wireframe comment list" => "List a bounded page of this task's wireframe comment threads.",
         "wireframe comment read" => "Read one thread, including user replies and removed anchors.",
         "wireframe comment reply" => "Append an agent reply with a stable retry identity.",
-        "boss spawn assistant" | "boss assist" => "Delegate an answer to a read-only Assistant.",
+        "boss spawn assistant" | "boss assist" => "Delegate an answer to an Assistant. It inherits Full Access from a Boss-authorized caller.",
         "boss spawn actor" | "boss act" => "Assign work to an Actor under an outcome.",
         "boss outcome" => "Create an outcome with explicit success criteria.",
         "boss employee access" => {

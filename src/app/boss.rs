@@ -278,13 +278,14 @@ fn employee_check_text(ticket: &waku_protocol::boss::SummonTicket) -> (SharedStr
         .is_none_or(|check| check.generation != ticket.generation)
     {
         lines.push(format!(
-            "Requested {} · {} · {} · Auto unverified",
+            "Requested {} · {} · {} · {} unverified",
             ticket.provider.display_name(),
             ticket.model,
             ticket
                 .reasoning_effort
                 .as_deref()
-                .unwrap_or("default effort")
+                .unwrap_or("default effort"),
+            if ticket.full_access { "Full access" } else { "Auto" }
         ));
     }
     for check in ticket.checks.iter().rev() {

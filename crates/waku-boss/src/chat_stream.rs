@@ -298,7 +298,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             project_id: None,
             routing: Routing::Pending,
         };

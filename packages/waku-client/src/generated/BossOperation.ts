@@ -60,7 +60,7 @@ serviceTier?: string,
  * Where the employee's checkout runs; `None` uses the project
  * itself, `worktree` forks a daemon-managed Git worktree, and
  * `adopt` hands it a finished employee's worktree. `existing`
- * borrows a linked checkout for a read-only Assistant.
+ * borrows a linked checkout for an Assistant.
  */
 workspace: AgentWorkspace | null,
 /**

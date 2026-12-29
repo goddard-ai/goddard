@@ -1254,7 +1254,7 @@ pub enum AgentWorkspace {
     /// `adopt_worktree`. The new employee lands in the checkout as the
     /// previous owner left it — uncommitted state included.
     Adopt,
-    /// An existing linked worktree borrowed by a read-only Assistant.
+    /// An existing linked worktree borrowed by an Assistant.
     Existing,
 }
 

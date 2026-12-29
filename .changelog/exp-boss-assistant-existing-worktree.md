@@ -1,1 +1,1 @@
-- Boss can send a read-only Assistant into an existing worktree with `--workspace existing --existing-worktree PATH`.
+- Boss can send an Assistant into an existing worktree with `--workspace existing --existing-worktree PATH`.

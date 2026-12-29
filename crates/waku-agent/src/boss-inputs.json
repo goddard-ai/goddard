@@ -2958,9 +2958,6 @@
             }
           ]
         },
-        "fullAccessSource": {
-          "type": "string"
-        },
         "routing": {
           "$ref": "#/definitions/BossChatRouting"
         }

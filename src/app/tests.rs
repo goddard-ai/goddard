@@ -1374,7 +1374,6 @@ fn voice_pad_appends_composer_annotations_atoms_and_attachments() {
         std::slice::from_ref(&atom),
     );
     let composer = ComposerSubmission {
-        boss_chat_access: None,
         boss_reply: None,
         configuration: None,
         prompt: format!(
@@ -15790,7 +15789,6 @@ mod live_employee_approvals {
                 reply_to: None,
                 reply_appearance: None,
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Routed { request_id },
             });
             state.chat_appearances.insert(0, Appearance {
@@ -16514,7 +16512,6 @@ mod live_employee_approvals {
                 reply_to: None,
                 reply_appearance: None,
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Routed { request_id: question },
             });
             // The service stores these edges when the first unread event is an inline answer.
@@ -17327,7 +17324,6 @@ mod live_employee_approvals {
                     reply_to: None,
                     reply_appearance: None,
                     reply_excerpt: None,
-                    full_access_source: None,
                     routing: Routing::Routed { request_id: request },
                 });
                 state.chat_appearances.push(Appearance {
@@ -17420,7 +17416,6 @@ mod live_employee_approvals {
         for prompt in prompts {
             assert_eq!(prompt.reply_to, Some(request));
             assert_eq!(prompt.reply_appearance, None);
-            assert_eq!(prompt.full_access_source, None);
         }
         assert!(!daemon.commands_for(ids.first).iter().any(|command| matches!(
             command, Command::Prompt { .. } | Command::PromptWithConfiguration { .. } | Command::Steer { .. }
@@ -17754,7 +17749,6 @@ mod live_employee_approvals {
                     reply_to: None,
                     reply_appearance: None,
                     reply_excerpt: None,
-                    full_access_source: None,
                     routing: Routing::Classified { request_id: request, intent },
                 });
             }

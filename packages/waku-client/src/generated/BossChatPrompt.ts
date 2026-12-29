@@ -5,8 +5,4 @@ export type BossChatPrompt = { id: string, text: string, submittedAt: number, pr
 /**
  * Bounded display text for the selected reply source.
  */
-replyExcerpt?: string,
-/**
- * Originating Boss Chat session when the human selected Full access at send.
- */
-fullAccessSource?: string, routing: BossChatRouting, };
+replyExcerpt?: string, routing: BossChatRouting, };

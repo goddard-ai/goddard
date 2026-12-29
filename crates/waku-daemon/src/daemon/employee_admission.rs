@@ -52,7 +52,7 @@ pub(super) fn local_access_allowed(goal: EmployeeGoal, ticket: &SummonTicket) ->
 }
 
 fn read_only(employee: &BossEmployee) -> bool {
-    !employee.assistant_full_access()
+    !employee.has_full_access()
         && (employee.work_goal == EmployeeGoal::Assistant
             || employee.assignment_kind == waku_protocol::boss::PlanAssignmentKind::Research)
 }
@@ -175,7 +175,6 @@ impl WakuBackend {
                 .context(ISOLATION)?;
             anyhow::ensure!(
                 employee.work_goal == EmployeeGoal::Assistant
-                    && read_only(&employee)
                     && dunce::canonicalize(&project)? == Path::new(&ticket.project),
                 ISOLATION
             );
@@ -319,7 +318,7 @@ impl WakuBackend {
                     && borrowed_target.as_ref().is_none_or(|target| {
                         ticket.workspace == Some(AgentWorkspace::Existing)
                             && ticket.adopt_worktree.as_ref() == Some(target)
-                            && read_only(&current)
+                            && current.work_goal == EmployeeGoal::Assistant
                     })
                     && ticket.generation == generation
                     && ticket.provider == ProviderKind::Codex

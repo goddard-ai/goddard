@@ -1071,11 +1071,9 @@ impl WakuBackend {
             ensure!(prompt.text == message.content, "Boss delivery payload changed");
             return Ok(None);
         }
-        let template = state
-            .sessions
-            .iter()
-            .find(|session| session.id == source)
-            .context("Boss Chat session is unavailable")?;
+        let template = state.session_mut(source).context("Boss Chat session is unavailable")?;
+        // Restored session summaries omit the saved access mode.
+        self.task_store.hydrate(template)?;
         let mut session = AgentSession::new(template.project_id, template.provider);
         session.boss_managed = true;
         session.agent_rename_allowed = false;
@@ -1934,7 +1932,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         let earlier = Prompt {
@@ -2023,7 +2020,6 @@ mod tests {
                 reply_to: Some(earlier.id),
                 reply_appearance: Some(earlier.id),
                 reply_excerpt: None,
-                full_access_source: None,
                 ..prompt
             }),
             BossResult::ChatRouting {
@@ -2039,7 +2035,6 @@ mod tests {
                 reply_to: Some(id),
                 reply_appearance: Some(id),
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Pending,
             }),
             BossResult::ChatRouting {
@@ -2107,7 +2102,6 @@ mod tests {
                 reply_to: Some(id),
                 reply_appearance: Some(id),
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Pending,
             };
             // Supply Jev's decision explicitly with evaluation disabled.
@@ -2170,7 +2164,6 @@ mod tests {
             reply_to: Some(id),
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             submitted_at: 0,
             project_id: None,
             routing: Routing::Pending,
@@ -2255,7 +2248,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(origin.clone()).unwrap();
@@ -2291,7 +2283,6 @@ mod tests {
             reply_to: Some(blocker),
             reply_appearance: Some(blocker),
             reply_excerpt: None,
-            full_access_source: None,
             ..origin.clone()
         };
         for _ in 0..2 {
@@ -2346,7 +2337,6 @@ mod tests {
                 reply_to: None,
                 reply_appearance: None,
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
@@ -2421,7 +2411,6 @@ mod tests {
             reply_to: Some(first.id),
             reply_appearance: Some(first.id),
             reply_excerpt: None,
-            full_access_source: None,
             ..first.clone()
         });
         assert!(backend.agent.has_queued(first_id));
@@ -2558,7 +2547,6 @@ mod tests {
                     reply_to: None,
                     reply_appearance: None,
                     reply_excerpt: None,
-                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();
@@ -2645,7 +2633,7 @@ mod tests {
         let register = |text: &str, project_id, submitted_at| {
             let prompt = Prompt {
                 id: Uuid::new_v4(), text: text.into(), submitted_at, project_id,
-                reply_to: None, reply_appearance: None, reply_excerpt: None, full_access_source: None, routing: Routing::Pending,
+                reply_to: None, reply_appearance: None, reply_excerpt: None, routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
             let mut message = crate::model::Message::new(crate::model::MessageRole::User, text);
@@ -2734,7 +2722,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(prompt.clone()).unwrap();
@@ -2796,7 +2783,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(original.clone()).unwrap();
@@ -2839,7 +2825,6 @@ mod tests {
             reply_to: Some(report),
             reply_appearance: Some(report),
             reply_excerpt: None,
-            full_access_source: None,
             ..original.clone()
         };
         assert_eq!(
@@ -2864,7 +2849,6 @@ mod tests {
             reply_to: Some(original.id),
             reply_appearance: Some(original.id),
             reply_excerpt: None,
-            full_access_source: None,
             ..original.clone()
         };
         backend.submit_chat_prompt(cancel.clone(), None, Vec::new(), &EventSink::detached()).unwrap();
@@ -2881,7 +2865,6 @@ mod tests {
             reply_to: Some(cancellation.id),
             reply_appearance: Some(cancellation.id),
             reply_excerpt: None,
-            full_access_source: None,
             ..original.clone()
         };
         let expected = Routing::Classified { request_id: reply.id, intent: Intent::Question };
@@ -2953,7 +2936,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(origin.clone()).unwrap();
@@ -2971,7 +2953,6 @@ mod tests {
             reply_to: Some(origin.id),
             reply_appearance: Some(origin.id),
             reply_excerpt: None,
-            full_access_source: None,
             ..origin.clone()
         });
         for reply in &mut replies {
@@ -3134,7 +3115,6 @@ mod tests {
             reply_to: None,
             reply_appearance: None,
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         };
         backend.boss.register_chat_prompt(original.clone()).unwrap();
@@ -3172,7 +3152,6 @@ mod tests {
                 reply_to: Some(report),
                 reply_appearance: Some(report),
                 reply_excerpt: None,
-                full_access_source: None,
                 ..original.clone()
             };
             reply.routing = backend.classify_chat_prompt(reply.clone()).unwrap();
@@ -3286,7 +3265,6 @@ mod tests {
                     reply_to: None,
                     reply_appearance: None,
                     reply_excerpt: None,
-                    full_access_source: None,
                     routing: Routing::Pending,
                 })
                 .unwrap();
@@ -3347,7 +3325,6 @@ mod tests {
                 reply_to: None,
                 reply_appearance: None,
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Pending,
             })
             .unwrap();
@@ -3382,7 +3359,6 @@ mod tests {
                 reply_to: Some(cancelled),
                 reply_appearance: Some(cancelled),
                 reply_excerpt: None,
-                full_access_source: None,
                 routing: Routing::Pending,
             })
             .unwrap();
@@ -3410,7 +3386,6 @@ mod tests {
             reply_to: Some(finished),
             reply_appearance: Some(finished),
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
         backend.boss.route_chat_prompt(status, Routing::Classified {
@@ -3633,7 +3608,6 @@ mod tests {
             reply_to: Some(finished),
             reply_appearance: Some(finished),
             reply_excerpt: None,
-            full_access_source: None,
             routing: Routing::Pending,
         }).unwrap();
         reopened.boss.route_chat_prompt(hidden, Routing::Classified {
