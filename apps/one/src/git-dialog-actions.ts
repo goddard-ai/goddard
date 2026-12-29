@@ -22,6 +22,7 @@ import {
 } from './git-reviewed-patch'
 import { readWorkspaceReview } from './workspace-review-data'
 import { captureCommitBaseline, verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
+import { gitPanelPrimary } from './git-panel-primary'
 import { matchesCommitScope } from './git-commit-scope'
 import { pushReviewedBranch, samePushTarget, verifyReviewedPush } from './git-push'
 
@@ -178,16 +179,89 @@ export function commitAction(action: CommitAction, message: string) {
   return action !== 'push' && !message.trim() ? 'generate' : action
 }
 
-export async function generateSubject(
-  client: WakuClient,
-  cwd: string,
-  task: AgentSession | null,
+type CommitReview = CommitBaseline & { workingPatch: ReviewedPatch | null }
+
+async function inspectCommitReview(
+  context: CommitContext,
+  review: CommitReview,
   include: boolean,
-  current: () => boolean,
+  reviews: readonly ReviewedPatch[],
+  generating: boolean,
+) {
+  const { client, cwd, current } = context
+  const { reviewed, workingPatch } = review
+  if (!current()) throw new Error('The selected checkout changed.')
+  const head =
+    generating && review.historyHead === undefined ? undefined : await readCommitHead(client, cwd)
+  if (!current()) throw new Error('The selected checkout changed.')
+  const headBefore = await verifyCommitBaseline(client, cwd, review, head)
+  if (!current()) throw new Error('The selected checkout changed.')
+  if (include && reviewed.unstaged.length) {
+    if (!workingPatch)
+      throw new Error(
+        'Could not verify unstaged changes. Reopen the dialog or commit staged changes only.',
+      )
+    await verifyReviewedPatch(client, cwd, workingPatch, true, true)
+    if (!current()) throw new Error('The selected checkout changed.')
+  }
+  const hasUnstaged = reviewed.unstaged.length > 0
+  const checks = commitReviewChecks(reviews, include, hasUnstaged, reviewed.staged.length > 0)
+  for (const patch of checks) {
+    await verifyReviewedPatch(client, cwd, patch, include, hasUnstaged)
+    if (!current()) throw new Error('The selected checkout changed.')
+  }
+  const next = await panel(context)
+  return { next, headBefore }
+}
+
+// Unlike the dialog, the panel can generate and commit in one action. Check
+// after provider discovery, then recheck before accepting the generated text.
+export async function preparePanelCommit(
+  context: CommitContext,
+  review: CommitReview,
+  reviews: readonly ReviewedPatch[],
+  include: boolean,
+  message: string,
+  refresh: () => void,
   locale: DesktopLocale = 'en',
+) {
+  const { current } = context
+  async function verify(generating: boolean) {
+    const { next, headBefore } = await inspectCommitReview(
+      context,
+      review,
+      include,
+      reviews,
+      generating,
+    )
+    if (!current()) throw new Error('The selected checkout changed.')
+    if (
+      gitPanelPrimary(next) !== (include ? 'confirm-all' : 'commit') ||
+      !matchesCommitScope(review.reviewed, next, include)
+    ) {
+      refresh()
+      throw new Error(
+        'Could not confirm the same branch, commit, and changes. Review them before committing.',
+      )
+    }
+    return headBefore
+  }
+
+  const subject =
+    message.trim() || (await generateSubject(context, include, locale, () => verify(true)))
+  const headBefore = await verify(false)
+  return { subject, headBefore }
+}
+
+async function generateSubject(
+  { client, cwd, task, current }: CommitContext,
+  include: boolean,
+  locale: DesktopLocale,
+  beforeGenerate: () => Promise<unknown>,
 ) {
   const unavailable = desktopText(locale, 'commit.agent_unavailable')
   const invocation = await generationInvocation(client, task, unavailable, current)
+  await beforeGenerate()
   if (!current()) throw new Error('The selected checkout changed.')
   const reply = await client.request({
     type: 'workspace',
@@ -236,14 +310,14 @@ export async function refreshPushAvailability(
 
 export async function runCommitAction(
   context: CommitContext,
-  review: CommitBaseline & { workingPatch: ReviewedPatch | null },
+  review: CommitReview,
   requested: CommitAction,
   message: string,
   include: boolean,
   storage: Storage,
   locale: DesktopLocale = 'en',
 ) {
-  const { reviewed, workingPatch } = review
+  const { reviewed } = review
   const { client, cwd, task, base, checkout } = context
   const visit = watchGitCheckout(client, () => {
     if (!client.connected || !context.current()) return false
@@ -262,36 +336,30 @@ export async function runCommitAction(
     }
     const owner = mountedCommitReviews(context)
     const reviews = owner?.current
-    const head = action === 'generate' && review.historyHead === undefined
-      ? undefined : await readCommitHead(client, cwd)
-    if (!current()) throw new Error('The selected checkout changed.')
-    const headBefore = await verifyCommitBaseline(client, cwd, review, head)
-    if (!current()) throw new Error('The selected checkout changed.')
-    if (include && reviewed.unstaged.length) {
-      if (!workingPatch)
-        throw new Error('Could not verify unstaged changes. Reopen the dialog or commit staged changes only.')
-      await verifyReviewedPatch(client, cwd, workingPatch, true, true)
-      if (!current()) throw new Error('The selected checkout changed.')
-    }
-    const hasUnstaged = reviewed.unstaged.length > 0
-    const checks = commitReviewChecks(reviews ?? [], include, hasUnstaged, reviewed.staged.length > 0)
-    for (const patch of checks) {
-      await verifyReviewedPatch(client, cwd, patch, include, hasUnstaged)
-      if (!current()) throw new Error('The selected checkout changed.')
-    }
-    const next = await panel(context)
-    if (!current() || !matchesCommitScope(reviewed, next, include))
-      throw new Error('The checkout changed after review. Reopen the dialog before committing.')
     const reviewCurrent = () => {
       if (mountedCommitReviews(context) !== owner || owner?.current !== reviews)
         throw new Error('The review changed. Check the changes before committing.')
       return current()
     }
-    if (!reviewCurrent()) throw new Error('The selected checkout changed.')
+    const scope = { ...context, current: reviewCurrent }
+    async function verify() {
+      const checked = await inspectCommitReview(
+        scope,
+        review,
+        include,
+        reviews ?? [],
+        action === 'generate',
+      )
+      if (!reviewCurrent() || !matchesCommitScope(reviewed, checked.next, include))
+        throw new Error('The checkout changed after review. Reopen the dialog before committing.')
+      return checked
+    }
     if (action === 'generate') {
-      const subject = await generateSubject(client, cwd, task, include, reviewCurrent, locale)
+      const subject = await generateSubject(scope, include, locale, verify)
       return { subject }
     }
+    const { next, headBefore } = await verify()
+    if (!reviewCurrent()) throw new Error('The selected checkout changed.')
     const push = action === 'both'
     if (push && !samePushTarget(reviewed, next))
       throw new Error('The push target changed. Review the branch and remote.')
@@ -317,7 +385,9 @@ export async function runCommitAction(
     if (push) recordOperation(client, task, 'push')
     if (!clearCommitIntent(storage, key, receipt))
       throw new Error('Commit confirmed. Another pending commit needs review.')
-    return { notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed') }
+    return {
+      notice: desktopText(locale, push ? 'commit.committed_and_pushed' : 'commit.committed'),
+    }
   } finally {
     visit.stop()
     if (action !== 'generate') invalidateCheckout(client, cwd, task?.id)

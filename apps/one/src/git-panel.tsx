@@ -18,14 +18,12 @@ import { reviewNavigation } from './review-navigation'
 import { commitDisplay, commitForCheckout } from './git-commit-overview-state'
 import { useCommitOverview } from './git-commit-overview'
 import { ReviewFiles } from './review-files'
-import { generateSubject, resumePanelCommitReview } from './git-dialog-actions'
+import { preparePanelCommit, resumePanelCommitReview } from './git-dialog-actions'
 import { replaceSyncRecord, resolveSyncInChat, runGitSync, syncDetails, syncResolutionPrompt } from './git-sync'
 import {
-  commitReviewChecks,
   finishCommitReviews,
   rememberCommitReview,
   registerCommitReviews,
-  verifyReviewedPatch,
   type ReviewedPatch,
 } from './git-reviewed-patch'
 import type { AgentSession, WakuClient } from '@waku/client'
@@ -43,7 +41,7 @@ import {
 } from './git-operation'
 import { pushReviewedBranch } from './git-push'
 import { createGitPanelReader } from './git-panel-read'
-import { verifyCommitBaseline, type CommitBaseline } from './git-commit-baseline'
+import type { CommitBaseline } from './git-commit-baseline'
 import { matchesCommitScope } from './git-commit-scope'
 import { GitPanelTop } from './git-panel-top'
 import { GitHistory } from './git-history'
@@ -56,7 +54,6 @@ import {
   readPendingCommit,
   recoverCommitDraft,
   parseCommitIntent,
-  readCommitHead,
   saveCommitIntent,
 } from './git-commit-journal'
 import { discardGitFile, prepareDiscard, type GitDiscardTarget } from './git-discard'
@@ -662,54 +659,31 @@ function ReadyGitPanel({
     let receipt: string | undefined
     const reviews = commitReviews.current
     const visit = watchGitCheckout(client, mutationCurrent)
-    const confirmCheckout = () => {
+    const current = () => {
       if (visit.interrupted())
         throw new Error('The daemon connection changed. Review the changes before committing.')
-      if (!mutationCurrent())
-        throw new Error('The selected checkout changed. Review the changes before committing.')
+      if (commitReviews.current !== reviews)
+        throw new Error('The review changed. Check the changes before committing.')
+      if (incognito.current !== Boolean(task.incognito))
+        throw new Error('Task privacy changed. Review the commit and try again.')
+      return mutationCurrent()
     }
     try {
-      confirmCheckout()
-      let commitMessage = message.trim()
-      if (!commitMessage) {
-        commitMessage = await generateSubject(client, cwd, task, includeUnstaged, visit.current, locale)
-        confirmCheckout()
+      if (!current()) throw new Error('The selected checkout changed.')
+      const { subject: commitMessage, headBefore } = await preparePanelCommit(
+        { client, cwd, base, checkout, task, current },
+        { ...review, workingPatch: includeUnstaged && confirmAll ? confirmAll.workingPatch : null },
+        reviews,
+        includeUnstaged,
+        message,
+        () => setRevision((value) => value + 1),
+        locale,
+      )
+      if (!current()) throw new Error('The selected checkout changed.')
+      if (!message.trim()) {
         setMessage(commitMessage)
         setPendingLabel(desktopText(locale, 'commit.committing'))
       }
-      const head = await readCommitHead(client, cwd)
-      confirmCheckout()
-      const headBefore = await verifyCommitBaseline(client, cwd, review, head)
-      confirmCheckout()
-      if (includeUnstaged && confirmAll) {
-        await verifyReviewedPatch(client, cwd, confirmAll.workingPatch, true, true)
-        confirmCheckout()
-      }
-      const hasUnstaged = reviewed.unstaged.length > 0
-      for (const patch of commitReviewChecks(reviews, includeUnstaged, hasUnstaged)) {
-        await verifyReviewedPatch(client, cwd, patch, includeUnstaged, hasUnstaged)
-        confirmCheckout()
-      }
-      const status = await client.request({
-        type: 'workspace',
-        operation: { type: 'inspectGitPanel', cwd, base },
-      })
-      if (
-        status.type !== 'workspace' ||
-        status.result.type !== 'gitPanel' ||
-        gitPanelPrimary(status.result.snapshot) !== primary ||
-        !matchesCommitScope(reviewed, status.result.snapshot, includeUnstaged)
-      ) {
-        setRevision((value) => value + 1)
-        throw new Error(
-          'Could not confirm the same branch, commit, and changes. Review them before committing.',
-        )
-      }
-      if (commitReviews.current !== reviews)
-        throw new Error('The review changed. Check the changes before committing.')
-      confirmCheckout()
-      if (incognito.current !== Boolean(task.incognito))
-        throw new Error('Task privacy changed. Review the commit and try again.')
       try {
         receipt = saveCommitIntent(
           localStorage,

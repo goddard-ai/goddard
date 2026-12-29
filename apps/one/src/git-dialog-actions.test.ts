@@ -8,6 +8,7 @@ import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
 import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import {
   generationLabel,
+  preparePanelCommit,
   loadCommitRecovery,
   loadCommitReview,
   resumeCommitReview,
@@ -265,7 +266,7 @@ test('dismissing during provider lookup prevents generation on the old checkout'
     f.state.active = false
   }
   await expect(f.run('generate')).rejects.toThrow('checkout changed')
-  expect(f.calls.map((op) => op.type)).toEqual(['inspectGitPanel'])
+  expect(f.calls).toEqual([])
 })
 test('commit review rejects branch, file and remote changes before submission', async () => {
   const f = fixture()
@@ -978,4 +979,73 @@ test('generation stops on review replacement and drops replies from an interrupt
   } finally {
     remove()
   }
+})
+
+test('provider lookup cannot authorize a different staged revision in either commit surface', async () => {
+  for (const surface of ['dialog', 'panel']) {
+    const f = fixture()
+    const review = await loadCommitReview(f.context)
+    f.state.afterProbe = () => {
+      f.state.next = { ...f.state.next, staged_revision: 'changed' }
+    }
+    let refreshed = false
+    const pending =
+      surface === 'dialog'
+        ? runCommitAction(f.context, review, 'generate', '', false, f.storage)
+        : preparePanelCommit(f.context, review, [], false, '', () => {
+            refreshed = true
+          })
+    await expect(pending).rejects.toThrow(
+      surface === 'dialog' ? 'checkout changed' : 'Could not confirm',
+    )
+    expect(refreshed).toBe(surface === 'panel')
+    expect(f.calls.some((op) => op.type === 'generateCommitMessage')).toBe(false)
+    expect(f.values.size).toBe(0)
+  }
+})
+
+test('panel checks the working patch before and after generating the Commit All subject', async () => {
+  for (const changed of ['before', 'during', 'never']) {
+    const f = mixedChanges()
+    f.state.next = { ...f.state.next, staged: [] }
+    f.state.staged = false
+    const review = await loadCommitReview(f.context)
+    f.calls.length = 0
+    const edit = () => {
+      f.state.patch = '-old\n+two\n'
+    }
+    if (changed === 'before') edit()
+    if (changed === 'during') f.state.afterGeneration = edit
+    const pending = preparePanelCommit(f.context, review, [], true, ' ', () => {})
+    if (changed === 'never') {
+      expect(await pending).toEqual({ subject: 'generated subject', headBefore: 'abc' })
+    } else {
+      await expect(pending).rejects.toThrow('Files changed since review')
+    }
+    expect(f.calls.filter((op) => op.type === 'generateCommitMessage')).toHaveLength(
+      changed === 'before' ? 0 : 1,
+    )
+    expect(f.calls.filter((op) => op.type === 'collectReviewDiff')).toHaveLength(
+      changed === 'before' ? 1 : 2,
+    )
+  }
+})
+
+test('typed panel commits validate once and generated commits reject stale reviews and sync changes', async () => {
+  const f = fixture()
+  const review = await loadCommitReview(f.context)
+  f.calls.length = 0
+  const typed = await preparePanelCommit(f.context, review, [], false, '  typed  ', () => {})
+  expect(typed).toEqual({ subject: 'typed', headBefore: 'abc' })
+  expect(f.calls.filter((op) => op.type === 'inspectGitPanel')).toHaveLength(1)
+  await expect(
+    preparePanelCommit(f.context, review, [panelPatch('staged', 'stale')], false, '', () => {}),
+  ).rejects.toThrow('since review')
+  expect(f.calls.some((op) => op.type === 'generateCommitMessage')).toBe(false)
+  f.state.afterGeneration = () => {
+    f.state.next = { ...f.state.next, upstream: { ...f.state.next.upstream!, behind: 1 } }
+  }
+  await expect(preparePanelCommit(f.context, review, [], false, '', () => {})).rejects.toThrow(
+    'Could not confirm',
+  )
 })

@@ -1,0 +1,1 @@
+- In One, the Git panel checks reviewed changes before generating a commit message and again before committing it.
