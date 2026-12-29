@@ -8185,6 +8185,70 @@ counsel.intro_example:
   en: “Based on my recent work, what should I tackle next?”
 right_panel.resources:
   en: Resources
+resources.released:
+  en: "Released · %{purpose}"
+resources.granted:
+  en: "Reserved · %{purpose}"
+resources.limits:
+  en: "Resource limits"
+resources.attention:
+  en: "Needs attention"
+resources.normal:
+  en: "Running normally"
+resources.live:
+  en: "Updated just now"
+resources.ago:
+  en: "%{time} ago"
+resources.last_known:
+  en: "Last known status"
+resources.retry:
+  en: "Reconnecting… Stop controls are unavailable until status refreshes."
+resources.releasing:
+  en: "Releasing"
+resources.review:
+  en: Review reservation
+resources.retained:
+  en: "Still in use after release · %{resources}. Check the workload or device."
+resources.automatic:
+  en: "Queued work starts automatically when its resources are available."
+resources.external_wait:
+  en: "%{device} is running outside Goddard. Close it in the app that started it to free the device."
+resources.earlier:
+  en: "Queued behind an earlier request"
+resources.queued:
+  en: "Waiting for capacity"
+resources.held_by:
+  en: "Held by %{purpose}"
+resources.capacity:
+  en: "Capacity"
+resources.full:
+  en: "Full"
+resources.free:
+  en: "%{count} free"
+resources.more:
+  en: "+%{count} more"
+resources.history:
+  en: "Recent activity"
+resources.observed:
+  en: "Changes observed while this tab was open"
+resources.waiters:
+  en: "Waiting · %{tasks}"
+resources.reservation:
+  en: Resource reservation
+resources.context:
+  en: "Reservation %{id} · Task %{task} · %{resources} · %{purpose}"
+resources.question:
+  en: "Can you check this reservation and explain whether I need to intervene?"
+resources.ask:
+  en: "Ask Boss"
+resources.open:
+  en: "Open task"
+resources.still_in_use:
+  en: "Still in use"
+resources.running:
+  en: "Running"
+resources.reserved:
+  en: "Reserved"
 resources.native_builds:
   en: Native builds
 resources.resident_devices:
@@ -8192,19 +8256,19 @@ resources.resident_devices:
 resources.desktop_input:
   en: Desktop input
 resources.pending:
-  en: Pending reservations (%{count})
+  en: Waiting (%{count})
 resources.external:
   en: Running outside Goddard
 resources.held_for:
   en: Held for %{duration}
 resources.clear:
-  en: Clear lock…
+  en: Stop work…
 resources.confirm:
-  en: Clear the lock for %{purpose}?
+  en: Stop work on “%{purpose}”?
 resources.confirm_detail:
   en: "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running."
 resources.confirm_action:
-  en: Stop work and clear
+  en: Stop work
 resources.loading:
   en: Loading resources…
 resources.unavailable:
@@ -8212,9 +8276,9 @@ resources.unavailable:
 resources.stopping:
   en: Stopping the workload…
 resources.cleared:
-  en: Lock cleared
+  en: Resources released
 resources.handoff:
-  en: Lock cleared. %{purpose} now has a reservation.
+  en: Resources released. %{purpose} now has a reservation.
 resources.still_held:
   en: The reservation still holds capacity. Check whether its workload or device is still running.
 

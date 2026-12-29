@@ -3915,7 +3915,7 @@ impl Waku {
         cx.notify();
     }
 
-    fn stage_text_block(
+    pub(super) fn stage_text_block(
         &mut self,
         text: String,
         label: Option<&str>,

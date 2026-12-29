@@ -1,0 +1,1 @@
+- In Boss Chat, open Resources to see who holds each slot, why tasks are waiting, and which reservations need attention.
