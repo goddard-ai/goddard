@@ -1,0 +1,1 @@
+- Fixed Option shortcuts on punctuation keys sending composed characters to the One terminal instead of shell commands.

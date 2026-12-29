@@ -103,3 +103,28 @@ test('macOS Option sends Meta letters instead of composed glyphs and preserves c
   expect(shellControlKey({ ...plain, key: 'Enter', shiftKey: true })).toBe('\r')
   expect(shellControlKey({ ...plain, key: 'Enter', shiftKey: true, altKey: true })).toBe('\x1b\r')
 })
+
+test('Option punctuation uses the bare key without overriding logical ASCII or composition', () => {
+  const option = { ...plain, altKey: true }
+  for (const [code, key, bare] of [
+    ['Backquote', 'Dead', '`'],
+    ['Minus', '–', '-'],
+    ['Equal', '≠', '='],
+    ['BracketLeft', '“', '['],
+    ['BracketRight', '‘', ']'],
+    ['Backslash', '«', '\\'],
+    ['Semicolon', '…', ';'],
+    ['Quote', 'æ', "'"],
+    ['Comma', '≤', ','],
+    ['Period', '≥', '.'],
+    ['Slash', '÷', '/'],
+  ] as const) {
+    expect(shellControlKey({ ...option, code, key })).toBe('\x1b' + bare)
+  }
+  const bracket = { ...option, code: 'BracketLeft', key: '“' }
+  expect(shellControlKey({ ...bracket, ctrlKey: true })).toBe('\x1b\x1b')
+  expect(shellControlKey({ ...bracket, key: '/' })).toBe('\x1b/')
+  expect(shellControlKey({ ...bracket, isComposing: true })).toBeNull()
+  expect(shellControlKey({ ...bracket, altKey: false })).toBeNull()
+  expect(shellControlKey({ ...bracket, code: 'Unidentified' })).toBeNull()
+})

@@ -253,6 +253,12 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     };
                     window.webkit.messageHandlers.terminal.postMessage({type:'inputCheck', active:true});
                     window.pressGrid('∫', 'KeyB', {altKey:true});
+                    for (const key of ['Backspace', 'Enter', 'Tab', 'Escape'])
+                        window.pressGrid(key, key, {altKey:true});
+                    window.pressGrid('Tab', 'Tab', {altKey:true, shiftKey:true});
+                    window.pressGrid('“', 'BracketLeft', {altKey:true});
+                    window.pressGrid('«', 'Backslash', {altKey:true, ctrlKey:true});
+                    window.pressGrid('C', 'KeyC', {ctrlKey:true, shiftKey:true});
                     window.pressGrid('ArrowLeft', 'ArrowLeft', {ctrlKey:true});
                     window.pressGrid('F5', 'F5', {shiftKey:true, ctrlKey:true});
                     window.pressGrid('Enter', 'Enter', {shiftKey:true});
@@ -365,7 +371,8 @@ func checkTerminal(_ html: String, failDecode: Bool) {
         exit(1)
     }
     let expectedInput = [
-        "\u{1b}b", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
+        "\u{1b}b", "\u{1b}\u{7f}", "\u{1b}\r", "\u{1b}\t", "\u{1b}\u{1b}",
+        "\u{1b}[Z", "\u{1b}[", "\u{1b}\u{1c}", "\u{3}", "\u{1b}[1;5D", "\u{1b}[15;6~", "\r", "\0", "\u{7}",
         "\u{1b}[A", "\u{1b}OA", "\u{1b}[H", "plain\ntext", "\u{1b}[200~α\nβ[201~\u{1b}[201~",
     ]
     guard smoke.input == expectedInput, smoke.findRequests == 1 else {

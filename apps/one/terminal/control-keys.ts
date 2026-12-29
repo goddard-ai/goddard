@@ -29,14 +29,30 @@ const tildeKeys = new Map(
   }),
 )
 
-// WebKit reports the composed glyph (or "Dead") for Option-letter keys.
+// When Option produces a glyph rather than a usable key, fall back to the
+// physical ANSI key just as we do for letters and digits.
+const punctuation = new Map([
+  ['Backquote', '`'],
+  ['Minus', '-'],
+  ['Equal', '='],
+  ['BracketLeft', '['],
+  ['BracketRight', ']'],
+  ['Backslash', '\\'],
+  ['Semicolon', ';'],
+  ['Quote', "'"],
+  ['Comma', ','],
+  ['Period', '.'],
+  ['Slash', '/'],
+])
+
+// WebKit reports the composed glyph (or "Dead") for Option keys.
 // Prefer a logical ASCII character when the layout already supplies one.
 function optionKey(key: string, code?: string) {
   if (/^[\x20-\x7e]$/.test(key)) return key
   if (code && /^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase()
   if (code && /^Digit[0-9]$/.test(code)) return code.slice(5)
   if (code === 'Space') return ' '
-  return null
+  return code ? punctuation.get(code) ?? null : null
 }
 
 function controlByte(key: string) {
