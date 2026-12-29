@@ -2879,6 +2879,21 @@
     "ja": "失敗",
     "zh-CN": "失败"
   },
+  "sidebar.pull_request_checks_passing": {
+    "en": "checks passing",
+    "ja": "チェック成功",
+    "zh-CN": "检查通过"
+  },
+  "sidebar.pull_request_checks_pending": {
+    "en": "checks pending",
+    "ja": "チェック実行中",
+    "zh-CN": "检查进行中"
+  },
+  "sidebar.pull_request_checks_failing": {
+    "en": "checks failing",
+    "ja": "チェック失敗",
+    "zh-CN": "检查失败"
+  },
   "github.tab_pull_requests": {
     "en": "Pull requests",
     "ja": "プルリクエスト",
@@ -2973,6 +2988,16 @@
     "en": "No issues",
     "ja": "Issue はありません",
     "zh-CN": "没有问题"
+  },
+  "github.checks": {
+    "en": "Checks",
+    "ja": "チェック",
+    "zh-CN": "检查"
+  },
+  "github.no_checks": {
+    "en": "No checks reported",
+    "ja": "チェックは報告されていません",
+    "zh-CN": "未报告任何检查"
   },
   "project.new_project": {
     "en": "New project…",

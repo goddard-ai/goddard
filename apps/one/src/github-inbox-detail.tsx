@@ -2,17 +2,30 @@ import type { NotificationThread, WakuClient } from '@waku/client'
 import { NSWorkspace } from 'one/macos/AppKit'
 import { GuidedMarkdown } from './guided-markdown'
 import { TextArea } from 'one/ui'
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useContext, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { InboxIcon as Icon } from './github-inbox-icons'
 import type { InboxDetail } from './github-inbox-detail-data'
 import styles from './github-inbox-detail.style'
+import { createButton } from 'onyxia/pandacss'
+import { checkDestination, checkDuration } from './github-checks'
+import { appearanceIcons } from './appearance-icons'
+import { DesktopLanguage, desktopText } from './desktop-language'
+import colors from './task-row.style'
 import { githubCommentStore } from './github-comment-store'
+
+const Check = createButton(() => styles.check)
+const statusIcons = {
+  passing: [appearanceIcons.passing, colors.checkPassing],
+  pending: [appearanceIcons.hourglass, colors.checkPending],
+  failing: [appearanceIcons.failing, colors.checkFailing],
+} as const
 
 const empty = { draft: '', posting: false, error: null } as const
 const emptySnapshot = () => empty
 const emptySubscribe = () => () => {}
 
 export function GithubInboxDetail({
+  openRun,
   backLabel,
   panelComment,
   thread,
@@ -27,6 +40,7 @@ export function GithubInboxDetail({
   startTask,
   fixTask,
 }: {
+  openRun?(item: InboxDetail, run: number): void
   backLabel?: string
   panelComment?: ReturnType<typeof githubCommentStore>
   thread: Pick<NotificationThread, 'repo' | 'url' | 'repoUrl'>
@@ -41,6 +55,7 @@ export function GithubInboxDetail({
   startTask(item: InboxDetail, fixChecks: boolean): void
   fixTask(item: InboxDetail): Promise<void>
 }) {
+  const locale = useContext(DesktopLanguage)
   const [actionError, setActionError] = useState<string | null>(null)
   const [fixing, setFixing] = useState(false)
   const fixingRef = useRef(false)
@@ -177,14 +192,27 @@ export function GithubInboxDetail({
             ) : (
               <div className={styles.empty}>No description.</div>
             )}
-            {result?.kind === 'pullRequest' && result.detail.checks.length > 0 && (
-              <div className={styles.section}>
-                <div className={styles.sectionTitle}>Checks ({result.detail.checks.length})</div>
-                {result.detail.checks.map((check, index) => (
-                  <div key={`${check.name}-${index}`}>
-                    {check.name} · {check.status}
-                  </div>
-                ))}
+            {result?.kind === 'pullRequest' && (
+              <div className={styles.checks}>
+                <div className={styles.sectionTitle}>{desktopText(locale, 'github.checks')} ({result.detail.checks.length})</div>
+                {!result.detail.checks.length && <div>{desktopText(locale, 'github.no_checks')}</div>}
+                {result.detail.checks.map((check, index) => {
+                  const destination = checkDestination(check, !!openRun)
+                  const [icon, color] = statusIcons[check.status]
+                  const status = desktopText(locale, `sidebar.pull_request_checks_${check.status}`)
+                  const label = <>
+                    <span role="img" aria-label={status} className={color}>{icon(13)}</span>
+                    <span className={styles.checkName}>{check.name}</span>
+                    <span>{check.durationSeconds == null ? status : checkDuration(check.durationSeconds)}</span>
+                  </>
+                  return destination ? (
+                    <Check key={index} data-link="true" onClick={() => {
+                      if (!current()) return
+                      if (destination.run != null) openRun?.(result, destination.run)
+                      else NSWorkspace.shared.open(destination.url)
+                    }}>{label}</Check>
+                  ) : <div key={index} className={styles.check}>{label}</div>
+                })}
               </div>
             )}
             {result?.kind === 'pullRequest' && result.detail.commits.length > 0 && (

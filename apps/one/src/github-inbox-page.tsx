@@ -83,7 +83,8 @@ export function GithubInboxSidebar({ open, toggle }: { open: boolean; toggle(): 
   )
 }
 
-export function GithubInboxPage({ close, client, projects, tasks, owner, startTask, fixTask, fixOwnedTask }: {
+export function GithubInboxPage({ openRun, close, client, projects, tasks, owner, startTask, fixTask, fixOwnedTask }: {
+  openRun?(item: InboxDetail, run: number): void
   close(): void
   client: WakuClient | null
   projects: readonly Project[]
@@ -236,6 +237,7 @@ export function GithubInboxPage({ close, client, projects, tasks, owner, startTa
     return (
       <GithubInboxDetail
         {...detail}
+        openRun={openRun}
         client={client}
         owner={owner}
         current={current}

@@ -12,12 +12,14 @@ export function TaskPullRequestPanel({
   client,
   tab,
   valid,
+  openRun,
   startTask,
   fixTask,
 }: {
   client?: WakuClient | null
   tab: TaskPullRequestTab
   valid(): boolean
+  openRun?(item: InboxDetail, run: number): void
   startTask(item: InboxDetail, fixChecks: boolean): void
   fixTask(item: InboxDetail, repo: string, current: () => boolean): Promise<void>
 }) {
@@ -69,6 +71,7 @@ export function TaskPullRequestPanel({
         </div>
       ) : (
         <GithubInboxDetail
+          openRun={openRun}
           panelComment={tab.comment}
           startTask={startTask}
           fixTask={(item) => fixTask(item, view.result!.repo, view.current)}

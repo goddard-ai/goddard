@@ -3,7 +3,7 @@ import type { WakuClient } from '@waku/client'
 import { createGithubCommentStore } from './github-comment-store'
 import { fetchGithubFixBranch } from './github-fix-fetch'
 import type { InboxDetail } from './github-inbox-detail-data'
-import { githubProjects, remoteGithubDestination } from './github-project-owner'
+import { githubProjects, workflowProject, remoteGithubDestination } from './github-project-owner'
 import { projectBrowsers, projectsTarget } from './github-browser'
 
 const project = { id: 'repo', name: 'Example', path: '/checkout' }
@@ -115,4 +115,17 @@ test('a host edit during repository verification cancels both comment posting an
   expect(await posted).toBe(false)
   expect(comments.getSnapshot().draft).toBe('pending draft')
   expect(operations).toEqual(['resolveGitHubRepo', 'resolveGitHubRepo'])
+})
+
+test('workflow links select the source checkout even with overlapping project IDs and paths', () => {
+  const { projects, catalogs, host } = fixture()
+  const choices = projects()
+  const destination = remoteGithubDestination(choices[1]!, catalogs)
+  const local = { client: host.client, current: () => true }
+  expect(workflowProject(choices, local, item)).toBe(choices[0])
+  expect(workflowProject(choices, destination, item)).toBe(choices[1])
+  expect(workflowProject([choices[0]!], destination, item)).toBeUndefined()
+  expect(workflowProject(choices, local, { ...item, cwd: '/other' })).toBeUndefined()
+  host.identity = {}
+  expect(workflowProject(choices, destination, item)).toBeUndefined()
 })

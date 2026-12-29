@@ -39,6 +39,9 @@ type TabName = (typeof tabs)[number]
 type Issue = Omit<IssueSummary, 'labels' | 'assignees'> & { labels: readonly string[] }
 type Entry = Issue | PullRequestSummary
 type Props = {
+  openRun?(item: InboxDetail, run: number): void
+  requestedRun?: { run: number; client: WakuClient }
+  consumeRun(): void
   activity: boolean
   browsing: boolean
   client: WakuClient | null
@@ -204,6 +207,16 @@ export function GithubProjects(props: Props) {
     activities.set(scope, created)
     return created
   }, [activities, scope, tab, activity])
+  useLayoutEffect(() => {
+    if (props.requestedRun == null) return
+    props.consumeRun()
+    if (!activity || client !== props.requestedRun.client || !props.valid()) return
+    const controller = activities.get(scope) ?? githubActivity(project.path)
+    controller.state.selected = { run: props.requestedRun.run }
+    activities.set(scope, controller)
+    setDetail(undefined)
+    update({ tab: 'activity' })
+  }, [props.requestedRun])
   const browser = enabled ? browsers(scope, project.path, client) : undefined
   const [detail, setDetail] = useState<{ kind: InboxDetail['kind']; number: number }>()
   useLayoutEffect(() => {
@@ -419,6 +432,7 @@ function Repository(
 }
 
 function ProjectDetail({
+  openRun,
   valid,
   client,
   project,
@@ -481,6 +495,7 @@ function ProjectDetail({
     )
   return (
     <GithubInboxDetail
+      openRun={openRun}
       client={client}
       owner={owner}
       thread={{ repo, repoUrl: webUrl, url }}

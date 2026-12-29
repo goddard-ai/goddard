@@ -79,3 +79,18 @@ export function remoteGithubDestination(
       !!client && item.projectId === project.id && item.cwd === project.path && resolve() === client,
   }
 }
+
+export function workflowProject(
+  projects: readonly GithubProject[],
+  destination: GithubDestination,
+  item: { projectId: string; cwd: string },
+) {
+  if (!destination.client?.connected || !destination.current(item)) return
+  return projects.find(
+    (candidate) =>
+      candidate.id === item.projectId &&
+      candidate.path === item.cwd &&
+      candidate.remote?.hostId === destination.remote?.hostId &&
+      candidate.remote?.identity === destination.remote?.identity,
+  )
+}

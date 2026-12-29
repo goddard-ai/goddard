@@ -298,7 +298,7 @@ import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
-import { githubProjects, remoteGithubDestination, type GithubDestination } from './github-project-owner'
+import { githubProjects, workflowProject, remoteGithubDestination, type GithubDestination } from './github-project-owner'
 import { projectsTarget } from './github-browser'
 import { useGitShortcuts } from './use-git-shortcuts'
 import { GithubInboxPage, GithubInboxSidebar } from './github-inbox-page'
@@ -7265,6 +7265,22 @@ function DesktopWorkspace() {
     ? remoteGithubDestination(browserProject, remoteWorkspace?.catalogs) : localGithub
   const browserOwner = browserProject?.remote
     ? remoteFinderScope(browserProject.remote.identity, browserProject.remote.hostId) : daemonScope
+  const [requestedRun, setRequestedRun] = useState<{ run: number; client: WakuClient }>()
+  function runLink(destination: GithubDestination) {
+    if (!desktopPreferences.projectsPage || !desktopPreferences.githubActivity) return
+    return (item: InboxDetail, run: number) => {
+      const project = workflowProject(browserProjects, destination, item)
+      if (!project || !destination.client) {
+        pushNotice('The project or daemon connection changed.')
+        return
+      }
+      if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+      setSelectedTerminalId(null)
+      setBrowserProjectId(project.key)
+      setRequestedRun({ run, client: destination.client })
+      setGithubPage('projects')
+    }
+  }
   const projectsKeys = useGitShortcuts('', daemonScope)
   function toggleProjects() {
     if (githubPage === 'projects') return closeGithubPage()
@@ -7273,6 +7289,7 @@ function DesktopWorkspace() {
   function openProjects() {
     if (githubPage === 'projects') return
     if (!desktopPreferences.projectsPage || !browserProjects.length) return
+    setRequestedRun(undefined)
     const recent = projectVisitOrder(undefined, switchTasks, recentTaskIds())
     const selected = remoteRow?.target
       ? JSON.stringify([remoteRow.target.hostId, remoteRow.target.projectId])
@@ -8066,6 +8083,7 @@ function DesktopWorkspace() {
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
         <GithubProjects activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+          openRun={runLink(browserDestination)} requestedRun={requestedRun} consumeRun={() => setRequestedRun(undefined)}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
           projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
           close={closeGithubPage}
@@ -8079,6 +8097,7 @@ function DesktopWorkspace() {
       )}
       {githubPage === 'inbox' && desktopPreferences.githubInbox && (
         <GithubInboxPage
+          openRun={runLink(localGithub)}
           close={closeGithubPage}
           client={connectedClient}
           projects={taskState?.projects ?? []}
@@ -9408,7 +9427,7 @@ function DesktopWorkspace() {
           expanded={activeTab.workId} expand={item => setPanelTabs(state => expandBackgroundTab(state, activeTab, item))} />
       )}
       {pullRequestVisible && (
-        <TaskPullRequestPanel key={activeTab.id} tab={activeTab}
+        <TaskPullRequestPanel openRun={runLink(panelGithub)} key={activeTab.id} tab={activeTab}
           valid={() => remoteSelected
             ? !!remoteFinderVisit?.() && remoteWorkspace?.remotes.clientFor(remoteRow!.target.hostId) === panelClient
             : connectedClientRef.current === panelClient && selectedTaskRef.current?.id === panelTask?.id}
