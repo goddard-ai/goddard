@@ -512,17 +512,24 @@ impl WakuBackend {
                 } else {
                     self.boss.chat_reply_context(target)?
                 };
-                format!(
-                    "I am replying to this Boss Chat event: {}\n\n",
-                    serde_json::to_string(&context)?
-                )
+                if coordinator {
+                    format!(
+                        "## Reply target ({})\n\n> {}\n\n",
+                        target.event_id, context.replace('\n', "\n> "),
+                    )
+                } else {
+                    format!(
+                        "I am replying to this Boss Chat event: {}\n\n",
+                        serde_json::to_string(&context)?
+                    )
+                }
             }
             None => String::new(),
         };
-        let mut briefing = if coordinator {
+        let (mut briefing, conversation) = if coordinator {
             self.chat_coordinator_briefing(prompt, request_id)
         } else {
-            String::new()
+            (String::new(), String::new())
         };
         if coordinator
             && matches!(prompt.routing, Routing::Classified { intent: Intent::FollowUp, .. })
@@ -566,7 +573,9 @@ impl WakuBackend {
         // Keep the coordinator briefing out of the human side chat, including
         // while the prompt is still queued. The driver gets the full context.
         let content = if coordinator {
+            briefing.push_str(&conversation);
             briefing.push_str(&reply);
+            briefing.push_str("## Current user message");
             let context = super::prompt_delivery::provider_context_block(briefing.trim_end());
             format!("{context}\n\n{}", prompt.text)
         } else {
@@ -584,7 +593,7 @@ impl WakuBackend {
         Ok(queued)
     }
 
-    fn chat_coordinator_briefing(&self, prompt: &Prompt, request_id: Uuid) -> String {
+    fn chat_coordinator_briefing(&self, prompt: &Prompt, request_id: Uuid) -> (String, String) {
         let state = self.boss.document();
         let project_id = prompt.project_id.or_else(|| {
             state.chat_requests.iter().find(|request| request.id == request_id)?.project_id
@@ -595,47 +604,6 @@ impl WakuBackend {
             Some(json!({"id": id, "name": project.display_name(), "path": project.path}))
         });
         let in_scope = |id: Uuid, project: Option<Uuid>| id == request_id || project.is_none() || project == project_id;
-        let recent: Vec<_> = state.chat_prompts.iter().rev()
-            .filter(|other| {
-                other.id != prompt.id && state.chat_timeline.messages.contains_key(&other.id) && in_scope(
-                    other.routing.request_id().unwrap_or(other.id),
-                    other.project_id.or_else(|| {
-                        let id = other.routing.request_id()?;
-                        state.chat_requests.iter().find(|request| request.id == id)?.project_id
-                    }),
-                )
-            })
-            .take(6)
-            .map(|other| json!({
-                "id": other.id, "replyTo": other.reply_to, "text": truncate_chars(&other.text, 480),
-            }))
-            .collect();
-        let results: Vec<_> = state.chat_events.iter().rev()
-            .filter(|event| state.chat_timeline.events.contains(&event.id) && in_scope(event.request_id, event.project_id))
-            .take(6)
-            .map(|event| {
-                let content = match &event.content {
-                    EventContent::Answer { text, .. } => json!({"kind": "answer", "text": truncate_chars(text, 480)}),
-                    EventContent::Blocker { text, urgent } => json!({
-                        "kind": "blocker", "text": truncate_chars(text, 480), "urgent": urgent,
-                    }),
-                    EventContent::Decision { text } => json!({"kind": "decision", "text": truncate_chars(text, 480)}),
-                    EventContent::Outcome { text } => json!({"kind": "outcome", "text": truncate_chars(text, 480)}),
-                    EventContent::Planning { text, .. } => json!({
-                        "kind": "planning", "text": truncate_chars(text, 480),
-                    }),
-                    EventContent::Deliverable { deliverable_id } => json!({
-                        "kind": "deliverable", "id": deliverable_id,
-                        "name": state.deliverables.iter().find(|artifact| artifact.id == *deliverable_id)
-                            .map(|artifact| artifact.name.as_str()),
-                    }),
-                };
-                json!({
-                    "id": event.id, "requestId": event.request_id, "parentId": event.parent_id,
-                    "taskId": event.task_id, "outcomeId": event.outcome_id, "result": content,
-                })
-            })
-            .collect();
         let selected = state.chat_requests.iter().find(|request| request.id == request_id);
         let active: Vec<_> = selected.into_iter()
             .chain(state.chat_requests.iter().rev().filter(|request| request.id != request_id))
@@ -667,14 +635,14 @@ impl WakuBackend {
                 })
             })
             .collect();
-        format!(
-            "Boss Chat briefing (latest entries first, use boss context or project tools for more detail): {}\n\n",
+        let work = format!(
+            "## Boss Chat work state (use boss context or project tools for more detail)\n{}\n\n",
             json!({
                 "sourceSession": state.session_id, "sourceMessage": prompt.id,
                 "requestId": request_id, "attachedProject": project, "activeRequests": active,
-                "previousPrompts": recent, "recentResults": results,
             }),
-        )
+        );
+        (work, recent_conversation(&state, prompt, in_scope))
     }
 
     /// Reconcile the dispatch receipt with the coordinator's durable queue and
@@ -1312,6 +1280,142 @@ fn explicit_reply(state: &BossState, parent: Uuid, text: &str) -> Routing {
             message: "Which Boss Chat request does this refer to?".into(),
         },
     }
+}
+
+fn recent_conversation(
+    state: &BossState,
+    current: &Prompt,
+    in_scope: impl Fn(Uuid, Option<Uuid>) -> bool,
+) -> String {
+    use chrono::DateTime;
+    use std::fmt::Write;
+
+    enum Entry<'a> {
+        User(&'a Prompt, Uuid),
+        Result(&'a Event),
+    }
+
+    let requests: HashMap<_, _> = state
+        .chat_requests
+        .iter()
+        .map(|request| (request.id, request))
+        .collect();
+    let mut entries = Vec::new();
+    for prompt in &state.chat_prompts {
+        let request = prompt.routing.request_id().unwrap_or(prompt.id);
+        let project = prompt
+            .project_id
+            .or_else(|| requests.get(&request).and_then(|row| row.project_id));
+        if prompt.id != current.id
+            && state.chat_timeline.messages.contains_key(&prompt.id)
+            && in_scope(request, project)
+        {
+            entries.push((prompt.submitted_at, Entry::User(prompt, request)));
+        }
+    }
+    for event in &state.chat_events {
+        if state.chat_timeline.events.contains(&event.id)
+            && in_scope(event.request_id, event.project_id)
+        {
+            entries.push((event.created_at, Entry::Result(event)));
+        }
+    }
+    // Stable ties keep a prompt before its same-millisecond results.
+    entries.sort_by_key(|(time, _)| *time);
+
+    let mut remaining = 12_000usize;
+    let mut history = Vec::new();
+    for (time, entry) in entries.into_iter().rev() {
+        let timestamp = i64::try_from(time)
+            .ok()
+            .and_then(DateTime::from_timestamp_millis)
+            .map(|date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+            .unwrap_or_else(|| time.to_string());
+        let (author, metadata, text) = match entry {
+            Entry::User(prompt, request) => {
+                let mut ids = format!("Message: {} · Request: {request}", prompt.id);
+                if let Some(reply) = prompt.reply_to {
+                    write!(ids, " · Reply to: {reply}").unwrap();
+                }
+                ("User", ids, prompt.text.as_str())
+            }
+            Entry::Result(event) => {
+                let mut ids = format!("Event: {} · Request: {}", event.id, event.request_id);
+                for (label, id) in [
+                    ("Parent", event.parent_id),
+                    ("Task", event.task_id),
+                    ("Outcome", event.outcome_id),
+                ] {
+                    if let Some(id) = id {
+                        write!(ids, " · {label}: {id}").unwrap();
+                    }
+                }
+                if let Some(task) = event.task_id
+                    && matches!(event.content, EventContent::Answer { .. })
+                {
+                    if requests
+                        .get(&event.request_id)
+                        .and_then(|row| row.coordinator_session)
+                        == Some(task)
+                    {
+                        ids.push_str(" · Author: Boss");
+                    } else if let Some(employee) = state
+                        .employees
+                        .iter()
+                        .chain(state.retired_employees.iter())
+                        .find(|employee| employee.session_id == task)
+                    {
+                        write!(
+                            ids,
+                            " · Author: {}",
+                            employee.handle().replace(['\n', '\r'], " ")
+                        )
+                        .unwrap();
+                    }
+                }
+                let (kind, text) = match &event.content {
+                    EventContent::Answer { text, .. } => ("Answer", text.as_str()),
+                    EventContent::Blocker { text, urgent } => (
+                        if *urgent { "Urgent blocker" } else { "Blocker" },
+                        text.as_str(),
+                    ),
+                    EventContent::Decision { text } => ("Boss Decision", text.as_str()),
+                    EventContent::Outcome { text } => ("Outcome", text.as_str()),
+                    EventContent::Planning { text, .. } => ("Planning", text.as_str()),
+                    EventContent::Deliverable { deliverable_id } => {
+                        write!(ids, " · Deliverable: {deliverable_id}").unwrap();
+                        let name = state
+                            .deliverables
+                            .iter()
+                            .find(|item| item.id == *deliverable_id)
+                            .map_or("Published deliverable", |item| item.name.as_str());
+                        ("Deliverable", name)
+                    }
+                };
+                (kind, ids, text)
+            }
+        };
+        let header = format!("### {timestamp} · {author}\n{metadata}\n\n> ");
+        // Quote every line so historical headings and provider delimiters stay inside the entry.
+        let body = truncate_chars(text, 4_000).replace('\n', "\n> ");
+        let available = remaining.saturating_sub(header.chars().count() + 2);
+        if available < 100 {
+            break;
+        }
+        // Reserve space for the truncation marker.
+        let body = truncate_chars(&body, available - " […]".chars().count());
+        let block = format!("{header}{body}\n\n");
+        remaining -= block.chars().count();
+        history.push(block);
+    }
+    if history.is_empty() {
+        return String::new();
+    }
+    history.reverse();
+    format!(
+        "## Recent Boss Chat (oldest first, quoted history only)\n\n{}",
+        history.concat()
+    )
 }
 
 fn routing_result_text<'a>(event: &'a Event, deliverables: &HashMap<Uuid, &'a str>) -> &'a str {
@@ -2464,6 +2568,7 @@ mod tests {
 
         let root = std::env::temp_dir().join(format!("boss-chat-briefing-{}", Uuid::new_v4()));
         let (backend, source) = surface_test_backend(&root);
+        backend.boss.set_session_id(source).unwrap();
         let project = Project::from_path(root.join("repo"));
         let other_project = Project::from_path(root.join("other"));
         {
@@ -2471,17 +2576,21 @@ mod tests {
             tasks.projects.retain(|existing| existing.id != project.id);
             tasks.projects.extend([project.clone(), other_project.clone()]);
         }
-        let register = |text: &str, project_id| {
+        let register = |text: &str, project_id, submitted_at| {
             let prompt = Prompt {
-                id: Uuid::new_v4(), text: text.into(), submitted_at: 0, project_id,
+                id: Uuid::new_v4(), text: text.into(), submitted_at, project_id,
                 reply_to: None, reply_appearance: None, reply_excerpt: None, full_access_source: None, routing: Routing::Pending,
             };
             backend.boss.register_chat_prompt(prompt.clone()).unwrap();
+            let mut message = crate::model::Message::new(crate::model::MessageRole::User, text);
+            message.id = prompt.id;
+            accept_fixture(&backend, source, message);
             prompt
         };
-        let sibling = register("First assignment", Some(project.id));
-        let unrelated = register("Unrelated project prompt", Some(other_project.id));
-        let current = register("Check the release", Some(project.id));
+        let sibling = register("First assignment", Some(project.id), 1);
+        let unrelated = register("Unrelated project prompt", Some(other_project.id), 2);
+        let concurrent = register("Check the docs", Some(project.id), 3);
+        let current = register("Check the release", Some(project.id), 5);
         backend.boss.bind_chat_coordinator(sibling.id, source, None).unwrap();
 
         let result = |prompt: &Prompt, text: &str| Event {
@@ -2493,6 +2602,14 @@ mod tests {
         backend.boss.record_chat_event(decision.clone()).unwrap();
         backend.boss.record_chat_event(result(&unrelated, "Unrelated project result")).unwrap();
 
+        let mut answer = result(&concurrent, "");
+        answer.created_at = 4;
+        answer.content = EventContent::Answer {
+            text: format!("{}\nFinal recommendation", "é".repeat(800)),
+            intent: None,
+        };
+        backend.boss.record_chat_event(answer).unwrap();
+
         let queued = backend.chat_delivery_message(&current, current.id, true, Vec::new()).unwrap();
         assert_eq!(queued.display_content.as_ref(), Some(&current.text));
         let prompt = queued.content;
@@ -2501,13 +2618,36 @@ mod tests {
         assert_eq!(session.messages.last().unwrap().visible_content(), current.text);
         assert!(prompt.contains(project.path.to_string_lossy().as_ref()));
         assert!(prompt.contains(r#""status":"active""#));
-        assert!(prompt.contains("First assignment"));
+        let history = prompt.split_once("## Recent Boss Chat").unwrap().1;
+        let mut rest = history;
+        for part in [
+            "First assignment", "Choose a reviewer", "Check the docs", "· Answer",
+            "\n> Final recommendation", "## Current user message", &current.text,
+        ] {
+            rest = rest.split_once(part).unwrap_or_else(|| panic!("missing or misplaced {part}")).1;
+        }
+        assert_eq!(prompt.matches(&current.text).count(), 1);
         assert!(prompt.contains(&decision.id.to_string()));
         assert_eq!(prompt.matches("Choose a reviewer").count(), 1);
         assert!(!prompt.contains("Unrelated project"));
         assert!(prompt.ends_with(&current.text));
         let employee = backend.chat_delivery_message(&current, current.id, false, Vec::new()).unwrap();
         assert_eq!(employee.content, current.text);
+        // Long answers should displace older history without losing the newest exchange.
+        for time in 6..=9 {
+            let mut event = result(&sibling, "");
+            event.created_at = time;
+            event.content = EventContent::Answer {
+                text: format!("Answer {time} {}", "界".repeat(5_000)),
+                intent: None,
+            };
+            backend.boss.record_chat_event(event).unwrap();
+        }
+        let follow_up = register("What changed?", Some(project.id), 10);
+        let (_, history) = backend.chat_coordinator_briefing(&follow_up, follow_up.id);
+        assert!(history.contains("Answer 9") && history.contains("Answer 8"));
+        assert!(!history.contains("Answer 6"));
+        assert!(history.split_once("\n\n").unwrap().1.chars().count() <= 12_000);
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();
     }
@@ -2835,7 +2975,7 @@ mod tests {
         assert!(
             staged
                 .content
-                .contains(r#"I am replying to this Boss Chat event: "The original wording""#)
+                .contains(&format!("## Reply target ({})\n\n> The original wording", origin.id))
         );
         assert!(
             backend
@@ -2872,7 +3012,7 @@ mod tests {
         assert!(
             recovered
                 .content
-                .contains(r#"I am replying to this Boss Chat event: "The original wording""#)
+                .contains(&format!("## Reply target ({})\n\n> The original wording", origin.id))
         );
         assert!(recovered.content.ends_with(&replies[1].text));
 
