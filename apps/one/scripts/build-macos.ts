@@ -6,7 +6,7 @@ import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { writeCuaSkill } from '../../../scripts/cua-api'
 import { previewLinkScheme } from '../src/desktop-deep-link'
-import { daemonBuildProfile } from './daemon-build-profile'
+import { previewBuildOptions } from './daemon-build-profile'
 import { writeSshResource } from './ssh-resource'
 import { writeWireframeResource } from './wireframe-resource'
 import { bundleExecutables, bundleSandboxRunner } from './bundle-executables'
@@ -21,7 +21,7 @@ function run(command: string, args: string[], cwd = repository) {
 }
 
 if (process.platform !== 'darwin') throw new Error('The One macOS build requires macOS.')
-const profile = daemonBuildProfile(process.argv.slice(2))
+const { profile, bundle, oneArgs } = previewBuildOptions(process.argv.slice(2), appDirectory)
 
 // Cargo metadata honors CARGO_TARGET_DIR and workspace configuration.
 const metadata = spawnSync('cargo', ['metadata', '--format-version', '1', '--no-deps'], {
@@ -58,10 +58,9 @@ run(cargo, [
 const identity = process.env.GODDARD_ONE_CODESIGN_IDENTITY || '-'
 run(
   'bun',
-  ['scripts/one.ts', 'build', '--target', 'macos', '--signing-identity', identity],
+  ['scripts/one.ts', 'build', '--target', 'macos', '--signing-identity', identity, ...oneArgs],
   appDirectory,
 )
-const bundle = join(appDirectory, '.one/native/macos/Goddard.app')
 // Desktop links are commands for the workspace, so keep them out of One's route table.
 run('/usr/bin/plutil', [
   '-insert', 'CFBundleURLTypes', '-json',

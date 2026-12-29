@@ -8,15 +8,17 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { previewLinkScheme } from '../src/desktop-deep-link'
-import { daemonBuildProfile } from './daemon-build-profile'
+import { previewBuildOptions } from './daemon-build-profile'
 
 const verifyExisting = process.argv[2] === '--verify'
 const [output, ...profileArgs] = process.argv.slice(verifyExisting ? 3 : 2)
 if (process.platform !== 'darwin' || !output)
-  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts [--verify] <preview.zip> [--release]')
-const { directory: profile } = daemonBuildProfile(profileArgs)
-
-const bundle = fileURLToPath(new URL('../.one/native/macos/Goddard.app', import.meta.url))
+  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts [--verify] <preview.zip> [--release] [--outdir <dir>]')
+if (verifyExisting && profileArgs.includes('--outdir'))
+  throw new Error('--verify reads the supplied archive directly. Omit --outdir.')
+const { profile: { directory: profile }, bundle } = previewBuildOptions(
+  profileArgs, fileURLToPath(new URL('../', import.meta.url)),
+)
 const fixture = await mkdtemp(join(tmpdir(), 'goddard-one-preview-'))
 const unpacked = join(fixture, 'Relocated Preview')
 const app = join(unpacked, 'Goddard.app')
