@@ -1432,7 +1432,7 @@ impl Waku {
                     && previous.chat_timeline.generation == state.chat_timeline.generation
                     && previous.revision < state.revision);
             let completion_ids: HashSet<_> = state.employees.iter()
-                .chain(&state.retired_employees)
+                .chain(state.retired_employees.iter())
                 .filter_map(|employee| employee.expiry.as_ref()?.completion_report_id)
                 .map(waku_protocol::boss_chat::assignment_completion_event_id)
                 .collect();

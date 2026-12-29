@@ -696,8 +696,7 @@ impl BossService {
                                     ..
                                 }
                             ) || state.chat_submissions.iter().any(|entry| entry.id == prompt.id))
-                    })?;
-        Ok(published)
+                    })
             }) else {
                 return Ok(());
             };
@@ -708,7 +707,7 @@ impl BossService {
                 parent_id: Some(request.id),
                 project_id: request.project_id,
                 task_id: Some(employee_id),
-                outcome_id: state.employees.iter().chain(&state.retired_employees)
+                outcome_id: state.employees.iter().chain(state.retired_employees.iter())
                     .find(|employee| employee.session_id == employee_id)
                     .and_then(|employee| employee.assignment.as_ref())
                     .map(|assignment| assignment.outcome_id),
