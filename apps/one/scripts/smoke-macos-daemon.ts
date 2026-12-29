@@ -1,3 +1,4 @@
+import { repositoryRemotes } from '../src/git-settings-remotes'
 import { readGitSettings, visibleGitRows } from '../src/git-settings'
 import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-shell-state'
 import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
@@ -960,6 +961,19 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
         await realpath(local.entry.checkedOutIn) !== await realpath(worktree) ||
         !tracking.some(row => row.key === 'remotes/origin/smoke-worktree'))
       throw new Error('Git settings lost a dirty linked worktree or confused its local and tracking refs.')
+    // Only the disposable bare fixture has this branch. A stale local tracking
+    // ref should disappear when the origin group is explicitly reopened.
+    git(upstream, 'update-ref', 'refs/heads/browser-new', base.trim())
+    git(repository, 'update-ref', 'refs/remotes/origin/browser-stale', base.trim())
+    const groups = repositoryRemotes(client, 'fixture', repository)
+    await groups.toggle('origin')
+    if (groups.state.revision !== 0) throw new Error('Closing origin fetched remote refs.')
+    await groups.toggle('origin')
+    const refreshed = await readGitSettings(client, repository, 'branches')
+    if (!refreshed?.some(row => row.key === 'remotes/origin/browser-new') ||
+        refreshed.some(row => row.key === 'remotes/origin/browser-stale'))
+      throw new Error('Opening origin did not refresh and prune its local tracking refs.')
+    console.log('Git settings refreshed and pruned tracking refs from the local bare remote.')
   }
   const pushReview = await loadCommitReview(context)
   if (gitPanelPrimary(pushReview.reviewed) !== 'confirm-all')

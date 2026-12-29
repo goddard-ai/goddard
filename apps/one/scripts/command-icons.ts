@@ -29,6 +29,7 @@ export function appearanceIcons() {
       chevron: 'chevron-right',
       expand: 'chevron-down',
       refresh: 'rotate-cw',
+      globe: 'globe',
       book: 'book-open',
       pin: 'pin',
       sun: 'sun',

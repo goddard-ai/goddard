@@ -1,3 +1,5 @@
+import { useSnapshot } from 'onyxia/valtio'
+import { repositoryRemotes } from './git-settings-remotes'
 import { useState, useMemo, useEffect, useContext, useRef, useLayoutEffect, type ReactNode } from 'react'
 import { One } from 'one'
 import { VirtualList } from 'one/ui'
@@ -19,6 +21,7 @@ import {
 import styles from './git-settings-page.style'
 
 const Action = createButton(() => styles.action)
+const Remote = createButton(() => styles.remote)
 const Row = createButton(() => styles.line)
 const tabs = ['worktrees', 'branches'] as const
 export type GitContext = {
@@ -85,6 +88,7 @@ export function GitSettingsPage({
       filter={filters[scope] ?? ''}
       setFilter={(value) => setFilters((prev) => ({ ...prev, [scope]: value }))}
       client={client}
+      project={project.id}
       cwd={project.path}
       tab={tab}
       tasks={context.tasks}
@@ -98,6 +102,7 @@ function RepositoryRows({
   filter,
   setFilter,
   client,
+  project,
   cwd,
   tab,
   tasks,
@@ -107,6 +112,7 @@ function RepositoryRows({
   filter: string
   setFilter(value: string): void
   client: WakuClient | null
+  project: string
   cwd: string
   tab: GitTab
   tasks: readonly AgentSession[]
@@ -119,7 +125,10 @@ function RepositoryRows({
     focusFilter.current = false
     input.current?.focus()
   }, [focusFilter])
-  const [expanded, expand] = useState(() => new Set(['origin']))
+  const remotes = useMemo(() => repositoryRemotes(client, project, cwd), [client, project, cwd])
+  const remoteState = useSnapshot(remotes.state)
+  const expanded = useMemo(() => new Set(remoteState.expanded), [remoteState.expanded])
+  const remoteRevision = remoteState.revision
   const [selection, select] = useState<GitSelection>({ keys: new Set() })
   const [revision, refresh] = useState(0)
   const [result, update] = useState<{
@@ -152,7 +161,7 @@ function RepositoryRows({
     return () => {
       current = false
     }
-  }, [client, connected, cwd, tab, revision])
+  }, [client, connected, cwd, tab, revision, remoteRevision])
   const rows = !connected
     ? 'failed'
     : result?.client === client && result?.revision === revision
@@ -272,19 +281,19 @@ function RepositoryRows({
             renderItem={(row) => {
               if (row.kind === 'remote')
                 return (
-                  <Row
+                  <Remote
                     aria-expanded={row.expanded}
-                    onClick={() =>
-                      expand((previous) => {
-                        const next = new Set(previous)
-                        if (!next.delete(row.remote)) next.add(row.remote)
-                        return next
-                      })
-                    }
+                    aria-busy={remoteState.fetching.includes(row.remote)}
+                    onClick={() => void remotes.toggle(row.remote)}
                   >
-                    {row.expanded ? icons.expand(12) : icons.chevron(12)}
-                    {row.remote} {row.count}
-                  </Row>
+                    {row.expanded ? icons.expand(10) : icons.chevron(10)}
+                    {icons.globe(12)}
+                    <span>{row.remote}</span>
+                    {row.count}
+                    {remoteState.fetching.includes(row.remote) && (
+                      <GitActionIcon name="loading" size={11} />
+                    )}
+                  </Remote>
                 )
               const updated = row.entry.lastCommitAt
               return (

@@ -1,0 +1,1 @@
+- In the One desktop preview, expanding a remote in Settings → Git → Branches refreshes its tracking branches once while keeping cached branches available.
