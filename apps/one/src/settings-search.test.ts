@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import {
+  providerHeaders,
   settingJump,
   settingJumpKey,
   cycleSettings,
@@ -80,5 +81,18 @@ test('only unmodified Enter and Space activate a setting title', () => {
   expect(settingJumpKey({ ...event, key: 'ArrowDown' })).toBe(false)
   for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey', 'isComposing']) {
     expect(settingJumpKey({ ...event, [modifier]: true })).toBe(false)
+  }
+})
+
+test('provider headers match their own descriptions, separately from individual providers', () => {
+  expect(providerHeaders('en', 'providers computer', false).coding).toBeTruthy()
+  expect(providerHeaders('en', 'providers computer', true).coding).toBeNull()
+  expect(providerHeaders('en', 'daemon host', true).coding).toBeTruthy()
+  expect(providerHeaders('en', 'hosted credentials', false).inference).toBeTruthy()
+  expect(providerHeaders('en', 'cursor-agent', false)).toEqual({ coding: null, inference: null })
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    const all = providerHeaders(locale, '', false)
+    expect(providerHeaders(locale, all.coding!.title, false).coding).toEqual(all.coding)
+    expect(providerHeaders(locale, all.inference!.title, false).inference).toEqual(all.inference)
   }
 })

@@ -1,3 +1,4 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
 import type { SettingsPage } from './palette-settings'
 
 // Keep keyboard navigation in the same order as the sidebar and result headings.
@@ -80,4 +81,27 @@ export function settingJumpKey(event: {
     !event.isComposing &&
     (event.key === 'Enter' || event.key === ' ')
   )
+}
+
+export type ProviderHeader = { title: string; description: string }
+
+export function providerHeaders(locale: DesktopLocale, query: string, external: boolean) {
+  const page = desktopText(locale, 'settings.providers').toLowerCase()
+  const terms = query.toLowerCase().trim().split(/\s+/)
+  function match(title: string, description: string): ProviderHeader | null {
+    const text = (title + ' ' + description).toLowerCase()
+    return terms.every((term) => text.includes(term) || page.includes(term))
+      ? { title, description }
+      : null
+  }
+  return {
+    coding: match(
+      desktopText(locale, 'providers.coding_agents'),
+      desktopText(locale, external ? 'providers.web_description' : 'providers.description'),
+    ),
+    inference: match(
+      desktopText(locale, 'inference.providers'),
+      desktopText(locale, 'inference.description'),
+    ),
+  }
 }

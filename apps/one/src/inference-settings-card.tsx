@@ -1,3 +1,5 @@
+import { SettingTitle } from './setting-title'
+import type { ProviderHeader } from './settings-search'
 import { One } from 'one'
 import { Input } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
@@ -20,6 +22,7 @@ const Remove = createButton(() => styles.remove)
 const Link = createButton(() => styles.button)
 
 export function InferenceSettingsCard({
+  header,
   kinds,
   values,
   draft,
@@ -27,6 +30,7 @@ export function InferenceSettingsCard({
   pending,
   revision,
 }: {
+  header: ProviderHeader | null
   kinds: InferenceProvider[]
   values: InferenceValues
   draft: InferenceDraft
@@ -66,13 +70,17 @@ export function InferenceSettingsCard({
   }
   return (
     <section className={styles.card}>
-      <div className={styles.header}>
-        <AccessIcon icon="zap" size={16} />
-        <div className={shared.info}>
-          <h2 className={shared.label}>{desktopText(locale, 'inference.providers')}</h2>
-          <div className={shared.description}>{desktopText(locale, 'inference.description')}</div>
+      {header && (
+        <div className={styles.header}>
+          <AccessIcon icon="zap" size={16} />
+          <div className={shared.info}>
+            <h2 className={shared.label}>
+              <SettingTitle>{header.title}</SettingTitle>
+            </h2>
+            <div className={shared.description}>{header.description}</div>
+          </div>
         </div>
-      </div>
+      )}
       <div>
         {kinds.map((kind) => {
           const spec = inferenceProviders[kind]

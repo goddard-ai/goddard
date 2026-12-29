@@ -1,0 +1,1 @@
+- In One, search provider descriptions and select a coding agent or section title to jump to it on the Providers page.

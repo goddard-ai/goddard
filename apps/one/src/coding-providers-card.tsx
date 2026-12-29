@@ -1,3 +1,5 @@
+import { SettingTitle } from './setting-title'
+import type { ProviderHeader } from './settings-search'
 import { useSnapshot } from 'onyxia/valtio'
 import { maintenanceScript, type CodingTerminals, type Maintenance } from './coding-terminal'
 import { CodingTerminalView } from './coding-terminal-view'
@@ -207,6 +209,8 @@ function BinaryPath({
 type Results = Partial<Record<ProviderKind, ProbeResult | null>>
 export function CodingProvidersCard({
   client,
+  header,
+  searching,
   kinds,
   values,
   pending,
@@ -216,6 +220,8 @@ export function CodingProvidersCard({
   visible,
 }: {
   client: WakuClient
+  header: ProviderHeader | null
+  searching: boolean
   kinds: ProviderKind[]
   values: CodingValues
   pending: boolean
@@ -278,20 +284,28 @@ export function CodingProvidersCard({
     }
   }, [client, revision, pathKey, checkKey])
   return (
-    <section className={kinds.length ? styles.card : styles.hidden}>
-      <div className={styles.header}>
-        <AccessIcon icon="bot" size={16} />
-        <div className={shared.info}>
-          <h2 className={shared.label}>{desktopText(locale, 'providers.coding_agents')}</h2>
-          <div className={shared.description}>
-            {desktopText(locale, external ? 'providers.web_description' : 'providers.description')}
+    <section className={header || kinds.length ? styles.card : styles.hidden}>
+      {header && (
+        <div className={styles.header}>
+          <AccessIcon icon="bot" size={16} />
+          <div className={shared.info}>
+            <h2 className={shared.label}>
+              <SettingTitle>{header.title}</SettingTitle>
+            </h2>
+            <div className={shared.description}>{header.description}</div>
           </div>
+          {!searching && (
+            <Action
+              type="button"
+              disabled={checking || pending}
+              onClick={() => refresh((r) => r + 1)}
+            >
+              <AccessIcon icon="rotate-cw" size={11} />
+              {desktopText(locale, checking ? 'common.checking' : 'common.refresh')}
+            </Action>
+          )}
         </div>
-        <Action type="button" disabled={checking || pending} onClick={() => refresh((r) => r + 1)}>
-          <AccessIcon icon="rotate-cw" size={11} />
-          {desktopText(locale, checking ? 'common.checking' : 'common.refresh')}
-        </Action>
-      </div>
+      )}
       <div>
         {providerKinds.map((kind) => {
           const run = runs[kind]
@@ -355,7 +369,9 @@ export function CodingProvidersCard({
                   />
                 </div>
                 <div className={shared.info}>
-                  <span className={shared.label}>{provider}</span>
+                  <span className={shared.label}>
+                    <SettingTitle target={'coding/' + kind}>{provider}</SettingTitle>
+                  </span>
                   {result?.version && <span className={styles.status}> v{result.version}</span>}
                   <div className={shared.description}>{detail}</div>
                 </div>

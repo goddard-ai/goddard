@@ -1,5 +1,5 @@
 import { SettingNavigation, SettingTitle } from './setting-title'
-import { settingJump, cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
+import { providerHeaders, settingJump, cycleSettings, settingsPageOrder, matchSources, settingSource, rankedSettings, type MatchSource } from './settings-search'
 import { HistoryButtons } from './history-buttons'
 import { desktopTaskNavigation } from './desktop-shortcuts.macos'
 import { taskNavigationMatcher } from './task-navigation-shortcuts'
@@ -433,6 +433,7 @@ export function DaemonSettingsPage({
       setTerminalError(edit)
     }
   }
+  const headers = providerHeaders(locale, query, external)
   const codingRows = matchingCoding(locale, query, switches.values?.coding)
   const inferenceRows = matchingInference(locale, query)
   const stats = useJevUsage(page === 'jev' || !!query.trim() ? client : undefined)
@@ -440,7 +441,7 @@ export function DaemonSettingsPage({
   const promptChoices = useSnapshot(suggestedPrompts.state)
   const jevContent = useMemo(() => jevSections(locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled),
     [locale, query, stats, switches.values?.jev.prompts, promptChoices.overrides, actionChoices.disabled])
-  const pages = { general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const pages = { general: !!workspace.mode || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -789,6 +790,8 @@ export function DaemonSettingsPage({
         {client && switches.values ? (
           <>
             <CodingProvidersCard
+              header={headers.coding}
+              searching={searching}
               kinds={codingRows}
               client={client}
               terminals={providerTerminals}
@@ -798,8 +801,9 @@ export function DaemonSettingsPage({
               pending={switches.pending}
               save={(edit) => void switches.update(edit)}
             />
-            {inferenceRows.length > 0 && (
+            {(headers.inference || inferenceRows.length > 0) && (
               <InferenceSettingsCard
+                header={headers.inference}
                 kinds={inferenceRows}
                 values={switches.values.inference}
                 draft={staged}
