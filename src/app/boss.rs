@@ -380,8 +380,20 @@ enum BossDeliverablesFilter {
     Archived,
 }
 
+pub(super) struct BossChatWait {
+    pub prompt: Uuid,
+    pub card_shown: bool,
+    pub response: Option<Uuid>,
+    pub wheel: Option<Instant>,
+    pub scrollbar: u64,
+}
+
 #[derive(Default)]
 pub(super) struct BossChatReading {
+    pub waiting: Option<BossChatWait>,
+    pub space: Pixels,
+    pub after_card: Option<(Uuid, Pixels)>,
+    pub next_below: Cell<Option<Uuid>>,
     pub session: Option<Uuid>,
     pub revision: Option<u64>,
     pub marker: Option<Uuid>,
@@ -419,6 +431,74 @@ pub(super) struct BossChatReading {
 pub(super) const BOSS_CHAT_ARRIVAL_FADE: Duration = Duration::from_millis(220);
 
 impl BossChatReading {
+    fn observe_reply(&mut self, previous: &BossState, next: &BossState) {
+        use waku_protocol::boss_chat::{EventContent, RequestStatus};
+        if previous.identity.id != next.identity.id
+            || previous.chat_timeline.generation != next.chat_timeline.generation
+        {
+            self.waiting = None;
+            self.space = Pixels::ZERO;
+            return;
+        }
+        let Some(wait) = &mut self.waiting else { return };
+        let prompt = wait.prompt;
+        let request = next.chat_prompts.iter().find(|p| p.id == prompt)
+            .and_then(|p| p.routing.request_id()).unwrap_or(prompt);
+        if next.chat_requests.iter().any(|r| r.id == request
+            && matches!(r.status, RequestStatus::Cancelled | RequestStatus::Failed))
+        {
+            self.waiting = None;
+            return;
+        }
+        if wait.response.is_some() { return; }
+        // A live answer may appear without a revision bump. Ignore older pages
+        // and repeated context, and never skip an intervening answer.
+        let old = &previous.chat_timeline;
+        let first = previous.chat_appearances.first().map(|row| row.id);
+        let mut in_window = !old.has_older || first.is_none();
+        let mut events = next.chat_events.iter().filter(|event| {
+            !old.events.contains(&event.id) || old.live.contains(&event.id)
+                || matches!(&event.content, EventContent::Deliverable { deliverable_id }
+                    if !previous.deliverables.iter().any(|file| file.id == *deliverable_id))
+        }).map(|event| (event.id, event)).collect::<HashMap<_, _>>();
+        for row in &next.chat_appearances {
+            in_window |= Some(row.id) == first;
+            if events.is_empty() { break; }
+            if !in_window || row.repeated_context { continue; }
+            let Some(event) = events.remove(&row.event_id) else { continue };
+            if old.live.contains(&event.id)
+                && previous.chat_events.iter().any(|old_event| old_event.id == event.id
+                    && matches!(&old_event.content, EventContent::Answer { text, .. } if !text.trim().is_empty()))
+            {
+                continue;
+            }
+            match &event.content {
+                EventContent::Deliverable { deliverable_id } => {
+                    if !next.deliverables.iter().any(|file| file.id == *deliverable_id) { continue; }
+                }
+                EventContent::Answer { text, .. } | EventContent::Planning { text, .. }
+                | EventContent::Blocker { text, .. } | EventContent::Decision { text }
+                | EventContent::Outcome { text } if text.trim().is_empty() => continue,
+                _ => {}
+            }
+            // Employee events link to the original request even for a follow-up.
+            // Its ticket disambiguates concurrent turns on that request.
+            let employee_prompt = event.task_id.and_then(|task| {
+                next.employees.iter().chain(next.retired_employees.iter())
+                    .find(|employee| employee.session_id == task)
+                    .and_then(|employee| employee.ticket.as_ref()?.assistant_prompt)
+            });
+            if employee_prompt.or(event.parent_id) == Some(prompt)
+                || (event.request_id == prompt && event.parent_id.is_none() && employee_prompt.is_none())
+            {
+                wait.response = Some(row.id);
+            } else {
+                self.waiting = None;
+            }
+            break;
+        }
+    }
+
     fn record_arrivals(&mut self, previous: &BossState, next: &BossState, now: Instant) {
         if previous.identity.id != next.identity.id
             || previous.chat_timeline.generation != next.chat_timeline.generation
@@ -1428,12 +1508,16 @@ impl Waku {
                 .collect());
             let viewing_chat = self.transcript_boss_chat_key() == Some(key);
             self.receive_assignment_results(key, &state, cx);
+            if viewing_chat && self.boss_ui.chat_reading.session == state.session_id {
+                self.hold_boss_viewport();
+            }
             let reader = &mut self.boss_ui.chat_reading;
             if viewing_chat
                 && reader.session.is_some()
                 && reader.session == state.session_id
                 && let Some(previous) = self.boss_ui.states.get(&key)
             {
+                reader.observe_reply(previous, &state);
                 reader.record_arrivals(previous, &state, Instant::now());
             }
             // Merged pages are sorted by time, but a reset can return storage
@@ -1471,6 +1555,9 @@ impl Waku {
                 streaming.extend(previous.chat_timeline.live);
             }
             if viewing_chat {
+                // Remeasurement synchronizes the projected rows immediately.
+                // Index new appearances first so the live answer has a target.
+                self.index_boss_chat_rows();
                 for id in streaming {
                     self.remeasure_transcript_row(TranscriptRowKind::BossChatContext(id));
                 }

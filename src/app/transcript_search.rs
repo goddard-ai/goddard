@@ -157,6 +157,7 @@ impl Waku {
     }
 
     pub(super) fn open_transcript_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading.waiting = None;
         if self
             .transcript_session()
             .is_none_or(|session| session.messages.is_empty() && !self.has_boss_chat_rows(session))
@@ -752,6 +753,7 @@ impl Waku {
         // `scroll_to` is bounds-independent — the row mounts at the viewport
         // top this frame, and `pending_reveal` centers the match once the
         // row has measured bounds.
+        self.boss_ui.chat_reading.waiting = None;
         self.transcript_anchor_following.set(false);
         self.transcript_tail_recheck.set(false);
         self.active_transcript_rows().scroll_to(ListOffset {

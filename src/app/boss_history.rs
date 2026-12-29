@@ -29,6 +29,7 @@ impl Waku {
         target: ReplyTarget,
         cx: &mut Context<Self>,
     ) {
+        self.boss_ui.chat_reading.waiting = None;
         self.boss_ui.reply_jump = None;
         if self.transcript_boss_chat_key() != Some(key) {
             return;

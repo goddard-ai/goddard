@@ -750,6 +750,7 @@ impl Waku {
         id: Uuid,
         quote: bool,
     ) {
+        self.boss_ui.chat_reading.waiting = None;
         self.pin_transcript_for_disclosure();
         let kinds = self.transcript_row_kinds.borrow();
         let row = kinds.iter().position(|candidate| *candidate == kind);
@@ -1048,13 +1049,26 @@ impl Waku {
                 self.preserve_boss_chat_row_spacing(key, Some(before), kind, padding);
             }
             let rows = self.transcript_row_kinds.borrow();
+            let list = self.active_transcript_rows();
+            let mut after_card = None;
             for (index, kind) in rows.iter().enumerate() {
                 if let TranscriptRowKind::BossChatContext(id) = kind
                     && previous.contains(id) != settled.contains(id)
                 {
+                    // A visible card can shrink above the passage even though
+                    // the list already holds the first visible row steady.
+                    if index >= top && after_card.is_none()
+                        && let Some(TranscriptRowKind::BossChatContext(next)
+                            | TranscriptRowKind::BossChatDeliverable(next)) = rows.get(index + 1)
+                        && let Some(bounds) = list.bounds_for_item(index + 1)
+                        && bounds.top() < list.viewport_bounds().bottom()
+                    {
+                        after_card = Some((*next, bounds.top() - list.viewport_bounds().top()));
+                    }
                     self.remeasure_transcript_rows(index..(index + 2).min(rows.len()));
                 }
             }
+            self.boss_ui.chat_reading.after_card = after_card;
         }
     }
 
@@ -1124,6 +1138,132 @@ impl Waku {
         self.boss_ui.chat_reading.opening_landing.map(|_| session_id)
     }
 
+    // GPUI's implicit end anchor follows even a same-row height change.
+    // Materialize the current offset while the old measurements still exist.
+    pub(super) fn hold_boss_viewport(&self) {
+        let rows = self.active_transcript_rows();
+        if self.transcript_scrollbar.is_grabbed() || rows.item_count() == 0
+            || self.boss_chat_row_positions.borrow().appearances.is_empty()
+        {
+            return;
+        }
+        pin_disclosure_rows(rows, self.boss_ui.chat_reading.space
+            + px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE));
+        if rows.logical_scroll_top().item_ix < rows.item_count() {
+            self.transcript_is_scrolled.set(true);
+            self.transcript_tail_recheck.set(false);
+        }
+    }
+
+    pub(super) fn place_boss_reply(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some(key) = self.transcript_boss_chat_key() else { return };
+        let Some(state) = self.boss_ui.states.get(&key) else { return };
+        let list = self.active_transcript_rows().clone();
+        let viewport = list.viewport_bounds();
+        let bottom = viewport.bottom() - px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
+        let height = bottom - viewport.top();
+        if height <= Pixels::ZERO { return; }
+        let reader = &mut self.boss_ui.chat_reading;
+        if reader.waiting.as_ref().is_some_and(|wait| !active
+            || self.transcript_selection.selection.borrow().is_dragging()
+            || !self.transcript_selection.selection.borrow().is_empty()
+            || self.transcript_scrollbar.is_grabbed()
+            || wait.scrollbar != self.transcript_scrollbar.input_revision()
+            || wait.wheel != self.transcript_last_wheel_scroll.get())
+        {
+            reader.waiting = None;
+        }
+        let tail = list.item_count().checked_sub(1).and_then(|i| list.bounds_for_item(i));
+        if reader.space > Pixels::ZERO && let Some(tail) = tail {
+            let remaining = (bottom - tail.bottom()).max(Pixels::ZERO);
+            if remaining < reader.space {
+                reader.space = remaining;
+                cx.notify();
+            }
+        }
+        if let Some((id, y)) = reader.after_card.take()
+            && reader.waiting.is_none()
+            && reader.wheel == self.transcript_last_wheel_scroll.get()
+            && reader.scrollbar_input_revision == self.transcript_scrollbar.input_revision()
+            && !self.transcript_scrollbar.is_grabbed()
+            && let Some(&index) = self.boss_chat_row_positions.borrow().appearances.get(&id)
+            && let Some(bounds) = list.bounds_for_item(index)
+        {
+            let delta = bounds.top() - viewport.top() - y;
+            if delta.abs() > px(0.5) {
+                let mut top = list.logical_scroll_top();
+                if top.item_ix == 0 && top.offset_in_item + delta < Pixels::ZERO {
+                    top.offset_in_item += delta;
+                    list.scroll_to(top);
+                } else {
+                    list.scroll_by(delta);
+                }
+                cx.notify();
+            }
+        }
+        let Some(wait) = &mut reader.waiting else { return };
+        let response = wait.response;
+        if response.is_none() && (wait.card_shown || !reader.request_turns.contains_key(&wait.prompt)) {
+            return;
+        }
+        let target = response.unwrap_or(wait.prompt);
+        let positions = self.boss_chat_row_positions.borrow();
+        let Some(&index) = positions.appearances.get(&target) else { return };
+        let Some(bounds) = list.bounds_for_item(index) else { return };
+        // Leave room for the gap and event heading above the first text line.
+        let heading = px(48.).min(height * 0.5);
+        let midpoint = viewport.top() + height * 0.5;
+        let overflow = bounds.bottom() - bottom;
+        let oversized = bounds.size.height > height;
+        let distance = if oversized {
+            bounds.top() - viewport.top()
+        } else if response.is_none() && overflow > Pixels::ZERO {
+            (bounds.bottom() - midpoint + heading).min(bounds.top() - viewport.top()).max(overflow)
+        } else if state.chat_timeline.live.contains(&target) {
+            (bounds.top() + heading - midpoint).max(Pixels::ZERO)
+        } else {
+            overflow
+        };
+        if response.is_some() || oversized {
+            reader.waiting = None;
+        } else {
+            wait.card_shown = true;
+        }
+        if distance > px(0.5) {
+            // Keep an explicit offset even in a short, bottom-aligned chat.
+            let mut top = list.logical_scroll_top();
+            if top.offset_in_item + distance < Pixels::ZERO {
+                top.offset_in_item += distance;
+                list.scroll_to(top);
+            } else {
+                list.scroll_by(distance);
+            }
+            reader.space = (bottom + distance - tail.map_or(bounds.bottom(), |b| b.bottom()))
+                .max(Pixels::ZERO);
+            self.transcript_is_scrolled.set(true);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn jump_to_next_boss_message(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.transcript_boss_chat_key() else { return };
+        let Some(state) = self.boss_ui.states.get(&key) else { return };
+        let Some(id) = self.boss_ui.chat_reading.next_below.get() else { return };
+        let positions = self.boss_chat_row_positions.borrow();
+        let Some(index) = self.boss_unread_group_start(&positions, state, id) else { return };
+        let Some(&target) = positions.appearances.get(&id) else { return };
+        let list = self.active_transcript_rows().clone();
+        let start = if list.bounds_for_item(index).zip(list.bounds_for_item(target))
+            .is_some_and(|(a, b)| b.top() - a.top() < list.viewport_bounds().size.height * 0.5)
+        { index } else { target };
+        self.boss_ui.chat_reading.waiting = None;
+        self.boss_ui.chat_reading.space = Pixels::ZERO;
+        self.transcript_is_scrolled.set(true);
+        self.transcript_tail_recheck.set(false);
+        list.scroll_to(ListOffset { item_ix: start, offset_in_item: Pixels::ZERO });
+        cx.notify();
+    }
+
     pub(super) fn update_boss_chat_reading(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.transcript_boss_chat_key() else {
             self.boss_ui.chat_reading = Default::default();
@@ -1131,6 +1271,7 @@ impl Waku {
             return;
         };
         self.index_boss_chat_rows();
+        self.sync_transcript_rows();
         let Some(session) = self.transcript_session() else { return; };
         let Some(state) = self.boss_ui.states.get(&key) else { return; };
         let session_id = session.id;
@@ -1157,13 +1298,14 @@ impl Waku {
         } else {
             logical.item_ix
         };
+        let reading_bottom = viewport.bottom() - px(transcript_view::TRANSCRIPT_SUGGESTION_CLEARANCE);
         let visible = {
             let rows = self.transcript_row_kinds.borrow();
             let range = if logical.item_ix >= list.item_count() {
                 wheel_range.clone().unwrap_or(0..0)
             } else {
                 let end = (top..list.item_count()).take_while(|&index| {
-                    list.bounds_for_item(index).is_some_and(|bounds| bounds.top() < viewport.bottom())
+                    list.bounds_for_item(index).is_some_and(|bounds| bounds.top() < reading_bottom - px(0.5))
                 }).last().map_or(top, |index| index + 1);
                 top..end
             };
@@ -1182,9 +1324,30 @@ impl Waku {
                 }
             })
         };
+        let next_below = if logical.item_ix >= list.item_count() { None } else {
+            let positions = self.boss_chat_row_positions.borrow();
+            let first = visible.as_ref().and_then(|v| reader.appearances.get(&v.first))
+                .copied().unwrap_or(0);
+            let rows = self.transcript_row_kinds.borrow();
+            reader.unread.range((first, Uuid::nil())..).find_map(|&(_, id)| {
+                let &index = positions.appearances.get(&id)?;
+                if index <= top { return None; }
+                // A gap or clipped heading at the bottom doesn't expose the reply.
+                let below = list.bounds_for_item(index).is_none_or(|bounds| {
+                    let gap = self.boss_chat_top_padding(key, Some(rows[index - 1]), rows[index]);
+                    bounds.top() + px(gap + 20.) > reading_bottom
+                });
+                below.then_some(id)
+            })
+        };
+        if reader.next_below.replace(next_below) != next_below {
+            cx.notify();
+        }
         let reading_changed = opening || moved || reader.revision != Some(revision);
         let old_marker = reader.marker;
-        let at_tail = !self.transcript_is_scrolled.get()
+        let at_tail = (!self.transcript_is_scrolled.get()
+            || (self.transcript_rests_at_tail_now() == Some(true) && next_below.is_none()
+                && (moved || reader.desired.is_none())))
             && !self.transcript_views.get(&session_id).is_some_and(|view| view.has_more_after)
             && reader.opening_landing.is_none();
         if !reading_changed && !(at_tail && !reader.unread.is_empty()) {
@@ -1237,9 +1400,6 @@ impl Waku {
         if old_marker != marker {
             self.boss_ui.chat_reading.marker = marker;
             self.sync_transcript_rows();
-            if at_tail {
-                self.pin_transcript_to_tail();
-            }
             cx.notify();
         }
     }
@@ -1985,16 +2145,6 @@ impl Waku {
             return;
         };
         let boss_chat = self.transcript_boss_chat_key().is_some();
-        // Check the viewport before the splice invalidates the old tail's
-        // bounds. A reader can be at the bottom with an explicit row offset.
-        let list = self.active_transcript_rows();
-        let follow_boss_tail = boss_chat
-            && !self.transcript_scrollbar.is_grabbed()
-            && (list.logical_scroll_top().item_ix == list.item_count()
-                || self
-                    .transcript_rests_at_tail_now()
-                    .or_else(|| list.is_scrolled_to_end())
-                    == Some(true));
         let start = range.start;
         self.transcript_rows.splice(range.clone(), new_count);
         if boss_chat {
@@ -2005,9 +2155,6 @@ impl Waku {
             if boss_chat {
                 update_chat_splice_measurements(&self.anchored_transcript_rows, start, new_count);
             }
-        }
-        if follow_boss_tail {
-            self.pin_transcript_to_tail();
         }
     }
 
@@ -2042,6 +2189,9 @@ impl Waku {
         if let Some(key) = self.transcript_boss_chat_key() {
             let fingerprint = self.scan_transcript_rows_fingerprint();
             if self.transcript_row_kinds_fingerprint.get() != Some(fingerprint) {
+                let initial = self.boss_chat_row_positions.borrow().appearances.is_empty()
+                    && !self.transcript_is_scrolled.get();
+                self.hold_boss_viewport();
                 let previous = self.transcript_row_kinds.borrow().clone();
                 let list = self.active_transcript_rows();
                 let old = list.logical_scroll_top();
@@ -2053,6 +2203,9 @@ impl Waku {
                     let next = self.transcript_row_kinds.borrow();
                     if let Some((range, inserted)) = transcript_row_splice(&previous, &next) {
                         self.splice_transcript_rows(Some((range, inserted)));
+                        if initial {
+                            self.pin_transcript_to_tail();
+                        }
                         if self.transcript_is_scrolled.get()
                             && let Some(anchor) = anchor
                             && let Some(index) = next.iter().position(|row| *row == anchor)

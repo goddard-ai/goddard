@@ -452,6 +452,19 @@ impl Waku {
             submission.queued_id.unwrap_or_else(Uuid::new_v4)
         };
         submission.queued_id = Some(id);
+        let local_chat = panel_request.is_none() && self.transcript_boss_chat_key() == Some(key);
+        let at_end = local_chat && !self.transcript_scrollbar.is_grabbed()
+            && (self.active_transcript_rows().item_count() == 0
+                || self.transcript_rests_at_tail_now().unwrap_or(!self.transcript_is_scrolled.get()));
+        if local_chat {
+            self.boss_ui.chat_reading.waiting = at_end.then(|| super::BossChatWait {
+                prompt: id,
+                response: None,
+                card_shown: false,
+                wheel: self.transcript_last_wheel_scroll.get(),
+                scrollbar: self.transcript_scrollbar.input_revision(),
+            });
+        }
         if let Some(preview) = submission.transcript_preview() {
             if panel_request.is_some() {
                 self.show_employee_prompt_preview(session, preview, cx);
@@ -469,6 +482,10 @@ impl Waku {
                 if !previews.iter().any(|message| message.message.id == id) {
                     previews.push(BossChatPreview { message: preview, reply });
                     self.refresh_runtime_submission_indicator(session, cx);
+                    if at_end {
+                        self.boss_ui.chat_reading.space = Pixels::ZERO;
+                        self.pin_transcript_to_tail();
+                    }
                 }
             }
         }
@@ -602,6 +619,9 @@ impl Waku {
                 }
                 this.refresh_runtime_submission_indicator(session, cx);
                 if let Some((message, retry)) = failure {
+                    if this.boss_ui.chat_reading.waiting.as_ref().is_some_and(|w| w.prompt == id) {
+                        this.boss_ui.chat_reading.waiting = None;
+                    }
                     if retry
                         && this
                             .boss_ui

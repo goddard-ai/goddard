@@ -1,1 +1,1 @@
-- Boss Chat stays at the bottom as you send or receive messages, and keeps your place when you scroll up to read earlier messages.
+- Boss Chat brings a new delegation and the start of its answer into view, then keeps your place as replies grow. Use New messages to jump to the first reply you missed.

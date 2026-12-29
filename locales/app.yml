@@ -8316,6 +8316,8 @@ boss.reply_original:
 boss.reply_original_unavailable:
   en: Original message unavailable
 
+boss.chat_new_messages:
+  en: New messages
 boss.chat_new_divider:
   en: New
 boss.chat_proposal:

@@ -471,9 +471,11 @@ impl Waku {
             let _ = entity.update(cx, |this, cx| {
                 this.load_transcript_history_at_top(cx);
                 this.load_transcript_navigation(cx);
+                let active = window.is_window_active();
+                this.place_boss_reply(active, cx);
                 // The transcript can still lay out at the tail while another
                 // app is active. A background frame isn't a read receipt.
-                if window.is_window_active() {
+                if active {
                     this.update_boss_chat_reading(cx);
                 } else {
                     this.send_boss_chat_viewport(None, cx);
@@ -572,7 +574,7 @@ impl Waku {
                 transcript_rests_at_tail(viewport_bottom, tail_bottom, end_space)
         {
             self.transcript_tail_recheck.set(false);
-            if rests_at_tail && !has_more_after {
+            if rests_at_tail && !has_more_after && self.transcript_boss_chat_key().is_none() {
                 self.pin_transcript_to_tail();
             }
         }
@@ -631,6 +633,40 @@ impl Waku {
         let status_marker_float = self.render_floating_status_markers(&transcript_rows, &theme, cx);
         let floating_chip_row_visible =
             status_marker_float.is_some() || self.action_suggestion_row_visible(cx);
+        let in_boss_chat = self.transcript_boss_chat_key().is_some();
+        let reading_space = if in_boss_chat { self.boss_ui.chat_reading.space } else { Pixels::ZERO };
+        let new_messages = (in_boss_chat && scroll_to_bottom_visible
+            && self.boss_ui.chat_reading.next_below.get().is_some())
+            .then(|| {
+                let focus = self.transcript_control_focus("boss-next-message", cx);
+                div()
+                    .id("boss-next-message")
+                    .track_focus(&focus)
+                    .tab_index(0)
+                    .h(px(32.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .rounded_full()
+                    .border(hairline())
+                    .border_color(theme.border_strong)
+                    .bg(theme.composer)
+                    .ui_text(TextRole::Compact)
+                    .text_color(theme.text)
+                    .focus_visible(|style| style.bg(theme.focus_highlight()))
+                    .hover(|style| style.bg(theme.raised))
+                    .child(tr!("boss.chat_new_messages"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.jump_to_next_boss_message(cx);
+                        cx.stop_propagation();
+                    }))
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                            this.jump_to_next_boss_message(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+            });
         let scroll_to_bottom = scroll_to_bottom_visible.then(|| {
             let focus = self.transcript_control_focus("transcript-scroll-to-bottom", cx);
             div()
@@ -645,6 +681,8 @@ impl Waku {
                 .w_full()
                 .flex()
                 .justify_center()
+                .gap(px(6.))
+                .children(new_messages)
                 .child(
                     div()
                         .id("transcript-scroll-to-bottom")
@@ -684,7 +722,13 @@ impl Waku {
             .relative()
             .key_context("Transcript")
             .track_focus(&transcript_focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| {
+                if matches!(event.keystroke.key.as_str(), "up" | "down" | "pageup" | "pagedown" | "home" | "end") {
+                    this.boss_ui.chat_reading.waiting = None;
+                }
+            }))
             .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, _| {
+                this.boss_ui.chat_reading.waiting = None;
                 if let Some(id) = this.transcript_session_id()
                     && let Some(view) = this.transcript_views.get_mut(&id)
                 {
@@ -694,6 +738,7 @@ impl Waku {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
+                    this.boss_ui.chat_reading.waiting = None;
                     window.focus(&this.transcript_focus, cx);
                 }),
             )
@@ -712,7 +757,7 @@ impl Waku {
                         .unwrap_or_else(|| div().into_any_element())
                 })
                 .size_full()
-                .pb(end_space),
+                .pb(end_space + reading_space),
             )
             // Rows dissolve into the column surface just above the composer
             // while more content waits below the fold.
@@ -1215,6 +1260,8 @@ impl Waku {
     }
 
     pub(super) fn scroll_transcript_to_bottom(&mut self, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading.waiting = None;
+        self.boss_ui.chat_reading.space = Pixels::ZERO;
         if let Some(session_id) = self.transcript_session_id()
             && let Some(view) = self.transcript_views.get_mut(&session_id)
         {
@@ -1781,6 +1828,7 @@ impl ConversationNavigationRail {
 
 impl Waku {
     pub(super) fn scroll_to_navigation_turn(&mut self, message_id: Uuid, cx: &mut Context<Self>) {
+        self.boss_ui.chat_reading.waiting = None;
         self.boss_ui.chat_reading.opening_landing = None;
         let target = self
             .navigation_turns()
