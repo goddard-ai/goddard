@@ -107,6 +107,7 @@ export function transcriptFilePath(target: string): string | null {
 export function transcriptWorkspaceFile(root: string, target: string) {
   const raw = target.trim()
   const path = transcriptFilePath(raw)
+  if (path && isWindowsWorkspacePath(path) && !isWindowsWorkspacePath(root)) return null
   const relative = path && relativePath(root, path)
   if (!relative) return null
   const position = /#L([1-9]\d*)(?:C([1-9]\d*))?$/.exec(raw) ??

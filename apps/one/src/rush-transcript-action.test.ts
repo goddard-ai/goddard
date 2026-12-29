@@ -80,3 +80,22 @@ test('Rush Run carries the original command once and never replays a missed sele
     expect(rewound.take(key, client, { ...task, history_generation: 8 }, '/work')).toBeNull()
   }
 })
+
+test('Rush file requests cannot cross a checkout or a remote client with an identical path', () => {
+  const { target, checkout, client, task, key } = fixture(true)
+  const action = {
+    kind: 'file' as const,
+    standalone: false,
+    target: { path: 'src/a.ts', source: 'worktree' as const, root: '/work' },
+  }
+  const pending = () => prepareRushAction(target, checkout, action)!
+  expect(pending().take(key, client, task, '/work')).toBe(action)
+  expect(pending().take(key, { connected: true } as WakuClient, task, '/work')).toBeNull()
+  expect(pending().take(key, client, task, '/other')).toBeNull()
+  expect(
+    prepareRushAction(target, checkout, {
+      ...action,
+      target: { ...action.target, root: '/different' },
+    }),
+  ).toBeNull()
+})

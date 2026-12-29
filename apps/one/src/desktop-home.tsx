@@ -96,7 +96,7 @@ import {
   readRemoteDesktopSelection, writeRemoteDesktopSelection, type RemoteDesktopSelection,
 } from './desktop-task-selection'
 import { taskNotificationTarget } from './task-notification-target'
-import { transcriptFilePath, transcriptStandaloneFile, transcriptWorkspaceFile } from './file-finder-links'
+import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
 import { useAppEvent, useWindow } from 'one/desktop'
@@ -2759,6 +2759,21 @@ function DesktopWorkspace() {
     remoteFinderClient && remoteFinderVisit && remoteFinderCurrent(remoteWorkspace,
       remoteRow.target.hostId, remoteRow.target.sessionId, remoteRow.target.identity,
       remoteFinderClient, remoteTaskFileScope.key, remoteFinderVisit))
+  function openTranscriptFile(file: TranscriptFileLink) {
+    const { target, standalone } = file
+    if (remoteSelected) {
+      openRemoteWorkspaceFile(target, standalone ? target.root : undefined)
+      return
+    }
+    if (!selectedTask || !connectedClient || connectedClientRef.current !== connectedClient ||
+        selectedTaskRef.current?.id !== selectedTask.id) return
+    if (standalone) workspaceTreeState(daemonIdentity, selectedTask.id, target.root).setVisible(false)
+    setFileToOpen({
+      id: crypto.randomUUID(), taskId: selectedTask.id, cwd: target.root,
+      daemon: daemonIdentity, standalone, target,
+    })
+    openFilesPanel(pageScope, standalone ? undefined : 'link')
+  }
   function openRemoteWorkspaceFile(target: GitFileTarget, standaloneRoot?: string, finder = false) {
     if (!remoteFinderClient || !remoteTaskFileScope || !remoteFinderCurrentVisit()) return
     const owner = remoteRow?.target ?? (activeRemoteDraft && {
@@ -6742,6 +6757,7 @@ function DesktopWorkspace() {
     const action = rushAction.pending.take(rushSelection, panelClient, panelTask, panelCwd)
     if (!action || !panelTask || !panelClient || !panelCwd) return
     if (action.kind === 'review') return openTaskReview(action.request)
+    if (action.kind === 'file') return openTranscriptFile(action)
     if (remoteSelected) {
       if (panelIdentity && remoteRow?.target.identity === panelIdentity && !panelTask.boss_managed)
         remoteDock(panelIdentity, panelTask.id, panelCwd).runCommand(action.command)
@@ -6817,6 +6833,14 @@ function DesktopWorkspace() {
       recovery={host ? { workspace: remoteWorkspace!, identity: host.identity, hostId: host.hostId } : { flow: rewindFlow }}
       checkout={checkout}
       checkpoints={host ? catalogs!.followUps.checkpointsFor(host.hostId, host.identity) : checkpoints}
+      localFiles={!host && daemonConfig.kind === 'unconfigured'}
+      visitLink={async link => {
+        if (!current() || !link.taskId || rushVisit.signal.aborted) return false
+        if (!host) return !!(await openDesktopTaskLink(link, rushVisit.signal))
+        const linked = rushCatalog()?.sessions.find(item => item.id === link.taskId)
+        if (!linked) return false
+        return openRemoteTask(remoteTaskVisit(host.hostId, host.identity, linked), link.messageId, rushVisit.signal)
+      }}
       canRun={host ? !task.boss_managed : daemonConfig.kind === 'unconfigured'}
       transcriptAction={action => {
         const pending = prepareRushAction(rushTarget, checkout, action)
@@ -7986,21 +8010,7 @@ function DesktopWorkspace() {
             onSubmittedPrompt={recordRemotePrompt}
             openPastedTextPanel={openPastedTextPanel}
             capturePasteAdvance={capturePasteAdvance}
-            onWorkspaceFileLink={(url, resolvedReference) => {
-              const scope = remoteTaskFileScope
-              if (!scope || scope.baseRef !== undefined) return false
-              const workspaceFile = transcriptWorkspaceFile(scope.cwd, url)
-              const standalone = !workspaceFile && resolvedReference && transcriptStandaloneFile(url, false)
-              const file = workspaceFile || standalone
-              if (!file) return false
-              openRemoteWorkspaceFile({
-                path: file.path,
-                root: standalone ? standalone.root : scope.cwd,
-                source: 'worktree',
-                position: file.position && { ...file.position, id: crypto.randomUUID() },
-              }, standalone ? standalone.root : undefined)
-              return true
-            }}
+            onWorkspaceFileLink={openTranscriptFile}
             onFinderDraft={setRemoteDraftFinder}
             compact={compactTarget()}
             onLand={landFromComposer}
@@ -8528,50 +8538,11 @@ function DesktopWorkspace() {
                 })
                 return
               }
-              const file = gitCwd && transcriptWorkspaceFile(gitCwd, target)
-              if (gitCwd && file) {
-                setFileToOpen({
-                  id: crypto.randomUUID(),
-                  taskId: selectedTask.id,
-                  cwd: gitCwd,
-                  daemon: daemonIdentity,
-                  target: {
-                    path: file.path,
-                    root: gitCwd,
-                    source: 'worktree',
-                    position: file.position && { ...file.position, id: crypto.randomUUID() },
-                  },
-                })
-                openFilesPanel(pageScope, 'link')
-                return
-              }
-              const document = (resolvedReference || daemonConfig.kind === 'unconfigured') &&
-                transcriptStandaloneFile(target, !resolvedReference)
-              if (document) {
-                workspaceTreeState(daemonIdentity, selectedTask.id, document.root).setVisible(false)
-                setFileToOpen({
-                  id: crypto.randomUUID(),
-                  taskId: selectedTask.id,
-                  cwd: document.root,
-                  daemon: daemonIdentity,
-                  standalone: true,
-                  target: {
-                    path: document.path,
-                    root: document.root,
-                    source: 'worktree',
-                    position: document.position && { ...document.position, id: crypto.randomUUID() },
-                  },
-                })
-                openFilesPanel()
-                return
-              }
-              const path = transcriptFilePath(target)
-              if (path) {
-                if (daemonConfig.kind === 'unconfigured' && path.startsWith('/')) {
-                  revealWorkspacePath(path)
-                } else {
-                  setWorkspaceError('This file is on the daemon host.')
-                }
+              const file = transcriptFileLink(gitCwd, target, daemonConfig.kind === 'unconfigured', resolvedReference)
+              if (file.kind === 'file') return openTranscriptFile(file)
+              if (file.kind === 'reveal') return revealWorkspacePath(file.path)
+              if (file.kind === 'blocked') {
+                setWorkspaceError('This file is on the daemon host.')
                 return
               }
               void One.Linking.open(target).catch(console.error)

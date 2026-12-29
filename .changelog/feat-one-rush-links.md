@@ -1,0 +1,1 @@
+- Rush now opens linked tasks, messages, and files on their original host and preserves line numbers and Markdown headings.

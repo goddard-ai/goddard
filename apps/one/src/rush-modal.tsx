@@ -1,4 +1,8 @@
 import { useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { One } from 'one'
+import { transcriptFileLink } from './transcript-file-link'
+import { transcriptTaskLink } from './transcript-task-link'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { Dialog, Tooltip } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
@@ -59,6 +63,8 @@ export function RushModal({
   taskCurrent,
   forkOwner,
   transcriptAction,
+  localFiles,
+  visitLink,
   canRun,
   checkpoints,
   reviewLanding,
@@ -86,6 +92,8 @@ export function RushModal({
   taskCurrent: () => boolean
   forkOwner: RushForkOwner
   transcriptAction: (action: RushTranscriptAction) => void
+  localFiles: boolean
+  visitLink: (link: NonNullable<ReturnType<typeof transcriptTaskLink>>) => Promise<boolean>
   canRun: boolean
   checkpoints: Parameters<typeof useTranscriptCheckpoint>[0]
   reviewLanding: () => void
@@ -238,6 +246,33 @@ export function RushModal({
     ? JSON.stringify([checkout.target.daemon, checkout.target.cwd])
     : null
   const currentTask = () => valid() && taskCurrent()
+  async function openLink(url: string, resolved?: boolean) {
+    if (!currentTask()) return
+    setNotice('')
+    const link = transcriptTaskLink(url)
+    if (link) {
+      try {
+        if (await visitLink(link)) dismiss()
+        else if (currentTask()) setNotice(desktopText(locale, 'errors.task_link_unknown'))
+      } catch {
+        if (currentTask()) setNotice('Could not open the linked task.')
+      }
+      return
+    }
+    const file = transcriptFileLink(checkout?.target.cwd, url, localFiles, resolved)
+    if (file.kind === 'external') {
+      void One.Linking.open(url).catch(() => {
+        if (currentTask()) setNotice('Could not open the link.')
+      })
+    } else if (file.kind === 'reveal') revealWorkspacePath(file.path)
+    else if (file.kind === 'file' && checkout?.current()) transcriptAction(file)
+    else
+      setNotice(
+        remote
+          ? 'This file is on the remote host outside the task workspace.'
+          : 'This file is on the daemon host.',
+      )
+  }
   const fork = useRushFork(target, forkOwner, scope, currentTask, checkout, dismiss)
   const gitOwner = useRemoteGitOwner(key, scope)
   const reminder = useContext(CommitReminder)
@@ -342,6 +377,9 @@ export function RushModal({
           )}
           {data ? (
             <RemoteRewindTranscript
+              onLinkPress={openLink}
+              reportTasks={directory.sessions}
+              revealLocalAttachments={localFiles}
               referencePath={checkout?.target.cwd}
               pendingCheckpointTurn={checkpoint.pendingTurn}
               capturedCheckpoint={checkpoint.captured}

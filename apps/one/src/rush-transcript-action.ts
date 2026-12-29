@@ -1,9 +1,11 @@
 import type { AgentSession, CustomCommand, Message, WakuClient } from '@waku/client'
+import type { TranscriptFileLink } from './transcript-file-link'
 import type { RushTarget } from './rush-attention'
 import type { rushCheckout } from './rush-checkout'
 import { matchesTaskReview, type TurnReviewRequest } from './workspace-review-data'
 
 export type RushTranscriptAction =
+  | TranscriptFileLink
   | { kind: 'review'; request: TurnReviewRequest }
   | { kind: 'run'; command: CustomCommand; code: string; message: Message }
 
@@ -18,6 +20,7 @@ export function prepareRushAction(
     !checkout ||
     !client.connected ||
     !checkout.current() ||
+    (action.kind === 'file' && !action.standalone && action.target.root !== checkout.target.cwd) ||
     (action.kind === 'review' &&
       !matchesTaskReview(action.request, client, checkout.target.cwd, task.id))
   )

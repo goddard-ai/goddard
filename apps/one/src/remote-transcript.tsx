@@ -10,7 +10,7 @@ import { landCandidate } from './land-suggestion'
 import type { TaskPanel } from './task-panel'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { One } from 'one'
-import { transcriptFilePath } from './file-finder-links'
+import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { transcriptTaskLink } from './transcript-task-link'
 import { RemoteRewindTranscript } from './remote-rewind-transcript'
 import { RemoteSessionComposer } from './remote-submission-recovery'
@@ -149,7 +149,7 @@ export function RemoteTranscript({
   closeFind: () => void
   resetFind: () => void
   positionNamespace: string | null
-  onWorkspaceFileLink: (target: string, resolvedReference?: boolean) => boolean
+  onWorkspaceFileLink: (file: TranscriptFileLink) => void
   pullControl?: import('react').ReactNode
   onWork(runtimeId:string,item:WorkItem):void
   onEnvironmentCommit(checkout: string, taskId: string): void
@@ -619,9 +619,11 @@ export function RemoteTranscript({
               if (!current()) return
               const link = transcriptTaskLink(target)
               if (!link) {
-                if (onWorkspaceFileLink(target, resolvedReference)) {
+                const file = transcriptFileLink(git?.target.cwd, target, false, resolvedReference)
+                if (file.kind === 'file' && git?.current()) {
                   setTaskLinkError(null)
-                } else if (transcriptFilePath(target) || /^file:/i.test(target.trim())) {
+                  onWorkspaceFileLink(file)
+                } else if (file.kind !== 'external') {
                   setTaskLinkError('This file is on the remote host outside the task workspace.')
                 } else {
                   void One.Linking.open(target).catch(console.error)
