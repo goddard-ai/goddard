@@ -188,6 +188,8 @@ const keys = [
   'command_palette.run_script_worktree_placeholder',
   'command_palette.loading_worktrees',
   'daemon.phase_connecting',
+  'daemon.qa_branch_title',
+  'daemon.qa_branch_description',
   'sidebar.show_more',
   'sidebar.show_dormant',
   'sidebar.options',

@@ -964,6 +964,16 @@
     "ja": "適用",
     "zh-CN": "应用"
   },
+  "daemon.qa_branch_title": {
+    "en": "QA branch",
+    "ja": "QA ブランチ",
+    "zh-CN": "QA 分支"
+  },
+  "daemon.qa_branch_description": {
+    "en": "The branch the Projects page's Review tab reads proposed commits from — rejections push reverts onto it. Defaults to qa when empty.",
+    "ja": "プロジェクトページの「レビュー」タブが提案コミットを読み取るブランチ — 却下するとこのブランチにリバートがプッシュされます。空の場合は qa が使われます。",
+    "zh-CN": "项目页面“审查”标签读取提议提交的分支 — 拒绝操作会向它推送回退提交。留空时默认为 qa。"
+  },
   "experiments.git_panel_title": {
     "en": "Git panel",
     "ja": "Git パネル",

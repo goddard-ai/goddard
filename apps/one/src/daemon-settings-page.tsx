@@ -59,7 +59,7 @@ import { friendsExperiment } from './friend-settings'
 import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage, useFriendSettings } from './friend-settings-page'
-import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCard, type DaemonSwitch } from './daemon-settings'
+import { reviewBranchCard, reviewBranchWriter, matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCard, type DaemonSwitch } from './daemon-settings'
 import { gitCard, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
@@ -72,6 +72,7 @@ const appBuild = buildLabel(
 const warningKey = 'goddard.one.experiments-warning.v1'
 
 type SwitchValues = Record<DaemonSwitch, boolean> & {
+  reviewBranch: string
   coding: CodingValues
   inference: InferenceValues
   jev: JevValues
@@ -87,6 +88,34 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
   const generation = useRef(0)
   const broadcasts = useRef(0)
   const busy = useRef(false)
+  const writingBranch = useRef(false)
+  const writer = useMemo(() => client && reviewBranchWriter(client), [client])
+  const [branchDraft, setBranchDraft] = useState<string | null>(null)
+  const [branchFailed, setBranchFailed] = useState(false)
+  async function changeBranch(text: string) {
+    if (!writer || values?.owner !== client || (busy.current && !writingBranch.current)) return
+    const request = ++generation.current
+    busy.current = true
+    setPending(true)
+    writingBranch.current = true
+    setBranchDraft(text)
+    setBranchFailed(false)
+    try {
+      const reviewBranch = await writer(text)
+      if (generation.current === request) {
+        setValues(previous => previous && { ...previous, reviewBranch })
+        setBranchDraft(null)
+      }
+    } catch {
+      if (generation.current === request) setBranchFailed(true)
+    } finally {
+      if (generation.current === request) {
+        writingBranch.current = false
+        busy.current = false
+        setPending(false)
+      }
+    }
+  }
   async function update(field?: DaemonSwitch | ComputerEdit | JevEdit | InferenceEdit | CodingEdit) {
     if (!client || busy.current) return
     const request = ++generation.current
@@ -151,6 +180,7 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
   function publish(settings: DaemonSettings) {
     setValues({
       owner: client,
+      reviewBranch: settings.qa_branch,
       coding: codingValues(settings),
       inference: inferenceValues(settings),
       jev: jevValues(settings),
@@ -166,6 +196,8 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
   }
   useEffect(() => {
     setValues(null)
+    setBranchDraft(null)
+    setBranchFailed(false)
     setPending(false)
     setFailed(null)
     const unsubscribe = client?.subscribeSettings((settings) => {
@@ -175,11 +207,12 @@ function useDaemonSwitches(client: WakuClient | null, onDisabled: (disabled: Cod
     void update()
     return () => {
       unsubscribe?.()
+      writingBranch.current = false
       busy.current = false
       generation.current++
     }
   }, [client])
-  return { inferenceRevision, values: values?.owner === client ? values : null, pending, failed, update }
+  return { branchDraft, branchFailed, changeBranch, writingBranch: writingBranch.current, inferenceRevision, values: values?.owner === client ? values : null, pending, failed, update }
 }
 
 function SettingsSwitch({ switches, field }: {
@@ -411,6 +444,10 @@ export function DaemonSettingsPage({
   useEffect(() => () => staged.clear(), [staged])
   const locale = useContext(DesktopLanguage)
   const sessionCards = sessionExperiments(query, acknowledged, locale)
+  const branchCard = reviewBranchCard(locale)
+  const branchInput = useRef<HTMLInputElement>(null)
+  const branchVisible = acknowledged && matchesExperiment(query, 'Git & review', branchCard)
+  const branchText = switches.branchDraft ?? switches.values?.reviewBranch ?? ''
   const gitCards = gitExperiments(query, acknowledged, locale)
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
@@ -423,7 +460,7 @@ export function DaemonSettingsPage({
   )
   const friendsVisible = friendsEnabled && (pairing.visible || Object.values(friends.rows).some(Boolean) ||
     'sync alerts'.includes(query.trim().toLowerCase()) || alerts.some(alert => matchesSyncAlert(alert, query)))
-  const experimentsVisible = friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
+  const experimentsVisible = branchVisible || friendsCard || !query.trim() || sessionCards.length > 0 || gitCards.length > 0
   const computer = switches.values?.computer_use_experiment_enabled ? switches.values.computer : null
   const computerGroups = computer ? computerResults(query, !external) : []
   const computerVisible = computerGroups.length > 0
@@ -845,9 +882,10 @@ export function DaemonSettingsPage({
         </div>,
       )
     const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
+    const showBranch = branchVisible && belongs(branchCard, 'Git & review')
     const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
     const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
-    if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showFriends))
+    if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showBranch || showFriends))
       add(
         'experiments',
         source,
@@ -893,7 +931,7 @@ export function DaemonSettingsPage({
                   </div>
                 </section>
               )}
-              {reviewRows.length > 0 && (
+              {(reviewRows.length > 0 || showBranch) && (
                 <section className={styles.group}>
                   <h2 className={styles.groupTitle}>Git &amp; review</h2>
                   <div className={styles.cards}>
@@ -921,6 +959,28 @@ export function DaemonSettingsPage({
                         />
                       )
                     })}
+                    {showBranch && (
+                      <SwitchCard
+                        label={branchCard.label}
+                        description={branchCard.description}
+                        icon={<GitActionIcon name="branch" size={16} />}
+                        control={false}
+                        retry={switches.branchFailed ? () => void switches.changeBranch(branchText)
+                          : switches.failed === 'load' ? () => void switches.update() : undefined}
+                        error={desktopText(locale, 'common.retry')}
+                      >
+                        <Input
+                          className={styles.syncBranches}
+                          aria-label={branchCard.label}
+                          placeholder={branchCard.placeholder}
+                          ref={branchInput}
+                          onFocus={() => branchInput.current?.select()}
+                          disabled={!switches.values || (switches.pending && !switches.writingBranch)}
+                          value={branchText}
+                          onValueChange={text => void switches.changeBranch(text)}
+                        />
+                      </SwitchCard>
+                    )}
                   </div>
                 </section>
               )}

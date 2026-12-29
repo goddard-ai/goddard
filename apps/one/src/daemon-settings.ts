@@ -214,3 +214,47 @@ export function daemonResults(
       key: group === editor ? 'daemon' : 'daemon-' + group.source,
     }))
 }
+
+export function reviewBranchCard(locale: DesktopLocale) {
+  // The legacy strings still name the old default, but the daemon targets dev.
+  return {
+    label: desktopText(locale, 'daemon.qa_branch_title'),
+    description: desktopText(locale, 'daemon.qa_branch_description').replace(/\bqa\b/, 'dev'),
+    placeholder: 'dev',
+  }
+}
+
+// Keep the last edit even if the user leaves Settings mid-save. Each writer
+// belongs to one daemon, and reads its full settings again before each write.
+export function reviewBranchWriter(client: WakuClient) {
+  let next: string | undefined
+  let saving: Promise<string> | undefined
+  async function drain() {
+    let branch = ''
+    while (next !== undefined) {
+      branch = next
+      next = undefined
+      try {
+        const response = await client.request({ type: 'getSettings' })
+        if (response.type !== 'settings') throw new Error('Daemon settings unavailable.')
+        if (next !== undefined || response.settings.qa_branch === branch) continue
+        const result = await client.request({
+          type: 'updateSettings',
+          settings: { ...response.settings, qa_branch: branch },
+        })
+        if (result.type !== 'ack') throw new Error('Could not save review branch.')
+      } catch (error) {
+        if (next === undefined) {
+          saving = undefined
+          throw error
+        }
+      }
+    }
+    saving = undefined
+    return branch
+  }
+  return (value: string) => {
+    next = value.trim()
+    return (saving ??= Promise.resolve().then(drain))
+  }
+}

@@ -8,6 +8,8 @@ import {
   daemonSections,
   daemonResults,
   daemonSwitch,
+  reviewBranchCard,
+  reviewBranchWriter,
   experimentsAcknowledged,
   sessionExperiments,
   gitExperiments,
@@ -230,4 +232,44 @@ test('Projects page access is independent of GitHub browsing and worktree manage
   saveGitOverride('desktop', 'githubBrowser', true, storage)
   expect(readGitOverrides('desktop', storage)).toEqual({ projectsPage: false, githubBrowser: true })
   expect(readGitOverrides('other', storage)).toEqual({})
+})
+
+test('review branch hints follow the daemon default across locales', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    expect(reviewBranchCard(locale).description).toContain('dev')
+    expect(reviewBranchCard(locale).placeholder).toBe('dev')
+  }
+})
+
+test('review branch edits coalesce while saving and preserve intervening settings', async () => {
+  const writes: unknown[] = []
+  let save!: ReturnType<typeof reviewBranchWriter>
+  save = reviewBranchWriter({
+    async request(command: { type: string; settings?: unknown }) {
+      if (command.type === 'getSettings')
+        return { type: 'settings', settings: { qa_branch: 'dev', future: writes.length } }
+      writes.push(command.settings)
+      if (writes.length === 1) {
+        void save('qa/n')
+        void save(' qa/next ')
+      }
+      return { type: 'ack' }
+    },
+  } as unknown as WakuClient)
+  expect(await save('qa')).toBe('qa/next')
+  expect(writes).toEqual([{ qa_branch: 'qa', future: 0 }, { qa_branch: 'qa/next', future: 1 }])
+})
+
+test('review branch writer can retry a failed clear and skips unchanged writes', async () => {
+  let writes = 0
+  const save = reviewBranchWriter({
+    async request(command: { type: string }) {
+      if (command.type === 'getSettings') return { type: 'settings', settings: { qa_branch: 'dev' } }
+      return { type: ++writes === 1 ? 'error' : 'ack' }
+    },
+  } as unknown as WakuClient)
+  expect(await save(' dev ')).toBe('dev')
+  await expect(save('')).rejects.toThrow()
+  expect(await save('  ')).toBe('')
+  expect(writes).toBe(2)
 })
