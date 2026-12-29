@@ -1,0 +1,1 @@
+- Boss Chat shows Decision cards when Boss explicitly publishes a consequential choice with a short summary. Routine directions stay in the employee transcript.

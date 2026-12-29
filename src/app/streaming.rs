@@ -1401,7 +1401,12 @@ impl Waku {
                 }
                 let private_research = self.state.sessions.iter().find(|session| session.id == session_id)
                     .is_some_and(|session| session.internal_research);
-                let task_notification = (!private_research
+                let quiet_coordination = success
+                    && !self.turn_has_assistant_message(session_id)
+                    && self.state.sessions.iter().find(|session| session.id == session_id)
+                        .is_some_and(AgentSession::active_turn_has_boss_action);
+                let task_notification = (!quiet_coordination
+                    && !private_research
                     && self.state.notify_turn_finished
                     && cx.active_window().is_none())
                 .then(|| {
@@ -1426,7 +1431,7 @@ impl Waku {
                     } else {
                         SessionStatus::Failed
                     };
-                    if needs_fallback && !(success && session.active_turn_has_boss_action()) {
+                    if needs_fallback && !quiet_coordination {
                         let kind = if success {
                             TranscriptNoticeStatus::Completed
                         } else {

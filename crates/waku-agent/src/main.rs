@@ -478,7 +478,7 @@ fn leaf_schema(path: &str) -> serde_json::Value {
             "goddard-agent boss employee access June#42 --mode ask".to_owned(),
         ),
         "boss prompt" => (
-            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--delivery":{"enum":["interrupt","queue","steer"],"default":"interrupt"}}),
+            json!({"EMPLOYEE_ID":{"positional":true,"required":true,"type":"UUID, number or Name#number"},"--text|--file":{"required":true,"exactlyOne":true,"type":"raw UTF-8 prompt"},"--delivery":{"enum":["interrupt","queue","steer"],"default":"interrupt"},"--decision-summary":{"type":"concise public summary of a consequential Actor blocker decision","optional":true}}),
             json!({"json":"BossResult::Saved after accepting immediate Boss delivery (queue is normalized) or admission pending capacity"}),
             "goddard-agent boss prompt EMPLOYEE_ID --file followup.md".to_owned(),
         ),
@@ -1950,10 +1950,10 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
             })?)
         }
         "steer" | "prompt" => {
-            let (pos, opts) = flags(args, &["file", "text", "delivery"], true)?;
+            let (pos, opts) = flags(args, &["file", "text", "delivery", "decision-summary"], true)?;
             if pos.len() != 1 {
                 bail!(
-                    "usage: goddard-agent boss prompt EMPLOYEE_ID [--delivery interrupt|queue|steer] (--text TEXT|--file PATH|-)"
+                    "usage: goddard-agent boss prompt EMPLOYEE_ID [--decision-summary SUMMARY] [--delivery interrupt|queue|steer] (--text TEXT|--file PATH|-)"
                 );
             }
             let prompt = raw_input(&opts)?;
@@ -1968,7 +1968,7 @@ fn boss_everyday(action: &str, args: Vec<String>) -> anyhow::Result<()> {
                 bail!("--delivery must be interrupt, queue, or steer");
             }
             let op = serde_json::from_value(
-                json!({"type":"control","sessionId":employee::id(&pos[0])?,"action":{"type":"prompt","prompt":prompt,"delivery":delivery}}),
+                json!({"type":"control","sessionId":employee::id(&pos[0])?,"action":{"type":"prompt","prompt":prompt,"delivery":delivery,"decisionSummary":opts.get("decision-summary")}}),
             )?;
             print_boss(boss_request(op)?)
         }

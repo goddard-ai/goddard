@@ -99,6 +99,7 @@ fn employee_composer_bypasses_soft_hard_and_zero_model_caps_once() {
                     BossOperation::Control {
                         session_id: employee,
                         action: EmployeeControl::Prompt {
+                            decision_summary: None,
                             prompt: "normal follow-up".into(),
                             delivery: None,
                         },

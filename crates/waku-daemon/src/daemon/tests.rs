@@ -8353,6 +8353,7 @@ fn a_supervisor_prompt_resurrects_an_expired_employee() {
             BossOperation::Control {
                 session_id: employee_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "One more check".into(),
                     delivery: Some(AgentPromptDelivery::Interrupt),
                 },
@@ -9347,6 +9348,7 @@ fn boss_summon_adopts_a_finished_employees_worktree() {
         BossOperation::Control {
             session_id: dead_id,
             action: EmployeeControl::Prompt {
+                decision_summary: None,
                 prompt: "keep going".into(),
                 delivery: Some(AgentPromptDelivery::Interrupt),
             },
@@ -11482,6 +11484,7 @@ fn start_now_dispatches_a_queued_ticket_through_burst_headroom() {
             BossOperation::Control {
                 session_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "parked follow-up".into(),
                     delivery: None,
                 },
@@ -12528,6 +12531,7 @@ fn queued_employees_take_prompts_and_expire_without_claims() {
         )
     };
     control(EmployeeControl::Prompt {
+        decision_summary: None,
         prompt: "also check the migrations".into(),
         delivery: Some(AgentPromptDelivery::Queue),
     })
@@ -12539,6 +12543,7 @@ fn queued_employees_take_prompts_and_expire_without_claims() {
     );
     assert!(
         control(EmployeeControl::Steer {
+            decision_summary: None,
             prompt: "nope".into(),
             job_title: None,
         })
@@ -14505,6 +14510,7 @@ fn an_expired_employees_prompt_requeues_for_admission() {
             BossOperation::Control {
                 session_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "try again".into(),
                     delivery: Some(AgentPromptDelivery::Interrupt),
                 },
@@ -15228,6 +15234,7 @@ fn a_redirecting_steer_retitles_the_resumed_employee() {
         )
     };
     control(EmployeeControl::Steer {
+        decision_summary: None,
         prompt: "redirect: review the patch instead".into(),
         job_title: Some("Patch review".into()),
     })
@@ -15243,6 +15250,7 @@ fn a_redirecting_steer_retitles_the_resumed_employee() {
     // Expire it again and steer without a title — the label stays.
     control(EmployeeControl::Stop).unwrap();
     control(EmployeeControl::Steer {
+        decision_summary: None,
         prompt: "one more pass".into(),
         job_title: None,
     })
@@ -15255,6 +15263,7 @@ fn a_redirecting_steer_retitles_the_resumed_employee() {
     control(EmployeeControl::Stop).unwrap();
     assert!(
         control(EmployeeControl::Steer {
+            decision_summary: None,
             prompt: "bad retitle".into(),
             job_title: Some("   ".into()),
         })
@@ -15390,6 +15399,7 @@ fn queued_tickets_survive_restart_with_their_goals() {
             BossOperation::Control {
                 session_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "queued follow-up".into(),
                     delivery: Some(AgentPromptDelivery::Interrupt),
                 },
@@ -15993,6 +16003,7 @@ fn employee_dispatch_is_silent_and_batches_queued_resumption() {
                 BossOperation::Control {
                     session_id,
                     action: EmployeeControl::Prompt {
+                        decision_summary: None,
                         prompt: prompt.into(),
                         delivery: Some(AgentPromptDelivery::Queue),
                     },
@@ -17947,6 +17958,7 @@ fn a_prompt_to_an_idle_employee_starts_a_turn() {
                 BossOperation::Control {
                     session_id: employee_id,
                     action: EmployeeControl::Prompt {
+                        decision_summary: None,
                         prompt: text.into(),
                         delivery: Some(AgentPromptDelivery::Queue),
                     },
@@ -17973,6 +17985,99 @@ fn a_prompt_to_an_idle_employee_starts_a_turn() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+#[test]
+fn boss_decision_requires_opt_in_and_accepted_actor_delivery() {
+    use crate::model::{Message, MessageRole, ReportTrigger, ReportTriggerKind, TranscriptNotice};
+    use waku_protocol::boss::{BossOperation, EmployeeControl, EmployeeGoal};
+
+    for finished in [false, true] {
+        for summary in [None, Some("Keep the existing release format.")] {
+            let root = std::env::temp_dir().join(format!("boss-decision-{}", Uuid::new_v4()));
+            let (backend, boss, actor, _, child) = employee_finish_fixture(&root);
+            backend
+                .boss
+                .set_employee_goal(actor, EmployeeGoal::Actor)
+                .unwrap();
+            if finished {
+                backend
+                    .finish_boss_employee(
+                        actor,
+                        false,
+                        waku_protocol::boss::EmployeeSettle::TurnFinished,
+                    )
+                    .unwrap();
+            }
+            let blocker = "Which release format should we use?";
+            backend
+                .boss
+                .set_employee_blocker(actor, blocker.into())
+                .unwrap();
+            let kind = if finished {
+                ReportTriggerKind::FinishedWithBlocker
+            } else {
+                ReportTriggerKind::Blocker
+            };
+            let trigger = ReportTrigger::new(&backend.boss.employee(actor).unwrap(), kind);
+            {
+                let mut state = backend.task_state.lock();
+                let session = state.session_mut(boss).unwrap();
+                backend.task_store.hydrate(session).unwrap();
+                let turn = session.begin_turn("Resolve the release format");
+                let mut report = Message::new_for_turn(MessageRole::User, blocker, turn);
+                report.hidden = true;
+                report.report_trigger = Some(trigger);
+                session.messages.push(report);
+                state.mark_session_dirty(boss);
+                backend.task_store.save(&mut state).unwrap();
+            }
+            let instruction = "Use the existing release format and rerun the validation suite.";
+            let deliver = |delivery| {
+                backend.handle_boss_operation(
+                    Some(boss),
+                    BossOperation::Control {
+                        session_id: actor,
+                        action: EmployeeControl::Prompt {
+                            prompt: instruction.into(),
+                            delivery,
+                            decision_summary: summary.map(str::to_owned),
+                        },
+                    },
+                    &EventSink::detached(),
+                )
+            };
+            let cards = || {
+                let mut state = backend.task_state.lock();
+                let session = state.session_mut(boss).unwrap();
+                backend.task_store.hydrate(session).unwrap();
+                session.messages.iter()
+                    .filter(|message| matches!(message.notice, Some(TranscriptNotice::BossDecision { employee, .. }) if employee == actor))
+                    .map(|message| message.content.clone())
+                    .collect::<Vec<_>>()
+            };
+            if !finished {
+                assert!(deliver(Some(AgentPromptDelivery::Steer)).is_err());
+                assert!(cards().is_empty());
+                backend
+                    .agent
+                    .note_driver_event(actor, &DriverEvent::TurnStarted);
+            }
+            deliver(None).unwrap();
+            assert_eq!(cards(), summary.into_iter().collect::<Vec<_>>(), "finished={finished}");
+            if !finished {
+                assert!(child.steers.lock()[0].contains(instruction));
+                backend
+                    .boss
+                    .set_employee_blocker(actor, blocker.into())
+                    .unwrap();
+                deliver(None).unwrap();
+                assert_eq!(cards(), summary.into_iter().collect::<Vec<_>>(), "finished={finished}");
+            }
+            drop(backend);
+            std::fs::remove_dir_all(root).unwrap();
+        }
+    }
+}
+
 /// Boss default and explicit queue delivery both steer the running turn.
 #[test]
 fn a_supervisor_prompt_steers_the_running_turn() {
@@ -17991,6 +18096,7 @@ fn a_supervisor_prompt_steers_the_running_turn() {
             BossOperation::Control {
                 session_id: employee_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "redirect".into(),
                     delivery,
                 },
@@ -18034,6 +18140,7 @@ fn a_supervisor_prompt_steers_the_running_turn() {
             BossOperation::Control {
                 session_id: employee_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "human followup".into(),
                     delivery: Some(AgentPromptDelivery::Queue),
                 },
@@ -18110,6 +18217,7 @@ fn a_queued_prompt_survives_expiry_and_drains_before_the_revive_prompt() {
             BossOperation::Control {
                 session_id: employee_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "revive prompt".into(),
                     delivery: Some(AgentPromptDelivery::Interrupt),
                 },
@@ -18177,6 +18285,7 @@ fn a_revived_employee_prompt_reaches_session_subscribers() {
             BossOperation::Control {
                 session_id: employee_id,
                 action: EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "revive prompt".into(),
                     delivery: Some(AgentPromptDelivery::Interrupt),
                 },
@@ -21913,6 +22022,7 @@ fn chain_local_direct_prompt_resume_dispatches_at_live_head() {
             BossOperation::Control {
                 session_id: first,
                 action: waku_protocol::boss::EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "continue".into(),
                     delivery: None,
                 },
@@ -22824,6 +22934,7 @@ fn chain_employees_keep_reports_quiet_and_allow_direct_resume() {
             BossOperation::Control {
                 session_id: employee.session_id,
                 action: waku_protocol::boss::EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: "autonomous retry".into(),
                     delivery: None,
                 },
@@ -23712,6 +23823,7 @@ fn boss_prompt_cancels_unsupported_provider_and_preserves_durable_correction() {
                 BossOperation::Control {
                     session_id: employee,
                     action: EmployeeControl::Prompt {
+                        decision_summary: None,
                         prompt: "correct immediately".into(),
                         delivery: Some(AgentPromptDelivery::Queue),
                     },

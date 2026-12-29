@@ -4477,6 +4477,10 @@ pub enum EmployeeControl {
         #[serde(default)]
         #[ts(optional)]
         delivery: Option<crate::protocol::AgentPromptDelivery>,
+        /// Short public summary of a consequential decision resolving the current Actor blocker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        decision_summary: Option<String>,
     },
     Steer {
         prompt: String,
@@ -4487,6 +4491,10 @@ pub enum EmployeeControl {
         #[serde(default)]
         #[ts(optional)]
         job_title: Option<String>,
+        /// Short public summary of a consequential decision resolving the current Actor blocker.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        decision_summary: Option<String>,
     },
     /// Apply a catalog-listed provider/model selection as one atomic
     /// reconfigure: a turn in flight is interrupted — recorded as an

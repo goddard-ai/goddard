@@ -123,7 +123,7 @@ impl WakuBackend {
                     // in-flight grant; everything else retries against
                     // a settled state.
                     return match action {
-                        EmployeeControl::Prompt { prompt, delivery } => {
+                        EmployeeControl::Prompt { prompt, delivery, .. } => {
                             if prompt.trim().is_empty() {
                                 bail!("employee prompts cannot be empty");
                             }
@@ -244,8 +244,11 @@ impl WakuBackend {
             // fold into, so it becomes the next queued prompt. Stop
             // remains live-only.
             let decision = match &action {
-                EmployeeControl::Prompt { prompt, .. } | EmployeeControl::Steer { prompt, .. } => {
-                    self.actor_blocker_decision(caller, session_id, prompt)?
+                EmployeeControl::Prompt { decision_summary: Some(summary), .. }
+                | EmployeeControl::Steer { decision_summary: Some(summary), .. } => {
+                    let summary = summary.trim();
+                    anyhow::ensure!(!summary.is_empty(), "decision summary cannot be empty");
+                    self.actor_blocker_decision(caller, session_id, summary)?
                 }
                 _ => None,
             };
@@ -297,7 +300,7 @@ impl WakuBackend {
             }
             self.boss.require_active(session_id)?;
             match action {
-                EmployeeControl::Prompt { prompt, delivery } => {
+                EmployeeControl::Prompt { prompt, delivery, .. } => {
                     if prompt.trim().is_empty() {
                         bail!("employee prompts cannot be empty");
                     }
@@ -329,7 +332,7 @@ impl WakuBackend {
                         }
                     }
                 }
-                EmployeeControl::Steer { prompt, job_title } => {
+                EmployeeControl::Steer { prompt, job_title, .. } => {
                     if prompt.trim().is_empty() {
                         bail!("employee prompts cannot be empty");
                     }
@@ -519,7 +522,7 @@ impl WakuBackend {
         &self,
         caller: Option<Uuid>,
         employee: Uuid,
-        instruction: &str,
+        summary: &str,
     ) -> anyhow::Result<Option<(Uuid, crate::model::Message)>> {
         use crate::model::{Message, MessageRole, ReportTriggerKind, TranscriptNotice};
         let Some(boss) = caller.filter(|id| self.boss.is_boss_principal(*id)) else {
@@ -557,7 +560,7 @@ impl WakuBackend {
                     )
             });
         Ok(trigger.map(|trigger| {
-            let mut message = Message::new_for_turn(MessageRole::System, instruction, turn);
+            let mut message = Message::new_for_turn(MessageRole::System, summary, turn);
             message.id = Uuid::from_u128(trigger.event_id.as_u128() ^ 2);
             message.notice = Some(TranscriptNotice::BossDecision { employee, blocker });
             (boss, message)

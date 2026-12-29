@@ -2532,7 +2532,7 @@ impl WakuBackend {
         let _owner = lifecycle.lock();
         match action {
             EmployeeControl::SetAccess { .. } => unreachable!("handled before queue dispatch"),
-            EmployeeControl::Prompt { prompt, delivery } => {
+            EmployeeControl::Prompt { prompt, delivery, .. } => {
                 if prompt.trim().is_empty() {
                     bail!("employee prompts cannot be empty");
                 }

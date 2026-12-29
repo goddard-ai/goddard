@@ -3445,7 +3445,10 @@ impl AgentSession {
                 .take_while(|message| message.turn_id.is_none() || message.turn_id == Some(turn))
                 .any(|message| {
                     message.turn_id == Some(turn)
-                        && matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                        && (matches!(message.notice, Some(TranscriptNotice::BossDecision { .. }))
+                            || message.report_trigger.as_ref().is_some_and(|trigger| {
+                                matches!(trigger.kind, ReportTriggerKind::Blocker | ReportTriggerKind::FinishedWithBlocker)
+                            }))
                 })
     }
 
@@ -3726,7 +3729,7 @@ pub enum TranscriptNotice {
         project: String,
         outcome: Option<String>,
     },
-    /// An instruction that Boss sent in response to an Actor's blocker.
+    /// A public summary of a consequential decision Boss sent in response to an Actor's blocker.
     BossDecision { employee: Uuid, blocker: String },
     /// The workspace's commits were landed on `base` — rebase-or-merge
     /// integration plus a base fast-forward. `commits` is newest-first and

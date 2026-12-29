@@ -210,7 +210,10 @@ fn purpose(path: &str) -> &str {
         "boss inspect" => {
             "Read an employee by handle, number or UUID. Use --full for the saved record or --turn N for evidence."
         }
-        "boss steer" | "boss prompt" | "prompt" => {
+        "boss steer" | "boss prompt" => {
+            "Send an employee instruction. Use --decision-summary SUMMARY to publish a consequential choice resolving the current Actor blocker."
+        }
+        "prompt" => {
             "Send work or a correction with explicit delivery semantics."
         }
         "boss transcript" | "read" => "Read retained transcript turns without starting work.",

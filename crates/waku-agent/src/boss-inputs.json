@@ -1714,6 +1714,9 @@
             },
             "delivery": {
               "$ref": "#/definitions/AgentPromptDelivery"
+            },
+            "decisionSummary": {
+              "type": "string"
             }
           },
           "required": [
@@ -1732,6 +1735,9 @@
               "type": "string"
             },
             "jobTitle": {
+              "type": "string"
+            },
+            "decisionSummary": {
               "type": "string"
             }
           },

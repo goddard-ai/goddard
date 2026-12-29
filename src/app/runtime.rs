@@ -253,6 +253,7 @@ pub(super) fn expired_employee_operation(
     Some(waku_client::boss::BossOperation::Control {
         session_id,
         action: waku_client::boss::EmployeeControl::Prompt {
+            decision_summary: None,
             prompt,
             delivery: None,
         },
@@ -8118,6 +8119,7 @@ impl Waku {
                 operation: waku_client::boss::BossOperation::Control {
                     session_id,
                     action: waku_client::boss::EmployeeControl::Prompt {
+                        decision_summary: None,
                         prompt,
                         delivery: Some(delivery),
                     },
@@ -9630,6 +9632,7 @@ impl Waku {
             let operation = waku_client::boss::BossOperation::Control {
                 session_id,
                 action: waku_client::boss::EmployeeControl::Prompt {
+                    decision_summary: None,
                     prompt: submission.prompt.clone(),
                     delivery: Some(waku_client::AgentPromptDelivery::Queue),
                 },

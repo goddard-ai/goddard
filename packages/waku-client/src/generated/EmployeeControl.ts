@@ -16,14 +16,22 @@ export type EmployeeControl = { "type": "setAccess", mode: RuntimeMode, } | { "t
  * dispatching employee takes the prompt into its launch
  * envelope either way — there is no turn to interrupt yet.
  */
-delivery?: AgentPromptDelivery, } | { "type": "steer", prompt: string,
+delivery?: AgentPromptDelivery,
+/**
+ * Short public summary of a consequential decision resolving the current Actor blocker.
+ */
+decisionSummary?: string, } | { "type": "steer", prompt: string,
 /**
  * Retitles the job when the steer redirects the assignment —
  * bookkeeping on the roster record only: it queues no prompt,
  * wakes nothing, and writes no transcript entry. Omitted leaves
  * the title unchanged.
  */
-jobTitle?: string, } | { "type": "setModel", provider: ProviderKind, model: string, reasoningEffort: string | null, } | { "type": "setPermissions", permissions: PermissionOverrides, } | { "type": "setWorkspace", workspace: AgentWorkspace,
+jobTitle?: string,
+/**
+ * Short public summary of a consequential decision resolving the current Actor blocker.
+ */
+decisionSummary?: string, } | { "type": "setModel", provider: ProviderKind, model: string, reasoningEffort: string | null, } | { "type": "setPermissions", permissions: PermissionOverrides, } | { "type": "setWorkspace", workspace: AgentWorkspace,
 /**
  * The ref the new worktree detaches at; required when `workspace`
  * is `worktree`, ignored for `local`.
