@@ -1405,7 +1405,16 @@ impl Waku {
                     && !self.turn_has_assistant_message(session_id)
                     && self.state.sessions.iter().find(|session| session.id == session_id)
                         .is_some_and(AgentSession::active_turn_has_boss_action);
+                let boss_assignment = success && self.boss_ui.states.values().any(|state| {
+                    state.employees.iter().any(|employee| {
+                        employee.session_id == session_id
+                            && employee.assignment.is_some()
+                    }) && state.chat_requests.iter().any(|request| {
+                        request.employees.contains(&session_id)
+                    })
+                });
                 let task_notification = (!quiet_coordination
+                    && !boss_assignment
                     && !private_research
                     && self.state.notify_turn_finished
                     && cx.active_window().is_none())

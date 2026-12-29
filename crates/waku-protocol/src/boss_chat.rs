@@ -289,6 +289,11 @@ pub enum EventContent {
     Deliverable { deliverable_id: Uuid },
 }
 
+/// The user result and the private report are independent deliveries.
+pub fn assignment_completion_event_id(report: Uuid) -> Uuid {
+    Uuid::from_u128(report.as_u128() ^ 0x41535349_474e_0000_0000_434f4d504c45)
+}
+
 /// Explicit user action submitted as a reply to the proposal's appearance.
 pub const APPROVE_PROPOSAL: &str = "I approve this proposal. Proceed with the work described in the quoted proposal.";
 

@@ -467,11 +467,13 @@ impl Waku {
         // Use this frame's completed layout, including the first open and
         // resizes, so short windows fill without waiting for a scroll gesture.
         let entity = cx.entity().downgrade();
-        window.on_next_frame(move |_, cx| {
+        window.on_next_frame(move |window, cx| {
             let _ = entity.update(cx, |this, cx| {
                 this.load_transcript_history_at_top(cx);
                 this.load_transcript_navigation(cx);
-                this.update_boss_chat_reading(cx);
+                if window.is_window_active() {
+                    this.update_boss_chat_reading(cx);
+                }
             });
         });
         self.retire_fading_working_indicator(cx);
@@ -6762,16 +6764,14 @@ impl Waku {
                     theme.text_secondary,
                 )
             }
-            EventContent::Outcome { .. } => (
-                "icons/check.svg",
-                tr!("boss.chat_completed"),
-                theme.success,
-            ),
-            _ => (
-                "icons/circle-check.svg",
-                tr!("boss.chat_completed"),
-                theme.success,
-            ),
+            EventContent::Outcome { .. } => {
+                background = theme.success.opacity(0.12);
+                ("icons/check.svg", tr!("boss.chat_completed"), theme.success)
+            }
+            _ => {
+                background = theme.success.opacity(0.12);
+                ("icons/circle-check.svg", tr!("boss.chat_completed"), theme.success)
+            }
         };
         let mut context =
             self.boss_chat_event_context(state, event.project_id, event.outcome_id, event.task_id);

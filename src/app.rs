@@ -6740,6 +6740,7 @@ impl Waku {
                         this.maybe_voice_brief(session_id, cx);
                     }
                 } else {
+                    this.send_boss_chat_viewport(None, cx);
                     this.sidebar_shortcuts_window_deactivated(cx);
                     // The chord's release events may never arrive across a
                     // deactivation — the hold ends here instead.

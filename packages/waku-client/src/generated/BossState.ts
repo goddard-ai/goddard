@@ -67,8 +67,7 @@ personaDefaults: PersonaDefaultsState,
  * The consolidated persona-defaults upgrade notice awaiting delivery
  * into the boss's next natural turn.
  */
-personaDefaultNotice?: PersonaDefaultNotice | null, sessionId: string | null,
-personas: Array<BossPersona>, employees: Array<BossEmployee>,
+personaDefaultNotice?: PersonaDefaultNotice | null, sessionId: string | null, personas: Array<BossPersona>, employees: Array<BossEmployee>,
 /**
  * Retired identities remain available for revival until their name is
  * assigned to another employee. They are not part of the visible roster.
