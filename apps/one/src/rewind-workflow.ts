@@ -69,12 +69,29 @@ function validTarget(value: unknown, taskId: string): value is RewindTarget {
   )
 }
 
+// Daemon serialization can reorder keys and omit absent optional fields.
+// Preserve the order of the attachments themselves and every chip value.
+export function rewindAttachmentIdentity(attachments: readonly MessageAttachment[]) {
+  return JSON.stringify(
+    attachments.map((item) => [
+      item.path,
+      item.mention,
+      item.name,
+      item.is_dir,
+      item.is_image,
+      item.blob_reference ?? null,
+      item.pasted_text_preview ?? null,
+      item.session_id ?? null,
+    ]),
+  )
+}
+
 export function rewindMessageVersion(message: AgentSession['messages'][number]): string {
   return JSON.stringify([
     message.content,
     message.display_content ?? null,
     message.atoms ?? [],
-    message.attachments ?? [],
+    rewindAttachmentIdentity(message.attachments ?? []),
   ])
 }
 
@@ -102,20 +119,7 @@ export async function inspectRewindReplacement(
   ]
     .filter(Boolean)
     .join(' ')
-  const attachmentIdentity = (attachments: MessageAttachment[]) =>
-    JSON.stringify(
-      attachments.map((item) => [
-        item.path,
-        item.mention,
-        item.name,
-        item.is_dir,
-        item.is_image,
-        item.blob_reference ?? null,
-        item.pasted_text_preview ?? null,
-        item.session_id ?? null,
-      ]),
-    )
-  const expectedAttachments = attachmentIdentity(pending.attachments)
+  const expectedAttachments = rewindAttachmentIdentity(pending.attachments)
   return response.session.messages.some(
     (message) =>
       message.id === messageId &&
@@ -123,7 +127,7 @@ export async function inspectRewindReplacement(
       message.role === 'user' &&
       !message.hidden &&
       message.content === expectedContent &&
-      attachmentIdentity(message.attachments ?? []) === expectedAttachments,
+      rewindAttachmentIdentity(message.attachments ?? []) === expectedAttachments,
   )
     ? 'recorded'
     : 'not-observed'

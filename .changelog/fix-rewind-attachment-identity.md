@@ -1,0 +1,1 @@
+- Fixed rewind recovery treating an unchanged attachment as a different file after reloading a task.

@@ -45,6 +45,16 @@ test('recovery preserves attachments, refuses to overwrite a draft, and can retr
   expect(drafts.drafts.task?.draft.attachments).toEqual(pending.attachments)
   fail = false
   expect(await restoreRewindDraft(drafts, task, pending)).toBe(true)
+  const { name, ...fields } = pending.attachments[0]!
+  const reloaded = {
+    ...pending,
+    attachments: [{ name, ...fields, blob_reference: null }],
+  }
+  expect(await restoreRewindDraft(drafts, task, reloaded)).toBe(true)
+  await expect(restoreRewindDraft(drafts, task, {
+    ...pending,
+    attachments: [{ ...pending.attachments[0]!, blob_reference: 'other-file' }],
+  })).rejects.toThrow('Clear the composer')
   expect(JSON.parse(JSON.stringify(saved))).toMatchObject([
     { draft: { text: pending.prompt, attachments: pending.attachments } },
   ])

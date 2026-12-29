@@ -1,6 +1,6 @@
 import type { AgentSession } from '@waku/client'
 import type { createComposerDraftStore } from './composer-draft-store'
-import type { PendingRewind } from './rewind-workflow'
+import { rewindAttachmentIdentity, type PendingRewind } from './rewind-workflow'
 
 export function rewindDraftNotice(saved: boolean) {
   return saved
@@ -15,10 +15,11 @@ export async function restoreRewindDraft(
   pending: PendingRewind,
 ): Promise<boolean> {
   if (pending.target.taskId !== task.id) throw new Error('The saved edit belongs to another task.')
+  const expected = rewindAttachmentIdentity(pending.attachments)
   const existing = drafts.drafts[task.id]?.draft
   const matches =
     existing?.text === pending.prompt &&
-    JSON.stringify(existing.attachments ?? []) === JSON.stringify(pending.attachments) &&
+    rewindAttachmentIdentity(existing.attachments ?? []) === expected &&
     !existing.annotations?.length
   if (
     !matches &&
@@ -33,7 +34,7 @@ export async function restoreRewindDraft(
   const current = drafts.drafts[task.id]?.draft
   if (
     current?.text !== pending.prompt ||
-    JSON.stringify(current?.attachments ?? []) !== JSON.stringify(pending.attachments) ||
+    rewindAttachmentIdentity(current?.attachments ?? []) !== expected ||
     current?.annotations?.length
   )
     throw new Error(

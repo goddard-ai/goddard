@@ -1,7 +1,7 @@
 import { equal, ok, rejects } from 'node:assert/strict'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { WakuClient } from '@waku/client'
+import type { AgentSession, WakuClient } from '@waku/client'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { composerDraftTarget } from '../src/composer-drafts'
 import { activateLocalDraft, firstPromptStarted, newTask, prepareNewTask } from '../src/new-task'
@@ -9,6 +9,9 @@ import { startRemoteTask } from '../src/remote-new-task'
 import { remoteSubmission, type PendingSubmission } from '../src/remote-submission'
 import { addProject } from '../src/projects'
 import { createQueueSaveJournal } from '../src/queue-save-journal'
+import { inspectMessageRewind } from '../src/rewind-preflight'
+import { createRewindWorkflow, inspectRewindReplacement, rewindMessageVersion } from '../src/rewind-workflow'
+import { watchRewindReplacement } from '../src/use-rewind-replacement'
 import { PromptDeliveryUncertainError, sendPrompt } from '../src/send-prompt'
 
 export async function configurePeer(
@@ -138,6 +141,123 @@ export async function checkFirstPrompt(
       cwd = checkout.path
     }
     await verifySinglePrompt(cwd, prepared.text)
+  }
+}
+
+// Lose only the acknowledgement of an accepted replacement, then reopen
+// the journal against a restarted daemon. The provider must see one turn.
+export async function checkRewindPrompt(
+  client: WakuClient,
+  directory: string,
+  repository: string,
+  storage: Storage,
+  git: (cwd: string, ...args: string[]) => string,
+) {
+  const peer = new URL('./fixtures/replacement-peer.py', import.meta.url)
+  const { binary } = await configurePeer(client, directory, peer)
+  const project = await addProject(client, repository)
+  const cwd = join(directory, 'replacement-worktree')
+  const branch = 'replacement'
+  git(repository, 'worktree', 'add', '-b', branch, cwd, 'main')
+  const attachment = {
+    path: join(cwd, 'staged.txt'), name: 'staged.txt', mention: 'staged.txt',
+    is_dir: false, is_image: false,
+  }
+  const prepared = prepareNewTask(newTask(project.id), 'Original question', [attachment]).task
+  const task: AgentSession = {
+    ...prepared,
+    status: 'idle',
+    turns: prepared.turns.map((turn) => ({ ...turn, status: 'completed' })),
+    workspace: { kind: 'worktree', path: cwd, name: branch, branch, baseBranch: 'main' },
+  }
+  const saved = await client.request({
+    type: 'saveTaskState', projects: [], sessions: [task], liveSessionIds: [task.id], sessionTails: [],
+  })
+  equal(saved.type, 'taskStateSaved')
+  const message = task.messages[0]!
+  const target = {
+    taskId: task.id, messageId: message.id, turnId: task.turns[0]!.id,
+    turnCount: 1, historyGeneration: task.history_generation ?? 0, cwd,
+  }
+  const start = await client.request({
+    type: 'workspace',
+    operation: {
+      type: 'captureTurnStart', cwd, session_id: task.id,
+      turn_count: 1, history_generation: target.historyGeneration,
+    },
+  })
+  ok(start.type === 'workspace' && start.result.type === 'ack')
+  const file = join(cwd, 'unstaged.txt')
+  await writeFile(file, 'unwanted change\n')
+  const prompt = 'Review the restored checkout'
+  let lost = false
+  const interrupted = {
+    async request(...args: Parameters<WakuClient['request']>) {
+      const [command] = args
+      if (command.type === 'start') equal(command.options.binary, binary)
+      const response = await client.request(...args)
+      if (command.type === 'rewindReplacementPrompt' && response.type === 'ack') {
+        lost = true
+        throw new Error('Simulated lost replacement acknowledgement')
+      }
+      return response
+    },
+  } as WakuClient
+  const flow = createRewindWorkflow(storage, cwd)
+  const reviewed = await inspectMessageRewind(client, target)
+  equal(rewindMessageVersion(reviewed.message), rewindMessageVersion(message))
+  const execute = () => flow.execute(
+    client, target, prompt, rewindMessageVersion(reviewed.message),
+    async (session, text, attachments, identity, assertReady) => {
+      await sendPrompt(interrupted, session, text, async () => {}, undefined, undefined,
+        attachments, true, identity, undefined, assertReady)
+    },
+  )
+  const result = await execute()
+  ok(lost && result.kind === 'uncertain' && result.phase === 'sending', JSON.stringify(result))
+  await rejects(execute(), /already pending/)
+  const receipt = flow.pending(task.id)
+  ok(receipt?.replacement)
+  equal(await inspectRewindReplacement(client, receipt), 'recorded')
+  const deadline = Date.now() + 10000
+  while (true) {
+    const reply = await client.request({ type: 'hydrateSession', sessionId: task.id })
+    ok(reply.type === 'session' && reply.session)
+    if (reply.session.turns[0]?.id === receipt.replacement.turnId &&
+        reply.session.turns[0].status === 'completed') break
+    if (Date.now() > deadline)
+      throw new Error('Replacement did not complete: ' + reply.session.turns[0]?.status)
+    await Bun.sleep(50)
+  }
+
+  return async (reader: WakuClient) => {
+    const recovery = createRewindWorkflow(storage, cwd)
+    const pending = recovery.pending(task.id)
+    ok(pending?.replacement)
+    const observed = Promise.withResolvers<void>()
+    const stop = watchRewindReplacement(reader, recovery, pending, ({ recorded, error }) => {
+      if (error) observed.reject(new Error(error))
+      if (recorded) observed.resolve()
+    })
+    const timeout = setTimeout(() => observed.reject(new Error('Replacement was not recognized.')), 5000)
+    try {
+      await observed.promise
+      const reply = await reader.request({ type: 'hydrateSession', sessionId: task.id })
+      ok(reply.type === 'session' && reply.session)
+      equal(reply.session.turns.length, 1)
+      equal(reply.session.turns[0]?.id, pending.replacement.turnId)
+      equal(reply.session.messages.filter(row => row.role === 'user').length, 1)
+      equal(await readFile(file, 'utf8'), 'original\n')
+      const replacement = reply.session.messages.find(row => row.id === pending.replacement?.messageId)
+      equal(replacement?.display_content, prompt)
+      equal(replacement?.attachments?.[0]?.path, attachment.path)
+      await verifySinglePrompt(cwd, prompt + ' @staged.txt')
+      recovery.clearAfterInspection(task.id, pending)
+      equal(recovery.pending(task.id), null)
+    } finally {
+      clearTimeout(timeout)
+      stop()
+    }
   }
 }
 
