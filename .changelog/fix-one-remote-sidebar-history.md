@@ -1,0 +1,1 @@
+- One now limits remote project groups to 16 live tasks initially, reveals more in batches of 30, and opens the group containing a selected task. Pinned tasks stay in Pinned after a sweep.

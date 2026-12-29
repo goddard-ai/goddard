@@ -315,7 +315,8 @@ import { useTaskArchive } from './use-task-archive'
 import { TaskToast } from './task-toast'
 import { createAttentionNavigation } from './attention-navigation'
 import { ModelOptions } from './model-options'
-import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
+import { sidebarProjectWindow, revealNextProjectPage, type ProjectReveals } from './sidebar-project-window'
+import { remoteProjectGroups, remoteProjectWindows, visibleRemoteProjects } from './remote-sidebar-groups'
 import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 import { remoteAttention } from './remote-attention'
 import { remoteDateGroups } from './remote-date-groups'
@@ -578,9 +579,7 @@ function DesktopWorkspace() {
   const dormantCollapsed = collapsedGroups.has('dormant')
   const [olderExpanded, setOlderExpanded] = useState({ pinned: false, dormant: false })
   const revealedSelection = useRef<string | null>(null)
-  const [projectReveals, setProjectReveals] = useState<
-    Record<string, { live: number; dormant: number }>
-  >({})
+  const [projectReveals, setProjectReveals] = useState<ProjectReveals>({})
   const [sidebarNow, setSidebarNow] = useState(() => Date.now())
   const attentionNavigation = useMemo(createAttentionNavigation, [])
   const [taskToast, setTaskToast] = useState<{
@@ -1247,9 +1246,11 @@ function DesktopWorkspace() {
     return disposeFonts
   }, [])
 
+  const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
   useEffect(() => {
     setSidebarNow(Date.now())
   }, [
+    allRemoteRows,
     taskState,
     sidebarOrdering,
     desktopPreferences.sidebarDayStartHour,
@@ -1259,7 +1260,7 @@ function DesktopWorkspace() {
   useEffect(() => {
     const now = Date.now()
     let delay = sidebarNextUpdateDelay(
-      taskState?.sessions ?? [],
+      [...(taskState?.sessions ?? []), ...allRemoteRows.map(row => row.task as AgentSession)],
       now,
       desktopPreferences.sidebarDayStartHour,
       sidebarOrdering,
@@ -1285,6 +1286,7 @@ function DesktopWorkspace() {
     sidebarNow,
     terminals,
     taskState,
+    allRemoteRows,
     sidebarOrdering,
     desktopPreferences.sidebarDayStartHour,
     desktopPreferences.dormantAfterDays,
@@ -2237,7 +2239,7 @@ function DesktopWorkspace() {
       (task) =>
         !managedIds.has(task.id) && sidebarTaskVisible(task) &&
         inFocusedProject(task) &&
-        isDormant(task) &&
+        task.pinned_at == null && isDormant(task) &&
         !draftTasks[task.id],
     )
     .sort(
@@ -2250,7 +2252,6 @@ function DesktopWorkspace() {
         !managedIds.has(task.id) && sidebarTaskVisible(task) &&
         inFocusedProject(task) &&
         task.pinned_at != null &&
-        !isDormant(task) &&
         !draftTasks[task.id],
     )
     .sort((left, right) => sidebarTaskTimestamp(right) - sidebarTaskTimestamp(left))
@@ -2270,8 +2271,6 @@ function DesktopWorkspace() {
   )
   const orderRelated = (tasks: readonly AgentSession[]) =>
     sidebarOrderRelated(tasks, desktopPreferences.sidebarGroupRelatedTasks)
-  const pinnedTasks = orderRelated(pinnedFold.tasks)
-  const dormantTasks = orderRelated(dormantFold.tasks)
   const dateTasks = [...(taskState?.sessions ?? [])]
     .filter(
       (task) =>
@@ -2312,14 +2311,13 @@ function DesktopWorkspace() {
     ),
   }))
 
-  const allRemoteRows = useRemoteRows(remoteWorkspace?.catalogs)
   const remoteRows = useMemo(() => focusedProject ? [] : allRemoteRows, [focusedProject, allRemoteRows])
   const switchRemotes = useRemoteTaskSwitch(remoteWorkspace, allRemoteRows)
   const switchTasks = useMemo(() => [
     ...(taskState?.sessions ?? []), ...switchRemotes.tasks,
   ], [taskState?.sessions, switchRemotes.tasks])
   const switchTargets = useRef<typeof switchRemotes.targets>(new Map())
-  const remoteProjects = useMemo(
+  const allRemoteProjects = useMemo(
     () => sidebarGrouping === 'project' && remoteWorkspace && !focusedProject
       ? remoteProjectGroups(
           remoteRows.filter(({target}) => !managedRemoteIds.has(JSON.stringify([target.hostId, target.sessionId]))),
@@ -2327,6 +2325,14 @@ function DesktopWorkspace() {
         )
       : [],
     [sidebarGrouping, remoteWorkspace, focusedProject, remoteRows, sidebarOrdering, projectName, managedRemoteIds],
+  )
+  const remoteProjects = useMemo(
+    () => remoteProjectWindows(
+      allRemoteProjects, Math.floor(sidebarNow / 1000), desktopPreferences.dormantAfterDays,
+      desktopPreferences.sidebarGroupRelatedTasks, projectReveals,
+    ),
+    [allRemoteProjects, sidebarNow, desktopPreferences.dormantAfterDays,
+      desktopPreferences.sidebarGroupRelatedTasks, projectReveals],
   )
   const remoteDates = useMemo(
     () => remoteDateGroups(remoteRows, sidebarNow, desktopPreferences.sidebarDayStartHour,
@@ -2420,7 +2426,7 @@ function DesktopWorkspace() {
       if (group === 'pinned' || group === 'dormant')
         setOlderExpanded((current) => ({ ...current, [group]: false }))
       const key = group.startsWith('project:') ? group.slice(8) : group
-      if (group.startsWith('project:') || group === 'projectless')
+      if (group.startsWith('project:') || group.startsWith('remote:') || group === 'projectless')
         setProjectReveals((current) => {
           const next = { ...current }
           delete next[key]
@@ -2430,32 +2436,26 @@ function DesktopWorkspace() {
   }
 
   function projectRows(key: string, tasks: readonly AgentSession[]) {
-    const candidates = tasks.filter(
-      (task) => !draftTasks[task.id] && (task.pinned_at == null || isDormant(task)),
+    return sidebarProjectWindow(
+      tasks.filter(task => !draftTasks[task.id]), Math.floor(sidebarNow / 1000),
+      desktopPreferences.dormantAfterDays, desktopPreferences.sidebarGroupRelatedTasks,
+      projectReveals[key],
     )
-    const live = orderRelated(candidates.filter((task) => !isDormant(task)))
-    const dormant = candidates.filter(isDormant)
-    const reveal = projectReveals[key] ?? { live: 0, dormant: 0 }
-    const shownLive = live.slice(0, 16 + reveal.live)
-    const shownDormant = orderRelated(dormant.slice(0, reveal.dormant))
-    return {
-      tasks: [...shownLive, ...shownDormant],
-      next:
-        shownLive.length < live.length
-          ? 'live'
-          : shownDormant.length < dormant.length
-            ? 'dormant'
-            : null,
-    } as const
   }
 
   const projectlessGroup = projectRows('projectless', projectlessTasks)
 
-  function revealProjectTasks(key: string, kind: 'live' | 'dormant') {
-    setProjectReveals((current) => {
-      const previous = current[key] ?? { live: 0, dormant: 0 }
-      return { ...current, [key]: { ...previous, [kind]: previous[kind] + 30 } }
-    })
+  function renderProjectFold(key: string, next: 'live' | 'dormant' | null) {
+    if (!next) return null
+    return (
+      <button
+        type="button"
+        className={styles.foldButton}
+        onClick={() => setProjectReveals(current => revealNextProjectPage(current, key, next))}
+      >
+        {desktopText(desktopPreferences.locale, next === 'live' ? 'sidebar.show_more' : 'sidebar.show_dormant')}
+      </button>
+    )
   }
 
   useEffect(() => {
@@ -2475,61 +2475,53 @@ function DesktopWorkspace() {
   }, [olderExpanded])
 
   useEffect(() => {
-    if (!selectedTaskId) {
+    const id = remoteSelected ?? selectedTaskId
+    if (!id) {
       revealedSelection.current = null
       return
     }
-    const selection = `${sidebarGrouping}:${selectedTaskId}`
+    const selection = JSON.stringify([sidebarGrouping, remoteSelected, selectedTaskId])
     if (revealedSelection.current === selection) return
     revealedSelection.current = null
-    if (draftTasks[selectedTaskId]) return
-    const selected = taskState?.sessions.find((task) => task.id === selectedTaskId)
+    const remote = remoteSelected ? remoteDates.targets.get(remoteSelected) : undefined
+    if (remoteSelected && !remote) return
+    if (!remote && draftTasks[id]) return
+    const selected = remote ? remote.task as AgentSession : taskState?.sessions.find(task => task.id === id)
     if (!selected || !sidebarTaskVisible(selected)) return
-    if (sidebarGrouping === 'date') {
+    if (selected.pinned_at != null || sidebarGrouping === 'date') {
       revealedSelection.current = selection
-      if (isDormant(selected)) {
-        setGroupCollapsed('dormant', false)
-        if (!dormantTasks.some((task) => task.id === selected.id))
-          setOlderExpanded((current) => ({ ...current, dormant: true }))
+      const group = selected.pinned_at != null ? 'pinned' : isDormant(selected) ? 'dormant' : null
+      if (!group) {
+        const index = displayedDates.findIndex(date => date.tasks.some(task => task.id === id))
+        if (index >= 0) setGroupCollapsed('date:' + index, false)
+        return
       }
+      setGroupCollapsed(group, false)
+      const displayed = group === 'pinned' ? displayedPins : displayedDormant
+      if (!displayed.some(task => task.id === id))
+        setOlderExpanded(current => ({ ...current, [group]: true }))
       return
     }
-    const projectless = projectlessProjects.some((project) => project.id === selected.project_id)
-    if (!projectless && !ordinaryProjects.some((project) => project.id === selected.project_id))
+    if (remote) {
+      const group = remoteProjects.find(item => item.hostId === remote.target.hostId &&
+        item.projectId === remote.target.projectId)
+      if (!group) return
+      revealedSelection.current = selection
+      setGroupCollapsed(group.key, false)
+      setProjectReveals(current => group.revealSelection(current, group.key, selected.id))
       return
+    }
+    const projectless = projectlessProjects.some(project => project.id === selected.project_id)
+    if (!projectless && !ordinaryProjects.some(project => project.id === selected.project_id)) return
     revealedSelection.current = selection
-    if (selected.pinned_at != null && !isDormant(selected)) return
     const key = projectless ? 'projectless' : selected.project_id
-    const sessions = projectless ? projectlessTasks : (tasksByProject.get(key) ?? [])
-    const dormant = isDormant(selected)
-    const matching = sessions.filter(
-      (task) =>
-        !draftTasks[task.id] &&
-        (task.pinned_at == null || isDormant(task)) &&
-        isDormant(task) === dormant,
-    )
-    const position = (dormant ? matching : orderRelated(matching)).findIndex(
-      (task) => task.id === selectedTaskId,
-    )
-    if (position < 0) return
-    setProjectReveals((current) => {
-      const previous = current[key] ?? { live: 0, dormant: 0 }
-      const needed = dormant ? position + 1 : Math.max(0, position + 1 - 16)
-      const field = dormant ? 'dormant' : 'live'
-      if (previous[field] >= needed) return current
-      return { ...current, [key]: { ...previous, [field]: needed } }
-    })
+    const group = projectless ? projectlessGroup : projectRows(key, tasksByProject.get(key) ?? [])
+    setGroupCollapsed(projectless ? key : 'project:' + key, false)
+    setProjectReveals(current => group.revealSelection(current, key, id))
   }, [
-    selectedTaskId,
-    sidebarGrouping,
-    taskState,
-    draftTasks,
-    projectlessProjects,
-    ordinaryProjects,
-    projectlessTasks,
-    tasksByProject,
-    sidebarNow,
-    desktopPreferences.dormantAfterDays,
+    remoteSelected, remoteDates, remoteProjects, selectedTaskId, sidebarGrouping, taskState,
+    draftTasks, projectlessProjects, ordinaryProjects, projectlessTasks, tasksByProject,
+    sidebarNow, desktopPreferences.dormantAfterDays,
   ])
 
   const showProjectChats = phase === 'connected' && !focusedProject
@@ -7433,6 +7425,7 @@ function DesktopWorkspace() {
                   days={desktopPreferences.dormantAfterDays}
                   catalogs={remoteWorkspace.catalogs}
                   groups={remoteProjects}
+                  fold={renderProjectFold}
                   collapsed={collapsedGroups}
                   heading={(key, name) => renderGroupToggle(key, name, false)}
                   onReconnect={(id) => {
@@ -7486,18 +7479,7 @@ function DesktopWorkspace() {
                         </button>
                       ))}
                       {projectlessGroup.tasks.map(renderSidebarTask)}
-                      {projectlessGroup.next && (
-                        <button
-                          type="button"
-                          className={styles.foldButton}
-                          onClick={() => {
-                            const next = projectlessGroup.next
-                            if (next) revealProjectTasks('projectless', next)
-                          }}
-                        >
-                          {projectlessGroup.next === 'live' ? 'Show more' : 'Show dormant'}
-                        </button>
-                      )}
+                      {renderProjectFold('projectless', projectlessGroup.next)}
                     </div>
                   )}
                 </SidebarOptionGroup>
@@ -7546,15 +7528,7 @@ function DesktopWorkspace() {
                       <SidebarProjectBranch client={connectedClient} scope={connectedClient} path={project.path} tasks={group.tasks}>
                         {(branch) => group.tasks.map((task, index, tasks) => renderSidebarTask(task, index, tasks, true, branch))}
                       </SidebarProjectBranch>
-                      {group.next && (
-                        <button
-                          type="button"
-                          className={styles.foldButton}
-                          onClick={() => revealProjectTasks(project.id, group.next!)}
-                        >
-                          {group.next === 'live' ? 'Show more' : 'Show dormant'}
-                        </button>
-                      )}
+                      {renderProjectFold(project.id, group.next)}
                     </div>
                   )}
                 </SidebarOptionGroup>

@@ -6,7 +6,7 @@ import { sidebarTaskDormant } from './sidebar-tasks'
 import { subscribe, useSnapshot } from 'onyxia/valtio'
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import type { WorkspaceCatalogs } from './remote-host-settings'
-import type { remoteProjectGroups } from './remote-sidebar-groups'
+import type { remoteProjectWindows } from './remote-sidebar-groups'
 import { One } from 'one'
 import type { AgentSession } from '@waku/client'
 import { TaskRow } from './task-row'
@@ -22,6 +22,7 @@ export function RemoteProjectSidebar({
   now,
   days,
   groups,
+  fold,
   collapsed,
   heading,
   onReconnect,
@@ -38,7 +39,8 @@ export function RemoteProjectSidebar({
   catalogs: WorkspaceCatalogs
   now: number
   days: number | null
-  groups: ReturnType<typeof remoteProjectGroups>
+  groups: ReturnType<typeof remoteProjectWindows>
+  fold: (key: string, next: 'live' | 'dormant' | null) => React.ReactNode
   collapsed: ReadonlySet<string>
   heading: (key: string, name: string) => React.ReactNode
   onNewTask: (target: Pick<Row['target'], 'hostId' | 'projectId' | 'identity'>) => void
@@ -55,7 +57,7 @@ export function RemoteProjectSidebar({
   const selected = useSnapshot(catalogs.selection.state)
   return (
     <>
-      {groups.map(({ key, name, rows, status, hostId, projectId }) => (
+      {groups.map(({ key, name, rows, status, hostId, projectId, next }) => (
         <SidebarOptionGroup id={key} scope={catalogs.identityFor(hostId)} key={key}>
           <SidebarGroupHeading className={`project-name ${styles.projectHeading}`}>
             {heading(key, name)}
@@ -128,6 +130,7 @@ export function RemoteProjectSidebar({
                   })
                 }
               </SidebarProjectBranch>
+              {fold(key, next)}
             </div>
           )}
         </SidebarOptionGroup>

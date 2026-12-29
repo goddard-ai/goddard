@@ -37,8 +37,8 @@ export function remoteDateGroups(
     } as AgentSession
     targets.set(task.id, row)
     if (managed?.has(task.id)) continue
-    if (sidebarTaskDormant(task, Math.floor(now / 1000), dormantDays)) add('dormant', task)
-    else if (task.pinned_at != null) add('pinned', task)
+    if (task.pinned_at != null) add('pinned', task)
+    else if (sidebarTaskDormant(task, Math.floor(now / 1000), dormantDays)) add('dormant', task)
     else {
       const root = related ? (task.spawn_group_root ?? task.id) : task.id
       const group = sidebarDateGroup(task, date, hour)
@@ -56,12 +56,11 @@ export function remoteDateGroups(
       const remote = groups.get(key)
       if (!remote) return local
       const order = key === 'pinned' ? 'last_updated' : ordering
-      return sidebarOrderRelated(
-        [...local, ...remote].sort(
-          (a, b) => sidebarTaskTimestamp(b, order) - sidebarTaskTimestamp(a, order),
-        ),
-        related,
+      const merged = [...local, ...remote].sort(
+        (a, b) => sidebarTaskTimestamp(b, order) - sidebarTaskTimestamp(a, order),
       )
+      // Pinned and dormant rows are grouped only after applying the age cutoff.
+      return key.startsWith('date:') ? sidebarOrderRelated(merged, related) : merged
     },
   }
 }

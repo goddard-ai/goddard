@@ -1,3 +1,5 @@
+import type { AgentSession } from '@waku/client'
+import { sidebarProjectWindow, type ProjectReveals } from './sidebar-project-window'
 import type { ProjectName } from './project-display-names'
 import { isProjectlessPath } from './projectless'
 import type { WorkspaceCatalogs } from './remote-host-settings'
@@ -31,9 +33,7 @@ export function remoteProjectGroups(
   const timestamp = ({ task }: Row) =>
     ordering === 'last_created' ? task.created_at : (task.last_reply_at ?? task.created_at)
   for (const row of [...tasks].sort((a, b) => timestamp(b) - timestamp(a))) {
-    // Explicitly dormant pins stay in the project until restored.
-    const { pinned_at, dormant_at, updated_at } = row.task
-    if (pinned_at != null && !(dormant_at != null && dormant_at >= updated_at)) continue
+    if (row.task.pinned_at != null) continue
     const id = JSON.stringify([row.target.hostId, row.target.projectId])
     const key = 'remote:' + id
     const name = projects.get(id)
@@ -82,4 +82,29 @@ export function visibleRemoteProjects(
   collapsed: ReadonlySet<string>,
 ) {
   return groups.flatMap(({ key, rows }) => (collapsed.has(key) ? [] : rows))
+}
+
+export function remoteProjectWindows(
+  groups: ReturnType<typeof remoteProjectGroups>,
+  now: number,
+  days: number | null,
+  related: boolean,
+  reveals: ProjectReveals,
+) {
+  return groups.map((group) => {
+    const byId = new Map(group.rows.map((row) => [row.task.id, row]))
+    const window = sidebarProjectWindow(
+      group.rows.map((row) => row.task as AgentSession),
+      now,
+      days,
+      related,
+      reveals[group.key],
+    )
+    return {
+      ...group,
+      rows: window.tasks.map((task) => byId.get(task.id)!),
+      next: window.next,
+      revealSelection: window.revealSelection,
+    }
+  })
 }

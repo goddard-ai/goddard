@@ -176,6 +176,8 @@ const keys = [
   'command_palette.run_script_worktree_placeholder',
   'command_palette.loading_worktrees',
   'daemon.phase_connecting',
+  'sidebar.show_more',
+  'sidebar.show_dormant',
   'sidebar.options',
   'sidebar.grouping',
   'sidebar.grouping_project',

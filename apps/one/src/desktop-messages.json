@@ -1904,6 +1904,16 @@
     "ja": "作成日",
     "zh-CN": "最近创建"
   },
+  "sidebar.show_more": {
+    "en": "Show more",
+    "ja": "もっと見る",
+    "zh-CN": "显示更多"
+  },
+  "sidebar.show_dormant": {
+    "en": "Show dormant",
+    "ja": "休眠タスクを表示",
+    "zh-CN": "显示休眠任务"
+  },
   "sidebar.just_now": {
     "en": "just now",
     "ja": "たった今",
