@@ -42,6 +42,7 @@ export function ProjectsReviewPage({
   search,
   filter,
   keys,
+  view,
   release,
   notify,
 }: {
@@ -51,6 +52,7 @@ export function ProjectsReviewPage({
   search: ReactNode
   filter: string
   keys: { current: ReviewKeys | null }
+  view: { selection: GitSelection }
   release(prompt: string, current: () => boolean): Promise<void>
   notify(message: string): void
 }) {
@@ -66,7 +68,10 @@ export function ProjectsReviewPage({
     title: string
     body: string
   }>()
-  const [selection, select] = useState<GitSelection>({ keys: new Set() })
+  const [selection, select] = useState<GitSelection>(view.selection)
+  useLayoutEffect(() => {
+    view.selection = selection
+  }, [view, selection])
   const generation = useRef(0)
   const running = useRef(false)
   const rows = useMemo(() => (queue ? reviewRows(queue, filter) : []), [queue, filter])

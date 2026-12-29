@@ -13,6 +13,11 @@ import { InboxIcon } from './github-inbox-icons'
 import { githubProjectActions } from './github-project-actions'
 import { VirtualList } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
+import {
+  projectTabs as tabs,
+  type ProjectTab as TabName,
+  type createProjectsViews,
+} from './projects-views'
 import { useSnapshot } from 'onyxia/valtio'
 import { appearanceIcons as icons } from './appearance-icons'
 import { DesktopLanguage, desktopText } from './desktop-language'
@@ -35,11 +40,10 @@ import styles from './github-projects.style'
 const Row = createButton(() => styles.row)
 const Tab = createButton(() => styles.tab)
 const Refresh = createButton(() => common.action)
-const tabs = ['issues', 'pull_requests', 'activity', 'review'] as const
-type TabName = (typeof tabs)[number]
 type Issue = Omit<IssueSummary, 'labels' | 'assignees'> & { labels: readonly string[] }
 type Entry = Issue | PullRequestSummary
 type Props = {
+  views: ReturnType<typeof createProjectsViews>
   openRun?(item: InboxDetail, run: number): void
   requestedRun?: { run: number; client: WakuClient }
   consumeRun(): void
@@ -187,21 +191,15 @@ export function GithubProjects(props: Props) {
   const locale = useContext(DesktopLanguage)
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
   const scope = JSON.stringify([owner, project.id, project.path])
-  const [views, save] = useState<
-    Record<
-      string,
-      { tab?: TabName; issues?: string; pull_requests?: string; activity?: string; review?: string }
-    >
-  >({})
+  const view = props.views(scope)
+  const filters = useSnapshot(view.filters)
   const available = tabs.filter((name) =>
     name === 'review' ? props.review : name === 'activity' ? activity : browsing,
   )
-  const previous = views[scope]?.tab
+  const previous = filters.tab
   const tab = previous && available.includes(previous) ? previous : (available[0] ?? 'issues')
   const enabled = available.length > 0
-  const filter = views[scope]?.[tab] ?? ''
-  const update = (patch: (typeof views)[string]) =>
-    save((previous) => ({ ...previous, [scope]: { ...previous[scope], ...patch } }))
+  const filter = filters[tab] ?? ''
   const picker = useRef<HTMLSelectElement>(null)
   const input = useRef<HTMLInputElement>(null)
   const reviewKeys = useRef<ReviewKeys | null>(null)
@@ -224,9 +222,10 @@ export function GithubProjects(props: Props) {
     controller.state.selected = { run: props.requestedRun.run }
     activities.set(scope, controller)
     setDetail(undefined)
-    update({ tab: 'activity' })
+    view.filters.tab = 'activity'
   }, [props.requestedRun])
-  const browser = enabled && tab !== 'review' ? browsers(scope, project.path, client) : undefined
+  const browser =
+    enabled && tab !== 'review' ? browsers(scope, project.path, client, view.query) : undefined
   const [detail, setDetail] = useState<{ kind: InboxDetail['kind']; number: number }>()
   useLayoutEffect(() => {
     setDetail(undefined)
@@ -240,7 +239,7 @@ export function GithubProjects(props: Props) {
   const change = (next: TabName) => {
     if (next !== tab && available.includes(next)) {
       setDetail(undefined)
-      update({ tab: next })
+      view.filters.tab = next
     }
   }
   const back = () => {
@@ -257,7 +256,9 @@ export function GithubProjects(props: Props) {
         aria-label={field}
         placeholder={field}
         value={filter}
-        onChange={(e) => update({ [tab]: e.target.value })}
+        onChange={(e) => {
+          view.filters[tab] = e.target.value
+        }}
       />
     </label>
   )
@@ -272,7 +273,7 @@ export function GithubProjects(props: Props) {
         const action = shortcuts.match(event, event.nativeEvent.isComposing, editing)
         if (!action || (!enabled && action !== 'dismissProjects')) return
         if (action === 'dismissProjects') {
-          if (editing && filter) update({ [tab]: '' })
+          if (editing && filter) view.filters[tab] = ''
           else if (!reviewKeys.current?.('dismissProjects')) close()
         } else if (action === 'issues') change('issues')
         else if (action === 'pulls') change('pull_requests')
@@ -323,6 +324,7 @@ export function GithubProjects(props: Props) {
             cwd={project.path}
             valid={props.valid}
             keys={reviewKeys}
+            view={view}
             search={search}
             filter={filter}
             release={props.release}
@@ -344,6 +346,9 @@ export function GithubProjects(props: Props) {
             key={scope}
             {...props}
             browser={browser}
+            rememberQuery={(query) => {
+              view.query = query
+            }}
             tab={tab}
             filter={filter}
             detail={detail}
@@ -365,6 +370,7 @@ type Target = { kind: InboxDetail['kind']; number: number }
 function Repository(
   props: Props & {
     browser: ReturnType<typeof githubBrowser>
+    rememberQuery(query: WorkItemQueryState): void
     tab: Exclude<TabName, 'activity' | 'review'>
     filter: string
     search: React.ReactNode
@@ -413,7 +419,11 @@ function Repository(
           aria-label={t(`github.state_${state.query}`)}
           disabled={!client}
           value={state.query}
-          onChange={(e) => void browser.setQuery(e.target.value as WorkItemQueryState)}
+          onChange={(e) => {
+            const query = e.target.value as WorkItemQueryState
+            props.rememberQuery(query)
+            void browser.setQuery(query)
+          }}
         >
           {(['open', 'closed', 'all'] as const).map((name) => (
             <option key={name} value={name}>

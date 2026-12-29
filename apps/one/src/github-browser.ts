@@ -87,10 +87,10 @@ export function githubBrowser(client: WakuClient, cwd: string, query: WorkItemQu
 // connection gets a new resolver and fresh lists, retaining only the filter.
 export function projectBrowsers() {
   const entries = new Map<string, { client: WakuClient; browser: ReturnType<typeof githubBrowser> }>()
-  return (scope: string, cwd: string, client: WakuClient | null) => {
+  return (scope: string, cwd: string, client: WakuClient | null, query?: WorkItemQueryState) => {
     const existing = entries.get(scope)
     if (!client || client === existing?.client) return existing?.browser
-    const browser = githubBrowser(client, cwd, existing?.browser.state.query)
+    const browser = githubBrowser(client, cwd, existing?.browser.state.query ?? query)
     entries.set(scope, { client, browser })
     return browser
   }

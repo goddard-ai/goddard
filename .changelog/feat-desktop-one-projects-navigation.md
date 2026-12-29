@@ -1,0 +1,1 @@
+- One remembers Projects tabs, filters and review selections when you return, and includes project switches in Back and Forward navigation.

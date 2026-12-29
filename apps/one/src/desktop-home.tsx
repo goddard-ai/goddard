@@ -81,7 +81,7 @@ import { NSWorkspace } from 'one/macos/AppKit'
 import { openServerKey, queueServer, type ServerNotice } from './terminal-localhost'
 import type { TaskReviewRequest } from './workspace-review-data'
 import { rememberTranscriptPosition, readTranscriptPositions, writeTranscriptPositions } from './transcript-position-storage'
-import { createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
+import { projectsLocation, restoreProjectsTarget, createDesktopNavigationHistory, readDesktopTaskHistory, writeDesktopTaskHistory, type DesktopLocation } from './desktop-navigation-history'
 import { DesktopSidePanelLayout, DesktopSidePanel, TerminalPanelResize } from './desktop-side-panel'
 import { readGitTop, writeGitTop } from './git-panel-height'
 import { fileEditorLayout, filesWidthLimit, readDesktopPanelWidth, writeDesktopPanelWidth } from './desktop-files-layout'
@@ -298,6 +298,7 @@ import { readGitOverrides, saveGitOverride, type GitPreference } from './git-exp
 import { setGithubReferences } from './composer-work-items'
 import { GithubInboxProvider } from './github-inbox'
 import { createMacGithubInboxDelivery } from './github-inbox-alerts.macos'
+import { createProjectsViews } from './projects-views'
 import { GithubProjects, ProjectsSidebar } from './github-projects'
 import { githubProjects, workflowProject, remoteGithubDestination, type GithubDestination } from './github-project-owner'
 import { projectsTarget } from './github-browser'
@@ -7257,6 +7258,7 @@ function DesktopWorkspace() {
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [desktopPreferences.githubInbox, githubPage])
 
+  const projectsViews = useMemo(createProjectsViews, [selectionScope])
   const browserProjects = useMemo(() => githubProjects(
     allOrdinaryProjects, remoteFinderProjects, remoteWorkspace?.catalogs, projectName,
   ), [allOrdinaryProjects, remoteFinderProjects, remoteWorkspace, projectName])
@@ -7298,6 +7300,7 @@ function DesktopWorkspace() {
         pushNotice('The project or daemon connection changed.')
         return
       }
+      navigationVersion.current++
       if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
       setSelectedTerminalId(null)
       setBrowserProjectId(project.key)
@@ -7313,6 +7316,7 @@ function DesktopWorkspace() {
   function openProjects() {
     if (githubPage === 'projects') return
     if (!desktopPreferences.projectsPage || !browserProjects.length) return
+    navigationVersion.current++
     setRequestedRun(undefined)
     const recent = projectVisitOrder(undefined, switchTasks, recentTaskIds())
     const selected = remoteRow?.target
@@ -7378,7 +7382,8 @@ function DesktopWorkspace() {
   useEffect(() => {
     if (!desktopSelectionReady || !selectionScope) return
     let entry: DesktopLocation | null = null
-    if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
+    if (browserProject && desktopPreferences.projectsPage) entry = projectsLocation(browserProject)
+    else if (selectedTerminalId) entry = { kind: 'terminal', id: selectedTerminalId }
     else if (navigationHistoryHost && historyRemoteTask && navigationHistoryIdentity) {
       entry = { kind: 'remote', id: historyRemoteTask, hostId: navigationHistoryHost, identity: navigationHistoryIdentity }
     } else if (historyLocalTask) {
@@ -7401,10 +7406,13 @@ function DesktopWorkspace() {
       setWorkspaceError('Could not load or save task navigation history.')
     }
     refreshHistory((revision) => revision + 1)
-  }, [taskHistory, desktopSelectionReady, selectionScope, selectedTerminalId, historyLocalTask,
+  }, [taskHistory, desktopSelectionReady, selectionScope, browserProject?.key, browserProject?.path,
+    browserProject?.remote?.identity, desktopPreferences.projectsPage, selectedTerminalId, historyLocalTask,
     navigationHistoryHost, navigationHistoryIdentity, historyRemoteTask, taskState])
 
   function historyTarget(entry: DesktopLocation) {
+    if (entry.kind === 'projects')
+      return restoreProjectsTarget(entry, desktopPreferences.projectsPage, browserProjects)
     if (entry.kind === 'remote') {
       const catalogs = remoteWorkspace?.catalogs
       if (!catalogs || catalogs.identityFor(entry.hostId) !== entry.identity) return
@@ -7424,6 +7432,15 @@ function DesktopWorkspace() {
     }
     const entry = taskHistory.begin(direction, (target) => !!historyTarget(target))
     if (!entry) return
+    if (entry.kind === 'projects') {
+      navigationVersion.current++
+      if (!githubPage) githubReturnFocus.current = document.activeElement as HTMLElement | null
+      setSelectedTerminalId(null)
+      setRequestedRun(undefined)
+      setBrowserProjectId(entry.id)
+      setGithubPage('projects')
+      return
+    }
     if (entry.kind === 'remote') {
       const row = remoteWorkspace?.catalogs.remoteSidebarTasks().find((item) =>
         item.target.hostId === entry.hostId && item.target.identity === entry.identity && item.target.sessionId === entry.id,
@@ -8106,10 +8123,13 @@ function DesktopWorkspace() {
       </SidebarOptionProvider>}
 
       {githubPage === 'projects' && desktopPreferences.projectsPage && browserProject && (
-        <GithubProjects review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
+        <GithubProjects views={projectsViews} review={desktopPreferences.reviewQueue} release={startReleaseTask} activity={desktopPreferences.githubActivity} browsing={desktopPreferences.githubBrowser} client={browserDestination.client} owner={browserOwner}
           openRun={runLink(browserDestination)} requestedRun={requestedRun} consumeRun={() => setRequestedRun(undefined)}
           valid={() => browserDestination.current({ projectId: browserProject.id, cwd: browserProject.path })}
-          projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
+          projects={browserProjects} project={browserProject} choose={key => {
+            navigationVersion.current++
+            setBrowserProjectId(key)
+          }}
           close={closeGithubPage}
           startFromRow={prompt => openGithubDraft(
             { projectId: browserProject.id, cwd: browserProject.path }, browserDestination, { prompt },

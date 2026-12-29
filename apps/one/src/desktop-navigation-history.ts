@@ -1,9 +1,26 @@
+import type { GithubProject } from './github-project-owner'
+
+type ProjectsLocation = { kind: 'projects'; id: string; path: string; identity?: object }
+
+export function projectsLocation(project: GithubProject): ProjectsLocation {
+  return { kind: 'projects', id: project.key, path: project.path, identity: project.remote?.identity }
+}
+
+export function restoreProjectsTarget(entry: ProjectsLocation, enabled: boolean, projects: readonly GithubProject[]) {
+  if (!enabled) return
+  return projects.find(project => project.key === entry.id && project.path === entry.path &&
+    project.remote?.identity === entry.identity)
+}
+
 export type DesktopLocation =
+  | ProjectsLocation
   | { kind: 'task' | 'terminal'; id: string }
   | { kind: 'remote'; id: string; hostId: string; identity: object }
 
 export function sameDesktopLocation(first: DesktopLocation, second: DesktopLocation) {
   return first.kind === second.kind && first.id === second.id &&
+    (first.kind !== 'projects' || (second.kind === 'projects' &&
+      first.path === second.path && first.identity === second.identity)) &&
     (first.kind !== 'remote' || (second.kind === 'remote' &&
       first.hostId === second.hostId && first.identity === second.identity))
 }
@@ -69,7 +86,7 @@ export function createDesktopNavigationHistory(limit = HISTORY_LIMIT) {
     // Rotation changes the address of a conversation, not its place in
     // history. Preserve both stacks, including an outstanding remote hop.
     rotateBoss(from: DesktopLocation, to: string) {
-      if (from.kind === 'terminal' || from.id === to) return
+      if (from.kind === 'terminal' || from.kind === 'projects' || from.id === to) return
       const replace = (entry: DesktopLocation) =>
         sameDesktopLocation(entry, from) ? { ...entry, id: to } : entry
       back = back.map(replace)
