@@ -1,11 +1,11 @@
-import { fontResources } from './bundled-fonts'
+import { codeFaces, fontResources } from './bundled-fonts'
 import { checkDistributionSignature, distributionOptions } from './preview-distribution'
 import { previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,32 @@ async function checkRuntimeHost() {
   }
 }
 
+async function checkBundledFonts(repository: string) {
+  const contents = join(fixture, 'Font Probe.app/Contents')
+  const fonts = join(contents, 'Resources/fonts')
+  const binary = join(contents, 'MacOS/FontProbe')
+  await mkdir(join(contents, 'MacOS'), { recursive: true })
+  await mkdir(fonts, { recursive: true })
+  for (const file of fontResources) {
+    const bundled = await readFile(join(app, 'Contents/Resources/fonts', file))
+    if (!bundled.equals(await readFile(join(repository, 'assets/fonts', file))))
+      throw new Error(`The relocated preview contains a different ${file}.`)
+    await writeFile(join(fonts, file), bundled)
+  }
+  const plist = join(contents, 'Info.plist')
+  await writeFile(plist, JSON.stringify({
+    CFBundleExecutable: 'FontProbe',
+    CFBundleIdentifier: 'dev.goddard.one.font-fixture',
+    CFBundlePackageType: 'APPL',
+    LSBackgroundOnly: true,
+    ATSApplicationFontsPath: 'fonts',
+  }))
+  await run('/usr/bin/plutil', '-convert', 'xml1', plist)
+  const source = fileURLToPath(new URL('smoke-bundled-fonts.swift', import.meta.url))
+  await run('/usr/bin/swiftc', source, '-o', binary)
+  await run(binary, ...codeFaces)
+}
+
 async function verifyPreview(archive: string) {
   await run('/usr/bin/ditto', '-x', '-k', archive, unpacked)
   if (await readFile(join(app, 'Contents/Resources/goddard-daemon-profile'), 'utf8') !== profile)
@@ -82,11 +108,7 @@ async function verifyPreview(archive: string) {
     if (field.exitCode !== 0 || field.stdout.toString().trim() !== value)
       throw new Error(`The relocated preview must have ${key} = ${value}.`)
   }
-  for (const file of fontResources) {
-    const bundled = await readFile(join(app, 'Contents/Resources/fonts', file))
-    if (!bundled.equals(await readFile(join(repository, 'assets/fonts', file))))
-      throw new Error(`The relocated preview contains a different ${file}.`)
-  }
+  await checkBundledFonts(repository)
   const schemes = Bun.spawnSync([
     '/usr/bin/plutil', '-extract', 'CFBundleURLTypes', 'json', '-o', '-', plist,
   ])

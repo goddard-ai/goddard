@@ -230,16 +230,19 @@ final class TerminalSmoke: NSObject, WKScriptMessageHandler, WKNavigationDelegat
                     if (window.terminalMode() !== 'bracketed')
                         return 'The renderer did not report bracketed paste mode.';
                     const colors = document.getElementById('terminal').style;
-                    const before = window.terminalScrollback();
+                    // Font changes resize the grid, including empty rows after the fixture.
+                    const textBeforeResize = window.terminalScrollback().trimEnd();
                     if (![...document.fonts].some(f => f.family.includes('JetBrains Mono') && f.status === 'loaded'))
                         return 'Bundled terminal face did not load.';
-                    for (const face of ['Menlo', 'JetBrains Mono']) {
-                        window.terminalSetFont(12.5, face);
-                        if (!colors.getPropertyValue('--term-font-family').includes(face))
+                    for (const [size, face] of [[15, 'Menlo'], [12.5, 'JetBrains Mono']]) {
+                        window.terminalSetFont(size, face);
+                        if (colors.getPropertyValue('--term-font-size') !== size + 'px' ||
+                            !colors.getPropertyValue('--term-font-family').includes(face))
                             return 'Terminal font did not change to ' + face;
-                        if (!window.terminalScrollback().includes('One terminal smoke') || window.terminalMode() !== 'bracketed')
+                        if (window.terminalScrollback().trimEnd() !== textBeforeResize || window.terminalMode() !== 'bracketed')
                             return 'A font change reset terminal content or input state.';
                     }
+                    const before = window.terminalScrollback();
                     for (const mode of ['dark', 'light', 'system']) {
                         window.terminalSetTheme({mode, light:'github_light', dark:'dracula_dark'});
                         const dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
