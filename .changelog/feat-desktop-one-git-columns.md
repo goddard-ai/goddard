@@ -1,0 +1,1 @@
+- Resize worktree and branch columns in the One desktop preview by dragging a header boundary or focusing it and pressing the left or right arrow key.

@@ -1,3 +1,6 @@
+import { commandIcons } from './command-icons'
+import { GitColumnHeader } from './git-column-header'
+import { gitColumnWidths, gitColumns, type ColumnWidths, type GitColumn } from './git-columns'
 import { useSnapshot } from 'onyxia/valtio'
 import { repositoryRemotes } from './git-settings-remotes'
 import { useState, useMemo, useEffect, useContext, useRef, useLayoutEffect, type ReactNode } from 'react'
@@ -41,6 +44,7 @@ export function GitSettingsPage({
   const [chosen, choose] = useState(context.selected)
   const project = context.projects.find((p) => p.id === chosen) ?? context.projects[0]
   const [tabById, setTab] = useState<Record<string, GitTab>>({})
+  const [sizes, setSizes] = useState<Record<string, ColumnWidths>>({})
   const [filters, setFilters] = useState<Record<string, string>>({})
   const focusFilter = useRef(false)
   if (!project)
@@ -84,6 +88,10 @@ export function GitSettingsPage({
     <RepositoryRows
       key={scope}
       header={header}
+      widths={gitColumnWidths(tab, sizes[scope])}
+      resize={(column, width) =>
+        setSizes((previous) => ({ ...previous, [scope]: { ...previous[scope], [column]: width } }))
+      }
       focusFilter={focusFilter}
       filter={filters[scope] ?? ''}
       setFilter={(value) => setFilters((prev) => ({ ...prev, [scope]: value }))}
@@ -98,6 +106,8 @@ export function GitSettingsPage({
 
 function RepositoryRows({
   header,
+  widths,
+  resize,
   focusFilter,
   filter,
   setFilter,
@@ -108,6 +118,8 @@ function RepositoryRows({
   tasks,
 }: {
   header: ReactNode
+  widths: ColumnWidths
+  resize(column: GitColumn, width: number): void
   focusFilter: { current: boolean }
   filter: string
   setFilter(value: string): void
@@ -210,12 +222,6 @@ function RepositoryRows({
   const worktrees = tab === 'worktrees'
   const label = t(`projects.filter_${tab}`)
   const reload = () => refresh((n) => n + 1)
-  const columns = worktrees
-    ? (['name', 'branch', 'changes', 'tasks', 'updated'] as const)
-    : (['branch', 'pull_request', 'divergence', 'last_commit', 'updated'] as const)
-  const widths = worktrees
-    ? [styles.flexible, styles.branch, styles.count, styles.count, styles.time]
-    : [styles.flexible, styles.pr, styles.divergence, styles.flexible, styles.time]
   return (
     <div
       className={styles.page}
@@ -267,10 +273,14 @@ function RepositoryRows({
       ) : (
         <>
           <div className={styles.line} data-heading="true">
-            {columns.map((col, i) => (
-              <span key={col} className={widths[i]}>
-                {t(`projects.col_${col}`)}
-              </span>
+            <div className={styles.icon} />
+            {gitColumns[tab].map((col) => (
+              <GitColumnHeader
+                key={col}
+                label={t(`projects.col_${col}`)}
+                width={widths[col]}
+                resize={(value) => resize(col, value)}
+              />
             ))}
           </div>
           <VirtualList
@@ -301,6 +311,9 @@ function RepositoryRows({
                   aria-pressed={selection.keys.has(row.key)}
                   onClick={(event) => select(selectGitRow(selection, keys, row.key, event))}
                 >
+                  <div className={styles.icon}>
+                    {row.kind === 'worktree' ? commandIcons.folder(13) : commandIcons.git_branch(13)}
+                  </div>
                   {row.kind === 'worktree' ? (
                     <>
                       <span className={styles.name}>
@@ -309,14 +322,14 @@ function RepositoryRows({
                           <span className={styles.badge}>{t('projects.main_checkout')}</span>
                         )}
                       </span>
-                      <span className={styles.branch}>
+                      <span style={{ width: widths.branch }}>
                         {row.entry.branch ? (
                           <span className={styles.badge}>{row.entry.branch}</span>
                         ) : (
                           '@' + row.entry.head.slice(0, 7)
                         )}
                       </span>
-                      <span className={styles.changes}>
+                      <span style={{ width: widths.changes }} className={styles.changes}>
                         {!!row.entry.dirtyFiles && (
                           <>
                             {icons.dirty(10)}
@@ -324,7 +337,7 @@ function RepositoryRows({
                           </>
                         )}
                       </span>
-                      <span className={styles.count}>{counts.get(row.entry.path)}</span>
+                      <span style={{ width: widths.tasks }}>{counts.get(row.entry.path)}</span>
                     </>
                   ) : (
                     <>
@@ -341,8 +354,8 @@ function RepositoryRows({
                           </span>
                         )}
                       </span>
-                      <span className={styles.pr} />
-                      <span className={styles.divergence}>
+                      <span style={{ width: widths.pull_request }} />
+                      <span style={{ width: widths.divergence }} className={styles.divergence}>
                         {!!(row.entry.ahead || row.entry.behind) && (
                           <>
                             {icons.ahead(12)}
@@ -355,7 +368,7 @@ function RepositoryRows({
                       <span className={styles.flexible}>{row.entry.lastCommitSubject}</span>
                     </>
                   )}
-                  <span className={styles.time}>
+                  <span style={{ width: widths.updated }}>
                     {updated != null && sidebarAge(updated * 1000, Date.now(), locale)}
                   </span>
                 </Row>
