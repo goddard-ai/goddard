@@ -470,8 +470,10 @@ test('replacement SSH renderer rejects a delayed input token from the prior clie
   expect(signals).toEqual(['disconnected'])
 })
 
-for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost reply'] as const) {
-  test(`terminal exit follows the final renderer write during ${scenario}`, async () => {
+for (const scenario of [
+  'live', 'reconnect', 'detach', 'empty replay', 'lost reply', 'live error', 'replayed error',
+] as const) {
+  test(`terminal events follow renderer writes during ${scenario}`, async () => {
     let emit!: (event: unknown) => void
     let connection!: (state: 'connected' | 'disconnected') => void
     const claim = Promise.withResolvers<{ type: 'ack' }>()
@@ -502,7 +504,7 @@ for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost rep
     const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
     bridge.receive({ type: 'ready', cols: 80, rows: 24 })
     await tick()
-    if (scenario !== 'live') {
+    if (scenario !== 'live' && scenario !== 'live error') {
       connection('disconnected')
       connection('connected')
     }
@@ -510,9 +512,16 @@ for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost rep
       for (const text of ['tail', 'final'])
         emit({ event: { kind: 'terminalOutput', payload: { data: btoa(text) } } })
     }
-    emit({ event: { kind: 'terminalExited' } })
-    emit({ event: { kind: 'terminalExited' } })
-    bridge.receive({ type: 'input', data: 'ignored' })
+    const error = scenario === 'live error' || scenario === 'replayed error'
+    if (error) {
+      emit({ event: { kind: 'terminalError', payload: 'terminal failure' } })
+      // Queue admission errors also use terminalError and do not end a PTY.
+      emit({ event: { kind: 'terminalOutput', payload: { data: btoa('later') } } })
+    } else {
+      emit({ event: { kind: 'terminalExited' } })
+      emit({ event: { kind: 'terminalExited' } })
+      bridge.receive({ type: 'input', data: 'ignored' })
+    }
     await tick()
     expect(calls).toEqual([])
     if (scenario === 'lost reply') {
@@ -527,6 +536,7 @@ for (const scenario of ['live', 'reconnect', 'detach', 'empty replay', 'lost rep
     await tick()
     if (scenario === 'detach') expect(calls).toEqual(['tail'])
     else if (scenario === 'empty replay') expect(calls).toEqual(['exit'])
+    else if (error) expect(calls).toEqual(['tail', 'final', 'terminal failure', 'later'])
     else expect(calls).toEqual(['tail', 'final', 'exit'])
     bridge.detach()
   })

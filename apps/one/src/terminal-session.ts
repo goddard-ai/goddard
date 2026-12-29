@@ -6,6 +6,10 @@ function terminalSize(value: number): number {
   return Math.max(1, Math.min(65535, Math.trunc(value)))
 }
 
+// Keep daemon errors in wire order with output. Only the first byte frame
+// can be the retained tail, even if an unrelated request error arrives first.
+type ReplayFrame = Uint8Array | string
+
 /** Owns one daemon PTY independently of the terminal renderer. */
 export class TerminalSession {
   private disposed = false
@@ -22,7 +26,7 @@ export class TerminalSession {
   private connectionEpoch = Symbol()
   private size = { cols: 80, rows: 24 }
   private readonly replay = new TerminalReplay()
-  private replayBuffer: Uint8Array[] | undefined
+  private replayBuffer: ReplayFrame[] | undefined
 
   constructor(
     private readonly client: WakuClient,
@@ -123,9 +127,9 @@ export class TerminalSession {
         this.exited = true
         if (!this.replayBuffer) this.events.exit()
       } else if (event.event.kind === 'terminalError') {
-        this.events.error(
-          typeof event.event.payload === 'string' ? event.event.payload : 'Terminal failed.',
-        )
+        const message = typeof event.event.payload === 'string' ? event.event.payload : 'Terminal failed.'
+        if (this.replayBuffer) this.replayBuffer.push(message)
+        else this.events.error(message)
       }
     })
     const openingEpoch = this.connectionEpoch
@@ -247,18 +251,23 @@ export class TerminalSession {
     if (!buffer) return
     // Without an acknowledgement keep the screen, but still deduplicate
     // the drained frame and track subsequent live bytes for the next claim.
-    const prefix = skip ?? (buffer.length ? this.replay.consume(buffer[0]).skip : 0)
-    for (const [index, bytes] of buffer.entries()) {
-      if (index > 0) this.replay.observe(bytes)
-      const unseen = index === 0 ? bytes.subarray(prefix) : bytes
-      if (unseen.length) this.events.output(unseen, index === 0)
+    let first = true
+    for (const frame of buffer) {
+      if (typeof frame === 'string') {
+        this.events.error(frame)
+        continue
+      }
+      if (!first) this.replay.observe(frame)
+      const unseen = first ? frame.subarray(skip ?? this.replay.consume(frame).skip) : frame
+      if (unseen.length) this.events.output(unseen, first)
+      first = false
     }
     if (this.exited && !this.disposed) this.events.exit()
   }
 
   private async reattach(): Promise<void> {
     const epoch = this.connectionEpoch
-    const buffer: Uint8Array[] = []
+    const buffer: ReplayFrame[] = []
     this.replayBuffer = buffer
     try {
       const response = await this.client.request(
@@ -268,7 +277,7 @@ export class TerminalSession {
       )
       if (response.type !== 'ack') throw new Error('The daemon could not reconnect the terminal.')
       if (this.disposed || this.connectionEpoch !== epoch) return
-      const { reset, skip } = this.replay.consume(buffer[0])
+      const { reset, skip } = this.replay.consume(buffer.find((frame) => typeof frame !== 'string'))
       if (reset) await this.events.reset?.()
       if (this.disposed || this.connectionEpoch !== epoch) return
       this.flushReplay(skip)

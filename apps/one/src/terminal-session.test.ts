@@ -139,7 +139,7 @@ test('replayed output waits for a successful claim before resetting the screen',
   const terminal = new TerminalSession(client, 'terminal', undefined, '/work', {
     output: (bytes) => calls.push(String.fromCharCode(...bytes)),
     exit() {},
-    error() {},
+    error: (message) => calls.push(message),
     reset: async () => {
       calls.push('reset')
     },
@@ -159,6 +159,7 @@ test('replayed output waits for a successful claim before resetting the screen',
   for (const frames of [['before:offline', 'live'], ['live:next'], [], ['after']]) {
     connection('disconnected')
     connection('connected')
+    if (frames.length === 2) output({ event: { kind: 'terminalError', payload: 'queue full' } })
     for (const frame of frames) emit(frame)
     acknowledge({ type: 'ack' })
     await terminal.write(new Uint8Array([97]))
@@ -168,6 +169,7 @@ test('replayed output waits for a successful claim before resetting the screen',
     'reset',
     'replayed',
     'before',
+    'queue full',
     ':offline',
     'live',
     ':next',

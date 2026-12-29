@@ -1,0 +1,1 @@
+- Fixed terminal errors appearing before the output that preceded them, including after reconnecting.

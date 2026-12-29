@@ -123,17 +123,15 @@ export class TerminalBridge {
           this.exited = true
           this.checkout.invalidate()
           // Exiting can unmount WebKit. Let queued writes reach it first.
-          this.output = this.output
-            .then(() => {
-              finishCommand(null)
-              if (!this.disposed) this.events.exit()
-            })
-            .catch((cause) => this.fail(cause))
+          this.queueNotice(() => {
+            finishCommand(null)
+            if (!this.disposed) this.events.exit()
+          })
         },
-        error: (message) => {
-          if (!this.disposed) this.events.error(message)
-        },
-        recovered: events.recovered,
+        // A renderer write can still be pending when a PTY fails. Keep
+        // notices and their recovery in the same queue as the screen.
+        error: (message) => this.queueNotice(() => this.events.error(message)),
+        recovered: (message) => this.queueNotice(() => this.events.recovered?.(message)),
         missingOnRestore:
           events.missingOnRestore &&
           (() => {
@@ -347,6 +345,14 @@ export class TerminalBridge {
       typeof message.rows === 'number' &&
       Number.isFinite(message.rows)
     )
+  }
+
+  private queueNotice(notify: () => void): void {
+    this.output = this.output
+      .then(() => {
+        if (!this.disposed) notify()
+      })
+      .catch((cause) => this.fail(cause))
   }
 
   private enqueue(action: () => Promise<void>): void {
