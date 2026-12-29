@@ -56,6 +56,27 @@ function decode(raw: string): SyncRecord | null {
   }
 }
 
+// A rejected base push can sync a sibling checkout. The originating task's
+// own journal will be clear even while that sync is awaiting review.
+export function requireReviewedBaseSync(storage: Storage, origin: string, base: string) {
+  const prefix = 'goddard.one.pending-sync:'
+  for (let i = 0; i < storage.length; i++) {
+    const key = storage.key(i)
+    if (!key?.startsWith(prefix)) continue
+    const raw = storage.getItem(key)
+    const record = raw && decode(raw)
+    if (!record || !record.picker || record.target.branch !== base) continue
+    let pair: unknown
+    try {
+      pair = JSON.parse(key.slice(prefix.length))
+    } catch {
+      continue
+    }
+    if (Array.isArray(pair) && JSON.stringify([pair[0], record.picker]) === origin)
+      throw new Error('The base sync needs attention. Check the base checkout before pushing.')
+  }
+}
+
 export function pickerConflictTarget(raw: string) {
   const record = decode(raw)
   if (!record?.picker || !record.conflict || 'destination' in record.target) return null

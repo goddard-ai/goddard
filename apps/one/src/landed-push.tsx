@@ -75,6 +75,7 @@ export function LandedPush({
           return visit.current()
         },
         checkout,
+        { storage: localStorage, origin: checkout },
       )
       if (visit.current())
         actions?.notify(

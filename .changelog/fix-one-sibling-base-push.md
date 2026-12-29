@@ -1,0 +1,1 @@
+- Fixed direct pushes from a landed task bypassing an unfinished sync in its base checkout.

@@ -3,7 +3,7 @@ import { beginFollowUpPush, clearLandingFollowUp, matchesFollowUp, type LandingF
 import type { AgentSession, WakuClient } from '@waku/client'
 import { readCommitHead } from './git-commit-journal'
 import { pushReviewedBranch } from './git-push'
-import { pushLandedBase } from './landed-push-action'
+import { pushLandedBase, type BasePushJournal } from './landed-push-action'
 
 // The caller owns the checkout operation lock and watches for reconnects.
 export async function pushWorkspaceBranch(
@@ -13,6 +13,7 @@ export async function pushWorkspaceBranch(
   current: () => boolean,
   expected?: LandingFollowUp,
   locale: DesktopLocale = 'en',
+  journal?: BasePushJournal,
 ) {
   const active = () => client.connected && current()
   if (!active() || task.archived_at != null || task.workspace?.kind === 'newWorktree') return
@@ -75,7 +76,7 @@ export async function pushWorkspaceBranch(
     beginFollowUpPush(client, cwd, base)?.(true)
     return desktopText(locale, 'push_base.up_to_date', { base, upstream })
   }
-  const pushed = await pushLandedBase(client, cwd, base, upstream, active)
+  const pushed = await pushLandedBase(client, cwd, base, upstream, active, undefined, journal)
   return pushed
     ? desktopText(locale, 'push_base.pushed', { base, upstream })
     : desktopText(locale, 'push_base.up_to_date', { base, upstream })

@@ -1,3 +1,4 @@
+import { requireReviewedBaseSync } from './git-sync'
 import { setLandedPushing } from './landed-status'
 import { beginFollowUpPush } from './landing-follow-up'
 import { beginGitOperation } from './git-operation'
@@ -16,6 +17,8 @@ export class BasePushFailure extends Error {
   }
 }
 
+export type BasePushJournal = { storage: Storage; origin: string }
+
 export async function pushLandedBase(
   client: WakuClient,
   cwd: string,
@@ -23,6 +26,7 @@ export async function pushLandedBase(
   reviewedUpstream: string,
   current: () => boolean,
   checkout?: string,
+  journal?: BasePushJournal,
 ) {
   const finish = checkout ? beginGitOperation(checkout) : undefined
   if (checkout && !finish) throw new Error('Another Git operation is still running.')
@@ -41,6 +45,7 @@ export async function pushLandedBase(
       reply.result.state.upstream !== reviewedUpstream
     )
       throw new Error('The upstream changed. Review the push target.')
+    if (journal) requireReviewedBaseSync(journal.storage, journal.origin, base)
     setLandedPushing(client, cwd, base, true)
     settle = beginFollowUpPush(client, cwd, base)
     const response = await client

@@ -51,7 +51,9 @@ import {
   checkLandingQueue, landingResolutionPrompt, mergeLandingInstead, pendingLandingConflict, verifyLandingCheckout,
 } from '../src/git-landing-recovery'
 import { pushReviewedBranch } from '../src/git-push'
-import { resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
+import { retryBasePush } from '../src/base-push-recovery'
+import { BasePushFailure, pushLandedBase } from '../src/landed-push-action'
+import { replaceSyncRecord, resolveSyncInChat, runGitSync, saveResolutionDraft, syncDetails } from '../src/git-sync'
 import { archiveTask, undoTaskArchive, type ArchiveContext } from '../src/task-archive'
 import { cleanupArchivedWorkspace } from '../src/archive-cleanup'
 import { landingFollowUp, matchesFollowUp, acceptArchive } from '../src/landing-follow-up'
@@ -1165,6 +1167,83 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
     throw new Error('Stale recovery consumed the original conflict.')
   console.log('Bundled daemon rejected stale merge recovery after a same-branch commit.')
 
+}
+
+async function checkLostBaseSync(daemon: ReturnType<typeof makeDaemon>, client: WakuClient) {
+  const repo = join(data, 'base-sync')
+  const remote = join(data, 'base-sync.git')
+  const peer = join(data, 'base-peer')
+  const task = join(data, 'base-task')
+  await createRepository(repo)
+  git(repo, 'init', '--bare', '-b', 'main', remote)
+  git(repo, 'remote', 'add', 'origin', remote)
+  git(repo, 'push', '-u', 'origin', 'main')
+  git(repo, 'worktree', 'add', '-b', 'task', task, 'main')
+  const taskHead = git(task, 'rev-parse', 'HEAD')
+  await initRepository(peer)
+  git(peer, 'pull', remote, 'main')
+  await writeFile(join(peer, 'staged.txt'), 'upstream change\n')
+  git(peer, 'commit', '-am', 'Peer commit')
+  git(peer, 'push', remote, 'main')
+  const upstream = git(peer, 'rev-parse', 'HEAD')
+  await writeFile(join(repo, 'unstaged.txt'), 'base change\n')
+  git(repo, 'commit', '-am', 'Local base commit')
+  const cwd = await realpath(task)
+  const checkout = JSON.stringify(['local', await realpath(repo)])
+  const storage = fixtureStorage()
+  const key = 'goddard.one.pending-sync:' + checkout
+  const current = () => true
+  const link = await connect(daemon)
+  const interrupted = {
+    get connected() { return link.connected },
+    subscribeConnectionState: link.subscribeConnectionState.bind(link),
+    async request(...args: Parameters<WakuClient['request']>) {
+      const reply = await link.request(...args)
+      if (args[0].type === 'workspace' && args[0].operation.type === 'syncBase') {
+        link.disconnect()
+        throw new Error('Dropped the completed sync reply.')
+      }
+      return reply
+    },
+  } as WakuClient
+  const failure = await pushLandedBase(interrupted, cwd, 'main', 'origin/main', current)
+    .catch(error => error)
+  if (!(failure instanceof BasePushFailure) || failure.kind !== 'rejected')
+    throw new Error('The peer commit did not trigger rejected base push recovery.')
+  const scope = { daemon: 'local', cwd, current }
+  await rejects(
+    retryBasePush({ ...scope, client: interrupted }, failure, false, storage),
+    /Could not confirm the sync/,
+  )
+  const receipt = storage.getItem(key)
+  const rebased = git(repo, 'rev-parse', 'HEAD')
+  if (!receipt || syncDetails(receipt)?.picker !== cwd || link.connected ||
+      git(repo, 'rev-parse', 'HEAD^') !== upstream || git(remote, 'rev-parse', 'main') !== upstream ||
+      git(task, 'rev-parse', 'HEAD') !== taskHead || git(repo, 'status', '--porcelain'))
+    throw new Error('Lost sync reply did not preserve the rebased checkout for review.')
+
+  // Reopen the same checkout over an independent connection, then acknowledge
+  // only the attempt whose result was checked above.
+  const retry = () => retryBasePush(
+    { ...scope, client },
+    new BasePushFailure('sync', client, cwd, failure.base, failure.upstream, failure.message),
+    false, storage,
+  )
+  await rejects(retry(), /needs attention/)
+  await rejects(
+    pushLandedBase(client, cwd, 'main', 'origin/main', current, undefined, {
+      storage, origin: JSON.stringify(['local', cwd]),
+    }),
+    /base sync needs attention/,
+  )
+  if (git(remote, 'rev-parse', 'main') !== upstream)
+    throw new Error('Reopening an unconfirmed sync published the base before review.')
+  replaceSyncRecord(storage, key, receipt, null)
+  await retry()
+  if (storage.getItem(key) !== null || git(remote, 'rev-parse', 'main') !== rebased ||
+      git(repo, 'rev-parse', 'HEAD') !== rebased || git(task, 'rev-parse', 'HEAD') !== taskHead)
+    throw new Error('Reviewed sync recovery did not publish just the rebased base branch.')
+  console.log('Bundled daemon preserved a sibling base rebase across a lost reply and pushed only after review.')
 }
 
 async function checkLandingFollowUp(client: WakuClient, project: Project) {
@@ -2672,6 +2751,7 @@ async function runSmoke() {
     const binary = await readFileImage(client, data, { root: data, path: probe, source: 'worktree' })
     if (binary.source !== 'data:image/png;base64,AP+A')
       throw new Error('The binary workspace read did not preserve the original bytes.')
+    await checkLostBaseSync(daemon, client)
     await checkWorktreePreferences(client)
     await checkDraftCheckoutCleanup(client)
     await checkProjectRelocation(client)
@@ -3083,6 +3163,7 @@ async function runSmoke() {
   await mkdir(followUpData)
   const followUpDaemon = makeDaemon(followUpData)
   const followUpClient = await connect(followUpDaemon)
+  await checkLostBaseSync(followUpDaemon, followUpClient)
   await checkLandingFollowUp(followUpClient, project)
   followUpClient.disconnect()
   await followUpDaemon.stop()

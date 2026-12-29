@@ -239,3 +239,26 @@ test('unavailable journal blocks dispatch and confirmed daemon rejection allows 
   expect(retry.storage.length).toBe(0)
   expect(retry.types().at(-1)).toBe('pushBase')
 })
+
+test('bare retry checks sibling recovery for the same daemon, task checkout and base only', async () => {
+  const f = fixture()
+  const pending = (daemon: string, picker: string, branch: string) => {
+    const key = 'goddard.one.pending-sync:' + JSON.stringify([daemon, '/base'])
+    f.storage.setItem(
+      key,
+      JSON.stringify({
+        attempt: 'pending',
+        picker,
+        target: { branch, upstream: 'origin/' + branch },
+      }),
+    )
+  }
+  pending('remote', '/task', 'main')
+  pending('local', '/another', 'main')
+  await f.retry('push')
+  pending('local', '/task', 'release')
+  await f.retry('push')
+  pending('local', '/task', 'main')
+  await expect(f.retry('push')).rejects.toThrow('base sync needs attention')
+  expect(f.types().filter((op) => op === 'pushBase')).toHaveLength(2)
+})

@@ -138,7 +138,10 @@ export async function retryBasePush(
       check()
     }
     affected.add(cwd)
-    const pushed = await pushLandedBase(client, cwd, base, upstream, current)
+    const pushed = await pushLandedBase(client, cwd, base, upstream, current, undefined, {
+      storage,
+      origin,
+    })
     return pushed
       ? desktopText(locale, 'push_base.pushed', { base, upstream })
       : desktopText(locale, 'push_base.up_to_date', { base, upstream })

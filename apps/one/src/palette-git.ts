@@ -179,7 +179,9 @@ export function paletteGit(
     try {
       if (action === 'push-base') {
         if (!task) return
-        const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected, locale)
+        const message = await pushWorkspaceBranch(client, task, cwd, visit.current, expected, locale, {
+          storage: localStorage, origin: checkout,
+        })
         if (message) recordOperation(client, task, 'sync-base')
         if (message && current()) {
           notify(message)
