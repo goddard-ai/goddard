@@ -8126,20 +8126,27 @@ impl Waku {
             .child(row)
             // Keep the outline visible over selection and bridge only gaps within the group.
             .when(connects_above || connects_below, |element| {
+                let color = theme.text.opacity(0.16);
+                let gap = px(SIDEBAR_SESSION_ROW_GAP);
+                let outline = div()
+                    .debug_selector(|| format!("sidebar-related-task-outline-{session_id}"))
+                    .absolute()
+                    .inset_0()
+                    .when(!connects_below, |edge| edge.bottom(gap));
+                if !multi_selected && connects_above != connects_below {
+                    return element.child(outline.child(crate::ui::style::sidebar_group_end(
+                        !connects_above,
+                        gap,
+                        color,
+                    )));
+                }
                 element.child(
-                    div()
-                        .debug_selector(|| format!("sidebar-related-task-outline-{session_id}"))
-                        .absolute()
-                        .inset_0()
+                    outline
                         .border_l_1()
                         .border_r_1()
-                        .border_color(theme.text.opacity(0.16))
+                        .border_color(color)
                         .when(!connects_above, |edge| edge.border_t_1().rounded_t(px(9.0)))
-                        .when(!connects_below, |edge| {
-                            edge.bottom(px(SIDEBAR_SESSION_ROW_GAP))
-                                .border_b_1()
-                                .rounded_b(px(9.0))
-                        }),
+                        .when(!connects_below, |edge| edge.border_b_1().rounded_b(px(9.0))),
                 )
             })
             .when(

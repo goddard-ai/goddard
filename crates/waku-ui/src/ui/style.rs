@@ -80,24 +80,78 @@ pub enum Card {
     Composer,
 }
 
+fn selection_outline(bounds: Bounds<Pixels>, inset: Pixels) -> PathBuilder {
+    selection_path(bounds, inset, SelectionShape::Card)
+}
+
+enum SelectionShape {
+    Card,
+    GroupTop(Pixels),
+    GroupBottom,
+}
+
+/// Stroke just the exposed end of a group, extending its sides to the next row.
+#[track_caller]
+pub fn sidebar_group_end(top: bool, gap: Pixels, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |mut bounds, _, window, _| {
+            let shape = if top {
+                bounds.size.height -= gap;
+                SelectionShape::GroupTop(gap)
+            } else {
+                SelectionShape::GroupBottom
+            };
+            if bounds.size.width <= px(1.) || bounds.size.height <= px(1.) {
+                return;
+            }
+            if let Ok(path) = selection_path(bounds, px(0.5), shape).build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// Paint the measured 12 pt, 72% smooth Sketch corner. Rotate the three
 /// cubic segments of the top-right corner, retaining straight sides as the
 /// sidebar resizes. Short action rows cap the corner before the arcs meet.
-fn selection_outline(bounds: Bounds<Pixels>, inset: Pixels) -> PathBuilder {
+fn selection_path(bounds: Bounds<Pixels>, inset: Pixels, shape: SelectionShape) -> PathBuilder {
     let bounds = bounds.inset(inset);
     let extent = (px(20.64) - inset)
         .min(bounds.size.width / 2.)
         .min(bounds.size.height / 2.);
-    let mut path = PathBuilder::fill();
-    for (turn, origin) in [
+    let corners = [
         bounds.top_right(),
         bounds.bottom_right(),
         bounds.bottom_left(),
         bounds.origin,
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let (mut path, turns, ends): (_, &[usize], _) = match shape {
+        SelectionShape::Card => (PathBuilder::fill(), &[0, 1, 2, 3], None),
+        SelectionShape::GroupTop(gap) => (
+            PathBuilder::stroke(inset * 2.),
+            &[3, 0],
+            Some((
+                bounds.bottom_left() + point(px(0.), gap + inset),
+                bounds.bottom_right() + point(px(0.), gap + inset),
+            )),
+        ),
+        SelectionShape::GroupBottom => (
+            PathBuilder::stroke(inset * 2.),
+            &[1, 2],
+            Some((
+                bounds.top_right() - point(px(0.), inset),
+                bounds.origin - point(px(0.), inset),
+            )),
+        ),
+    };
+    if let Some((start, _)) = ends {
+        path.move_to(start);
+    }
+    for &turn in turns {
+        let origin = corners[turn];
         let p = |x: f32, y: f32| {
             let x = extent * (x / 20.64);
             let y = extent * (y / 20.64);
@@ -109,7 +163,7 @@ fn selection_outline(bounds: Bounds<Pixels>, inset: Pixels) -> PathBuilder {
                     _ => point(y, x),
                 }
         };
-        if turn == 0 {
+        if ends.is_none() && turn == 0 {
             path.move_to(p(20.64, 0.));
         } else {
             path.line_to(p(20.64, 0.));
@@ -122,7 +176,11 @@ fn selection_outline(bounds: Bounds<Pixels>, inset: Pixels) -> PathBuilder {
         );
         path.cubic_bezier_to(p(0., 20.64), p(0., 8.513678), p(0., 12.555785));
     }
-    path.close();
+    if let Some((_, end)) = ends {
+        path.line_to(end);
+    } else {
+        path.close();
+    }
     path
 }
 
@@ -272,6 +330,12 @@ mod tests {
                     Bounds::new(point(px(10.), px(268.)), gpui::size(px(width), px(height)));
                 for inset in [0., 0.5, 1.] {
                     assert!(selection_outline(bounds, px(inset)).build().is_ok());
+                }
+                for end in [
+                    SelectionShape::GroupTop(px(1.)),
+                    SelectionShape::GroupBottom,
+                ] {
+                    assert!(selection_path(bounds, px(0.5), end).build().is_ok());
                 }
             }
         }
