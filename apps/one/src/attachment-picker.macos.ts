@@ -1,7 +1,7 @@
 import { NSApplication, NSApplication_ModalResponse, NSOpenPanel } from 'one/macos/AppKit'
 import { FileManager, NSURL } from 'one/macos/Foundation'
 import type { MessageAttachment, WakuClient } from '@waku/client'
-import { macProjectFiles } from './project-location.macos'
+import { macProjectFiles } from './project-files.macos'
 import type { ProjectFolder } from './projects'
 import { importClipboardFiles } from './clipboard.macos'
 import { requireAttachmentImport, type AttachmentImportCurrent } from './attachment-import-guard'

@@ -24,7 +24,7 @@ const Select = createButton(() => styles.select)
 const Stop = createButton(() => styles.stop)
 const Collapsed = createButton(() => styles.collapsed)
 
-export function useWorkItems(work?: BackgroundWork | null, summary = false) {
+export function useWorkItems(work: BackgroundWork | null | undefined, summary = false) {
   return useSyncExternalStore(
     work?.subscribe ?? noSubscription,
     (summary ? work?.getSummary : work?.getSnapshot) ?? noItems,

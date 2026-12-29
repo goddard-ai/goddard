@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { pickMacProjectFolder } from './attachment-picker.macos'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { ProjectPathInUse, relocateProject, scanProjectFolders } from './project-location'
-import { macProjectFiles } from './project-location.macos'
+import { macProjectFiles } from './project-files.macos'
 
 export function useProjectLocations(
   client: WakuClient | null,
