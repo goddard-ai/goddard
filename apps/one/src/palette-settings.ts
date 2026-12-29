@@ -8,13 +8,13 @@ import {
 } from './daemon-settings'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { friendsExperiment } from './friend-settings'
-import { gitCardsByField } from './git-experiments'
+import { gitCard } from './git-experiments'
 
 import { sidebarTitles } from './display-preferences'
 import { appearanceTitles } from './appearance-settings'
 
 export type SettingsPage =
-  'general' | 'appearance' | 'providers' | 'commands' | 'terminal' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
+  'general' | 'appearance' | 'providers' | 'commands' | 'terminal' | 'git' | 'archived' | 'jev' | 'integrations' | 'computer' | 'friends' | 'daemon' | 'experiments'
 
 export type SettingsVisit = { page: SettingsPage; query?: string; add?: boolean }
 
@@ -28,6 +28,7 @@ export type PaletteSettings = {
   debugBuild: boolean
   open(visit: SettingsVisit): void
   commands?: boolean
+  git?: boolean
   sidebarDrafts?: boolean
 }
 
@@ -54,6 +55,7 @@ const pages = [
     'settings.terminal',
     'settings preferences terminal shell font size link modifier click copy select',
   ],
+  ['git', 'settings.git', 'settings preferences git worktrees branches'],
   ['archived', 'settings.archived', 'settings preferences archived chats restore unarchive'],
   [
     'daemon',
@@ -127,11 +129,13 @@ export function paletteSettings(
       (page === 'friends' && !access.friends) ||
       (page === 'integrations' && !access.integrations) ||
       (page === 'computer' && !access.computerUse) ||
+      (page === 'git' && !access.git) ||
       (page === 'commands' && !access.commands)
     )
       continue
     const group = desktopText(locale, key)
     rows.push({ id: page + '-settings', page, label: group, keywords: page === 'appearance' ? desktopText(locale, 'settings.appearance_keywords')
+      : page === 'git' ? keywords + ' ' + desktopText(locale, 'settings.git_keywords')
       : page === 'commands' ? keywords + ' ' + desktopText(locale, 'settings.commands_keywords')
       : page === 'archived' ? desktopText(locale, 'settings.archived_keywords')
       : page === 'integrations' ? desktopText(locale, 'settings.integrations_keywords') : keywords })
@@ -186,7 +190,7 @@ export function paletteSettings(
       // The destination checks the saved warning acknowledgement before
       // applying any filter. This list never changes the experiment itself.
       for (const field of sessionExperiments('', true)) setting(field, switchCard(field, locale).label)
-      for (const field of gitExperiments('', true)) setting(field, gitCardsByField[field].label)
+      for (const field of gitExperiments('', true)) setting(field, gitCard(field, locale).label)
       setting('friends', friendsExperiment.label)
     }
   }

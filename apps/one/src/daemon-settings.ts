@@ -1,7 +1,7 @@
 import { settingSource, type MatchSource } from './settings-search'
 import { desktopText, type DesktopLocale } from './desktop-language'
 import { monitorIcon } from './computer-settings'
-import { gitCardsByField, gitFields } from './git-experiments'
+import { gitCard, gitFields } from './git-experiments'
 import type { WakuClient } from '@waku/client'
 
 export const switchCards = {
@@ -60,9 +60,9 @@ export function sessionExperiments(query: string, acknowledged: boolean, locale:
   return sessionFields.filter((field) => matchesExperiment(query, 'Sessions & agents', switchCard(field, locale)))
 }
 
-export function gitExperiments(query: string, acknowledged: boolean) {
+export function gitExperiments(query: string, acknowledged: boolean, locale: DesktopLocale = 'en') {
   if (!acknowledged) return []
-  return gitFields.filter((field) => matchesExperiment(query, 'Git & review', gitCardsByField[field]))
+  return gitFields.filter((field) => matchesExperiment(query, 'Git & review', gitCard(field, locale)))
 }
 
 export async function daemonSwitch(

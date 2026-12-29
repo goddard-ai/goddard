@@ -58,6 +58,7 @@ export function readMacDesktopPreferences(): {
   friendsEnabled: boolean
   workspace: import('./workspace-picker').WorkspacePreferences
   gitPanel: boolean
+  worktreeManagement: boolean
   githubInbox: boolean
   githubReferences: boolean
   dormantAfterDays: number | null
@@ -109,6 +110,7 @@ export function readMacDesktopPreferences(): {
     friendsEnabled: development,
     workspace: { accent: true, syncDefault: false, syncBranches: [] },
     gitPanel: development,
+    worktreeManagement: development,
     githubInbox: false,
     githubReferences: development,
     dormantAfterDays: 7 as number | null,
@@ -173,6 +175,7 @@ export function readMacDesktopPreferences(): {
       github_task_pull_requests_enabled?: unknown
       friends_enabled?: unknown
       git_panel_enabled?: unknown
+      git_worktree_management_enabled?: unknown
       github_enabled?: unknown
       github_inbox_enabled?: unknown
       github_references_enabled?: unknown
@@ -256,6 +259,7 @@ export function readMacDesktopPreferences(): {
           : [],
       },
       gitPanel: gitPanelEnabled(value.git_panel_enabled, development),
+      worktreeManagement: gitPanelEnabled(value.git_worktree_management_enabled, development),
       githubInbox:
         typeof value.github_inbox_enabled === 'boolean'
           ? value.github_inbox_enabled

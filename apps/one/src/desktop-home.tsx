@@ -551,6 +551,7 @@ function DesktopWorkspace() {
     sidebarDraftPreviewColor: 'subtle' as 'subtle' | 'accent' | 'loud',
     sidebarPullRequests: false,
     gitPanel: false,
+    worktreeManagement: false,
     friendsEnabled: false,
     githubInbox: false,
     githubReferences: false,
@@ -9837,6 +9838,11 @@ function DesktopWorkspace() {
           archive={{ sources: archivedSources, working: archive.working, projectName, change: changeArchived }}
           previewTaskId={remoteSelected ? undefined : viewedTask?.id}
           projects={projects}
+          gitContext={{
+            selected: focusedProjectId ?? (remoteSelected ? undefined : viewedTask?.project_id),
+            projects: allOrdinaryProjects,
+            tasks: taskState?.sessions ?? [],
+          }}
           friendsEnabled={desktopPreferences.friendsEnabled}
           changeFriends={(enabled) => {
             try {
@@ -10037,6 +10043,7 @@ function DesktopWorkspace() {
             external: daemonConfig.kind === 'external',
             listener: exposure,
             debugBuild: !!ProcessInfo.processInfo.environment.GODDARD_ONE_DEBUG_VERSION,
+            git: desktopPreferences.worktreeManagement,
             commands: !!connectedClient?.connected,
             sidebarDrafts: desktopPreferences.sidebarComposerDrafts,
           } : undefined}

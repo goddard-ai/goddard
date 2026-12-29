@@ -125,7 +125,7 @@ test('the composer drafts switch preserves unrelated settings and skips redundan
 test('GitHub switches respect the experiments warning, group and individual search terms', () => {
   expect(gitExperiments('GitHub', false)).toEqual([])
   expect(gitExperiments('Git & review', true)).toEqual([
-    'gitPanel', 'githubReferences', 'sidebarPullRequests', 'githubInbox',
+    'gitPanel', 'worktreeManagement', 'githubReferences', 'sidebarPullRequests', 'githubInbox',
   ])
   expect(gitExperiments('GitHub inbox', true)).toEqual(['githubInbox'])
   expect(gitExperiments('review comments', true)).toEqual(['sidebarPullRequests'])

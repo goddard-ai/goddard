@@ -474,6 +474,21 @@
     "ja": "アーカイブ済みチャット",
     "zh-CN": "已归档的聊天"
   },
+  "settings.git": {
+    "en": "Git",
+    "ja": "Git",
+    "zh-CN": "Git"
+  },
+  "settings.git_keywords": {
+    "en": "git worktrees branches repository checkout local repo commits remote prune",
+    "ja": "git ワークツリー ブランチ リポジトリ チェックアウト ローカル コミット リモート prune worktrees branches repository checkout local repo commits remote",
+    "zh-CN": "git 工作树 worktrees 分支 branches 仓库 repository checkout 检出 local 本地 repo 提交 commits remote 远程 prune 清理"
+  },
+  "settings.git_no_projects": {
+    "en": "Add a project to browse its worktrees and branches.",
+    "ja": "プロジェクトを追加すると、ワークツリーとブランチを閲覧できます。",
+    "zh-CN": "添加一个项目即可浏览其工作树和分支。"
+  },
   "settings.archived_keywords": {
     "en": "archived chats conversations hidden history restore unarchive remove",
     "ja": "アーカイブ チャット 会話 非表示 履歴 復元 削除",
@@ -943,6 +958,16 @@
     "en": "Apply",
     "ja": "適用",
     "zh-CN": "应用"
+  },
+  "experiments.git_worktree_management_title": {
+    "en": "Git worktree management",
+    "ja": "Git ワークツリー管理",
+    "zh-CN": "Git 工作树管理"
+  },
+  "experiments.git_worktree_management_description": {
+    "en": "Add a Git page to Settings for browsing worktrees and branches, starting tasks from them, and managing repository checkouts.",
+    "ja": "設定に Git ページを追加し、ワークツリーやブランチの閲覧、そこからのタスク開始、リポジトリのチェックアウト管理を行えます。",
+    "zh-CN": "在设置中添加 Git 页面，便于浏览工作树和分支、从这些工作区启动任务并管理仓库检出。"
   },
   "experiments.integrations_title": {
     "en": "MCP integrations",
@@ -2769,6 +2794,11 @@
     "ja": "その他のプルリクエスト",
     "zh-CN": "更多拉取请求"
   },
+  "github.loading": {
+    "en": "Loading…",
+    "ja": "読み込み中…",
+    "zh-CN": "加载中…"
+  },
   "github.unavailable": {
     "en": "Couldn't reach GitHub — check `gh`",
     "ja": "GitHub に接続できません — `gh` を確認してください",
@@ -2838,6 +2868,116 @@
     "en": "Loading…",
     "ja": "読み込み中…",
     "zh-CN": "正在加载…"
+  },
+  "projects.tab_worktrees": {
+    "en": "Worktrees",
+    "ja": "ワークツリー",
+    "zh-CN": "工作树"
+  },
+  "projects.tab_branches": {
+    "en": "Branches",
+    "ja": "ブランチ",
+    "zh-CN": "分支"
+  },
+  "projects.filter_worktrees": {
+    "en": "Filter worktrees",
+    "ja": "ワークツリーを絞り込み",
+    "zh-CN": "筛选工作树"
+  },
+  "projects.filter_branches": {
+    "en": "Filter branches",
+    "ja": "ブランチを絞り込み",
+    "zh-CN": "筛选分支"
+  },
+  "projects.no_worktrees": {
+    "en": "No worktrees",
+    "ja": "ワークツリーがありません",
+    "zh-CN": "没有工作树"
+  },
+  "projects.no_branches": {
+    "en": "No branches",
+    "ja": "ブランチがありません",
+    "zh-CN": "没有分支"
+  },
+  "projects.main_checkout": {
+    "en": "Main checkout",
+    "ja": "メインのチェックアウト",
+    "zh-CN": "主检出"
+  },
+  "projects.checked_out_in": {
+    "en": "Checked out in %{path}",
+    "ja": "%{path} でチェックアウト中",
+    "zh-CN": "已在 %{path} 检出"
+  },
+  "projects.copy_path": {
+    "en": "Copy path",
+    "ja": "パスをコピー",
+    "zh-CN": "复制路径"
+  },
+  "projects.copy_paths": {
+    "en": "Copy paths",
+    "ja": "パスをコピー",
+    "zh-CN": "复制路径"
+  },
+  "projects.copy_branch_name": {
+    "en": "Copy branch name",
+    "ja": "ブランチ名をコピー",
+    "zh-CN": "复制分支名"
+  },
+  "projects.clear_selection": {
+    "en": "Clear selection",
+    "ja": "選択を解除",
+    "zh-CN": "清除选择"
+  },
+  "projects.selected_count": {
+    "en": "%{count} selected",
+    "ja": "%{count} 件選択中",
+    "zh-CN": "已选择 %{count} 项"
+  },
+  "projects.not_a_repo": {
+    "en": "This project is not a git repository",
+    "ja": "このプロジェクトは Git リポジトリではありません",
+    "zh-CN": "此项目不是 Git 仓库"
+  },
+  "projects.col_name": {
+    "en": "Name",
+    "ja": "名前",
+    "zh-CN": "名称"
+  },
+  "projects.col_branch": {
+    "en": "Branch",
+    "ja": "ブランチ",
+    "zh-CN": "分支"
+  },
+  "projects.col_changes": {
+    "en": "Changes",
+    "ja": "変更",
+    "zh-CN": "更改"
+  },
+  "projects.col_tasks": {
+    "en": "Tasks",
+    "ja": "タスク",
+    "zh-CN": "任务"
+  },
+  "projects.col_pull_request": {
+    "en": "PR",
+    "ja": "PR",
+    "zh-CN": "PR"
+  },
+  "projects.col_divergence": {
+    "en": "Ahead/Behind",
+    "ja": "進み/遅れ",
+    "zh-CN": "领先/落后"
+  },
+  "projects.col_last_commit": {
+    "en": "Last commit",
+    "ja": "最新コミット",
+    "zh-CN": "最近提交"
+  },
+  "projects.col_updated": {
+    "en": "Updated",
+    "ja": "更新日時",
+    "zh-CN": "更新"
   },
   "onboarding.open_project_to_begin": {
     "en": "Open a project to begin",

@@ -1,3 +1,4 @@
+import { readGitSettings, visibleGitRows } from '../src/git-settings'
 import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-shell-state'
 import { checkInterruptedTerminalReplay } from './smoke-terminal-replay'
 import { checkedSearchWorkspace, worktreeChoices } from '../src/worktree-search'
@@ -947,6 +948,19 @@ async function checkWorktreeCommit(client: WakuClient, repository: string, remot
   git(worktree, 'remote', 'add', 'origin', upstream)
   git(worktree, 'push', 'origin', `${base.trim()}:refs/heads/smoke-worktree`)
   git(worktree, 'branch', '--set-upstream-to=origin/smoke-worktree')
+  if (!remote) {
+    const trees = await readGitSettings(client, repository, 'worktrees')
+    const branches = await readGitSettings(client, repository, 'branches')
+    const checkout = trees?.find(row => row.kind === 'worktree' && row.entry.branch === 'smoke-worktree')
+    const local = branches?.find(row => row.key === 'heads/smoke-worktree')
+    const tracking = visibleGitRows(branches ?? [], 'origin', new Set())
+    if (!trees?.some(row => row.kind === 'worktree' && row.entry.isMain) ||
+        checkout?.kind !== 'worktree' || await realpath(checkout.entry.path) !== await realpath(worktree) ||
+        !checkout.entry.dirtyFiles || local?.kind !== 'branch' || !local.entry.checkedOutIn ||
+        await realpath(local.entry.checkedOutIn) !== await realpath(worktree) ||
+        !tracking.some(row => row.key === 'remotes/origin/smoke-worktree'))
+      throw new Error('Git settings lost a dirty linked worktree or confused its local and tracking refs.')
+  }
   const pushReview = await loadCommitReview(context)
   if (gitPanelPrimary(pushReview.reviewed) !== 'confirm-all')
     throw new Error('Unstaged edits must take priority over pushing ahead commits.')

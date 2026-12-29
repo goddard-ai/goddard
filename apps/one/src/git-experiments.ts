@@ -1,12 +1,26 @@
+import { desktopText, type DesktopLocale } from './desktop-language'
+
 export function gitPanelEnabled(value: unknown, development: boolean) {
   return typeof value === 'boolean' ? value : development
 }
 
-export const gitCardsByField = {
+function managementCard(locale: DesktopLocale) {
+  return {
+    label: desktopText(locale, 'experiments.git_worktree_management_title'),
+    description: desktopText(locale, 'experiments.git_worktree_management_description'),
+  }
+}
+
+export function gitCard(field: GitExperiment, locale: DesktopLocale) {
+  return field === 'worktreeManagement' ? managementCard(locale) : gitCardsByField[field]
+}
+
+const gitCardsByField = {
   gitPanel: {
     label: 'Git panel',
     description: 'A ⌘⌥G panel beside the session with the commit graph, expandable diffs, upstream tracking, and a /land command to land a worktree on its base.',
   },
+  worktreeManagement: managementCard('en'),
   githubReferences: {
     label: 'GitHub references',
     description: 'Complete issue and pull request numbers with #, show linked references in chat, and include their context in agent prompts.',
@@ -33,7 +47,7 @@ export type GitPreferences = Record<GitPreference, boolean>
 export const gitFields = Object.keys(gitCardsByField) as GitExperiment[]
 
 function preferenceKey(owner: string, field: GitPreference) {
-  return JSON.stringify([field === 'gitPanel' || !(field in gitCardsByField) ? 'goddard.one.git.v1' : 'goddard.one.github.v1', owner, field])
+  return JSON.stringify([field === 'gitPanel' || field === 'worktreeManagement' || !(field in gitCardsByField) ? 'goddard.one.git.v1' : 'goddard.one.github.v1', owner, field])
 }
 
 // Store only explicitly changed flags so other features retain their GPUI defaults.

@@ -89,3 +89,12 @@ test('daemon palette links follow listener confirmation and open matching settin
   expect(links('off').some((row) => row.label === 'Port')).toBe(false)
   expect(links(null).some((row) => row.label === 'Expose managed daemon')).toBe(false)
 })
+
+test('Git settings appear only for worktree management, independently of Git panel', () => {
+  for (const locale of ['en', 'ja', 'zh-CN'] as const) {
+    expect(paletteSettings(locale, access, false).some(row => row.page === 'git')).toBe(false)
+    const row = paletteSettings(locale, { ...access, git: true }, false).find(row => row.page === 'git')
+    expect(row?.label).toBe(desktopText(locale, 'settings.git'))
+    expect(row?.keywords).toContain(desktopText(locale, 'settings.git_keywords'))
+  }
+})

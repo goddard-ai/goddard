@@ -1,3 +1,4 @@
+import { GitSettingsPage, type GitContext } from './git-settings-page'
 import { GuidedReadingSliders } from './guided-reading-sliders'
 import { guidedReading, saveGuidedReading, type Dial } from './guided-reading'
 import { SettingNavigation, SettingTitle } from './setting-title'
@@ -59,7 +60,7 @@ import { usePairingSettings } from './pairing-settings'
 import type { ShareProject } from './friend-sharing'
 import { FriendSettingsPage, useFriendSettings } from './friend-settings-page'
 import { matchesExperiment, daemonResults, daemonSwitch, experimentsAcknowledged, gitExperiments, sessionExperiments, switchCard, type DaemonSwitch } from './daemon-settings'
-import { gitCardsByField, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
+import { gitCard, githubIcon, type GitPreference, type GitPreferences } from './git-experiments'
 import { readMacDesktopState } from './legacy-terminal-state.macos'
 import styles from './daemon-settings-page.style'
 
@@ -305,6 +306,7 @@ export function DaemonSettingsPage({
   changeDisplayPreference,
   workspacePreferences,
   changeWorkspacePreference,
+  gitContext,
   gitPreferences,
   changeGitPreference,
   initial,
@@ -335,6 +337,7 @@ export function DaemonSettingsPage({
   changeDisplayPreference(field: keyof DisplayPreferences, value: string): void
   workspacePreferences: WorkspacePreferences
   changeWorkspacePreference(edit: WorkspaceEdit): boolean
+  gitContext: GitContext
   gitPreferences: GitPreferences
   changeGitPreference(field: GitPreference, enabled: boolean): boolean
   initial: SettingsVisit & { history?: SettingsHistory }
@@ -408,7 +411,7 @@ export function DaemonSettingsPage({
   useEffect(() => () => staged.clear(), [staged])
   const locale = useContext(DesktopLanguage)
   const sessionCards = sessionExperiments(query, acknowledged, locale)
-  const gitCards = gitExperiments(query, acknowledged)
+  const gitCards = gitExperiments(query, acknowledged, locale)
   const [failedGitPreference, setFailedGitPreference] = useState<GitPreference | null>(null)
   const [friendsFailed, setFriendsFailed] = useState(false)
   const toggleFriends = () => setFriendsFailed(!changeFriends(!friendsEnabled))
@@ -507,7 +510,10 @@ export function DaemonSettingsPage({
   const archiveVisible = query.trim().toLowerCase().split(/\s+/).every(term => archiveTerms.includes(term))
   const commands = useCommandSettings(client?.connected && (page === 'commands' || !!query.trim()) ? client : null, locale, query,
     initial.page === 'commands' && initial.add ? close : undefined)
-  const pages = { appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
+  const gitTitle = desktopText(locale, 'settings.git')
+  const gitSearch = (gitTitle + ' ' + desktopText(locale, 'settings.git_keywords')).toLowerCase()
+  const showRepository = gitPreferences.worktreeManagement && query.trim().toLowerCase().split(/\s+/).every(term => gitSearch.includes(term))
+  const pages = { git: showRepository, appearance: appearance.length > 0, commands: !!client?.connected && commands.visible, archived: archiveVisible, integrations: integrationsVisible, general: !!workspace.mode || sidebarRows.length > 0 || gitVisible || notifications.length > 0, terminal: terminalRows.length > 0, providers: !!headers.coding || !!headers.inference || codingRows.length > 0 || inferenceRows.length > 0, jev: jevMatches(locale,query) || jevContent.visible, daemon: visible, computer: computerVisible, friends: friendsVisible, experiments: experimentsVisible }
   const searching = !!query.trim()
   const navigation = settingsPageOrder.filter(item => pages[item])
   const active = searching ? undefined : pages[page] ? page : navigation[0]
@@ -515,7 +521,7 @@ export function DaemonSettingsPage({
   const headings = useRef<Record<string, HTMLButtonElement | null>>({})
   const target = useRef<string | undefined>(undefined)
   const labels: Record<SettingsPage, string> = {
-    general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
+    git: gitTitle, general, appearance: desktopText(locale, 'settings.appearance'), commands: desktopText(locale, 'settings.commands'), terminal: terminalTitle, providers: desktopText(locale, 'settings.providers'),
     jev: desktopText(locale, 'settings.jev'), friends: desktopText(locale, 'settings.friends'), computer: desktopText(locale, 'settings.computer_use'),
     archived, integrations: integrationTitle, daemon: desktopText(locale, 'settings.daemon'), experiments: desktopText(locale, 'settings.experiments'),
   }
@@ -553,11 +559,15 @@ export function DaemonSettingsPage({
       setHistory(previous => removeSettingsPage(previous, 'computer'))
       if (page === 'computer') setQuery('')
     }
+    if (!gitPreferences.worktreeManagement) {
+      setHistory(previous => removeSettingsPage(previous, 'git'))
+      if (page === 'git') setQuery('')
+    }
     if (!friendsEnabled) {
       setHistory(previous => removeSettingsPage(previous, 'friends'))
       if (page === 'friends') setQuery('')
     }
-  }, [page, computer, integrations, friendsEnabled, switches.values, switches.failed, client])
+  }, [page, computer, integrations, gitPreferences.worktreeManagement, friendsEnabled, switches.values, switches.failed, client])
   const terms = searching ? query.trim().toLowerCase().split(/\s+/) : []
   const results: { page: SettingsPage; source: MatchSource; body: ReactNode; key: string }[] = []
   function add(item: SettingsPage, source: MatchSource, body: ReactNode) {
@@ -835,7 +845,7 @@ export function DaemonSettingsPage({
         </div>,
       )
     const agentRows = sessionCards.filter((field) => belongs(switchCard(field, locale), 'Sessions & agents'))
-    const reviewRows = gitCards.filter((field) => belongs(gitCardsByField[field], 'Git & review'))
+    const reviewRows = gitCards.filter((field) => belongs(gitCard(field, locale), 'Git & review'))
     const showFriends = friendsCard && belongs(friendsExperiment, 'App surfaces')
     if (showExperimentsPage && (!searching || agentRows.length || reviewRows.length || showFriends))
       add(
@@ -895,8 +905,9 @@ export function DaemonSettingsPage({
                       return (
                         <SwitchCard
                           key={field}
-                          {...gitCardsByField[field]}
+                          {...gitCard(field, locale)}
                           icon={
+                            field === 'worktreeManagement' ? <GitActionIcon name="branch" size={16} /> :
                             field === 'gitPanel'
                               ? 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM15 3v18'
                               : githubIcon
@@ -1017,6 +1028,8 @@ export function DaemonSettingsPage({
     )
     results.push({ page: 'daemon', source, key, body })
   }
+  if (shows('git'))
+    add('git', panelSource('git'), <GitSettingsPage context={gitContext} client={client} />)
   if (shows('commands'))
     add('commands', panelSource('commands'), <CommandSettingsPage {...commands} locale={locale} />)
   if (shows('archived'))
@@ -1106,6 +1119,7 @@ export function DaemonSettingsPage({
         <path d="M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3M1 14h6m2-6h6m2 8h6" />
       </svg>
     ),
+    git: <GitActionIcon name="branch" size={16} />,
     commands: <CommandIcon name="terminal" size={16} />,
     archived: <GitActionIcon name="archive" size={16} />,
     appearance: appearanceIcons.appearance(16),

@@ -1,0 +1,1 @@
+- Browse local worktrees and branches in Settings → Git in the One desktop preview with the Git worktree management experiment enabled. Filter, select and copy paths or branch names.
