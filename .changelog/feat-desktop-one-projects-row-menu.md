@@ -1,0 +1,1 @@
+- Projects issue and pull request menus in One let you prepare a task, open the item on GitHub, or copy its URL.

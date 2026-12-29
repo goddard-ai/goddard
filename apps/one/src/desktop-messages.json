@@ -2904,6 +2904,21 @@
     "ja": "一覧に戻る",
     "zh-CN": "返回列表"
   },
+  "github.open_external": {
+    "en": "Open on GitHub",
+    "ja": "GitHub で開く",
+    "zh-CN": "在 GitHub 上打开"
+  },
+  "github.copy_url": {
+    "en": "Copy URL",
+    "ja": "URL をコピー",
+    "zh-CN": "复制 URL"
+  },
+  "github.start_task": {
+    "en": "Start a task",
+    "ja": "タスクを開始",
+    "zh-CN": "开始任务"
+  },
   "github.more_pull_requests": {
     "en": "More pull requests",
     "ja": "その他のプルリクエスト",

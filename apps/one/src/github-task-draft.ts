@@ -4,9 +4,16 @@ import { composerDraftTarget } from './composer-drafts'
 import type { InboxDetail } from './github-inbox-detail-data'
 
 export function githubTaskPrompt(item: InboxDetail, fixChecks: boolean) {
-  const kind = item.kind === 'issue' ? 'issue' : 'pull request'
+  return githubSummaryPrompt(item.kind, item.detail.summary, fixChecks)
+}
+
+export function githubSummaryPrompt(
+  type: InboxDetail['kind'],
+  { number, title, url }: { number: number; title: string; url: string },
+  fixChecks = false,
+) {
+  const kind = type === 'issue' ? 'issue' : 'pull request'
   const prefix = fixChecks ? 'Fix the failing checks on' : 'Work on'
-  const { number, title, url } = item.detail.summary
   return `${prefix} ${kind} #${number}: ${title}\n${url}`
 }
 
@@ -43,8 +50,7 @@ export function seedExistingGithubFixDraft(
   task: AgentSession,
   prompt: string,
 ) {
-  if (!['ready', 'disabled'].includes(store.status))
-    throw new Error('The task draft is still loading.')
+  if (!['ready', 'disabled'].includes(store.status)) throw new Error('The task draft is still loading.')
   const target = composerDraftTarget(task)
   const existing = store.drafts[target.id]?.draft.text ?? ''
   store.edit(target, existing.trim() ? `${prompt}\n\n${existing.trimEnd()}` : prompt)

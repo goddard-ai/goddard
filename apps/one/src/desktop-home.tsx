@@ -6445,7 +6445,7 @@ function DesktopWorkspace() {
       <TaskPullRequest key={pageScope} task={panelTask as AgentSession} client={panelClient} cwd={pullProjectPath}
         open={entry => activateTab(taskPullRequestTab(pageScope, panelTask.project_id, pullProjectPath, entry))} />
     ) : null
-  function githubProjectCurrent(item: InboxDetail, remote: boolean) {
+  function githubProjectCurrent(item: Pick<InboxDetail, 'projectId' | 'cwd'>, remote: boolean) {
     if (remote) return remoteRow?.target.projectId === item.projectId && remoteFinderCurrentVisit() &&
       remoteWorkspace?.catalogs.hosts[remoteRow.target.hostId]?.catalog?.projects.some(
         project => project.id === item.projectId && project.path === item.cwd,
@@ -6453,7 +6453,7 @@ function DesktopWorkspace() {
     return connectedClient?.connected && connectedClientRef.current === connectedClient &&
       localCatalog.current.taskState?.projects.some(project => project.id === item.projectId && project.path === item.cwd)
   }
-  function openGithubDraft(item: InboxDetail, remote: boolean, github: { prompt: string; fixBranch?: string | null }) {
+  function openGithubDraft(item: Pick<InboxDetail, 'projectId' | 'cwd'>, remote: boolean, github: { prompt: string; fixBranch?: string | null }) {
     if (!githubProjectCurrent(item, remote)) throw new Error('The project or daemon connection changed.')
     if (!remote) return startDraft(item.projectId, true, github)
     const target = remoteRow?.target
@@ -8046,6 +8046,10 @@ function DesktopWorkspace() {
         <GithubProjects browsing={desktopPreferences.githubBrowser} client={connectedClient} owner={daemonScope}
           projects={browserProjects} project={browserProject} choose={setBrowserProjectId}
           close={closeGithubPage}
+          startFromRow={prompt => openGithubDraft(
+            { projectId: browserProject.id, cwd: browserProject.path }, false, { prompt },
+          )}
+          notify={pushNotice}
           startTask={(item, checks) => startGithubTask(item, checks, false)}
           fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
         />

@@ -6,6 +6,13 @@ import type {
   WakuClient,
   WorkItemQueryState,
 } from '@waku/client'
+import { One } from 'one'
+import { NSWorkspace } from 'one/macos/AppKit'
+import { GitRowMenu } from './git-row-menu'
+import { GitActionIcon } from './git-action-icon'
+import { commandIcons } from './command-icons'
+import { InboxIcon } from './github-inbox-icons'
+import { githubProjectActions } from './github-project-actions'
 import { VirtualList } from 'one/ui'
 import { createButton } from 'onyxia/pandacss'
 import { useSnapshot } from 'onyxia/valtio'
@@ -36,6 +43,8 @@ type Props = {
   project: Project
   choose(id: string): void
   close(): void
+  startFromRow(prompt: string): void
+  notify(message: string): void
   startTask(item: InboxDetail, checks: boolean): void
   fixTask(item: InboxDetail, repo: string, current: () => boolean): Promise<void>
 }
@@ -54,7 +63,13 @@ const indicators = {
   reviewRequired: [icons.reviewRequired, colors.checkPending],
 } as const
 
-function ProjectRow({ entry, open }: { entry: Entry; open(): void }) {
+function ProjectRow({
+  entry,
+  open,
+  webUrl,
+  startFromRow,
+  notify,
+}: Pick<Props, 'startFromRow' | 'notify'> & { entry: Entry; webUrl: string; open(): void }) {
   const locale = useContext(DesktopLanguage)
   const pull = 'isDraft' in entry ? entry : undefined
   const state = pull
@@ -85,7 +100,13 @@ function ProjectRow({ entry, open }: { entry: Entry; open(): void }) {
   ]
     .filter(Boolean)
     .join(' · ')
-  return (
+  const actions = githubProjectActions(locale, webUrl, pull ? 'pullRequest' : 'issue', entry, {
+    start: startFromRow,
+    notify,
+    open: (url) => NSWorkspace.shared.open(url),
+    copy: (url) => One.Clipboard.setString(url),
+  })
+  const row = (
     <Row onClick={open}>
       <span className={color} role="img" aria-label={state}>
         {symbol(13)}
@@ -114,6 +135,25 @@ function ProjectRow({ entry, open }: { entry: Entry; open(): void }) {
       )}
       <span className={styles.meta}>{meta}</span>
     </Row>
+  )
+  if (!actions.length) return row
+  return (
+    <GitRowMenu
+      label={'#' + entry.number + ' ' + entry.title}
+      actions={actions.map(({ icon, ...action }) => ({
+        ...action,
+        icon:
+          icon === 'plus' ? (
+            commandIcons.plus(14)
+          ) : icon === 'copy' ? (
+            <GitActionIcon name="copy" size={14} />
+          ) : (
+            <InboxIcon name="external" />
+          ),
+      }))}
+    >
+      {row}
+    </GitRowMenu>
   )
 }
 
@@ -337,6 +377,9 @@ function Repository(
           renderItem={(entry) => (
             <ProjectRow
               entry={entry}
+              webUrl={repo?.webUrl ?? ''}
+              startFromRow={props.startFromRow}
+              notify={props.notify}
               open={() =>
                 open({ kind: tab === 'issues' ? 'issue' : 'pullRequest', number: entry.number })
               }

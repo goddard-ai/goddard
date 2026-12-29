@@ -53,6 +53,7 @@ export default {
     background: 'transparent',
     color: 'var(--text-tertiary)',
     border: 0,
+    borderBottom: '1px solid var(--hairline)',
     fontSize: '11px',
     textAlign: 'left',
     whiteSpace: 'nowrap',
