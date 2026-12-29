@@ -16,6 +16,16 @@ import { rushDraftDirectory } from './rush-drafts'
 import type { DraftDirectory } from './saved-drafts'
 import { createRushSearch, rushSearchKey, type RushLiveMatch } from './rush-search'
 import { RemoteRewindTranscript, type RewindOwner } from './remote-rewind-transcript'
+import { useRemoteTreeScope } from './workspace-tree-persistence'
+import { remoteGitPushAllowed, useRemoteGitOwner } from './remote-git-owner'
+import { rushLanding } from './rush-landing'
+import { dispatchComposerLand } from './landing-submission'
+import { landCandidate } from './land-suggestion'
+import { GitSuggestionAction, LandingFollowUpAction } from './land-suggestion-chip'
+import { CommitReminder } from './git-panel-toggle'
+import type { AutomaticConflict } from './auto-resolve-sync'
+import type { LandingFollowUp } from './landing-follow-up'
+import type { PaletteGit } from './palette-git'
 import type { rushCheckout } from './rush-checkout'
 import type { SavedTranscript } from './transcript-data'
 import type { LiveTranscript } from './live-transcript'
@@ -43,6 +53,9 @@ export function RushModal({
   covered,
   recovery,
   checkout,
+  reviewLanding,
+  resolveLanding,
+  followUp,
   owner,
   remote,
   directory,
@@ -62,6 +75,9 @@ export function RushModal({
 }: {
   recovery: RewindOwner
   checkout: ReturnType<typeof rushCheckout>
+  reviewLanding: () => void
+  resolveLanding?: (conflict: AutomaticConflict) => void
+  followUp: (offer: LandingFollowUp, commands: () => PaletteGit | null | undefined) => void
   target: RushTarget
   covered: ReturnType<typeof createLiveRuntimeStore>
   owner: string
@@ -193,6 +209,31 @@ export function RushModal({
         },
       }
     : null
+  const host = 'workspace' in recovery ? recovery : null
+  const scope = useRemoteTreeScope(
+    host?.workspace.remotes ?? null,
+    host?.hostId ?? null,
+    host?.identity ?? null,
+  )
+  const key = checkout?.target.linked
+    ? JSON.stringify([checkout.target.daemon, checkout.target.cwd])
+    : null
+  const gitOwner = useRemoteGitOwner(key, scope)
+  const reminder = useContext(CommitReminder)
+  const landing = rushLanding(
+    target,
+    checkout,
+    valid,
+    remote
+      ? {
+          scope,
+          ready: gitOwner.state === 'ready',
+          current: gitOwner.current,
+        }
+      : null,
+  )
+  const commands = () =>
+    landing?.commands(setNotice, refresh, reviewLanding, resolveLanding, reminder, locale)
   const TaskComposer = remote && !task.incognito ? RemoteSessionComposer : Composer
   const actions = remoteComposerActions(
     client,
@@ -280,6 +321,13 @@ export function RushModal({
           )}
           {data ? (
             <RemoteRewindTranscript
+              landingDaemon={landing?.daemon}
+              landingCheckout={landing?.key}
+              landingPath={landing ? checkout?.target.cwd : undefined}
+              landingCurrent={() =>
+                !!landing?.current() &&
+                (!remote || (!!scope && remoteGitPushAllowed(localStorage, landing.key, scope)))
+              }
               recovery={recovery}
               git={
                 checkout && {
@@ -379,31 +427,53 @@ export function RushModal({
               compact ? (patch) => compact.saveModelOptions!({ ...task, ...patch }) : undefined
             }
           >
-            <TaskComposer
-              {...actions}
-              focusRequest={focusRequest}
-              current={valid}
-              task={task}
-              client={client}
-              path={path}
-              store={drafts}
-              draftOwner={owner}
-              draftDirectory={rushDraftDirectory(
-                directory,
-                visitDraft,
-                valid,
-                dismiss,
-                pendingDraft,
-              )}
-              enterSteers={steers}
-              escapeBlocked
-              compact={compact}
-              onLand={() => setNotice('Open this task in the workspace to land its changes.')}
-              onRename={rename}
-              usageLive={session}
-              savedTranscript={tail.data as SavedTranscript | null}
-              goalState={task.thread_goal}
-            />
+            <GitSuggestionAction.Provider value={null}>
+              <LandingFollowUpAction.Provider
+                value={(source, offer) => {
+                  if (
+                    source !== client ||
+                    !landing ||
+                    landing.key !== JSON.stringify([offer.daemon, offer.cwd])
+                  )
+                    return
+                  if (landing.current()) followUp(offer, commands)
+                }}
+              >
+                <TaskComposer
+                  {...actions}
+                  focusRequest={focusRequest}
+                  current={valid}
+                  task={task}
+                  client={client}
+                  path={path}
+                  store={drafts}
+                  draftOwner={owner}
+                  draftDirectory={rushDraftDirectory(
+                    directory,
+                    visitDraft,
+                    valid,
+                    dismiss,
+                    pendingDraft,
+                  )}
+                  enterSteers={steers}
+                  escapeBlocked
+                  compact={compact}
+                  landCheckout={landing?.key}
+                  landTurn={landCandidate(
+                    task,
+                    session?.session,
+                    tail.data as SavedTranscript | null,
+                  )}
+                  onLand={(source, owner) =>
+                    dispatchComposerLand(source, owner, commands()?.land ?? null, setNotice)
+                  }
+                  onRename={rename}
+                  usageLive={session}
+                  savedTranscript={tail.data as SavedTranscript | null}
+                  goalState={task.thread_goal}
+                />
+              </LandingFollowUpAction.Provider>
+            </GitSuggestionAction.Provider>
           </ModelOptions>
         </Dialog.Popup>
       </Dialog.Viewport>

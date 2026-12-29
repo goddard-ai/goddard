@@ -3021,16 +3021,20 @@ function DesktopWorkspace() {
     pushNotice('Check the selected checkout and pending Git operations.')
     return false
   }
-  function acceptLandingFollowUp(client: WakuClient, offer: LandingFollowUp) {
+  function acceptLandingFollowUp(
+    client: WakuClient,
+    offer: LandingFollowUp,
+    rush?: { task: AgentSession; commands: () => PaletteGit | null | undefined; host?: RemoteRushTarget },
+  ) {
     const slot = landingFollowUp(client)
-    const task = remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
+    const task = rush ? rush.task : remoteSelected ? remoteRow?.task as AgentSession | undefined : viewedTask
     if (!task || !matchesFollowUp(task, offer) || slot.offer?.id !== offer.id ||
-        slot.offer.phase !== offer.phase || selectedTerminalId) return
+        slot.offer.phase !== offer.phase || (!rush && selectedTerminalId)) return
     const visit = navigationVersion.current
     const current = () => visit === navigationVersion.current && client.connected &&
       slot.offer?.id === offer.id
     if (offer.phase === 'push') {
-      const git = paletteGitCommands(true)
+      const git = rush ? rush.commands() : paletteGitCommands(true)
       if (git?.client !== client || git.cwd !== offer.cwd || !git.commit ||
           git.commit.pendingCommit || !git.syncScope.current()) return
       void git.pushBase(current, failure => setPushRecovery({ failure, scope: git.syncScope }), offer)
@@ -3038,9 +3042,12 @@ function DesktopWorkspace() {
     }
     acceptArchive(client, offer, () => {
       if (!current() || archive.working || !archivableTask(task)) return false
-      const git = paletteGitCommands(true)
+      const git = rush ? rush.commands() : paletteGitCommands(true)
       if (git?.client !== client || git.cwd !== offer.cwd || !git.syncScope.current()) return false
-      if (remoteSelected) {
+      if (rush) {
+        if (rush.host) archiveRemoteTask(task, rush.host)
+        else archive.archive([task])
+      } else if (remoteSelected) {
         if (!remoteRow || remoteRow.status) return false
         archiveRemoteTask(task, remoteRow.target)
       } else archive.archive([task])
@@ -5656,9 +5663,10 @@ function DesktopWorkspace() {
     refreshWorkspace.current?.()
   }
 
-  async function recoverSyncConflict(conflict: AutomaticConflict, source: 'new' | 'saved') {
+  async function recoverSyncConflict(conflict: AutomaticConflict, source: 'new' | 'saved', reviewLanding?: () => void) {
     function manual() {
-      if ('landingTaskId' in conflict) openGitResult('landing')
+      if ('landingTaskId' in conflict && reviewLanding) reviewLanding()
+      else if ('landingTaskId' in conflict) openGitResult('landing')
       else if ('baseTaskId' in conflict) openGitResult('sync')
       else setSyncConflict(conflict)
     }
@@ -6727,7 +6735,19 @@ function DesktopWorkspace() {
       ? !!catalogs && workspaceCatalogs.current === catalogs &&
         catalogs.identityFor(host.hostId) === host.identity && catalogs.clientFor(host.hostId) === client
       : connectedClientRef.current === client
+    function reviewLanding() {
+      if (!current()) return
+      const scope = host ? `remote:${remoteFinderEditorOwner(host.identity)}:${remoteRushKey(host)}` : `task:${task.id}`
+      const opened = host ? openRemoteTask(host) : openTaskVisit(task.id, undefined, undefined, 'inspect')
+      void opened.then(success => {
+        if (!success || !current()) return
+        setPanelModes(modes => ({ ...modes, [scope]: desktopPreferences.gitPanel ? 'git' : 'landing' }))
+      })
+    }
     return <RushModal key={rushPage.key} target={rushTarget} remote={!!host}
+      reviewLanding={reviewLanding}
+      resolveLanding={autoResolveWorktree ? conflict => void recoverSyncConflict(conflict, 'new', reviewLanding) : undefined}
+      followUp={(offer, commands) => acceptLandingFollowUp(client, offer, { task, commands, host })}
       recovery={host ? { workspace: remoteWorkspace!, identity: host.identity, hostId: host.hostId } : { flow: rewindFlow }}
       checkout={rushCheckout(task, host ?? { daemon: daemonIdentity }, () => {
         if (!current()) return null
