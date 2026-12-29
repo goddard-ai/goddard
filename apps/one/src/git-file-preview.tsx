@@ -26,7 +26,9 @@ import {
 import { filePositionOffset, goToFileLine, markdownHeadingLine } from './file-position'
 import { markdownPreviewWorkspaceFile } from './file-finder-links'
 import { initialMarkdownPreviewPreference } from './markdown-preview-preference.macos'
-import { FileFind } from './file-find'
+import { FileFind, type FileFindHandle } from './file-find'
+import { fileFindShortcuts } from './file-find-shortcut'
+import { desktopShortcutProfile } from './desktop-shortcuts.macos'
 import { FileFindIcon } from './file-find-icons'
 import { fileFindMemory } from './file-find-memory'
 import { WorkspaceTree } from './workspace-tree'
@@ -185,6 +187,17 @@ export function GitFilePreview({
   const [findFocus, setFindFocus] = useState(0)
   const [replaceRequest, setReplaceRequest] = useState(0)
   const findOwnerKey = JSON.stringify([daemon, cwd, taskId, !!privateTask])
+  const findHandle = useRef<FileFindHandle | null>(null)
+  const findKeys = useRef<ReturnType<typeof fileFindShortcuts> | null>(null)
+  useEffect(() => {
+    const keys = fileFindShortcuts(desktopShortcutProfile())
+    findKeys.current = keys
+    window.addEventListener('blur', keys.reset)
+    return () => {
+      window.removeEventListener('blur', keys.reset)
+      findKeys.current = null
+    }
+  }, [findOwnerKey, key])
   const previousFindOwner = useRef(findOwnerKey)
   const findMemory = useMemo(() => fileFindMemory(findOwnerKey), [findOwnerKey])
   useLayoutEffect(() => {
@@ -332,6 +345,7 @@ export function GitFilePreview({
     <section
       className={styles.panel}
       aria-label="File preview"
+      onBlur={() => findKeys.current?.reset()}
       onKeyDown={(event) => {
         const field = input.current
         if (activeJump && event.target === field && event.key === 'Escape' &&
@@ -342,17 +356,16 @@ export function GitFilePreview({
           closeLineJump(true)
           return
         }
-        if (
-          !event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.nativeEvent.isComposing ||
-          event.repeat ||
-          event.key.toLowerCase() !== 'f'
-        ) return
-        if (event.target !== input.current) return
+        const bar = findHandle.current
+        const surface = field && event.target === field ? (bar ? 'editor' : 'closed') : bar?.surface(event.target)
+        if (!surface) return
+        const action = findKeys.current?.match(event.nativeEvent, surface)
+        if (!action) return
         event.preventDefault()
         event.stopPropagation()
+        if (action === 'prefix') return
+        if ((action !== 'find' && action !== 'replace') || event.target !== field)
+          return bar?.run(action)
         const selected = input.current
           ? input.current.value.slice(input.current.selectionStart ?? 0, input.current.selectionEnd ?? 0)
           : ''
@@ -360,8 +373,7 @@ export function GitFilePreview({
         setLineJump(null)
         setFindOpen(true)
         setFindFocus((value) => value + 1)
-        if (event.altKey && target.source === 'worktree')
-          setReplaceRequest((value) => value + 1)
+        setReplaceRequest(value => action === 'replace' && target.source === 'worktree' ? value + 1 : 0)
       }}
     >
       <div ref={body} className={styles.body}>
@@ -490,6 +502,7 @@ export function GitFilePreview({
           )}
           {!showImage && findOpen && previousFindOwner.current === findOwnerKey && (
             <FileFind
+              handle={findHandle}
               text={state.text}
               targetKey={JSON.stringify([findOwnerKey, key])}
               ready={state.base !== null}

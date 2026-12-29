@@ -5,6 +5,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useImperativeHandle,
   useRef,
   useState,
   type RefObject,
@@ -24,7 +25,12 @@ import {
 } from './file-regex-worker'
 import styles from './file-find.style'
 import type { FileFindMemory } from './file-find-memory'
-import { fileFindOptionShortcut } from './file-find-shortcut'
+import type { FileFindAction } from './file-find-shortcut'
+
+export type FileFindHandle = {
+  surface(target: EventTarget | null): 'query' | 'replacement' | 'button' | undefined
+  run(action: FileFindAction): void
+}
 
 const Button = createButton(styles.button)
 
@@ -41,6 +47,7 @@ type Scan = {
 }
 
 export function FileFind({
+  handle,
   text,
   targetKey,
   ready,
@@ -54,6 +61,7 @@ export function FileFind({
   getSnapshot,
   close,
 }: {
+  handle: RefObject<FileFindHandle | null>
   text: string
   targetKey: string
   ready: boolean
@@ -69,6 +77,7 @@ export function FileFind({
 }) {
   const locale = useContext(DesktopLanguage)
   const input = useRef<HTMLInputElement>(null)
+  const replacementInput = useRef<HTMLInputElement>(null)
   const bar = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState(seed || memory.query)
   const [replacement, setReplacement] = useState(memory.replacement)
@@ -260,38 +269,31 @@ export function FileFind({
         reveal(selected)
     }
   }, [scan])
-  useEffect(() => {
-    const navigate = (raw: Event) => {
-      const event = raw as unknown as KeyboardEvent
-      if (event.target !== field.current || event.defaultPrevented || event.isComposing) return
-      if (event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey &&
-          !event.shiftKey) {
-        event.preventDefault()
-        event.stopPropagation()
-        close()
-        return
+  useImperativeHandle(handle, () => ({
+    surface(target) {
+      if (!target || !bar.current?.contains(target as Node)) return
+      if (target === input.current) return 'query'
+      if (target === replacementInput.current) return 'replacement'
+      return 'button'
+    },
+    run(action) {
+      switch (action) {
+        case 'close': return close()
+        case 'find-next': return move(1)
+        case 'find-previous': return move(-1)
+        case 'case':
+        case 'word':
+        case 'regex': return toggleOption(action)
+        case 'replace-one': return replaceOne()
+        case 'replace-all': return void replaceAll()
+        case 'find':
+        case 'replace':
+          if (action === 'replace' && editable) setReplaceOpen(true)
+          input.current?.focus()
+          input.current?.select()
       }
-      const option = fileFindOptionShortcut(event)
-      if (option) {
-        event.preventDefault()
-        event.stopPropagation()
-        toggleOption(option)
-        return
-      }
-      if (
-        !event.metaKey ||
-        event.altKey ||
-        event.ctrlKey ||
-        event.key.toLowerCase() !== 'g'
-      )
-        return
-      event.preventDefault()
-      event.stopPropagation()
-      move(event.shiftKey ? -1 : 1)
-    }
-    document.addEventListener('keydown', navigate)
-    return () => document.removeEventListener('keydown', navigate)
-  }, [scan, index, text, close])
+    },
+  }))
 
   function replaceOne() {
     if (
@@ -424,51 +426,6 @@ export function FileFind({
       className={styles.bar}
       role="search"
       aria-label="Find in file"
-      onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing) return
-        const option = fileFindOptionShortcut(event.nativeEvent)
-        if (event.key === 'Escape') {
-          event.preventDefault()
-          event.stopPropagation()
-          close()
-        } else if (
-          event.metaKey &&
-          !event.altKey &&
-          !event.ctrlKey &&
-          event.key.toLowerCase() === 'g'
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          move(event.shiftKey ? -1 : 1)
-        } else if (option) {
-          event.preventDefault()
-          event.stopPropagation()
-          toggleOption(option)
-        } else if (
-          event.metaKey &&
-          event.altKey &&
-          !event.ctrlKey &&
-          event.key === 'Enter'
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          void replaceAll()
-        } else if (event.key === 'Enter' && event.target === input.current) {
-          event.preventDefault()
-          event.stopPropagation()
-          move(event.shiftKey ? -1 : 1)
-        } else if (
-          event.metaKey &&
-          !event.ctrlKey &&
-          event.key.toLowerCase() === 'f'
-        ) {
-          event.preventDefault()
-          event.stopPropagation()
-          if (event.altKey && editable) setReplaceOpen(true)
-          input.current?.focus()
-          input.current?.select()
-        }
-      }}
     >
       <Button
         type="button"
@@ -567,13 +524,7 @@ export function FileFind({
                   cancelReplacement()
                   setReplacement(value)
                 }}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                    event.preventDefault()
-                    event.stopPropagation()
-                    replaceOne()
-                  }
-                }}
+                ref={replacementInput}
               />
             </div>
             <Button

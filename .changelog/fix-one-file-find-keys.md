@@ -1,0 +1,1 @@
+- Use saved Find and Replace shortcuts in file previews. Command-Option-Enter now replaces all matches from the replacement field.
