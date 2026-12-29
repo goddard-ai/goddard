@@ -101,8 +101,11 @@ the verified archive as a macOS artifact.
 
 The preview is ad hoc signed. Its managed daemon
 requires an explicit `GODDARD_DEV_DATA_DIR`. When running the preview,
-point that variable at an isolated directory and clear inherited
-external-daemon settings. Keep the unpacked preview in its own directory.
+point that variable at the absolute path of a fresh private directory and
+clear inherited external-daemon settings. The bundled daemon uses the
+directory as its home, including for startup migrations. Tools launched by
+the daemon may need separate Git settings and provider logins. Environment
+credentials and access to project files are still inherited. Keep the unpacked preview in its own directory.
 Both applications are named `Goddard.app`, so copying the preview over an
 existing installation replaces that installation. The preview uses its own
 bundle identifier.

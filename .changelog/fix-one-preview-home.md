@@ -1,0 +1,1 @@
+- Fixed the One macOS preview running startup migrations in your regular Goddard home when using a separate preview database.

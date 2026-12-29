@@ -4,13 +4,18 @@ export function managedDaemonEnvironment(
   environment: Record<string, string>,
   token: string,
   executable: string,
+  previewHome?: string | null,
 ) {
   const result: Record<string, string> = {
     ...environment,
     GODDARD_DAEMON_TOKEN: token,
     GODDARD_APP_EXECUTABLE: executable,
   }
-  const directory = environment.GODDARD_DEV_DATA_DIR?.trim()
+  // Preview startup also migrates ~/.waku and ~/Library/Application Support/Waku.
+  // The database override alone leaves those migrations targeting the real home.
+  if (previewHome === null) throw new Error('The preview data directory is unavailable.')
+  if (previewHome) result.HOME = previewHome
+  const directory = previewHome ?? environment.GODDARD_DEV_DATA_DIR?.trim()
   if (directory) {
     result.GODDARD_DEV_DATA_DIR = directory
     result.GODDARD_DATA_DIR = directory

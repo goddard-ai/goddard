@@ -1,3 +1,4 @@
+import { desktopDirectory, isPackagedPreview } from './desktop-directory.macos'
 import { Bundle, FileHandle, FileManager, Pipe, Process, ProcessInfo } from 'one/macos/Foundation'
 import { managedDaemonEnvironment } from './managed-daemon-environment'
 import { ManagedDaemonHostError, type ManagedDaemonHost } from './managed-daemon'
@@ -57,6 +58,7 @@ export function createMacDaemonHost(loadSettings: () => Promise<Settings>): Mana
         ProcessInfo.processInfo.environment,
         token,
         app,
+        isPackagedPreview() ? desktopDirectory() : undefined,
       )
       process.standardInput = FileHandle.nullDevice
       process.standardOutput = pipe

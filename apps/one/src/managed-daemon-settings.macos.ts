@@ -6,7 +6,7 @@ import { ManagedDaemonHostError, type ManagedDaemonSettings } from './managed-da
 export async function readMacDaemonSettings(): Promise<ManagedDaemonSettings> {
   const directory = daemonSettingsDirectory()
   if (!directory && isPackagedPreview())
-    throw new ManagedDaemonHostError('Set GODDARD_DEV_DATA_DIR to start the One preview with isolated data.')
+    throw new ManagedDaemonHostError('Set GODDARD_DEV_DATA_DIR to an absolute directory separate from your home and existing Goddard or Waku data.')
   const files = FileManager.default
   if (!directory) throw new ManagedDaemonHostError('The daemon settings directory is unavailable.')
   const primary = `${directory}/app.json`

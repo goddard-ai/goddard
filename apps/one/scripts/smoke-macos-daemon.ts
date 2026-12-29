@@ -111,9 +111,9 @@ function spawnDaemon(directory: string, appExecutable: string) {
   ], {
     env: managedDaemonEnvironment({
       ...fixtureEnvironment,
-      HOME: directory,
+      HOME: join(data, 'inherited-home'),
       GODDARD_DEV_DATA_DIR: directory,
-    }, token, appExecutable),
+    }, token, appExecutable, directory),
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'ignore',
@@ -2642,8 +2642,16 @@ async function runSmoke() {
     return
   }
   if (gitOnly) {
+    const support = join(data, 'inherited-home', 'Library/Application Support')
+    for (const suffix of ['', ' Debug']) {
+      const legacy = join(support, 'Waku' + suffix)
+      await mkdir(legacy, { recursive: true })
+      await writeFile(join(legacy, 'settings.json'), '{}')
+    }
     const daemon = makeDaemon()
     const client = await connect(daemon)
+    if (['Goddard', 'Goddard Debug'].some((name) => existsSync(join(support, name))))
+      throw new Error('Preview startup migrated data inside the inherited home.')
     // The daemon stores opaque Finder bytes. Use synthetic data so the
     // headless check never opens a sheet or grants filesystem access.
     const path = join(data, 'Selected project')
