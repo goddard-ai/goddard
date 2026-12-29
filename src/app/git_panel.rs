@@ -3770,7 +3770,11 @@ impl Waku {
                 format!("{}\n\n{body}", entry.subject)
             }
         });
-        let open_sha = full_sha.clone();
+        let open_sha = if crate::model::ReferenceContext::decode_reference(sha).is_some() {
+            sha.to_owned()
+        } else {
+            full_sha.clone()
+        };
         let waku = cx.entity().downgrade();
         let mut items = vec![MenuItem::new(
             tr!("git_panel.copy_commit_hash"),
@@ -3845,7 +3849,17 @@ impl Waku {
         let key = sha.to_owned();
         let requested_sha = sha.to_owned();
         let request_sha = reference_sha(sha).to_owned();
-        let Some(client) = self.workspace_client_for_path(&workspace) else {
+        let daemon = reference
+            .as_ref()
+            .and_then(|_| self.transcript_boss_chat_key());
+        let client = match daemon {
+            Some(key) => self
+                .daemons
+                .supervisor(key)
+                .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+            None => self.workspace_client_for_path(&workspace),
+        };
+        let Some(client) = client else {
             return;
         };
         self.transcript_commit_details
@@ -4031,10 +4045,18 @@ impl Waku {
             }
         });
         if let Some((context, _)) = crate::model::ReferenceContext::decode_reference(sha) {
-            let Some(client) = self.workspace_client_for_path(context.workspace()) else {
+            let daemon = self.transcript_boss_chat_key();
+            let client = match daemon {
+                Some(key) => self
+                    .daemons
+                    .supervisor(key)
+                    .map(|daemon| waku_client::WorkspaceClient::new(daemon.client())),
+                None => self.workspace_client_for_path(context.workspace()),
+            };
+            let Some(client) = client else {
                 return;
             };
-            let session_id = self.selected_session().map(|session| session.id);
+            let session_id = self.transcript_session_id();
             let request_sha = entry.sha.clone();
             cx.spawn(async move |this, cx| {
                 let result = cx
@@ -4058,9 +4080,9 @@ impl Waku {
                     .await;
                 let _ = this.update(cx, |this, cx| match result {
                     Ok((path, entry)) => {
-                        if this.selected_session().map(|session| session.id) == session_id {
+                        if this.transcript_session_id() == session_id {
                             if review_tab {
-                                this.open_right_panel_commit_review(path, &entry.sha, cx);
+                                this.open_right_panel_commit_review_on(path, &entry.sha, daemon, cx);
                             } else {
                                 this.open_commit_diff(path, &entry, cx);
                             }

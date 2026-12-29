@@ -13881,6 +13881,149 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_chat_commit_link_uses_the_reply_project(cx: &mut gpui::TestAppContext) {
+        use super::super::git_panel::TranscriptCommitDetail;
+        use waku_client::DaemonKey;
+        use waku_client::workspace::{
+            ReviewDiffData, ReviewDiffSource, WorkspaceOperation, WorkspaceResult,
+        };
+        use waku_protocol::boss_chat::{Appearance, Event, EventContent};
+
+        let (_env, daemon, view, vcx, _, _) = two_employee_app(cx);
+        let project = Project::from_path(PathBuf::from("/tmp/boss-reply-commit-project"));
+        let project_path = project.path.clone();
+        let sha = "abcdef1234567890abcdef1234567890abcdef12";
+        let subject = "Fix the reply project's build";
+        *daemon.response_hook.lock() = Some(Arc::new(move |_, command| {
+            let Command::Workspace { operation } = command else {
+                return None;
+            };
+            let result = match operation {
+                WorkspaceOperation::ResolveReferenceWorkspace { context }
+                    if context.project_root == project_path =>
+                {
+                    WorkspaceResult::ReferenceWorkspace {
+                        path: project_path.clone(),
+                    }
+                }
+                WorkspaceOperation::CommitEntry {
+                    cwd,
+                    sha: requested,
+                } if *cwd == project_path && (requested == &sha[..7] || requested == sha) => {
+                    WorkspaceResult::CommitEntry {
+                        entry: waku_client::git::CommitEntry {
+                            sha: sha.into(),
+                            short_sha: sha[..7].into(),
+                            subject: subject.into(),
+                            body: String::new(),
+                            author: "Developer".into(),
+                            author_email: String::new(),
+                            authored_at: 0,
+                            additions: 1,
+                            deletions: 0,
+                        },
+                    }
+                }
+                WorkspaceOperation::CommitDiff {
+                    cwd,
+                    sha: requested,
+                } if *cwd == project_path && requested == sha => WorkspaceResult::ReviewDiff {
+                    data: ReviewDiffData {
+                        source: ReviewDiffSource::Commit,
+                        numstat: String::new(),
+                        patch: String::new(),
+                        complete_context: true,
+                    },
+                },
+                _ => return None,
+            };
+            Some(ResponseOutcome::Ok {
+                payload: ResponsePayload::Workspace { result },
+            })
+        }));
+        let id = Uuid::new_v4();
+        update_app(vcx, &view, |waku, _, cx| {
+            waku.state.boss_experiment_enabled = true;
+            waku.state.boss_intro_dismissed = true;
+            waku.state.git_panel_enabled = false;
+            let project_id = project.id;
+            waku.boss_ui.projects.insert(project_id, project.clone());
+            let state = waku.boss_ui.states.get_mut(&DaemonKey::Local).unwrap();
+            state.chat_events.push(Event {
+                id,
+                request_id: Uuid::new_v4(),
+                created_at: unix_time() * 1000,
+                project_id: Some(project_id),
+                task_id: None,
+                outcome_id: None,
+                parent_id: None,
+                content: EventContent::Answer {
+                    text: format!("Fixed in `{}`.", &sha[..7]),
+                    intent: None,
+                },
+            });
+            state.chat_timeline.events.insert(id);
+            state.chat_appearances.push(Appearance {
+                id,
+                event_id: id,
+                group_id: id,
+                repeated_context: false,
+                priority_after: None,
+                priority_before: None,
+            });
+            state.revision += 1;
+            waku.sync_right_panel_owner(cx);
+            cx.notify();
+        });
+        let reference = crate::model::ReferenceContext {
+            project_root: project.path.clone(),
+            worktree: None,
+        }
+        .encode_reference(&sha[..7]);
+        wait_for(vcx, &view, |waku| {
+            matches!(
+                waku.transcript_commit_details.get(&reference),
+                Some(TranscriptCommitDetail::Ready(entry, path))
+                    if entry.subject == subject && path == &project.path
+            )
+        });
+        let position = read_app(vcx, &view, |waku| {
+            let registry = waku.transcript_selection.registry.borrow();
+            registry
+                .entries()
+                .iter()
+                .find_map(|entry| {
+                    let (range, _) = entry
+                        .commit_refs
+                        .iter()
+                        .find(|(_, key)| key == &reference)?;
+                    crate::md::render::text_range_bounds(&entry.geometry, range)
+                        .first()
+                        .map(|bounds| bounds.center())
+                })
+                .expect("Boss Chat commit link has text bounds")
+        });
+        vcx.simulate_mouse_move(position, None, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        wait_for(vcx, &view, |waku| {
+            waku.transcript_commit_hover
+                .as_ref()
+                .is_some_and(|hover| hover.open && hover.sha == reference)
+        });
+
+        vcx.simulate_click(position, gpui::Modifiers::none());
+        wait_for(vcx, &view, |waku| {
+            waku.right_panel_diff_snapshot.is_some()
+                && waku.right_panel_diff_commit.as_ref().is_some_and(|commit| {
+                    commit.sha == sha
+                        && commit.workspace == project.path
+                        && commit.daemon == Some(DaemonKey::Local)
+                })
+        });
+    }
+
+    #[gpui::test]
     fn boss_commits_tab_searches_subjects_and_opens_landed_review(cx: &mut gpui::TestAppContext) {
         use super::super::{RightPanelSurface, SessionActivationTransition};
         use gpui::Focusable;
