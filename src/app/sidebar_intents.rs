@@ -1649,7 +1649,7 @@ mod tests {
         let mut queue = queue();
         let mut session = AgentSession::new(Uuid::new_v4(), ProviderKind::Codex);
         session.begin_turn("Task");
-        queue.record(
+        let token = queue.record(
             DaemonKey::Local,
             SidebarEdit::Task {
                 id: session.id,
@@ -1660,10 +1660,21 @@ mod tests {
             None,
             true,
         );
+        let follow = push_base::ArchiveFollowUp {
+            session_id: session.id,
+            state: push_base::PushArchive::Hidden(token),
+        };
+        assert!(follow.current(&queue));
+        assert!(
+            queue
+                .archive_cleanup_operation(DaemonKey::Local, session.id)
+                .is_none()
+        );
         queue.overlay_task(&mut session);
         assert!(queue.is_archiving(&session.id));
         assert!(session.archived_at.is_none());
         queue.cancel_preflight(session.id);
+        assert!(!follow.current(&queue));
         assert!(!queue.is_archiving(&session.id));
         assert_eq!(queue.pending_count(), 0);
     }

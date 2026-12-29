@@ -1789,10 +1789,10 @@ impl Waku {
                 prediction_id: None,
                 session_id: session.id,
                 turn_id: None,
-                action: if follow_up.queued {
-                    "cancel-queued-archive"
-                } else {
-                    "archive-after-push"
+                action: match follow_up.state {
+                    push_base::PushArchive::Waiting => "archive-after-push",
+                    push_base::PushArchive::Queued => "cancel-queued-archive",
+                    push_base::PushArchive::Ready | push_base::PushArchive::Hidden(_) => "archive",
                 },
                 base: None,
                 preempts_status: true,
@@ -2002,7 +2002,11 @@ impl Waku {
                     && let Some(follow_up) = op.archive_follow_up.as_mut()
                     && follow_up.session_id == suggestion.session_id
                 {
-                    follow_up.queued = !follow_up.queued;
+                    follow_up.state = match follow_up.state {
+                        push_base::PushArchive::Waiting => push_base::PushArchive::Queued,
+                        push_base::PushArchive::Queued => push_base::PushArchive::Waiting,
+                        _ => return,
+                    };
                     cx.notify();
                 }
             }

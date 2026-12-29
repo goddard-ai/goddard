@@ -26,7 +26,43 @@ actions!(
 #[derive(Clone, Copy)]
 pub(super) struct ArchiveFollowUp {
     pub session_id: Uuid,
-    pub queued: bool,
+    pub state: PushArchive,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PushArchive {
+    Waiting,
+    Queued,
+    Ready,
+    /// The sidebar hides this task, but Git still owns its checkout.
+    Hidden(Uuid),
+}
+
+impl PushArchive {
+    /// A click may have queued (or canceled) Archive during the read.
+    /// Never replace a sidebar preflight already holding the checkout.
+    fn upstream_checked(&mut self, behind: Option<u64>) -> bool {
+        if behind != Some(0) || matches!(self, Self::Hidden(_)) {
+            return false;
+        }
+        let requested = *self == Self::Queued;
+        *self = Self::Ready;
+        requested
+    }
+}
+
+impl ArchiveFollowUp {
+    pub(super) fn current(self, intents: &sidebar_intents::SidebarIntents) -> bool {
+        match self.state {
+            PushArchive::Hidden(token) => intents.preflight_current(self.session_id, token),
+            _ => true,
+        }
+    }
+
+    pub(super) fn requested(self) -> Option<Uuid> {
+        matches!(self.state, PushArchive::Queued | PushArchive::Hidden(_))
+            .then_some(self.session_id)
+    }
 }
 
 const DIALOG_CONTEXT: &str = "PushBaseDialog";
@@ -85,6 +121,8 @@ pub(super) struct PushBaseFailure {
     /// Git's own output, shown in the modal's detail block.
     pub detail: String,
     pub kind: PushBaseFailureKind,
+    archive_task: Option<Uuid>,
+    open_focus: FocusHandle,
     primary_focus: FocusHandle,
     copy_focus: FocusHandle,
     dismiss_focus: FocusHandle,
@@ -96,6 +134,8 @@ pub(super) enum PushBaseFailureKind {
     Rejected,
     /// The push itself failed (auth, hook, network).
     Push,
+    /// Current branch, with a task to restore on failure.
+    Workspace,
     /// The "Sync & retry" pull failed.
     Sync,
 }
@@ -352,6 +392,16 @@ impl Waku {
         base: String,
         cx: &mut Context<Self>,
     ) {
+        self.push_base_with_archive(workspace, base, None, cx);
+    }
+
+    fn push_base_with_archive(
+        &mut self,
+        workspace: PathBuf,
+        base: String,
+        archive_task: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((op_id, workspace)) =
             self.begin_workspace_op(GitPanelPending::PushingBase, workspace, cx)
         else {
@@ -383,13 +433,15 @@ impl Waku {
                     })
             })
             .map(|suggestion| suggestion.session_id);
-        if let Some(session_id) = follow_up_session {
-            if let Some(op) = self.git_panel_operation.as_mut() {
-                op.archive_follow_up = Some(ArchiveFollowUp {
-                    session_id,
-                    queued: false,
-                });
-            }
+        if let Some(session_id) = archive_task.or(follow_up_session) {
+            self.prepare_push_archive(
+                op_id,
+                session_id,
+                workspace.clone(),
+                Some(base.clone()),
+                archive_task.is_some(),
+                cx,
+            );
             cx.notify();
         }
         cx.spawn(async move |waku, cx| {
@@ -412,7 +464,13 @@ impl Waku {
     /// The failure modal's "Sync & retry push": pull the base's upstream
     /// inside its owning checkout, then — on a clean pull — re-fire the
     /// push. `push_base_retry` is the memory of that second step.
-    fn start_sync_base(&mut self, workspace: PathBuf, base: String, cx: &mut Context<Self>) {
+    fn start_sync_base(
+        &mut self,
+        workspace: PathBuf,
+        base: String,
+        archive_task: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let Some((op_id, workspace)) =
             self.begin_workspace_op(GitPanelPending::SyncingBase, workspace, cx)
         else {
@@ -424,7 +482,7 @@ impl Waku {
             op.base = Some(base.clone());
             op.toast_id = Some(toast_id);
         }
-        self.push_base_retry = Some((workspace.clone(), base.clone()));
+        self.push_base_retry = Some((workspace.clone(), base.clone(), archive_task));
         let strategy = if self.state.sync_with_merge {
             PullStrategy::Merge
         } else {
@@ -456,23 +514,101 @@ impl Waku {
         .detach();
     }
 
+    /// Probe local tracking refs alongside the push. Even a clean result can
+    /// race a remote update, so only the sidebar handoff is speculative.
+    pub(super) fn prepare_push_archive(
+        &mut self,
+        op_id: Uuid,
+        session_id: Uuid,
+        workspace: PathBuf,
+        base: Option<String>,
+        queued: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(op) = self
+            .git_panel_operation
+            .as_mut()
+            .filter(|op| op.id == op_id)
+        else {
+            return;
+        };
+        op.archive_follow_up = Some(ArchiveFollowUp {
+            session_id,
+            state: if queued {
+                PushArchive::Queued
+            } else {
+                PushArchive::Waiting
+            },
+        });
+        let Some(client) = self.workspace_client_for_path(&workspace) else {
+            return;
+        };
+        let window = self.window_handle;
+        cx.spawn(async move |waku, cx| {
+            let behind = cx
+                .background_executor()
+                .spawn(async move {
+                    let request = match base {
+                        Some(base) => WorkspaceOperation::BasePushState {
+                            cwd: workspace,
+                            base,
+                        },
+                        None => WorkspaceOperation::InspectUpstreamStatus { cwd: workspace },
+                    };
+                    match client.request(request).ok()? {
+                        WorkspaceResult::BasePushState { state } if state.upstream.is_some() => {
+                            state.behind
+                        }
+                        WorkspaceResult::UpstreamStatus {
+                            snapshot: Some(snapshot),
+                        } if snapshot.detached_head.is_none() => {
+                            snapshot.upstream.map(|u| u.behind)
+                        }
+                        _ => None,
+                    }
+                })
+                .await;
+            let _ = window.update(cx, |_, window, cx| {
+                let _ = waku.update(cx, |waku, cx| {
+                    let Some(follow) = waku
+                        .git_panel_operation
+                        .as_mut()
+                        .filter(|op| op.id == op_id)
+                        .and_then(|op| op.archive_follow_up.as_mut())
+                    else {
+                        return;
+                    };
+                    if follow.state.upstream_checked(behind) {
+                        waku.archive_session(session_id, window, cx);
+                    }
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn finish_push_archive_follow_up(
         &mut self,
         op: &GitPanelOperation,
         pushed: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(ArchiveFollowUp { session_id, queued }) = op.archive_follow_up else {
+        let Some(follow) = op.archive_follow_up else {
             return;
         };
+        let ArchiveFollowUp { session_id, state } = follow;
         if !pushed {
+            if matches!(state, PushArchive::Hidden(_)) {
+                self.sidebar_intents.cancel_preflight(session_id);
+            }
             let retry = if op.base.is_some() {
                 "push-base"
             } else {
                 "push"
             };
             self.set_action_follow_up(session_id, retry, op.base.clone());
-        } else if queued {
+        } else if matches!(state, PushArchive::Queued | PushArchive::Hidden(_)) {
             if self
                 .action_suggestion
                 .as_ref()
@@ -484,7 +620,12 @@ impl Waku {
             let window_handle = self.window_handle;
             cx.defer(move |cx| {
                 let _ = window_handle.update(cx, move |_, window, cx| {
-                    waku.update(cx, |this, cx| this.archive_session(session_id, window, cx));
+                    waku.update(cx, |this, cx| {
+                        if !follow.current(&this.sidebar_intents) {
+                            return;
+                        }
+                        this.archive_session(session_id, window, cx);
+                    });
                 });
             });
         } else {
@@ -536,6 +677,7 @@ impl Waku {
                     Some(upstream),
                     message,
                     PushBaseFailureKind::Rejected,
+                    op.archive_follow_up.and_then(ArchiveFollowUp::requested),
                     cx,
                 );
             }
@@ -566,8 +708,8 @@ impl Waku {
                 self.invalidate_workspace_queries(cx);
                 self.refresh_git_panel(cx);
                 self.refresh_git_panel_commits(cx);
-                if let Some((workspace, base)) = self.push_base_retry.take() {
-                    self.start_push_base(workspace, base, cx);
+                if let Some((workspace, base, archive_task)) = self.push_base_retry.take() {
+                    self.push_base_with_archive(workspace, base, archive_task, cx);
                 } else {
                     let (message, tone) = match outcome {
                         PullOutcome::UpToDate { upstream } => (
@@ -704,6 +846,7 @@ impl Waku {
         upstream: Option<String>,
         detail: String,
         kind: PushBaseFailureKind,
+        archive_task: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
         self.push_base_failure = Some(PushBaseFailure {
@@ -712,6 +855,8 @@ impl Waku {
             upstream,
             detail,
             kind,
+            archive_task,
+            open_focus: cx.focus_handle(),
             primary_focus: cx.focus_handle(),
             copy_focus: cx.focus_handle(),
             dismiss_focus: cx.focus_handle(),
@@ -727,10 +872,18 @@ impl Waku {
         };
         match failure.kind {
             PushBaseFailureKind::Rejected | PushBaseFailureKind::Sync => {
-                self.start_sync_base(failure.workspace, failure.base, cx);
+                self.start_sync_base(failure.workspace, failure.base, failure.archive_task, cx);
+            }
+            PushBaseFailureKind::Workspace => {
+                self.push_workspace_with_archive(failure.workspace, failure.archive_task, true, cx);
             }
             PushBaseFailureKind::Push => {
-                self.start_push_base(failure.workspace, failure.base, cx);
+                self.push_base_with_archive(
+                    failure.workspace,
+                    failure.base,
+                    failure.archive_task,
+                    cx,
+                );
             }
         }
     }
@@ -767,7 +920,9 @@ impl Waku {
             PushBaseFailureKind::Rejected | PushBaseFailureKind::Sync => {
                 ("icons/rotate-cw.svg", tr!("push_base.sync_and_retry"))
             }
-            PushBaseFailureKind::Push => ("icons/cloud-upload.svg", tr!("push_base.retry_push")),
+            PushBaseFailureKind::Workspace | PushBaseFailureKind::Push => {
+                ("icons/cloud-upload.svg", tr!("push_base.retry_push"))
+            }
         };
         let description = match failure.kind {
             PushBaseFailureKind::Rejected => tr!(
@@ -775,7 +930,9 @@ impl Waku {
                 base = failure.base.clone(),
                 upstream = failure.upstream.clone().unwrap_or_default()
             ),
-            PushBaseFailureKind::Push => tr!("push_base.failed_description"),
+            PushBaseFailureKind::Workspace | PushBaseFailureKind::Push => {
+                tr!("push_base.failed_description")
+            }
             PushBaseFailureKind::Sync => {
                 tr!(
                     "push_base.sync_failed_description",
@@ -800,6 +957,25 @@ impl Waku {
             window,
             cx,
         ));
+        let open_row = failure.archive_task.map(|_| {
+            push_base_dialog_row(
+                "push-base-dialog-open",
+                &failure.open_focus,
+                "icons/arrow-right.svg",
+                tr!("automations.open_task"),
+                weak.clone(),
+                &theme,
+                |waku, _, cx| {
+                    if let Some(id) = waku
+                        .push_base_failure
+                        .take()
+                        .and_then(|failure| failure.archive_task)
+                    {
+                        waku.select_session(id, cx);
+                    }
+                },
+            )
+        });
         let copy_row = push_base_dialog_row(
             "push-base-dialog-copy",
             &failure.copy_focus,
@@ -857,7 +1033,14 @@ impl Waku {
                         div()
                             .ui_text(TextRole::Header)
                             .text_color(theme.text)
-                            .child(tr!("push_base.failed_title", base = failure.base.clone())),
+                            .child(tr!(
+                                "push_base.failed_title",
+                                base = if failure.kind == PushBaseFailureKind::Workspace {
+                                    tr!("sync_branch.current")
+                                } else {
+                                    failure.base.clone()
+                                }
+                            )),
                     )
                     .child(
                         div()
@@ -890,6 +1073,7 @@ impl Waku {
                     .flex_col()
                     .gap(px(2.0))
                     .child(primary_row)
+                    .children(open_row)
                     .child(copy_row)
                     .child(dismiss_row),
             );
@@ -960,4 +1144,28 @@ fn push_base_dialog_row(
                 cx.stop_propagation();
             }
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn push_archive_only_hands_off_an_outstanding_request_on_a_clean_read() {
+        let mut state = PushArchive::Queued;
+        assert!(!state.upstream_checked(None));
+        assert!(!state.upstream_checked(Some(1)));
+        assert_eq!(state, PushArchive::Queued);
+        assert!(state.upstream_checked(Some(0)));
+        assert_eq!(state, PushArchive::Ready);
+
+        let mut canceled = PushArchive::Waiting;
+        assert!(!canceled.upstream_checked(Some(0)));
+        assert_eq!(canceled, PushArchive::Ready);
+
+        let token = Uuid::new_v4();
+        let mut hidden = PushArchive::Hidden(token);
+        assert!(!hidden.upstream_checked(Some(0)));
+        assert_eq!(hidden, PushArchive::Hidden(token));
+    }
 }

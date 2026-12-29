@@ -1823,6 +1823,16 @@ impl Waku {
         session_id: Option<Uuid>,
         cx: &mut Context<Self>,
     ) {
+        self.push_workspace_with_archive(workspace, session_id, false, cx);
+    }
+
+    pub(super) fn push_workspace_with_archive(
+        &mut self,
+        workspace: PathBuf,
+        session_id: Option<Uuid>,
+        queued: bool,
+        cx: &mut Context<Self>,
+    ) {
         let Some((op_id, workspace)) =
             self.begin_workspace_op(GitPanelPending::Pushing, workspace, cx)
         else {
@@ -1832,11 +1842,8 @@ impl Waku {
             let toast_id = self.show_progress_toast(tr!("commit.pushing"), PROGRESS_TOAST_DURATION);
             if let Some(op) = self.git_panel_operation.as_mut() {
                 op.toast_id = Some(toast_id);
-                op.archive_follow_up = Some(push_base::ArchiveFollowUp {
-                    session_id,
-                    queued: false,
-                });
             }
+            self.prepare_push_archive(op_id, session_id, workspace.clone(), None, queued, cx);
         }
         let Some(client) = self.workspace_client_for_path(&workspace) else {
             self.finish_git_panel_op(
@@ -2539,7 +2546,7 @@ impl Waku {
         result: Result<WorkspaceResult, anyhow::Error>,
         cx: &mut Context<Self>,
     ) {
-        let Some(op) = self
+        let Some(mut op) = self
             .git_panel_operation
             .take_if(|operation| operation.id == op_id)
             .or_else(|| {
@@ -2554,6 +2561,11 @@ impl Waku {
             let (content, notice) = landing::landing_transcript_outcome(&result);
             self.update_landing_transcript(session, op.id, content, notice, true);
         }
+        // Undo also cancels the archive carried by any later retry.
+        let offered_archive = op.archive_follow_up.is_some();
+        op.archive_follow_up = op
+            .archive_follow_up
+            .filter(|follow| follow.current(&self.sidebar_intents));
         if op.archive_follow_up.is_some() {
             let pushed = matches!(
                 (&op.pending, &result),
@@ -2817,7 +2829,7 @@ impl Waku {
             }
             Ok(result) => {
                 if op.pending == GitPanelPending::Pushing
-                    && op.archive_follow_up.is_some()
+                    && offered_archive
                     && matches!(result, WorkspaceResult::Ack)
                 {
                     self.settle_operation_toast(
@@ -2885,15 +2897,25 @@ impl Waku {
                 if matches!(
                     op.pending,
                     GitPanelPending::PushingBase | GitPanelPending::SyncingBase
-                ) {
+                ) || op
+                    .archive_follow_up
+                    .and_then(push_base::ArchiveFollowUp::requested)
+                    .is_some()
+                {
                     // Transcript pushes have no panel to carry an error —
                     // the failure modal is their surface, whatever went
                     // wrong.
                     self.dismiss_operation_toast(op.toast_id);
-                    let kind = if op.pending == GitPanelPending::SyncingBase {
-                        push_base::PushBaseFailureKind::Sync
+                    let kind = match op.pending {
+                        GitPanelPending::SyncingBase => push_base::PushBaseFailureKind::Sync,
+                        GitPanelPending::Pushing => push_base::PushBaseFailureKind::Workspace,
+                        _ => push_base::PushBaseFailureKind::Push,
+                    };
+                    let archive_task = if op.pending == GitPanelPending::SyncingBase {
+                        self.push_base_retry.take().and_then(|(_, _, task)| task)
                     } else {
-                        push_base::PushBaseFailureKind::Push
+                        op.archive_follow_up
+                            .and_then(push_base::ArchiveFollowUp::requested)
                     };
                     self.open_push_base_failure(
                         op.workspace.clone(),
@@ -2901,6 +2923,7 @@ impl Waku {
                         None,
                         error.to_string(),
                         kind,
+                        archive_task,
                         cx,
                     );
                 } else {

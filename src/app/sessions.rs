@@ -3438,6 +3438,19 @@ impl Waku {
         if self.archive_preview_pending.contains(&session_id) {
             return;
         }
+        // Sidebar and keyboard archive actions follow the same gate as
+        // the composer while the upstream is unknown or needs a sync.
+        if let Some(follow) = self
+            .git_panel_operation
+            .as_mut()
+            .and_then(|op| op.archive_follow_up.as_mut())
+            .filter(|follow| follow.session_id == session_id)
+            && matches!(follow.state, push_base::PushArchive::Waiting | push_base::PushArchive::Queued)
+        {
+            follow.state = push_base::PushArchive::Queued;
+            cx.notify();
+            return;
+        }
         let busy = session.is_busy();
         let project_id = session.project_id;
         let boss_managed = self.session_is_boss_managed(session);
@@ -3466,6 +3479,22 @@ impl Waku {
             true,
         );
         cx.notify();
+        // Keep the checkout alive until the push settles. On success we
+        // re-enter archive with fresh busy, dirty and unpushed checks.
+        if let Some(follow) = self
+            .git_panel_operation
+            .as_mut()
+            .and_then(|op| op.archive_follow_up.as_mut())
+            .filter(|follow| follow.session_id == session_id)
+        {
+            follow.state = push_base::PushArchive::Hidden(archive_intent);
+            if self.state.selected_session == Some(session_id) {
+                self.capture_and_save_current_composer_draft(cx);
+                self.store_transcript_scroll_position();
+                self.handoff_archived_session(project_id, boss_managed, landing_row, window, cx);
+            }
+            return;
+        }
         // Only a worktree gets a preview: archiving snapshots its checkout
         // into the archive ref and removes the directory. A local checkout
         // is the user's own git state — archive never touches it, so dirty

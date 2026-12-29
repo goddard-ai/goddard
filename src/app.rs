@@ -3744,7 +3744,7 @@ pub struct Waku {
     push_base_failure: Option<push_base::PushBaseFailure>,
     /// A `SyncBase` started by "Sync & retry push" remembers the push it is
     /// recovering, so a clean pull re-fires it.
-    push_base_retry: Option<(PathBuf, String)>,
+    push_base_retry: Option<(PathBuf, String, Option<Uuid>)>,
     push_base_modal_focus: FocusHandle,
     /// Focus targets for the modal buttons so each is tabbable; distinct
     /// handles per modal keep a stacked pair from fighting over one.
