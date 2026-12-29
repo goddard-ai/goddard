@@ -30,6 +30,7 @@ export function appearanceIcons() {
       expand: 'chevron-down',
       refresh: 'rotate-cw',
       globe: 'globe',
+      pull: 'git-pull-request',
       book: 'book-open',
       pin: 'pin',
       sun: 'sun',

@@ -1,3 +1,13 @@
+import { GitRowMenu, type GitRowAction } from './git-row-menu'
+import { revealWorkspacePath } from './workspace-tree-actions.macos'
+import {
+  createGitCheckout,
+  startGitDraft,
+  rowRef,
+  type GitDraft,
+  type RepositoryEntry,
+} from './git-settings-actions'
+import type { WorktreeOptions } from './draft-workspace'
 import { commandIcons } from './command-icons'
 import { GitColumnHeader } from './git-column-header'
 import { gitColumnWidths, gitColumns, type ColumnWidths, type GitColumn } from './git-columns'
@@ -39,6 +49,11 @@ const pullColors = {
 }
 const tabs = ['worktrees', 'branches'] as const
 export type GitContext = {
+  daemon: string
+  preferences: WorktreeOptions
+  current(client: WakuClient, id: string, path: string): boolean
+  start(id: string, draft: GitDraft): void
+  notify(message: string): void
   githubBrowser: boolean
   projects: readonly ShareProject[]
   selected?: string | null
@@ -100,7 +115,7 @@ export function GitSettingsPage({
     <RepositoryRows
       key={scope}
       header={header}
-      githubBrowser={context.githubBrowser}
+      context={context}
       widths={gitColumnWidths(tab, sizes[scope])}
       resize={(column, width) =>
         setSizes((previous) => ({ ...previous, [scope]: { ...previous[scope], [column]: width } }))
@@ -118,7 +133,7 @@ export function GitSettingsPage({
 }
 
 function RepositoryRows({
-  githubBrowser,
+  context,
   header,
   widths,
   resize,
@@ -131,7 +146,7 @@ function RepositoryRows({
   tab,
   tasks,
 }: {
-  githubBrowser: boolean
+  context: GitContext
   header: ReactNode
   widths: ColumnWidths
   resize(column: GitColumn, width: number): void
@@ -146,7 +161,18 @@ function RepositoryRows({
 }) {
   const locale = useContext(DesktopLanguage)
   const t = (key: Parameters<typeof desktopText>[1]) => desktopText(locale, key)
+  const { githubBrowser } = context
   const input = useRef<HTMLInputElement>(null)
+  const active = useRef(false)
+  const running = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [failure, setFailure] = useState('')
+  useLayoutEffect(() => {
+    active.current = true
+    return () => {
+      active.current = false
+    }
+  }, [])
   useLayoutEffect(() => {
     if (!focusFilter.current) return
     focusFilter.current = false
@@ -220,7 +246,10 @@ function RepositoryRows({
     [visible],
   )
   const chosen = useMemo(
-    () => visible.filter((row) => row.kind !== 'remote' && selection.keys.has(row.key)),
+    () =>
+      visible.filter(
+        (row): row is RepositoryEntry => row.kind !== 'remote' && selection.keys.has(row.key),
+      ),
     [visible, selection],
   )
   const counts = useMemo(() => {
@@ -233,22 +262,105 @@ function RepositoryRows({
         }
     return counts
   }, [tasks, tab])
-  async function copy() {
-    const text = chosen
-      .map((row) =>
-        row.kind === 'worktree'
-          ? row.entry.path
-          : row.kind === 'branch'
-            ? (row.entry.remote ? row.entry.remote + '/' : '') + row.entry.name
-            : '',
-      )
-      .join('\n')
+  async function copy(targets = chosen) {
+    const text = targets.map(rowRef).join('\n')
     if (!text) return
     try {
       setCopyError(!(await One.Clipboard.setString(text)))
     } catch {
       setCopyError(true)
     }
+  }
+  async function perform(row: RepositoryEntry, create: boolean) {
+    if (!client || running.current) return
+    const current = () => active.current && client.connected && context.current(client, project, cwd)
+    if (!current()) return
+    running.current = true
+    setBusy(true)
+    setFailure('')
+    const scope = {
+      client,
+      cwd,
+      current,
+      projectId: project,
+      id: project,
+      name: project,
+      daemon: context.daemon,
+    }
+    try {
+      if (create && row.kind === 'branch') {
+        const created = await createGitCheckout(scope, row, context.preferences)
+        if (created.lfs_skipped) context.notify(t('session.worktree_lfs_skipped'))
+        if (current()) refresh((value) => value + 1)
+      } else {
+        await startGitDraft(scope, row, (draft) => context.start(project, draft))
+      }
+    } catch (cause) {
+      const error = cause instanceof Error ? cause.message : String(cause)
+      const message = create ? desktopText(locale, 'errors.create_worktree', { error }) : error
+      if (active.current) setFailure(message)
+      else context.notify(message)
+    } finally {
+      running.current = false
+      if (active.current) setBusy(false)
+    }
+  }
+  function menu(
+    row: RepositoryEntry,
+    targets: RepositoryEntry[],
+    pull?: { url: string; number: number },
+  ) {
+    const items: GitRowAction[] = []
+    if (targets.length === 1) {
+      if (row.kind === 'branch') {
+        const name = rowRef(row)
+        items.push(
+          {
+            label: desktopText(locale, 'projects.new_worktree_from', { name }),
+            icon: commandIcons.folder(14),
+            disabled: busy,
+            run: () => void perform(row, true),
+          },
+          {
+            label: desktopText(locale, 'projects.new_task_on', { name }),
+            icon: commandIcons.plus(14),
+            disabled: busy,
+            run: () => void perform(row, false),
+          },
+        )
+        if (pull)
+          items.push({
+            label: desktopText(locale, 'projects.view_pull_request', { number: pull.number }),
+            icon: icons.pull(14),
+            run: () => NSWorkspace.shared.open(pull.url),
+          })
+      } else {
+        items.push({
+          label: t('projects.new_task_in_worktree'),
+          icon: commandIcons.plus(14),
+          disabled: busy || row.entry.isMain,
+          run: () => void perform(row, false),
+        })
+        if (context.daemon === 'local')
+          items.push({
+            label: t('projects.reveal_in_finder'),
+            icon: icons.folderOpen(14),
+            run: () => revealWorkspacePath(row.entry.path),
+          })
+      }
+    }
+    items.push({
+      label: t(
+        row.kind === 'branch'
+          ? 'projects.copy_branch_name'
+          : targets.length === 1
+            ? 'projects.copy_path'
+            : 'projects.copy_paths',
+      ),
+      icon: <GitActionIcon name="copy" size={14} />,
+      run: () => void copy(targets),
+    })
+    return items
   }
   const clear = () => select({ keys: new Set() })
   const worktrees = tab === 'worktrees'
@@ -283,6 +395,7 @@ function RepositoryRows({
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
         />
+        {busy && <GitActionIcon name="loading" />}
         <Action aria-label={t('common.refresh')} onClick={reload}>
           {icons.refresh(14)}
         </Action>
@@ -344,113 +457,122 @@ function RepositoryRows({
                   : undefined
               const selected = selection.keys.has(row.key)
               return (
-                <div className={styles.line} data-selected={selected}>
-                  <Row
-                    aria-pressed={selected}
-                    aria-label={
-                      row.kind === 'worktree'
-                        ? [row.entry.path, row.entry.branch ?? row.entry.head].join(' ')
-                        : [
-                            (row.entry.remote ? row.entry.remote + '/' : '') + row.entry.name,
-                            row.entry.lastCommitSubject,
-                          ].join(' ')
-                    }
-                    onClick={(event) => select(selectGitRow(selection, keys, row.key, event))}
-                  />
-                  <div className={styles.icon}>
-                    {row.kind === 'worktree' ? commandIcons.folder(13) : commandIcons.git_branch(13)}
+                <GitRowMenu
+                  label={rowRef(row)}
+                  actions={menu(row, selected ? chosen : [row], pull)}
+                  onOpenChange={(open) => {
+                    if (open && !selected) select({ keys: new Set([row.key]), anchor: row.key })
+                  }}
+                >
+                  <div className={styles.line} data-selected={selected}>
+                    <Row
+                      aria-pressed={selected}
+                      aria-label={
+                        row.kind === 'worktree'
+                          ? [row.entry.path, row.entry.branch ?? row.entry.head].join(' ')
+                          : [
+                              (row.entry.remote ? row.entry.remote + '/' : '') + row.entry.name,
+                              row.entry.lastCommitSubject,
+                            ].join(' ')
+                      }
+                      onClick={(event) => select(selectGitRow(selection, keys, row.key, event))}
+                    />
+                    <div className={styles.icon}>
+                      {row.kind === 'worktree' ? commandIcons.folder(13) : commandIcons.git_branch(13)}
+                    </div>
+                    {row.kind === 'worktree' ? (
+                      <>
+                        <span className={styles.name}>
+                          {row.entry.path.split(/[\\/]/).filter(Boolean).at(-1) ?? row.entry.path}
+                          {row.entry.isMain && (
+                            <span className={styles.badge}>{t('projects.main_checkout')}</span>
+                          )}
+                        </span>
+                        <span style={{ width: widths.branch }}>
+                          {row.entry.branch ? (
+                            <span className={styles.badge}>{row.entry.branch}</span>
+                          ) : (
+                            '@' + row.entry.head.slice(0, 7)
+                          )}
+                        </span>
+                        <span style={{ width: widths.changes }} className={styles.changes}>
+                          {!!row.entry.dirtyFiles && (
+                            <>
+                              {icons.dirty(10)}
+                              {row.entry.dirtyFiles}
+                            </>
+                          )}
+                        </span>
+                        <span style={{ width: widths.tasks }}>{counts.get(row.entry.path)}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className={styles.name}>
+                          {row.entry.remote && row.entry.remote + '/'}
+                          {row.entry.name}
+                          {row.entry.checkedOutIn && (
+                            <span
+                              aria-label={desktopText(locale, 'projects.checked_out_in', {
+                                path: row.entry.checkedOutIn,
+                              })}
+                            >
+                              {icons.folderOpen(11)}
+                            </span>
+                          )}
+                        </span>
+                        <span style={{ width: widths.pull_request }}>
+                          {pull && (
+                            <Tooltip.Root>
+                              <Tooltip.Trigger
+                                render={
+                                  <PullLink
+                                    aria-label={
+                                      t('projects.open_pull_request') +
+                                      ' #' +
+                                      pull.number +
+                                      ' ' +
+                                      pull.title
+                                    }
+                                    onClick={() => NSWorkspace.shared.open(pull.url)}
+                                  />
+                                }
+                              >
+                                <span className={pullColors[requestClass(pull)]}>#{pull.number}</span>
+                              </Tooltip.Trigger>
+                              <Tooltip.Popup
+                                className={rowStyles.pullTooltip}
+                                side="bottom"
+                                sideOffset={6}
+                              >
+                                {t('projects.open_pull_request')}
+                              </Tooltip.Popup>
+                            </Tooltip.Root>
+                          )}
+                        </span>
+                        <span style={{ width: widths.divergence }} className={styles.divergence}>
+                          {!!(row.entry.ahead || row.entry.behind) && (
+                            <>
+                              {icons.ahead(12)}
+                              {row.entry.ahead ?? 0}
+                              {icons.behind(12)}
+                              {row.entry.behind ?? 0}
+                            </>
+                          )}
+                        </span>
+                        <span className={styles.flexible}>{row.entry.lastCommitSubject}</span>
+                      </>
+                    )}
+                    <span style={{ width: widths.updated }}>
+                      {updated != null && sidebarAge(updated * 1000, Date.now(), locale)}
+                    </span>
                   </div>
-                  {row.kind === 'worktree' ? (
-                    <>
-                      <span className={styles.name}>
-                        {row.entry.path.split(/[\\/]/).filter(Boolean).at(-1) ?? row.entry.path}
-                        {row.entry.isMain && (
-                          <span className={styles.badge}>{t('projects.main_checkout')}</span>
-                        )}
-                      </span>
-                      <span style={{ width: widths.branch }}>
-                        {row.entry.branch ? (
-                          <span className={styles.badge}>{row.entry.branch}</span>
-                        ) : (
-                          '@' + row.entry.head.slice(0, 7)
-                        )}
-                      </span>
-                      <span style={{ width: widths.changes }} className={styles.changes}>
-                        {!!row.entry.dirtyFiles && (
-                          <>
-                            {icons.dirty(10)}
-                            {row.entry.dirtyFiles}
-                          </>
-                        )}
-                      </span>
-                      <span style={{ width: widths.tasks }}>{counts.get(row.entry.path)}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span className={styles.name}>
-                        {row.entry.remote && row.entry.remote + '/'}
-                        {row.entry.name}
-                        {row.entry.checkedOutIn && (
-                          <span
-                            aria-label={desktopText(locale, 'projects.checked_out_in', {
-                              path: row.entry.checkedOutIn,
-                            })}
-                          >
-                            {icons.folderOpen(11)}
-                          </span>
-                        )}
-                      </span>
-                      <span style={{ width: widths.pull_request }}>
-                        {pull && (
-                          <Tooltip.Root>
-                            <Tooltip.Trigger
-                              render={
-                                <PullLink
-                                  aria-label={
-                                    t('projects.open_pull_request') +
-                                    ' #' +
-                                    pull.number +
-                                    ' ' +
-                                    pull.title
-                                  }
-                                  onClick={() => NSWorkspace.shared.open(pull.url)}
-                                />
-                              }
-                            >
-                              <span className={pullColors[requestClass(pull)]}>#{pull.number}</span>
-                            </Tooltip.Trigger>
-                            <Tooltip.Popup
-                              className={rowStyles.pullTooltip}
-                              side="bottom"
-                              sideOffset={6}
-                            >
-                              {t('projects.open_pull_request')}
-                            </Tooltip.Popup>
-                          </Tooltip.Root>
-                        )}
-                      </span>
-                      <span style={{ width: widths.divergence }} className={styles.divergence}>
-                        {!!(row.entry.ahead || row.entry.behind) && (
-                          <>
-                            {icons.ahead(12)}
-                            {row.entry.ahead ?? 0}
-                            {icons.behind(12)}
-                            {row.entry.behind ?? 0}
-                          </>
-                        )}
-                      </span>
-                      <span className={styles.flexible}>{row.entry.lastCommitSubject}</span>
-                    </>
-                  )}
-                  <span style={{ width: widths.updated }}>
-                    {updated != null && sidebarAge(updated * 1000, Date.now(), locale)}
-                  </span>
-                </div>
+                </GitRowMenu>
               )
             }}
           />
         </>
       )}
+      {failure && <div role="alert">{failure}</div>}
       {!!chosen.length && (
         <div className={styles.toolbar}>
           {desktopText(locale, 'projects.selected_count', { count: chosen.length })}

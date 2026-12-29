@@ -2909,6 +2909,26 @@
     "ja": "%{path} でチェックアウト中",
     "zh-CN": "已在 %{path} 检出"
   },
+  "projects.new_worktree_from": {
+    "en": "New worktree from %{name}",
+    "ja": "%{name} から新しいワークツリー",
+    "zh-CN": "从 %{name} 新建工作树"
+  },
+  "projects.new_task_in_worktree": {
+    "en": "New task in this worktree",
+    "ja": "このワークツリーで新しいタスク",
+    "zh-CN": "在此工作树中新建任务"
+  },
+  "projects.new_task_on": {
+    "en": "New task on %{name}",
+    "ja": "%{name} で新しいタスク",
+    "zh-CN": "在 %{name} 上新建任务"
+  },
+  "projects.reveal_in_finder": {
+    "en": "Reveal in Finder",
+    "ja": "Finder に表示",
+    "zh-CN": "在访达中显示"
+  },
   "projects.copy_path": {
     "en": "Copy path",
     "ja": "パスをコピー",
@@ -2938,6 +2958,11 @@
     "en": "Open pull request",
     "ja": "プルリクエストを開く",
     "zh-CN": "打开拉取请求"
+  },
+  "projects.view_pull_request": {
+    "en": "View PR %{number}",
+    "ja": "PR %{number} を表示",
+    "zh-CN": "查看 PR %{number}"
   },
   "projects.not_a_repo": {
     "en": "This project is not a git repository",
@@ -4324,10 +4349,20 @@
     "ja": "Goddard デーモンに接続されていません",
     "zh-CN": "Goddard 守护进程未连接"
   },
+  "errors.create_worktree": {
+    "en": "Could not create the worktree: %{error}",
+    "ja": "ワークツリーを作成できませんでした：%{error}",
+    "zh-CN": "无法创建工作树：%{error}"
+  },
   "session.response_fork_in_progress": {
     "en": "Wait for the task fork to finish before removing its source task",
     "ja": "フォーク元のタスクを削除する前に、タスクのフォークが完了するまでお待ちください",
     "zh-CN": "请等待任务派生完成后再移除原任务"
+  },
+  "session.worktree_lfs_skipped": {
+    "en": "The worktree was created, but Git LFS files are pointer stubs — run `git lfs pull` in it to fetch their content",
+    "ja": "ワークツリーは作成されましたが、Git LFS ファイルはポインタスタブです — その中で `git lfs pull` を実行して内容を取得してください",
+    "zh-CN": "工作树已创建，但 Git LFS 文件仍是指针存根 — 在其中运行 `git lfs pull` 以获取实际内容"
   },
   "right_panel.terminal": {
     "en": "Terminal",

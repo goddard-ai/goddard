@@ -1,3 +1,4 @@
+import { createGitCheckout, startGitDraft, type GitDraft } from '../src/git-settings-actions'
 import { repositoryRemotes } from '../src/git-settings-remotes'
 import { readGitSettings, visibleGitRows } from '../src/git-settings'
 import { applyTerminalShellEvent, initialTerminalShell } from '../src/terminal-shell-state'
@@ -244,6 +245,36 @@ async function checkWorktreePreferences(client: WakuClient) {
       git(repo, 'branch', '--show-current').trim() !== 'advance'
     ) throw new Error('Unexpected worktree sync result for ' + baseBranch)
   }
+  const scope = {
+    client, cwd: project.path, projectId: project.id, id: project.id, name: project.name,
+    daemon: 'local', current: () => client.connected,
+  }
+  const branches = await readGitSettings(client, project.path, 'branches')
+  const remote = branches?.find(row => row.key === 'remotes/origin/release')
+  if (!remote || remote.kind !== 'branch') throw new Error('Missing tracking branch in Git settings.')
+  const before = git(repo, 'worktree', 'list', '--porcelain')
+  const drafts: GitDraft[] = []
+  await startGitDraft(scope, remote, draft => drafts.push(draft))
+  if (!drafts[0] || !('fixBranch' in drafts[0]) || drafts[0].fixBranch !== 'origin/release' ||
+      git(repo, 'worktree', 'list', '--porcelain') !== before)
+    throw new Error('Starting a branch draft materialized a checkout too early.')
+  const created = await createGitCheckout(scope, remote, prefs)
+  const trees = await readGitSettings(client, project.path, 'worktrees')
+  // Git canonicalizes symlinks and removes trailing slashes when listing checkouts.
+  const canonical = await realpath(created.path)
+  if (!canonical.startsWith((await realpath(data)) + '/')) throw new Error('Unexpected checkout location.')
+  const paths = await Promise.all((trees ?? []).map(row => realpath(row.key)))
+  const linked = trees?.[paths.indexOf(canonical)]
+  if (linked?.kind !== 'worktree') throw new Error('New checkout missing from the worktree list.')
+  if (linked.entry.branch) throw new Error('The new checkout was not detached.')
+  if (git(created.path, 'rev-parse', 'HEAD') !== advanced)
+    throw new Error('The new checkout did not use the selected tracking branch.')
+  await startGitDraft(scope, linked, draft => drafts.push(draft))
+  const draft = drafts[1]
+  if (!draft || !('worktree' in draft) || draft.worktree.kind !== 'worktree' ||
+      !draft.worktree.borrowed || await realpath(draft.worktree.path) !== canonical)
+    throw new Error('Git settings lost the existing checkout or claimed ownership.')
+  console.log('Git settings deferred a branch draft, created a detached checkout and borrowed it for a task.')
   console.log('Bundled daemon updated the default and listed bases and left the unlisted branch unchanged.')
 }
 

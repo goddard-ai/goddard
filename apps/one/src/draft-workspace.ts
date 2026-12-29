@@ -6,6 +6,28 @@ export type MaterializedDraftWorktree = { workspace: MaterializedWorktree; proje
 
 export type WorktreeOptions = { name?: string | null; syncDefault: boolean; syncBranches: string[] }
 
+export async function createDetachedWorktree(
+  client: WakuClient,
+  projectPath: string,
+  baseBranch: string | null,
+  options?: WorktreeOptions,
+) {
+  const created = await client.request({
+    type: 'workspace',
+    operation: {
+      type: 'createWorktree',
+      project_path: projectPath,
+      name: options?.name ?? null,
+      base_ref: baseBranch,
+      sync_default_branch: options?.syncDefault ?? false,
+      sync_branches: options?.syncBranches ?? [],
+    },
+  })
+  if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')
+    throw new Error('The daemon could not create the worktree.')
+  return created.result.worktree
+}
+
 export async function createDraftWorktree(
   client: WakuClient,
   task: AgentSession,
@@ -16,21 +38,8 @@ export async function createDraftWorktree(
   if (task.workspace?.kind === 'newWorktree') {
     const baseBranch = task.workspace.baseBranch ?? null
     assertConnection?.()
-    const created = await client.request({
-      type: 'workspace',
-      operation: {
-        type: 'createWorktree',
-        project_path: projectPath,
-        name: options?.name ?? null,
-        base_ref: baseBranch,
-        sync_default_branch: options?.syncDefault ?? false,
-        sync_branches: options?.syncBranches ?? [],
-      },
-    })
-    if (created.type !== 'workspace' || created.result.type !== 'worktreeCreated')
-      throw new Error('The daemon could not create the worktree.')
+    const worktree = await createDetachedWorktree(client, projectPath, baseBranch, options)
     recordOperation(client, task, 'new-worktree')
-    const worktree = created.result.worktree
     task = {
       ...task,
       workspace: {

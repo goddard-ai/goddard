@@ -1,0 +1,1 @@
+- In Settings → Git in the One desktop preview, start a task in a linked worktree, plan a task from a branch, or create a detached checkout immediately.

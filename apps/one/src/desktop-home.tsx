@@ -9842,8 +9842,18 @@ function DesktopWorkspace() {
           gitContext={{
             githubBrowser: desktopPreferences.githubBrowser,
             selected: focusedProjectId ?? (remoteSelected ? undefined : viewedTask?.project_id),
-            projects: allOrdinaryProjects,
+            projects: allOrdinaryProjects.filter(project => project.kind !== 'friends'),
             tasks: taskState?.sessions ?? [],
+            daemon: daemonIdentity,
+            preferences: desktopPreferences.workspace,
+            current: (client, id, path) => connectedClientRef.current === client &&
+              projectsRef.current.get(id)?.path === path,
+            start: (id, draft) => {
+              startDraft(id, true, draft)
+              if (focusedProjectId !== id) setFocusedProjectId(null)
+              setDaemonSettings(null)
+            },
+            notify: pushNotice,
           }}
           friendsEnabled={desktopPreferences.friendsEnabled}
           changeFriends={(enabled) => {
