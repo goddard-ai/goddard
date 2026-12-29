@@ -16693,28 +16693,33 @@ mod live_employee_approvals {
         newest.created_at += 1;
         newest.content = EventContent::Decision { text: "The newest decision".into() };
         let (older_id, newest_id) = (older.id, newest.id);
-        update_app(vcx, &view, |waku, _, cx| {
+        update_app(vcx, &view, |waku, window, cx| {
             crate::bind_keys(cx);
+            waku.state.boss_experiment_enabled = true;
+            window.activate_window();
             cx.set_reduce_motion(true);
             waku.select_session(ids.second, cx);
         });
+        wait_for(vcx, &view, |waku| waku.state.selected_session == Some(ids.second));
         install_boss_chat_backlog(&daemon, &view, vcx, ids.first, vec![older, newest]);
 
         let previous_focus = update_app(vcx, &view, |waku, window, cx| {
             assert!(!waku.state.boss_unread_modal);
-            window.activate_window();
+            assert!(window.is_window_active());
             let focus = waku.composer_focus(cx);
             window.focus(&focus, cx);
             waku.set_boss_unread_modal(true, cx);
             focus
         });
-        vcx.update(|window, app| window.simulate_next_frame(app));
+        vcx.update(|window, app| window.draw(app).clear(app));
+        assert!(read_app(vcx, &view, Waku::boss_unread_modal_is_open));
         vcx.simulate_keystrokes("secondary-d");
         assert!(read_app(vcx, &view, |waku| {
             waku.state.boss_chat_seen_events.contains(&newest_id)
                 && !waku.state.boss_chat_seen_events.contains(&older_id)
         }));
-        vcx.update(|window, app| window.simulate_next_frame(app));
+        vcx.update(|window, app| window.draw(app).clear(app));
+        assert!(read_app(vcx, &view, Waku::boss_unread_modal_is_open));
         vcx.simulate_keystrokes("secondary-d");
         update_app(vcx, &view, |waku, window, cx| {
             assert!(waku.state.boss_chat_seen_events.contains(&older_id));
