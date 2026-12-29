@@ -3,6 +3,7 @@ import { accessSync, constants, existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 
 const helper = 'Helpers/One Computer Use.app/Contents'
+export const previewSwiftLibrary = 'Frameworks/OneSwiftPackages.dylib'
 export const previewDriver = helper + '/Frameworks/libcua_driver_sdk.dylib'
 
 function checkEntryPoint(contents: string, name: string) {

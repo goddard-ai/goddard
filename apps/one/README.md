@@ -144,6 +144,20 @@ and daemon in a temporary directory and leaves the ZIP unchanged. Omit
 bun apps/one/scripts/smoke-macos-preview.ts --verify ./Goddard-One-release.zip --release
 ```
 
+To verify a release archive after the release process has signed and notarized
+the app and stapled its ticket, set `APPLE_TEAM_ID` to the expected ten-character
+team ID and run the stricter check.
+
+```sh
+bun apps/one/scripts/smoke-macos-preview.ts --verify ./Goddard-One-release.zip --release --distribution-team "$APPLE_TEAM_ID"
+```
+
+Before running any bundled helper, this checks the Developer ID Application
+signatures, team, hardened runtime and signing timestamps for the app, bundled
+tools and native libraries. It also validates the stapled ticket and runs a
+Gatekeeper assessment. An ad hoc preview will fail this check. The verifier
+does not submit the app for notarization.
+
 To obtain a verified archive from CI, enable `release_profile` when
 dispatching the **One desktop** workflow. Launch either preview with
 `GODDARD_DEV_DATA_DIR` pointing to isolated preview data. Release distribution

@@ -1,3 +1,4 @@
+import { previewSwiftLibrary } from './preview-executables'
 import { previewVersion } from './preview-version'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { copyFileSync, mkdirSync, writeFileSync } from 'node:fs'
@@ -112,7 +113,10 @@ if (profile.directory === 'release') {
     console.warn(`No sandbox runner at ${source}; sandboxed tasks will need a local installation.`)
 }
 const signingFlags = ['--force', '--sign', identity]
-if (identity !== '-') signingFlags.push('--options', 'runtime', '--timestamp')
+if (identity !== '-') {
+  signingFlags.push('--options', 'runtime', '--timestamp')
+  run('codesign', [...signingFlags, join(bundle, 'Contents', previewSwiftLibrary)])
+}
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.daemon', daemon])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.agent', agent])
 run('codesign', [...signingFlags, '--identifier', 'ai.goddard.desktop.runtime-host', host])

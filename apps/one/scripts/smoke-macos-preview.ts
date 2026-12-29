@@ -1,4 +1,5 @@
-import { previewDriver, previewExecutables } from './preview-executables'
+import { checkDistributionSignature, distributionOptions } from './preview-distribution'
+import { previewDriver, previewExecutables, previewSwiftLibrary } from './preview-executables'
 import { publishPreview } from './preview-archive'
 import { previewVersion } from './preview-version'
 import { cargoPackageVersion } from '../../../scripts/version'
@@ -11,9 +12,10 @@ import { previewLinkScheme } from '../src/desktop-deep-link'
 import { previewBuildOptions } from './daemon-build-profile'
 
 const verifyExisting = process.argv[2] === '--verify'
-const [output, ...profileArgs] = process.argv.slice(verifyExisting ? 3 : 2)
+const [output, ...args] = process.argv.slice(verifyExisting ? 3 : 2)
 if (process.platform !== 'darwin' || !output)
-  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts [--verify] <preview.zip> [--release] [--outdir <dir>]')
+  throw new Error('Usage on macOS: bun apps/one/scripts/smoke-macos-preview.ts [--verify] <preview.zip> [--release] [--outdir <dir>] [--distribution-team <team-id>]')
+const { flags: profileArgs, team } = distributionOptions(args)
 if (verifyExisting && profileArgs.includes('--outdir'))
   throw new Error('--verify reads the supplied archive directly. Omit --outdir.')
 const { profile: { directory: profile }, bundle } = previewBuildOptions(
@@ -101,14 +103,19 @@ async function verifyPreview(archive: string) {
   ])
   if (helperId.exitCode !== 0 || helperId.stdout.toString().trim() !== identity + '.computer-use')
     throw new Error('The Computer Use helper must use the preview app identity.')
-  const executables = [...previewExecutables(app), previewDriver]
+  const executables = [...previewExecutables(app), previewDriver, previewSwiftLibrary]
   const sandbox = join(app, 'Contents/Resources/shuru')
   for (const executable of executables) {
     const path = join(app, 'Contents', executable)
     const result = Bun.spawnSync(['/usr/bin/lipo', '-verify_arch', architecture, path])
     if (result.exitCode !== 0)
       throw new Error(`The preview executable ${executable} is missing the ${architecture} slice.`)
-    await run('/usr/bin/codesign', '--verify', '--strict', path)
+    if (team) checkDistributionSignature(path, team)
+    else await run('/usr/bin/codesign', '--verify', '--strict', path)
+  }
+  if (team) {
+    await run('/usr/bin/xcrun', 'stapler', 'validate', app)
+    await run('/usr/sbin/spctl', '--assess', '--type', 'execute', '--verbose=2', app)
   }
   if (existsSync(sandbox)) {
     const signature = Bun.spawnSync([
