@@ -38,7 +38,7 @@ import { importComposerAttachments } from '../src/composer-attachment-import'
 import { createComposerDraftStore } from '../src/composer-draft-store'
 import { createDesktopWorkspaceCatalogs } from '../src/desktop-workspace-catalogs'
 import { createFollowUpStore } from '../src/follow-up-store'
-import { commitBranchWarning } from '../src/git-commit-journal'
+import { commitBranchWarning, confirmedPanelDraft } from '../src/git-commit-journal'
 import { finishHistoryPage, nextHistoryPage, readHistoryPage, refreshHistory, type HistoryPages } from '../src/git-history-pages'
 import { createGitPanelReader } from '../src/git-panel-read'
 import { gitPanelPrimary } from '../src/git-panel-primary'
@@ -467,6 +467,25 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
   )
   const receipt = storage.getItem('goddard.one.pending-commit:' + checkout)
   if (!receipt) throw new Error('Interrupted commit lost its receipt.')
+  // Exercise earlier desktop receipts against the same real checkout. Keep
+  // their acknowledgement separate from the current task's branch review.
+  const key = 'goddard.one.pending-commit:' + checkout
+  const legacy = JSON.parse(receipt)
+  delete legacy.taskId
+  const unowned = JSON.stringify(legacy)
+  const legacyStorage = fixtureStorage()
+  legacyStorage.setItem(key, unowned)
+  const hidden = await loadCommitRecovery(owner, unowned, legacyStorage)
+  if (hidden.intent || hidden.subject !== undefined || hidden.head !== before.trim())
+    throw new Error('An ownerless commit exposed private details or hid the current HEAD.')
+  await rejects(
+    runCommitAction(owner, review, 'commit', 'Blocked retry', true, legacyStorage),
+    /pending Git operations/,
+  )
+  const cleared = await resumeCommitReview(owner, hidden, legacyStorage, unowned)
+  if (cleared.message || legacyStorage.length || storage.getItem(key) !== receipt)
+    throw new Error('Acknowledging an ownerless commit restored a draft or changed another receipt.')
+
   // Rename only this disposable fixture branch, leaving HEAD and both diffs identical.
   git(cwd, 'branch', '-m', 'renamed-for-recovery')
   try {
@@ -474,6 +493,14 @@ async function checkCommitBranchRecovery(context: CommitContext, storage: Storag
     if (recovery.intent?.branchBefore !== branch || recovery.head !== before.trim() ||
         !commitBranchWarning(recovery.intent, recovery.branch))
       throw new Error('Recovery missed a same-HEAD branch change.')
+    const panelStorage = fixtureStorage()
+    panelStorage.setItem(key, receipt)
+    const panel = await resumePanelCommitReview(owner, await loadCommitReview(owner), panelStorage, receipt)
+    const draft = confirmedPanelDraft(
+      null, recovery.intent, owner.task, panel.reviewed.head ?? panel.historyHead, panel.reviewed.branch,
+    )
+    if (draft || panelStorage.length)
+      throw new Error('Panel confirmation retained a draft belonging to the previous branch.')
     const resumed = await resumeCommitReview(owner, recovery, storage, receipt)
     if (resumed.message || resumed.include || storage.length || git(cwd, 'rev-parse', 'HEAD') !== before ||
         git(cwd, 'status', '--porcelain') !== status)
