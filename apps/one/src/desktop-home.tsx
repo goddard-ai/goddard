@@ -875,10 +875,12 @@ function DesktopWorkspace() {
   function paneCloseQueue(item: DesktopTerminal) {
     return item.remote ? terminalHosts.queue(item.remote) : terminalCloseQueue
   }
-  const [primaryTreeScope, setPrimaryTreeScope] = useState<string | null>(
+  const [daemonScope, setDaemonScope] = useState<string | null>(
     daemonConfig.kind === 'unconfigured' ? 'local' : null,
   )
-  const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : primaryTreeScope
+  // A copied task can have the same ID and checkout in several previews. Persist
+  // its tree and tabs together. Recovery already pairs daemonScope with terminalCloseScope.
+  const selectionScope = daemonConfig.kind === 'unconfigured' ? desktopPreferencesOwner : daemonScope
   const finderTreeScope = useRemoteTreeScope(
     remoteWorkspace?.remotes ?? null,
     finderProject?.owner.kind === 'remote' ? finderProject.owner.hostId : null,
@@ -888,7 +890,7 @@ function DesktopWorkspace() {
     let active = true
     void daemonTreeScope(daemonConfig)
       .then((scope) => {
-        if (active) setPrimaryTreeScope(scope)
+        if (active) setDaemonScope(scope)
       })
       .catch(() => {})
     return () => {
@@ -2718,7 +2720,7 @@ function DesktopWorkspace() {
       ? draftTask
       : taskState?.sessions.find((task) => task.id === selectedTaskId)
   const forkRecovery = useForkRecovery(
-    primaryTreeScope ? JSON.stringify([terminalCloseScope, primaryTreeScope]) : null,
+    daemonScope ? JSON.stringify([terminalCloseScope, daemonScope]) : null,
     selectedTask?.id ?? null,
     Boolean(selectedTask?.incognito),
   )
@@ -6470,18 +6472,17 @@ function DesktopWorkspace() {
       setPanelTabs(state => syncPlanTab(state, pageScope, planPath, planReady))
   }, [pageScope, panelTask?.id, planPath, planReady])
   const panelCwd = remoteSelected ? paletteRemoteTarget?.cwd : gitCwd
-  const panelTreeScope = remoteSelected ? paletteRemoteScope : primaryTreeScope
   const panelStorageScope = remoteSelected ? paletteRemoteScope : selectionScope
   const panelTaskId = !selectedTerminalId && panelTask && panelTaskEligible(panelTask) &&
     (remoteSelected ? remoteRow?.target.identity === panelIdentity : !draftTask)
       ? panelTask.id : null
   const layoutOwner = useMemo<PanelOwner | null>(() => {
-    if (!panelTaskId || !panelStorageScope || !panelTreeScope || !panelCwd || !terminalStorage) return null
+    if (!panelTaskId || !panelStorageScope || !panelCwd || !terminalStorage) return null
     return {
-      scope: pageScope, task: panelTaskId, storageScope: panelStorageScope, treeScope: panelTreeScope,
+      scope: pageScope, task: panelTaskId, storageScope: panelStorageScope, treeScope: panelStorageScope,
       cwd: panelCwd, local: !remoteSelected && daemonConfig.kind === 'unconfigured',
     }
-  }, [panelTaskId, panelStorageScope, panelTreeScope, panelCwd, terminalStorage, pageScope, remoteSelected])
+  }, [panelTaskId, panelStorageScope, panelCwd, terminalStorage, pageScope, remoteSelected])
   const [loadedPanel, setLoadedPanel] = useState<PanelOwner | null>(null)
   const panelWrites = useRef(new Map<string, string | null>())
   useEffect(() => {
@@ -6706,11 +6707,11 @@ function DesktopWorkspace() {
   const previewOwner = projectFile?.terminal
     ? { client: (previewRemote && terminalHosts.client(previewRemote)) || projectFile.terminal.client,
         scope: previewRemote ? standaloneScope(previewRemote) : daemonIdentity,
-        treeScope: previewRemote ? previewRemote.transport : primaryTreeScope,
+        treeScope: previewRemote ? previewRemote.transport : selectionScope,
         taskId: projectFile.projectId, privateTask: projectFile.terminal.privateTask }
     : projectFile && finderProject && projectFile.projectId === finderProject.id && projectFile.cwd === finderProject.path
       ? { client: finderProject.client, scope: finderProject.scope,
-          treeScope: finderProject.owner.kind === 'local' ? primaryTreeScope : finderTreeScope,
+          treeScope: finderProject.owner.kind === 'local' ? selectionScope : finderTreeScope,
           taskId: 'project:' + projectFile.projectId, privateTask: false }
       : null
 
@@ -6834,7 +6835,7 @@ function DesktopWorkspace() {
           projectId: child.project_id, sessionId: child.id }, undefined, rushVisit.signal),
       } : {
         kind: 'local',
-        scope: primaryTreeScope ? JSON.stringify([terminalCloseScope, primaryTreeScope]) : null,
+        scope: daemonScope ? JSON.stringify([terminalCloseScope, daemonScope]) : null,
         busy: forkingTaskIds.has(task.id),
         checking: checkingForkIds.has(task.id),
         notice: forkNotices[task.id],
@@ -7910,7 +7911,7 @@ function DesktopWorkspace() {
           client={connectedClient}
           projects={taskState?.projects ?? []}
           tasks={taskState?.sessions ?? []}
-          owner={primaryTreeScope}
+          owner={daemonScope}
           startTask={(item, checks) => startGithubTask(item, checks, false)}
           fixTask={(item, repo, current) => fixGithubTask(item, repo, current, false)}
           fixOwnedTask={(task, summary, projectPath) => {
@@ -9360,7 +9361,7 @@ function DesktopWorkspace() {
           cwd={gitCwd}
           base={gitBase}
           daemon={daemonIdentity}
-          treeScope={primaryTreeScope}
+          treeScope={selectionScope}
           treeOwner={daemonIdentity}
           task={selectedTask}
           fileAnnotations={{
@@ -9418,7 +9419,7 @@ function DesktopWorkspace() {
               cwd={standaloneFileCwd}
               daemon={daemonIdentity}
               taskId={selectedTask.id}
-              treeScope={fileToOpen.standalone ? null : primaryTreeScope}
+              treeScope={fileToOpen.standalone ? null : selectionScope}
               treeOwner={daemonIdentity}
               privateTask={!!selectedTask.incognito}
               target={fileToOpen.target}

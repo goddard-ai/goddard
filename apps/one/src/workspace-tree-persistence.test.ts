@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { desktopPreferencesIdentity } from './daemon-config'
 import { createWorkspaceTreeState } from './workspace-tree-state'
 import { persistWorkspaceTree } from './workspace-tree-persistence'
 
@@ -72,4 +73,23 @@ test('private tasks remove prior entries and malformed storage is never overwrit
   tree.toggle('/repo/two')
   cleanup()
   expect(values.get(storageKey)).toBe('broken')
+})
+
+test('a private preview cannot clear file tree preferences in another copy of the same task', () => {
+  const { storage } = memoryStorage()
+  const scope = (directory: string) =>
+    desktopPreferencesIdentity({ kind: 'unconfigured' }, directory)
+  const original = createWorkspaceTreeState()
+  const stop = persistWorkspaceTree(original, storage, scope('/first'), 'task', '/repo', false)
+  original.toggle('/repo/src')
+  stop()
+
+  const copy = createWorkspaceTreeState()
+  persistWorkspaceTree(copy, storage, scope('/second'), 'task', '/repo', false)()
+  expect(copy.getSnapshot().expanded).toEqual([])
+  persistWorkspaceTree(copy, storage, scope('/second'), 'task', '/repo', true)()
+
+  const reopened = createWorkspaceTreeState()
+  persistWorkspaceTree(reopened, storage, scope('/first'), 'task', '/repo', false)()
+  expect(reopened.getSnapshot().expanded).toEqual(['/repo/src'])
 })

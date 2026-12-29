@@ -1,0 +1,1 @@
+- Fixed file tree preferences carrying over between separate One previews of the same task.
