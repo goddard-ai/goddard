@@ -93,7 +93,7 @@ function composerOwned(message: QueuedMessage) {
   return message.source === undefined || message.source === 'user'
 }
 
-function parkedContinue(message: QueuedMessage) {
+export function parkedContinue(message: QueuedMessage) {
   return (
     composerOwned(message) &&
     message.hidden &&

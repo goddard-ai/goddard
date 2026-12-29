@@ -125,6 +125,7 @@ import { removeWatch, selectWatch, type WatchList, type WatchTarget } from './fr
 import { FriendMessageProvider } from './friend-message-provider'
 import { CommitOverviewProvider, TaskOrCommit } from './git-commit-overview'
 import { composerGoal } from './goal-command'
+import { continuePrompt } from './continue-turn'
 import { partitionRush, promoteRush } from './rush'
 import { saveModelSettings } from './model-settings'
 import { renameDraft } from './rename-submission'
@@ -171,6 +172,7 @@ import { createDaemonConnection } from './daemon-connection'
 import { createIncognitoContinuity } from './incognito-continuity'
 import { createLostRuntimeRecovery } from './lost-runtime-recovery'
 import { createRecoveryDispatchJournal } from './recovery-dispatch-journal'
+import { registerRecoveryStop } from './recovery-stop'
 import { stopOwnedTask } from './stop-recovering-task'
 import { daemonTreeScope, desktopPreferencesIdentity, externalDaemonConfig } from './daemon-config'
 import { workspaceTreeState } from './workspace-tree-state'
@@ -2210,7 +2212,22 @@ function DesktopWorkspace() {
   }
   const [rushed, setRushed] = useState(() => new Set<string>())
   const rushRequests = useRef(new Map<string, object>())
-  useEffect(() => () => rushRequests.current.clear(), [connectedClient])
+  useEffect(() => {
+    if (!connectedClient) return
+    // Stop may arrive while the catalog lookup or settings write is pending.
+    const unbind = registerRecoveryStop(connectedClient, id => {
+      rushRequests.current.delete(id)
+      return false
+    })
+    const unsubscribe = connectedClient.subscribeConnectionState(state => {
+      if (state !== 'connected') rushRequests.current.clear()
+    })
+    return () => {
+      unbind()
+      unsubscribe()
+      rushRequests.current.clear()
+    }
+  }, [connectedClient])
   function toggleRush(task: AgentSession) {
     const next = new Set(rushed)
     rushRequests.current.delete(task.id)
@@ -2222,10 +2239,31 @@ function DesktopWorkspace() {
         const token = {}
         rushRequests.current.set(task.id, token)
         const current = () => client === connectedClientRef.current && rushRequests.current.get(task.id) === token
-        void promoteRush(client, task, current).then(saved => {
+        const runtimeId = live$.taskId === task.id ? live$.runtimeId : null
+        const turnId = live$.live?.session.turns.at(-1)?.id
+        void promoteRush(client, task, current, runtimeId && turnId ? {
+          runtimeId,
+          turnId,
+          current: () => live$.taskId === task.id && live$.runtimeId === runtimeId &&
+            live$.live?.session.turns.at(-1)?.id === turnId,
+          resume: async (session, check) => {
+            const checkOwner = () => {
+              check()
+              if (client !== connectedClientRef.current) throw new Error('The daemon changed.')
+            }
+            checkOwner()
+            await sendLocalComposerPrompt(client, session, continuePrompt, async () => {
+              checkOwner()
+              if (selectedTaskRef.current?.id === task.id) await live$.open(client, session)
+            }, [], undefined, checkOwner, () => {}, true)
+          },
+        } : undefined).then(saved => {
           if (saved && client === connectedClientRef.current) refreshWorkspace.current?.()
         }).catch(() => {
-          if (current()) pushNotice('Could not enable fast service for this task.')
+          if (client === connectedClientRef.current) {
+            refreshWorkspace.current?.()
+            pushNotice('Could not finish applying Rush. Check the task before continuing.')
+          }
         }).finally(() => {
           if (current()) rushRequests.current.delete(task.id)
         })

@@ -1,0 +1,1 @@
+- Rushing a task with an active local provider turn can now interrupt and continue it with fast service. Stop cancels the automatic continuation.

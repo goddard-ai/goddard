@@ -1,3 +1,4 @@
+import { resumeRush, type RushRuntime } from './rush-resume'
 import { sameSessionRuntimeOptions, type AgentSession, type WakuClient } from '@waku/client'
 import { saveModelSettings, selectedModel } from './model-settings'
 import { selectedTier, sidebarProviderModels } from './sidebar-model-detail'
@@ -18,7 +19,12 @@ export function partitionRush(
 }
 
 // Rush is window-local. Only the supported tier change is durable.
-export async function promoteRush(client: WakuClient, task: AgentSession, current: () => boolean) {
+export async function promoteRush(
+  client: WakuClient,
+  task: AgentSession,
+  current: () => boolean,
+  runtime?: RushRuntime,
+) {
   const valid = () => client.connected && current()
   if (!valid() || task.service_tier === 'fast') return
   const models = await sidebarProviderModels(client, task.provider, valid)
@@ -42,6 +48,8 @@ export async function promoteRush(client: WakuClient, task: AgentSession, curren
     !sameSessionRuntimeOptions(task, latest)
   )
     return
-  await saveModelSettings(client, { ...latest, service_tier: 'fast' }, latest)
+  const promoted = { ...latest, service_tier: 'fast' }
+  await saveModelSettings(client, promoted, latest)
+  if (runtime && valid()) await resumeRush(client, promoted, runtime, valid)
   return true
 }
