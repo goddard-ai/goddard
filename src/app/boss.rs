@@ -1511,6 +1511,9 @@ impl Waku {
             if viewing_chat && self.boss_ui.chat_reading.session == state.session_id {
                 self.hold_boss_viewport();
             }
+            if viewing_chat && self.boss_ui.chat_reading.session == state.session_id {
+                self.hold_boss_viewport();
+            }
             let reader = &mut self.boss_ui.chat_reading;
             if viewing_chat
                 && reader.session.is_some()
