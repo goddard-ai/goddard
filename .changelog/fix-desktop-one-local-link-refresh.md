@@ -1,0 +1,1 @@
+- In One, a link to a newly created local task or message opens when the task appears, even if a remote host is still connecting.

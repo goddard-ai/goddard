@@ -170,6 +170,16 @@ export function createDesktopLinkListener() {
 
 export const desktopLinks = createDesktopLinkListener()
 
+type LocalTaskOpener = (
+  link: { taskId?: string; messageId?: string },
+  signal?: AbortSignal,
+) => Promise<DraftDestination | undefined>
+
+export type LocalTaskUpdate = (
+  sessions: readonly { id: string }[],
+  open: LocalTaskOpener,
+) => void
+
 // A first SSH bootstrap can outlast the daemon's five-second handshake.
 // Only in-flight connections can extend the wait. An existing host may also
 // publish the linked task during that window, without a new login or retry.
@@ -177,6 +187,7 @@ export async function waitForLinkedTask(
   remotes: RemoteWorkspace['remotes'],
   taskId: string,
   signal?: AbortSignal,
+  localUpdates?: Set<LocalTaskUpdate>,
 ) {
   const { hosts } = remotes.state
   const ids = Object.keys(hosts)
@@ -188,8 +199,17 @@ export async function waitForLinkedTask(
     identity: remotes.identityFor(id),
     catalog: hosts[id]?.phase === 'connected' ? hosts[id]?.catalog : null,
   }))
+  let local: LocalTaskOpener | undefined
   await new Promise<void>((resolve) => {
+    // The original workspace callback still sees the catalog from before
+    // the wait. Return the new callback for the caller's navigation checks.
+    const updated: LocalTaskUpdate = (sessions, open) => {
+      if (!sessions.some((task) => task.id === taskId)) return
+      local = open
+      finish()
+    }
     function finish() {
+      localUpdates?.delete(updated)
       signal?.removeEventListener('abort', finish)
       unsubscribe()
       clearTimeout(timeout)
@@ -215,6 +235,8 @@ export async function waitForLinkedTask(
     })
     // Bound queue stalls if the transport itself hangs.
     const timeout = setTimeout(finish, 120_000)
+    localUpdates?.add(updated)
     signal?.addEventListener('abort', finish)
   })
+  return local
 }

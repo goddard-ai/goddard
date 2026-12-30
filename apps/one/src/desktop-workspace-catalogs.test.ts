@@ -1,6 +1,6 @@
 import { remoteDraftStore } from './remote-composer'
 import { composerDraftTarget } from './composer-drafts'
-import { waitForLinkedTask } from './desktop-deep-link'
+import { type LocalTaskUpdate, waitForLinkedTask } from './desktop-deep-link'
 import { remotePaletteTasks, remoteTaskVisit } from './remote-palette'
 import { remoteProjectGroups, visibleRemoteProjects } from './remote-sidebar-groups'
 import { expect, test } from 'bun:test'
@@ -670,8 +670,10 @@ test('a linked remote task opens as soon as its catalog arrives while other host
   })))
   remotes.start()
   let landed = false
-  const lookup = waitForLinkedTask(remotes, 'target').then(() => { landed = true })
-  const missing = waitForLinkedTask(remotes, 'missing')
+  const updates = new Set<LocalTaskUpdate>()
+  const lookup = waitForLinkedTask(remotes, 'target', undefined, updates).then(() => { landed = true })
+  const missing = waitForLinkedTask(remotes, 'missing', undefined, updates)
+  expect(updates.size).toBe(2)
   try {
     const controller = new AbortController()
     const superseded = waitForLinkedTask(remotes, 'slow', controller.signal)
@@ -684,10 +686,12 @@ test('a linked remote task opens as soon as its catalog arrives while other host
     gates.get('target')!()
     await remotes.connect('target')
     await lookup
+    expect(updates.size).toBe(1)
     expect(remotes.state.hosts.slow?.phase).toBe('connecting')
     expect(landed).toBe(true)
     gates.get('slow')!()
     await missing
+    expect(updates.size).toBe(0)
     expect(remotes.state.hosts.slow?.phase).toBe('connected')
   } finally {
     for (const release of gates.values()) release()
@@ -806,6 +810,37 @@ test('a live catalog refresh resolves a task link while an unrelated SSH host is
     expect(remotes.state.hosts.slow?.phase).toBe('connecting')
     expect(landed).toBe(true)
     await lookup
+  } finally {
+    controller.abort()
+    release()
+    await remotes.stop()
+  }
+})
+
+test('a local catalog update releases only matching links during SSH startup', async () => {
+  let release!: () => void
+  const slow = new Promise<void>((resolve) => { release = resolve })
+  const remotes = createRemoteDaemons(async () => {
+    await slow
+    throw new Error('offline')
+  })
+  remotes.setHosts([{ id: 'slow', name: 'Slow', transport: { kind: 'ssh', destination: 'slow' } }])
+  remotes.start()
+  const updates = new Set<LocalTaskUpdate>()
+  const controller = new AbortController()
+  try {
+    const lookup = waitForLinkedTask(remotes, 'local', controller.signal, updates)
+    const other = waitForLinkedTask(remotes, 'other', controller.signal, updates)
+    const open = async () => ({ store: {}, projectId: 'local-project' })
+    for (const update of updates) update([{ id: 'unrelated' }], open)
+    expect(updates.size).toBe(2)
+    for (const update of updates) update([{ id: 'local' }], open)
+    expect(updates.size).toBe(1)
+    expect(await lookup).toBe(open)
+    expect(remotes.state.hosts.slow?.phase).toBe('connecting')
+    controller.abort()
+    expect(await other).toBeUndefined()
+    expect(updates.size).toBe(0)
   } finally {
     controller.abort()
     release()

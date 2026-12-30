@@ -115,6 +115,7 @@ import {
   enqueueDesktopLink,
   finishDesktopLink,
   type DesktopLink,
+  type LocalTaskUpdate,
   linkedDraftReadiness,
   desktopLinks,
   waitForLinkedTask,
@@ -4331,6 +4332,12 @@ function DesktopWorkspace() {
     return newTaskFromSelection(undefined, true)
   }
 
+  const [localLinkUpdates] = useState(() => new Set<LocalTaskUpdate>())
+  useEffect(() => {
+    if (!taskState) return
+    for (const update of localLinkUpdates) update(taskState.sessions, openLocalTranscriptTaskLink)
+  }, [taskState, localLinkUpdates])
+
   const [pendingDesktopLinks, setPendingDesktopLinks] = useState<DesktopLink[]>([])
   const linkDrafts = remoteDestination ? remoteDraftStore(remoteDestination.identity) : drafts$
   const draftLoadStatus = useSnapshot(linkDrafts).status
@@ -4431,9 +4438,10 @@ function DesktopWorkspace() {
     let matches = remoteMatches()
     if (!matches.length) {
       const visit = navigationVersion.current
-      await waitForLinkedTask(remotes, link.taskId, signal)
+      const local = await waitForLinkedTask(remotes, link.taskId, signal, localLinkUpdates)
       if (signal?.aborted || navigationVersion.current !== visit || workspaceCatalogs.current !== catalogs ||
           connectedClientRef.current !== connectedClient) return
+      if (local) return local(link, signal)
       matches = remoteMatches()
     }
     if (matches.length > 1) {
