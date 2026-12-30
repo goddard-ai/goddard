@@ -21,7 +21,7 @@ export function terminalCommandKey(
 
 type CommandHost = {
   client: WakuClient
-  task: AgentSession | null
+  task: () => AgentSession | null
   cwd: string
   shell?: string | null
   context: () => Promise<unknown>
@@ -32,7 +32,7 @@ type CommandHost = {
 }
 
 export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) {
-  const { client, task, cwd } = host
+  const { client, cwd } = host
   const state = proxy({
     phase: 'describe' as 'describe' | 'generating' | 'review',
     text: '',
@@ -52,17 +52,39 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
   }
   async function generate(request: string) {
     if (!request) return
+    // Resolve the live selection on Enter, before any settings or probe request.
+    const task = host.task()
+    const owner = task && {
+      id: task.id,
+      provider: task.provider,
+      model: task.model,
+      effort: task.reasoning_effort,
+    }
+    function checkGeneration() {
+      check()
+      const next = host.task()
+      if (
+        !owner ||
+        !next ||
+        owner.id !== next.id ||
+        owner.provider !== next.provider ||
+        owner.model !== next.model ||
+        owner.effort !== next.reasoning_effort
+      )
+        throw new Error('The task model changed. Try again.')
+      return true
+    }
     state.phase = 'generating'
     try {
       const invocation = await generationInvocation(
         client,
         task,
         desktopText(locale, 'terminal_command.agent_unavailable'),
-        current,
+        checkGeneration,
       )
-      check()
+      checkGeneration()
       const scrollback = await host.context()
-      check()
+      checkGeneration()
       const reply = await client.request({
         type: 'workspace',
         operation: {
@@ -74,7 +96,7 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
           shell: host.shell?.trim().split('/').pop() || null,
         },
       })
-      check()
+      checkGeneration()
       if (
         reply.type !== 'workspace' ||
         reply.result.type !== 'terminalCommand' ||
@@ -82,7 +104,7 @@ export function createTerminalCommand(host: CommandHost, locale: DesktopLocale) 
       )
         throw new Error('Could not generate a terminal command.')
       const mode = await host.mode()
-      check()
+      checkGeneration()
       state.bracketed = mode === 'bracketed'
       state.text = reply.result.command.replace(/\r\n?/g, '\n')
       state.provider = generationProviders[invocation.provider]

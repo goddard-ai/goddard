@@ -2461,7 +2461,7 @@ async function checkTerminal(
     const target = terminal.commandTarget(terminal.inputEpoch)
     if (!target) throw new Error('No terminal prompt available for command review.')
     const bar = createTerminalCommand({
-      client: provider, task: { provider: 'codex' } as AgentSession,
+      client: provider, task: () => ({ provider: 'codex' } as AgentSession),
       cwd: worktree, shell: 'sh', current: target.current, insert: target.insert,
       context: async () => output, mode: () => target.mode(async () => 'plain'), close() {},
     }, 'en')

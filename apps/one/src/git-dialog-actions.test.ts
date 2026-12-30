@@ -6,8 +6,8 @@ import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
 import type { AgentSession, GitPanelSnapshot, ProviderModel, WakuClient } from '@waku/client'
 import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
+import { generationCatalog } from './generation-invocation'
 import {
-  commitModels,
   generationLabel,
   preparePanelCommit,
   loadCommitRecovery,
@@ -348,7 +348,7 @@ test('dialog and panel generate with the preferred model on their own daemon', a
     f.state.models = [model('first', 'First'), model(source, 'Preferred', true)]
     const review = await loadCommitReview(f.context)
     if (source === 'dialog') {
-      const generationModels = await commitModels(f.context.client, 'cursor')
+      const generationModels = await generationCatalog(f.context.client, 'cursor')
       f.state.discovery = () => {
         throw new Error('Catalog already loaded')
       }

@@ -11,6 +11,16 @@ function fixture() {
     command: 'git status',
     closed: false,
     installed: true,
+    task: {
+      id: 'task',
+      provider: 'codex',
+      model: 'chosen',
+      reasoning_effort: 'low',
+    } as AgentSession,
+    models: [] as { id: string; is_default?: boolean }[],
+    discover: () => {},
+    readContext: () => {},
+    afterGenerate: () => {},
   }
   const client = {
     connected: true,
@@ -23,23 +33,28 @@ function fixture() {
             settings: { provider_binary_overrides: { codex: '/bin/agent' } },
           }
         case 'probeProvider':
+          if (payload.discoverModels) state.discover()
           return {
             type: 'providerProbe',
-            probe: { installed: state.installed, path: '/bin/agent' },
+            probe: { installed: state.installed, path: '/bin/agent', models: state.models },
           }
         case 'workspace':
+          state.afterGenerate()
           return { type: 'workspace', result: { type: 'terminalCommand', command: state.command } }
       }
     },
   } as unknown as WakuClient
   const bar = createTerminalCommand(
     {
-      task: { provider: 'codex', model: 'chosen', reasoning_effort: 'low' } as AgentSession,
+      task: () => state.task,
       client,
       cwd: '/remote/repo',
       shell: '/bin/zsh',
       current: () => state.active,
-      context: async () => 'recent output',
+      context: async () => {
+        state.readContext()
+        return 'recent output'
+      },
       mode: async () => state.mode,
       insert: (data) => input.push(data),
       close: () => {
@@ -125,4 +140,77 @@ test('terminal command editor respects composition and multiline entry', () => {
   expect(terminalCommandKey(event, false)).toBe('confirm')
   expect(terminalCommandKey({ ...event, metaKey: true }, false)).toBe('run')
   expect(terminalCommandKey({ ...event, key: 'Escape' }, false)).toBe('dismiss')
+})
+
+test('Enter uses the current task configuration even if the bar opened before the model changed', async () => {
+  const { state, bar, calls, input } = fixture()
+  state.task = { ...state.task, provider: 'cursor', model: 'picked', reasoning_effort: 'high' }
+  await bar.confirm(true)
+  expect(calls[1]).toMatchObject({
+    provider: 'cursor',
+    discoverModels: false,
+    binaryOverride: null,
+  })
+  expect(calls[2].operation.invocation).toMatchObject({
+    provider: 'cursor',
+    model: 'picked',
+    reasoning_effort: 'high',
+  })
+  expect(bar.state).toMatchObject({ phase: 'review', provider: 'Cursor CLI' })
+  expect(input).toEqual([])
+})
+
+test('an unselected terminal model follows its own daemon catalog, including fallback', async () => {
+  for (const mode of ['default', 'first', 'missing', 'unavailable']) {
+    const { state, calls, bar, input } = fixture()
+    state.task = { ...state.task, provider: 'cursor', model: null }
+    state.models =
+      mode === 'missing'
+        ? []
+        : [{ id: 'first' }, { id: 'preferred', is_default: mode === 'default' }]
+    if (mode === 'unavailable')
+      state.discover = () => {
+        throw new Error('No catalog')
+      }
+    await bar.confirm(false)
+    const invocation = calls.find((call) => call.type === 'workspace').operation.invocation
+    expect(invocation.model).toBe(
+      mode === 'default' ? 'preferred' : mode === 'first' ? 'first' : null,
+    )
+    expect(bar.state.phase).toBe('review')
+    expect(input).toEqual([])
+  }
+})
+
+test('terminal generation skips model discovery for daemon-pinned providers', async () => {
+  for (const provider of ['codex', 'claude'] as const) {
+    const { state, calls, bar } = fixture()
+    state.task = { ...state.task, provider, model: null }
+    await bar.confirm(false)
+    expect(calls.some((call) => call.discoverModels)).toBe(false)
+    expect(calls[2].operation.invocation).toMatchObject({ provider, model: null })
+  }
+})
+
+test('changes during discovery, context capture or generation leave the request available for retry', async () => {
+  for (const phase of ['discover', 'readContext', 'afterGenerate'] as const) {
+    const { state, bar, calls, input } = fixture()
+    state.task = { ...state.task, provider: 'cursor', model: null }
+    state[phase] = () => {
+      if (phase === 'discover') state.task.provider = 'claude'
+      if (phase === 'readContext') state.task.reasoning_effort = 'high'
+      if (phase === 'afterGenerate') state.task.model = 'updated'
+    }
+    await bar.confirm(true)
+    expect(calls.filter((call) => call.type === 'workspace')).toHaveLength(
+      phase === 'afterGenerate' ? 1 : 0,
+    )
+    expect(bar.state.phase).toBe('describe')
+    expect(bar.state.text).toBe('  show changes  ')
+    expect(bar.state.error).toContain('changed')
+    state[phase] = () => {}
+    await bar.confirm(true)
+    expect(bar.state.phase).toBe('review')
+    expect(input).toEqual([])
+  }
 })

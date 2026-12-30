@@ -473,7 +473,7 @@ export function TerminalView({
                       void webview.evaluateJavaScript("window.terminalFind?.('', 0)").catch(() => {})
                       setBarFocus(value => value + 1)
                       setBar(previous => previous ?? createTerminalCommand({
-                        client, task, cwd: directory,
+                        client, task: () => commandOwner.current.commandTask(), cwd: directory,
                         shell: command?.shell || (remote ? 'ssh' : ProcessInfo.processInfo.environment.SHELL),
                         current: () => !disposed && input.current() && commandOwner.current.active &&
                           (commandOwner.current.shell.workingDirectory || cwd) === directory &&

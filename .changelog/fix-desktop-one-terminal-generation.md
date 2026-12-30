@@ -1,0 +1,1 @@
+- In One, terminal command generation uses the current task model when you press Enter and discards a suggestion if the model changes while it is being generated.

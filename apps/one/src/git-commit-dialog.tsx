@@ -5,8 +5,8 @@ import { DesktopLanguage, desktopText } from './desktop-language'
 import { useContext, useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
 import { beginGitOperation, commitStatus, gitPanelFor } from './git-operation'
+import { generationCatalog } from './generation-invocation'
 import {
-  commitModels,
   generationLabel,
   commitAction,
   loadCommitRecovery,
@@ -59,14 +59,14 @@ export function GitCommitDialog({
   const [catalog, setCatalog] = useState<{
     client: typeof client
     provider: typeof provider
-    models: Awaited<ReturnType<typeof commitModels>>
+    models: Awaited<ReturnType<typeof generationCatalog>>
   }>()
   const generationModels =
     catalog?.client === client && catalog.provider === provider ? catalog.models : undefined
   useEffect(() => {
     if (!provider || receipt !== null) return
     let active = true
-    void commitModels(client, provider, () => active).then((models) => {
+    void generationCatalog(client, provider, () => active).then((models) => {
       if (active) setCatalog({ client, provider, models })
     })
     return () => {
