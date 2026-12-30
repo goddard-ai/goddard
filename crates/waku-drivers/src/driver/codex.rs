@@ -728,13 +728,8 @@ impl CodexDriver {
                             {
                                 let mut title = writer_title_generation.lock();
                                 if title.enabled && !title.launched && title.pending.is_none() {
-                                    // The prompt text carries the daemon's
-                                    // injected context blocks; the title
-                                    // turn summarizes only what the user typed.
                                     title.pending = Some(CodexTitleRequest {
-                                        prompt: waku_protocol::model::strip_injected_prompt_blocks(
-                                            &text,
-                                        ),
+                                        prompt: codex_title_input(&text),
                                     });
                                 }
                             }
@@ -1893,6 +1888,21 @@ fn codex_notification_matches_active_thread(
         return turn_id.lock().as_deref() == Some(notification_turn_id);
     }
     true
+}
+
+fn codex_title_input(text: &str) -> String {
+    let prompt = waku_protocol::model::strip_injected_prompt_blocks(text);
+    let reply = text
+        .split_once("<goddard-provider-context>\n<goddard-boss-reply>\n")
+        .and_then(|(_, rest)| rest.split_once("\n</goddard-boss-reply>\n"))
+        .and_then(|(block, _)| block.split_once("\n\n"))
+        .map(|(_, quote)| waku_protocol::model::truncate_chars(quote, 4_000));
+    match reply {
+        Some(quote) => format!(
+            "User message (primary):\n{prompt}\n\nReply target (context for the user message):\n{quote}"
+        ),
+        None => prompt,
+    }
 }
 
 fn codex_title_thread_params(cwd: &Path) -> Value {
@@ -4474,6 +4484,19 @@ mod tests {
         assert_eq!(
             turn["input"],
             json!([{"type":"text","text":"Fix task titles"}])
+        );
+    }
+
+    #[test]
+    fn title_generation_includes_only_the_boss_reply_target_as_context() {
+        let context = "<goddard-provider-context>\n<goddard-boss-reply>\n## Reply target (id)\n\n> Use the release checklist\n</goddard-boss-reply>\n\nPrivate briefing\n</goddard-provider-context>";
+        let input = codex_title_input(&format!("{context}\n\nExactly."));
+        assert!(input.starts_with("User message (primary):\nExactly."));
+        assert!(input.ends_with("> Use the release checklist"));
+        assert!(!input.contains("Private briefing"));
+        assert_eq!(
+            codex_title_input("<goddard-provider-context>Private briefing</goddard-provider-context>\n\nFix task titles"),
+            "Fix task titles",
         );
     }
 

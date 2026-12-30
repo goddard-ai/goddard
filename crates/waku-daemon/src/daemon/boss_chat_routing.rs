@@ -578,9 +578,8 @@ impl WakuBackend {
         attachments: Vec<crate::model::MessageAttachment>,
     ) -> anyhow::Result<crate::model::QueuedMessage> {
         use crate::model::QueuedMessage;
-        let target = prompt.reply_to.zip(prompt.reply_appearance).map(|(event_id, appearance_id)| {
-            waku_protocol::boss_chat::ReplyTarget { event_id, appearance_id }
-        });
+        let target = prompt.reply_target();
+        let mut display_content = prompt.text.clone();
         let reply = match target {
             Some(target) => {
                 let context = if let Some(saved) = self.boss.accepted_chat_submission(prompt.id) {
@@ -589,8 +588,20 @@ impl WakuBackend {
                     self.boss.chat_reply_context(target)?
                 };
                 if coordinator {
+                    let preview = waku_protocol::boss_chat::reply_preview(&context);
+                    if !preview.is_empty() {
+                        // Treat the excerpt as text within the transcript's Markdown quote.
+                        let mut escaped = String::new();
+                        for character in preview.chars() {
+                            if character.is_ascii_punctuation() {
+                                escaped.push('\\');
+                            }
+                            escaped.push(character);
+                        }
+                        display_content = format!("> {escaped}\n\n{}", prompt.text);
+                    }
                     format!(
-                        "## Reply target ({})\n\n> {}\n\n",
+                        "<goddard-boss-reply>\n## Reply target ({})\n\n> {}\n</goddard-boss-reply>\n\n",
                         target.event_id, context.replace('\n', "\n> "),
                     )
                 } else {
@@ -649,8 +660,8 @@ impl WakuBackend {
         // Keep the coordinator briefing out of the human side chat, including
         // while the prompt is still queued. The driver gets the full context.
         let content = if coordinator {
+            briefing.insert_str(0, &reply);
             briefing.push_str(&conversation);
-            briefing.push_str(&reply);
             briefing.push_str("## Current user message");
             let context = super::prompt_delivery::provider_context_block(briefing.trim_end());
             format!("{context}\n\n{}", prompt.text)
@@ -659,7 +670,7 @@ impl WakuBackend {
         };
         let mut queued = QueuedMessage::agent(content, None);
         if coordinator {
-            queued.display_content = Some(prompt.text.clone());
+            queued.display_content = Some(display_content);
         }
         queued.id = prompt.id;
         queued.attachments = attachments;
@@ -2947,6 +2958,30 @@ mod tests {
         assert_eq!(prompt.matches("Choose a reviewer").count(), 1);
         assert!(!prompt.contains("Unrelated project"));
         assert!(prompt.ends_with(&current.text));
+        for intent in [None, Some(waku_protocol::boss_chat::AnswerIntent::Proposal)] {
+            let mut target = result(&concurrent, "");
+            target.content = EventContent::Answer {
+                text: "Use the **release** checklist".into(),
+                intent,
+            };
+            backend.boss.record_chat_event(target.clone()).unwrap();
+            let reply = Prompt {
+                id: Uuid::new_v4(),
+                reply_to: Some(target.id),
+                reply_appearance: Some(target.id),
+                ..current.clone()
+            };
+            let queued = backend
+                .chat_delivery_message(&reply, reply.id, true, Vec::new())
+                .unwrap();
+            assert_eq!(
+                queued.display_content,
+                Some(format!("> Use the \\*\\*release\\*\\* checklist\n\n{}", reply.text)),
+            );
+            assert!(queued.content.contains("> Use the **release** checklist"));
+            assert!(queued.content.ends_with(&reply.text));
+        }
+
         let employee = backend.chat_delivery_message(&current, current.id, false, Vec::new()).unwrap();
         assert_eq!(employee.content, current.text);
         // Long answers should displace older history without losing the newest exchange.
