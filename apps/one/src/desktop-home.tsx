@@ -74,7 +74,7 @@ import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
 import { BossResourcesPanel } from './boss-resources-panel'
-import { bossFiles, openBossFile, restoreBossFiles } from './boss-files'
+import { bossFiles, bossTranscriptLink, openBossFile, restoreBossFiles, type BossWorkspace } from './boss-files'
 import { bossPanelOwner } from './boss-panel-state'
 import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
@@ -103,6 +103,7 @@ import {
 } from './desktop-task-selection'
 import { notificationId, notificationProfile } from './notification-profile'
 import { taskNotificationTarget } from './task-notification-target'
+import { transcriptFilePath } from './file-finder-links'
 import { transcriptFileLink, type TranscriptFileLink } from './transcript-file-link'
 import { revealWorkspacePath } from './workspace-tree-actions.macos'
 import { composerDraftTarget } from './composer-drafts'
@@ -4184,6 +4185,54 @@ function DesktopWorkspace() {
     }
   }
 
+  // A pending file lookup must not select over a newer panel or overlay.
+  const bossFileVisit = useMemo(() => ({}), [
+    localBoss?.scope, selectedTask?.id, activeTab?.id, mode, githubPageOpen, projectFile,
+    finderProjectPickerOpen, daemonSettings,
+  ])
+  const bossFileVisitRef = useRef(bossFileVisit)
+  bossFileVisitRef.current = bossFileVisit
+  function withBossFiles(open: (files: BossWorkspace, current: () => boolean) => void | Promise<void>) {
+    if (!localBoss || !selectedTask || !connectedClient) return
+    const request = ++finderProjectRequest.current
+    const visit = navigationVersion.current
+    const generation = terminalHomeGeneration.current
+    const current = () => bossFileVisitRef.current === bossFileVisit &&
+      request === finderProjectRequest.current && visit === navigationVersion.current &&
+      terminalHomeMounted.current && generation === terminalHomeGeneration.current &&
+      connectedClientRef.current === connectedClient && connectedClient.connected &&
+      selectedTaskRef.current?.id === selectedTask.id && chats.state.panels?.scope === localBoss.scope
+    void (async () => {
+      if (!current()) return
+      const ready = bossWorkspace || await restoreBossFiles(connectedClient, selectedTask, localBoss.identity, current)
+      if (!current()) return
+      const files = ready && bossFiles(connectedClient, localBoss.identity, localBoss.scope)
+      if (!files) return setWorkspaceError('The Boss files folder is unavailable.')
+      await open(files, current)
+    })().catch(() => {
+      if (current()) setWorkspaceError('The Boss files folder is unavailable.')
+    })
+  }
+
+  function followTranscriptLink(target: string, resolved = false) {
+    const local = daemonConfig.kind === 'unconfigured'
+    function follow(file: ReturnType<typeof transcriptFileLink>) {
+      if (file.kind === 'file') return openTranscriptFile(file)
+      if (file.kind === 'reveal') return revealWorkspacePath(file.path)
+      if (file.kind === 'blocked') return setWorkspaceError('This file is on the daemon host.')
+      void One.Linking.open(target).catch(console.error)
+    }
+    if (!localBoss || !connectedClient || !transcriptFilePath(target))
+      return follow(transcriptFileLink(gitCwd, target, local, resolved))
+    withBossFiles(async (files, current) => {
+      const link = await bossTranscriptLink(connectedClient, files, target, local, resolved, current)
+      if (!link || !current()) return
+      if (link.kind !== 'document') return follow(link)
+      setPanelTabs(state => openBossFile(state, panelScope, files.owner, link.target))
+      setMode(undefined)
+    })
+  }
+
   function toggleFileFinder() {
     if (remoteSelected && !selectedTerminalId) {
       if (!remoteFinderCurrentVisit()) {
@@ -4220,22 +4269,8 @@ function DesktopWorkspace() {
       return
     }
     if (!finderProject && localBoss && selectedTask && connectedClient) {
-      const request = ++finderProjectRequest.current
       if (fileFinderOpen) return setFileFinderOpen(false)
-      if (bossWorkspace) return setFileFinderOpen({ boss: localBoss.scope })
-      const visit = navigationVersion.current
-      const generation = terminalHomeGeneration.current
-      const current = () => request === finderProjectRequest.current && visit === navigationVersion.current &&
-        terminalHomeMounted.current && generation === terminalHomeGeneration.current &&
-        connectedClientRef.current === connectedClient && connectedClient.connected &&
-        selectedTaskRef.current?.id === selectedTask.id && chats.state.panels?.scope === localBoss.scope
-      void restoreBossFiles(connectedClient, selectedTask, localBoss.identity, current).then(ready => {
-        if (!current()) return
-        if (ready) setFileFinderOpen({ boss: localBoss.scope })
-        else setWorkspaceError('The Boss files folder is unavailable.')
-      }).catch(() => {
-        if (current()) setWorkspaceError('The Boss files folder is unavailable.')
-      })
+      withBossFiles(() => setFileFinderOpen({ boss: localBoss.scope }))
       return
     }
     if (!finderCwd) {
@@ -8954,14 +8989,7 @@ function DesktopWorkspace() {
                 })
                 return
               }
-              const file = transcriptFileLink(gitCwd, target, daemonConfig.kind === 'unconfigured', resolvedReference)
-              if (file.kind === 'file') return openTranscriptFile(file)
-              if (file.kind === 'reveal') return revealWorkspacePath(file.path)
-              if (file.kind === 'blocked') {
-                setWorkspaceError('This file is on the daemon host.')
-                return
-              }
-              void One.Linking.open(target).catch(console.error)
+              followTranscriptLink(target, resolvedReference)
             }}
             onRunCodeBlock={daemonConfig.kind === 'unconfigured'
               ? (command, code, message) => void runTranscriptBlock(selectedTask, connectedClient, command, code, message)

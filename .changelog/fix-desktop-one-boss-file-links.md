@@ -1,0 +1,1 @@
+- In One, links to files in the local Boss folder now open in the same editor tab as Command-P and jump to the linked location.
