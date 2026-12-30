@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
+use waku_protocol::qa_reports::QaReportRepair;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Check {
@@ -23,6 +24,8 @@ struct Change {
     id: String,
     previous: u64,
     value: Option<Check>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    report_id: Option<Uuid>,
 }
 #[derive(Default, Serialize, Deserialize)]
 struct Note {
@@ -240,7 +243,18 @@ fn apply(checks: &mut Vec<Check>, changes: Vec<Change>, sha: &str, strict: bool)
     Ok(())
 }
 pub fn replay(cwd: &Path, branch: &str, base: &str, snapshot: &str) -> Result<Vec<Check>> {
+    replay_with_repairs(cwd, branch, base, snapshot).map(|(checks, _)| checks)
+}
+
+/// Replay report links from the same validated notes as the checklist.
+pub fn replay_with_repairs(
+    cwd: &Path,
+    branch: &str,
+    base: &str,
+    snapshot: &str,
+) -> Result<(Vec<Check>, Vec<(Uuid, QaReportRepair)>)> {
     let mut checks = vec![];
+    let mut repairs = vec![];
     let r = notes(branch);
     let history = git(
         cwd,
@@ -252,16 +266,88 @@ pub fn replay(cwd: &Path, branch: &str, base: &str, snapshot: &str) -> Result<Ve
         ],
     )?;
     for sha in history.lines() {
-        let data = git(cwd, &["notes", &format!("--ref={r}"), "show", sha])
-            .with_context(|| format!("Missing QA note for {sha}. Sync the notes before review"))?;
-        apply_note(&mut checks, sha, &data)?;
+        let note = read_note(cwd, &r, sha)?;
+        repairs.extend(repair_links(&note, sha)?);
+        apply(&mut checks, note.changes, sha, false)?;
     }
-    Ok(checks)
+    Ok((checks, repairs))
+}
+
+fn read_note(cwd: &Path, notes_ref: &str, sha: &str) -> Result<Note> {
+    let data = git(cwd, &["notes", &format!("--ref={notes_ref}"), "show", sha])
+        .with_context(|| format!("Missing QA note for {sha}. Sync the notes before review"))?;
+    parse_note(sha, &data)
+}
+
+fn parse_note(sha: &str, data: &str) -> Result<Note> {
+    let note: Note = serde_json::from_str(data)?;
+    ensure!(note.version == 1, "Unsupported QA note on {sha}");
+    Ok(note)
+}
+
+fn repair_links(note: &Note, sha: &str) -> Result<Vec<(Uuid, QaReportRepair)>> {
+    let mut links = Vec::new();
+    for change in &note.changes {
+        let Some(report) = change.report_id else {
+            continue;
+        };
+        let check = change
+            .value
+            .as_ref()
+            .context("A repair note must request a retest")?;
+        ensure!(
+            !report.is_nil()
+                && change.previous > 0
+                && check.id == change.id
+                && check.version.checked_sub(1) == Some(change.previous),
+            "Invalid QA report link in note on {sha}"
+        );
+        links.push((
+            report,
+            QaReportRepair {
+                check_id: check.id.clone(),
+                landed_sha: sha.to_string(),
+                retest_check_version: check.version,
+            },
+        ));
+    }
+    Ok(links)
+}
+
+/// Verify that a repair link is recorded on the configured pending history.
+pub fn verify_report_repair(cwd: &Path, report: Uuid, repair: &QaReportRepair) -> Result<()> {
+    ensure!(
+        matches!(repair.landed_sha.len(), 40 | 64)
+            && repair
+                .landed_sha
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit()),
+        "The repair needs a full landed commit ID"
+    );
+    let branches = configured(cwd)?.context("Configure QA in Goddard first")?;
+    git_success(
+        cwd,
+        &[
+            "merge-base",
+            "--is-ancestor",
+            &repair.landed_sha,
+            &head(&branches.pending),
+        ],
+    )
+    .context("The repair is unavailable on the pending branch")?;
+    let note = read_note(cwd, &notes(&branches.pending), &repair.landed_sha)?;
+    ensure!(
+        repair_links(&note, &repair.landed_sha)?
+            .iter()
+            .any(|(id, link)| *id == report && link == repair),
+        "The landed QA note does not link this report to that retest"
+    );
+    Ok(())
 }
 
 pub(crate) fn apply_note(checks: &mut Vec<Check>, sha: &str, data: &str) -> Result<()> {
-    let note: Note = serde_json::from_str(data)?;
-    ensure!(note.version == 1, "Unsupported QA note on {sha}");
+    let note = parse_note(sha, data)?;
+    repair_links(&note, sha)?;
     apply(checks, note.changes, sha, false)
 }
 pub fn attach(cwd: &Path, b: &Branches, parent: &str, sha: &str) -> Result<()> {
@@ -288,7 +374,7 @@ pub fn clear(cwd: &Path) -> Result<()> {
     Ok(())
 }
 pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
-    const HELP: &str = "qa list | add --text TEXT [--group NAME] [--scenario NAME] | update ID [--text TEXT] [--group NAME] [--scenario NAME] | remove ID | retest ID | discard. Edits are staged in this worktree for merge submit.";
+    const HELP: &str = "qa list | add --text TEXT [--group NAME] [--scenario NAME] | update ID [--text TEXT] [--group NAME] [--scenario NAME] | remove ID | retest ID [--report REPORT_ID] | discard. Edits are staged in this worktree for merge submit.";
     let op = args.first().map(String::as_str).unwrap_or("help");
     if matches!(op, "help" | "--help") {
         return Ok(HELP.into());
@@ -325,6 +411,19 @@ pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
             .find(|c| &c.id == id)
             .context("Unknown check ID")?
     };
+    let report_id = if op == "retest" {
+        args.next()
+            .map(|flag| {
+                ensure!(flag == "--report", HELP);
+                let report =
+                    Uuid::parse_str(args.next().context(HELP)?).context("Invalid QA report ID")?;
+                ensure!(!report.is_nil(), "Invalid QA report ID");
+                Ok::<_, anyhow::Error>(report)
+            })
+            .transpose()?
+    } else {
+        None
+    };
     while let Some(key) = args.next() {
         ensure!(matches!(op, "add" | "update"), HELP);
         let val = args.next().context(HELP)?.trim().to_owned();
@@ -343,6 +442,7 @@ pub fn cli(cwd: &Path, args: &[String]) -> Result<String> {
         id: id.clone(),
         previous,
         value: (op != "remove").then_some(check),
+        report_id,
     });
     let path = staged(cwd)?;
     let tmp = path.with_extension(Uuid::new_v4().to_string());
@@ -401,4 +501,75 @@ pub fn count(cwd: &Path, ready: &str, pending: &str) -> Result<Option<usize>> {
     }
     git_success(cwd, &["merge-base", "--is-ancestor", &base, &sha])?;
     Ok(Some(replay(cwd, pending, &base, &sha)?.len()))
+}
+
+#[cfg(test)]
+mod host_tests {
+    use super::*;
+
+    #[test]
+    fn guided_qa_report_link_replays_from_the_landed_retest_note() -> Result<()> {
+        let report = Uuid::new_v4();
+        let root = std::env::temp_dir().join(format!("goddard-qa-retest-{report}"));
+        struct Fixture(PathBuf);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        fs::create_dir(&root)?;
+        let fixture = Fixture(root);
+        let repo = &fixture.0;
+        git_success(repo, &["init", "-b", "dev"])?;
+        git_success(repo, &["config", "user.name", "QA Fixture"])?;
+        git_success(repo, &["config", "user.email", "qa@example.test"])?;
+        git_success(repo, &["commit", "--allow-empty", "-m", "Initial state"])?;
+        git_success(repo, &["branch", "next"])?;
+        let base = git(repo, &["rev-parse", "HEAD"])?;
+        let branches = Branches {
+            pending: "dev".into(),
+            ready: "next".into(),
+            sync: false,
+        };
+        git_success(
+            repo,
+            &[
+                "config",
+                "goddard.qaBranches",
+                &serde_json::to_string(&branches)?,
+            ],
+        )?;
+
+        cli(repo, &["add".into(), "--text".into(), "Pin Atlas".into()])?;
+        git_success(repo, &["commit", "--allow-empty", "-m", "Feature"])?;
+        let first = git(repo, &["rev-parse", "HEAD"])?;
+        attach(repo, &branches, &base, &first)?;
+        clear(repo)?;
+        let check = replay(repo, "dev", &base, &first)?.remove(0);
+        cli(
+            repo,
+            &[
+                "retest".into(),
+                check.id.clone(),
+                "--report".into(),
+                report.to_string(),
+            ],
+        )?;
+        git_success(repo, &["commit", "--allow-empty", "-m", "Repair"])?;
+        let repaired = git(repo, &["rev-parse", "HEAD"])?;
+        attach(repo, &branches, &first, &repaired)?;
+
+        let (checks, links) = replay_with_repairs(repo, "dev", &base, &repaired)?;
+        assert_eq!(checks[0].version, check.version + 1);
+        assert_eq!(checks[0].text, check.text);
+        let repair = QaReportRepair {
+            check_id: check.id,
+            landed_sha: repaired,
+            retest_check_version: checks[0].version,
+        };
+        assert_eq!(links, [(report, repair.clone())]);
+        verify_report_repair(repo, report, &repair)?;
+        assert!(verify_report_repair(repo, Uuid::nil(), &repair).is_err());
+        Ok(())
+    }
 }

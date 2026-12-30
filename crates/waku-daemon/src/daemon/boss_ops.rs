@@ -3,6 +3,7 @@ use super::*;
 mod chains;
 mod chat_session;
 mod employee_control;
+mod qa_reports;
 mod reporting;
 
 impl WakuBackend {
@@ -369,6 +370,9 @@ impl WakuBackend {
                 Ok(BossResult::ChatRouting {
                     routing: self.submit_configured_chat_prompt(prompt, presentation, attachments, configuration, events)?,
                 })
+            }
+            BossOperation::QaReport { project_id, reviewer_id, action } => {
+                self.handle_qa_report(caller, project_id, reviewer_id, action, events)
             }
             BossOperation::StopChatRequest { request_id, expected_version } => {
                 anyhow::ensure!(caller.is_none(), "only a human client can stop a Boss Chat request");

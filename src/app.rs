@@ -4731,6 +4731,7 @@ mod provider_switch;
 mod provider_switch_dialog;
 mod push_base;
 mod qa;
+mod qa_report;
 mod recent_prompts;
 mod reclaim_dialog;
 mod relocate;

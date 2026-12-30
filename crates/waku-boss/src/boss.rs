@@ -107,6 +107,8 @@ struct LiveChatViewport {
 
 #[path = "chat_pages.rs"]
 mod chat_pages;
+#[path = "qa_reports.rs"]
+mod qa_reports;
 
 pub struct LiveChatInput {
     pub coordinator: Uuid,
@@ -2478,6 +2480,7 @@ impl BossService {
             | BossOperation::StopChatRequest { .. }
             | BossOperation::RouteChatPrompt { .. }
             | BossOperation::SubmitChatPrompt { .. }
+            | BossOperation::QaReport { .. }
             | BossOperation::ResourceStatus
             | BossOperation::ClearResourceLock { .. }
             | BossOperation::Counsel { .. }

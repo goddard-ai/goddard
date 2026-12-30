@@ -37,6 +37,7 @@ pub mod automations;
 pub mod blob;
 pub mod boss;
 pub mod boss_chat;
+pub mod qa_reports;
 pub mod chains;
 pub mod checkpoint;
 pub mod compaction;

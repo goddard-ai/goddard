@@ -1,0 +1,1 @@
+- Link a repair to its Guided QA report with `goddard-agent qa retest ID --report REPORT_ID` so the reviewer can trace the retest to the original build.
