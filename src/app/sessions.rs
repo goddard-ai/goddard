@@ -5794,7 +5794,8 @@ impl Waku {
         // The composer only exists once a project is on screen; settings
         // replaces the workspace root wholesale, a selected terminal owns the
         // main area's keystrokes, and the Projects page's filter owns theirs.
-        if self.selected_project().is_none()
+        if self.guided_qa_mounted()
+            || self.selected_project().is_none()
             || self.git_commit_overview_visible()
             || self.settings_page.is_some()
             || self.selected_terminal.is_some()
@@ -5986,7 +5987,8 @@ impl Waku {
         // to take over. Big Picture and an open message edit own Enter for
         // their own layers, and the pages that unmount the composer must not
         // send a draft the user can't see.
-        if self.selected_project().is_none()
+        if self.guided_qa_mounted()
+            || self.selected_project().is_none()
             || self.git_commit_overview_visible()
             || self.settings_page.is_some()
             || self.selected_terminal.is_some()

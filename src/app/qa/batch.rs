@@ -1,4 +1,7 @@
 use super::*;
+
+#[path = "guided_header.rs"]
+mod guided_header;
 use crate::ui::ActivationExt;
 use waku_vcs::qa_checks::Check;
 
@@ -51,6 +54,17 @@ impl QaWindow {
 }
 
 impl Waku {
+    pub(super) fn show_guided_qa_results(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(qa) = self.qa_window.as_mut()
+            && let Some(shell) = qa.guided.as_ref()
+            && shell.read(cx).has_results()
+        {
+            qa.batch.terminal = false;
+            shell.update(cx, |shell, cx| shell.open_results(window, cx));
+            cx.notify();
+        }
+    }
+
     pub(super) fn batch_server_failed(&self, cx: &App) -> bool {
         self.qa_window
             .as_ref()
@@ -314,10 +328,19 @@ impl Waku {
             let back = tool(
                 "qa-back",
                 "icons/arrow-left.svg",
-                "Back to checklist".into(),
+                if q.guided.is_some() {
+                    "Back to QA session"
+                } else {
+                    "Back to checklist"
+                }
+                .into(),
             )
-            .on_activation(cx, |this, _, cx| {
-                this.qa_window.as_mut().unwrap().batch.terminal = false;
+            .on_activation(cx, |this, window, cx| {
+                let qa = this.qa_window.as_mut().unwrap();
+                qa.batch.terminal = false;
+                if let Some(shell) = qa.guided.as_ref() {
+                    shell.update(cx, |shell, cx| shell.focus_content(window, cx));
+                }
                 cx.notify()
             });
             let panel = self.right_panel_pane.clone();
@@ -325,6 +348,16 @@ impl Waku {
                 .child(bar.child(back).child("Dev server"))
                 .child(panel.cached(StyleRefinement::default().flex_1().min_h_0().w_full()));
             return self.render_window_frame(root.into_any_element(), window, cx);
+        }
+        if let Some(shell) = q.guided.clone() {
+            let header = self.render_guided_qa_header(&name, window, cx);
+            let content = root
+                .child(header)
+                .child(shell)
+                .children(self.render_qa_setup(cx))
+                .children(self.render_close_dialog(window, cx))
+                .children(self.render_notifications(window, cx));
+            return self.render_window_frame(content.into_any_element(), window, cx);
         }
         let mut header = bar.child(
             div()

@@ -1,8 +1,13 @@
 //! Isolated QA snapshot, checklist, terminal, and Boss Chat composer.
 mod batch;
+// The mount stays empty until the Guided QA controller can verify attempts and promotion.
+#[allow(dead_code)]
+mod guided_shell;
 // The Guided QA window wires this adapter in a separate integration.
 #[allow(dead_code)]
 pub(super) mod prepared;
+#[allow(dead_code)]
+mod reviewer_flow;
 mod scenarios;
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};
@@ -27,6 +32,7 @@ pub(super) struct QaSetup {
 pub(super) struct QaWindow {
     pub record: QaSessionRecord,
     batch: batch::State,
+    guided: Option<Entity<guided_shell::GuidedShell>>,
     parent: WeakEntity<Waku>,
     terminal: Option<Uuid>,
     finishing: bool,
@@ -38,6 +44,62 @@ pub(super) struct QaWindow {
 }
 
 impl Waku {
+    pub(super) fn guided_qa_mounted(&self) -> bool {
+        self.qa_window
+            .as_ref()
+            .is_some_and(|qa| qa.guided.is_some())
+    }
+
+    pub(super) fn qa_entry_label(&self, project_id: Uuid) -> Option<String> {
+        let saved = self
+            .state
+            .qa_sessions
+            .values()
+            .find(|record| record.project_id == project_id);
+        let setup_needed = self
+            .state
+            .qa_configs
+            .get(&project_id)
+            .is_none_or(|config| config.ready_branch.trim().is_empty());
+        reviewer_flow::entry_label(
+            saved.is_some(),
+            saved.is_some_and(|record| {
+                record.config.ready_branch.trim().is_empty()
+                    || record.checkout.original_head.is_some()
+            }),
+            saved.and_then(|record| self.qa_progress.get(&record.session_id).copied()),
+            saved.is_some_and(|record| self.qa_results_available.contains(&record.session_id)),
+            setup_needed,
+            self.qa_counts.get(&project_id).copied(),
+        )
+    }
+
+    pub(super) fn open_qa_entry(
+        &mut self,
+        project_id: Uuid,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saved = self
+            .state
+            .qa_sessions
+            .values()
+            .find(|record| record.project_id == project_id);
+        if let Some(session) = saved.map(|record| record.session_id)
+            && self.qa_results_available.contains(&session)
+            && let Some(handle) = self.qa_windows.get(&session)
+            && handle
+                .update(cx, |this, window, cx| {
+                    this.show_guided_qa_results(window, cx);
+                    window.activate_window();
+                })
+                .is_ok()
+        {
+            return;
+        }
+        self.begin_qa(project_id, false, window, cx);
+    }
+
     pub(super) fn qa_accepts_submission(&self, session_id: Uuid) -> bool {
         self.qa_window
             .as_ref()
@@ -268,6 +330,17 @@ impl Waku {
         start: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(shell) = self
+            .qa_window
+            .as_ref()
+            .filter(|qa| qa.record.project_id == project)
+            .and_then(|qa| qa.guided.as_ref())
+        {
+            shell.update(cx, |shell, cx| shell.save_settings(config, cx));
+            self.qa_setup = None;
+            cx.notify();
+            return;
+        }
         if let Some(q) = self
             .qa_window
             .as_mut()
@@ -432,6 +505,7 @@ impl Waku {
         self.qa_pending_projects.insert(project_id);
         let qa = QaWindow {
             batch: Default::default(),
+            guided: None,
             record,
             parent: cx.entity().downgrade(),
             terminal: None,
@@ -507,7 +581,9 @@ impl Waku {
         self.select_session(record.session_id, cx);
         self.right_panel_surfaces.clear();
         self.right_panel_active_surface = None;
-        self.initialize_batch(cx);
+        if !self.guided_qa_mounted() {
+            self.initialize_batch(cx);
+        }
         self.poll_qa_checkout(cx);
     }
 
@@ -567,6 +643,7 @@ impl Waku {
         let id = q.record.session_id;
         let _ = q.parent.update(cx, |parent, cx| {
             parent.qa_progress.remove(&id);
+            parent.qa_results_available.remove(&id);
             cx.notify();
         });
         true
@@ -637,6 +714,7 @@ impl Waku {
     fn forget_qa_checkout(&mut self, id: Uuid) {
         self.state.qa_sessions.remove(&id);
         self.qa_progress.remove(&id);
+        self.qa_results_available.remove(&id);
         self.save();
     }
 
@@ -647,7 +725,7 @@ impl Waku {
         let Some(qa) = self
             .qa_window
             .as_mut()
-            .filter(|q| q.clean && !q.finishing && !q.completed)
+            .filter(|q| q.guided.is_none() && q.clean && !q.finishing && !q.completed)
         else {
             return;
         };
@@ -797,6 +875,16 @@ impl Waku {
         }
     }
 
+    fn dismiss_qa_setup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.qa_setup = None;
+        if let Some(shell) = self.qa_window.as_ref().and_then(|qa| qa.guided.as_ref()) {
+            shell.update(cx, |shell, cx| shell.focus_content(window, cx));
+        } else {
+            window.focus(&self.composer_focus(cx), cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn render_qa_setup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let setup = self.qa_setup.as_ref()?;
         let theme = Theme::current(cx);
@@ -848,9 +936,7 @@ impl Waku {
                             if event.keystroke.key == "escape"
                                 && this.qa_setup.as_ref().is_some_and(|s| !s.pending)
                             {
-                                this.qa_setup = None;
-                                window.focus(&this.composer_focus(cx), cx);
-                                cx.notify();
+                                this.dismiss_qa_setup(window, cx);
                                 cx.stop_propagation();
                             }
                         }))
@@ -902,11 +988,7 @@ impl Waku {
                                     false,
                                     theme,
                                     cx,
-                                    |this, window, cx| {
-                                        this.qa_setup = None;
-                                        window.focus(&this.composer_focus(cx), cx);
-                                        cx.notify();
-                                    },
+                                    |this, window, cx| this.dismiss_qa_setup(window, cx),
                                 ))
                                 .child(settings::settings_button(
                                     "qa-start",

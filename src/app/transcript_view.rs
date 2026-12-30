@@ -6020,27 +6020,11 @@ impl Waku {
                     && state.outcomes.iter().any(|o| Some(o.id) == event.outcome_id
                         && o.state == waku_protocol::boss::OutcomeState::Completed))
         {
-            let label = if let Some(record) = self.state.qa_sessions.values().find(|r| r.project_id == project) {
-                Some(match self.qa_progress.get(&record.session_id) {
-                    Some((passed, total)) if passed == total => "Review & promote".to_string(),
-                    Some((passed, total)) => format!("Resume QA ({passed}/{total})"),
-                    None if record.config.ready_branch.trim().is_empty() => "Close previous QA session".to_string(),
-                    None => "Resume QA".to_string(),
-                })
-            } else if self.state.qa_configs.get(&project).is_none_or(|c| c.ready_branch.trim().is_empty()) {
-                Some("Set up QA".to_string())
-            } else {
-                match self.qa_counts.get(&project) {
-                    Some(Some(n)) => Some(format!("Start QA ({n})")),
-                    Some(None) => None,
-                    None => Some("Start QA".to_string()),
-                }
-            };
-            if let Some(label) = label {
+            if let Some(label) = self.qa_entry_label(project) {
                 let action = settings::settings_button(
                     SharedString::from(format!("qa-{appearance_id}")), label, true,
                     false, true, *theme, cx, move |this, window, cx| {
-                        this.begin_qa(project, false, window, cx);
+                        this.open_qa_entry(project, window, cx);
                     },
                 );
                 return Some(div().flex().items_center().gap(px(6.0)).child(reply).child(action).into_any_element());
