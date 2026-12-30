@@ -42,6 +42,7 @@ pub use waku_sessions::deepseek_session;
 pub use waku_sessions::devin_session;
 pub use waku_sessions::eval;
 pub use waku_sessions::grok_session;
+pub mod guided_qa;
 pub use waku_vcs::github;
 pub mod inference;
 pub(crate) mod jev_computer_use;

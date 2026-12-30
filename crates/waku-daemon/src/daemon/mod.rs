@@ -528,6 +528,7 @@ pub struct WakuBackend {
     terminal_shell: Option<alacritty_terminal::tty::Shell>,
     settings: Arc<DaemonSettingsStore>,
     merge_submit_backups: Arc<crate::merge_submit_backup::MergeSubmitBackups>,
+    guided_qa: crate::guided_qa::ReviewStore,
     /// The host sleep assertion held while `DaemonSettings::keep_awake` is
     /// on — released on drop or when the setting flips off.
     wake: Mutex<Option<crate::power::SleepAssertion>>,
@@ -648,6 +649,11 @@ pub struct WakuBackend {
 }
 
 impl WakuBackend {
+    /// Internal review state for authenticated Guided QA handlers.
+    pub fn guided_qa(&self) -> &crate::guided_qa::ReviewStore {
+        &self.guided_qa
+    }
+
     /// Install the backend's own weak reference — called once the `Arc`
     /// exists — so the stable-runtime ingress service can upgrade it for
     /// scoped command dispatch without creating a cycle.
