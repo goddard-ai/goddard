@@ -1,5 +1,8 @@
 //! Isolated QA snapshot, checklist, terminal, and Boss Chat composer.
 mod batch;
+// The Guided QA window wires this adapter in a separate integration.
+#[allow(dead_code)]
+pub(super) mod prepared;
 mod scenarios;
 use super::*;
 use crate::ui::style::{DesktopStyle, TextRole};

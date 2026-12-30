@@ -26,7 +26,7 @@ impl State {
         self.distance = 0;
     }
 }
-fn targets(cfg: &QaConfig) -> Vec<(String, String)> {
+pub(super) fn targets(cfg: &QaConfig) -> Vec<(String, String)> {
     let mut list = vec![];
     if !cfg.server_url.is_empty() {
         list.push(("Open in browser".into(), cfg.server_url.clone()));
