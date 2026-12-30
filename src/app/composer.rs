@@ -6429,7 +6429,8 @@ impl Waku {
     /// a main-area terminal, the AGY TUI, and a friend watch all replace
     /// it (Big Picture remounts the same entity, so it stays mounted).
     pub(super) fn composer_mounted(&self) -> bool {
-        self.selected_project().is_some()
+        !self.guided_qa_mounted()
+            && self.selected_project().is_some()
             && !self.git_commit_overview_visible()
             && self.selected_terminal.is_none()
             && self.projects_page.is_none()

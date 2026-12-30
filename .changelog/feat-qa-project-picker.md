@@ -1,0 +1,1 @@
+- The QA project picker shows saved review progress, setup needs, and pending checks when known.

@@ -7792,6 +7792,8 @@ qa.edit_action:
   en: Edit QA Setup…
 qa.choose_project:
   en: Choose a project for QA…
+qa.no_pending:
+  en: No pending commits
 qa.dev_command:
   en: Dev server command
 qa.install_command:

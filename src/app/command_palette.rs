@@ -4636,6 +4636,11 @@ impl Waku {
                 if current == Some(project_id) {
                     detail = format!("{detail} · {}", tr!("command_palette.current"));
                 }
+                if self.qa_project_picker == Some(false) {
+                    let status = self.qa_entry_label(project_id)
+                        .unwrap_or_else(|| tr!("qa.no_pending"));
+                    detail = format!("{status} · {detail}");
+                }
                 let label = project.display_name();
                 Some(CommandPaletteItem {
                     section: PaletteSection::Projects,
@@ -6732,7 +6737,11 @@ impl Waku {
             PaletteAction::ChooseQaProject(project_id) => {
                 let edit = self.qa_project_picker.take().unwrap_or(false);
                 self.close_command_palette(window, cx);
-                self.begin_qa(project_id, edit, window, cx);
+                if edit {
+                    self.begin_qa(project_id, true, window, cx);
+                } else {
+                    self.open_qa_entry(project_id, window, cx);
+                }
                 return;
             }
             PaletteAction::Resume => {
