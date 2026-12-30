@@ -1,5 +1,5 @@
 import type { GitFileTarget } from './git-file-content'
-import { panelDocument, type PanelTab, type PanelTabs } from './panel-tabs'
+import { panelDocument, pinnedBossTab, type PanelTab, type PanelTabs } from './panel-tabs'
 import type { TaskPanel } from './task-panel'
 
 export type PanelOwner = {
@@ -81,8 +81,7 @@ export function encodePanelLayout(
     if (
       tab.scope !== owner.scope ||
       tab.kind === 'browser' ||
-      tab.kind === 'bossGoals' ||
-      tab.kind === 'bossCommits' ||
+      pinnedBossTab(tab) ||
       tab.kind === 'submittedDiff' ||
       tab.kind === 'paste' ||
       tab.kind === 'pullRequest' ||

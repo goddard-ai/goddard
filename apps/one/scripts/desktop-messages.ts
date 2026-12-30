@@ -279,6 +279,8 @@ const keys = [
   'issue.created_numbered',
   'issue.view',
   'right_panel.goals',
+  'right_panel.resources',
+  'boss.unreachable',
   'boss.employee_needs_attention',
   'boss.history_all_projects',
   'command_palette.configure_backup',
@@ -1229,6 +1231,7 @@ export async function desktopMessages() {
     if (
       !keys.includes(key) &&
       !/^boss\.(commits|goals_|handoff_)/.test(key) &&
+      !key.startsWith('resources.') &&
       !key.startsWith('command_palette.backup_') &&
       !/^(app_close\.|terminal\.|status_markers\.|diff\.|boss\.trigger_|background\.|commit\.|permission\.|user_input\.|session\.agent_(rename|archive)_|computer_use\.approval_)/.test(
         key,
@@ -1236,8 +1239,9 @@ export async function desktopMessages() {
     )
       continue
     const en = (app[key] as { en: string }).en
-    // The Rust catalogs currently ship backup commands, some chat introductions and queue hints in English only.
-    const fallback = key === 'boss.employee_needs_attention' || /^boss\.(commits|goals_|handoff_)/.test(key) || key === 'right_panel.goals' || key === 'boss.history_all_projects' ||
+    // Match the Rust English fallback for panel and palette strings missing from a locale.
+    const fallback = key.startsWith('resources.') || key === 'right_panel.resources' ||
+      key === 'boss.employee_needs_attention' || /^boss\.(commits|goals_|handoff_)/.test(key) || key === 'right_panel.goals' || key === 'boss.history_all_projects' ||
       key === 'command_palette.configure_backup' || key.startsWith('command_palette.backup_') ||
       key === 'composer.send_queued' || /^(boss|counsel)\.intro_/.test(key) ? en : undefined
     const japanese = ja[key] ?? fallback

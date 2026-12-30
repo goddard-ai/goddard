@@ -185,17 +185,23 @@ test('Needs handoff count excludes unverifiable workspaces and does not change w
   expect(taskHandoffs(rows, 'CHECKOUT')).toEqual({ visible: [rows[0]!], count: 2, unverified: -1 })
 })
 
-test('Tasks and Commits stay pinned without stealing an already-selected browser', () => {
+test('Tasks, Resources and Commits stay pinned without stealing an already-selected browser', () => {
   const browser = { kind: 'browser', scope: 'boss', id: 'web', url: 'https://example.test' } as const
   const state = ensureBossTabs(
     { tabs: [browser], selected: { boss: 'web' } },
     'boss',
     'Tasks',
+    'Resources',
     'Commits',
   )
-  expect(state.tabs.map((tab) => tab.kind)).toEqual(['bossGoals', 'bossCommits', 'browser'])
+  expect(state.tabs.map((tab) => tab.kind)).toEqual([
+    'bossGoals',
+    'bossResources',
+    'bossCommits',
+    'browser',
+  ])
   expect(state.selected.boss).toBe('web')
-  for (const tab of state.tabs.slice(0, 2)) expect(closePanelTab(state, tab)).toBe(state)
+  for (const tab of state.tabs.slice(0, 3)) expect(closePanelTab(state, tab)).toBe(state)
 })
 
 test('employee icons prefer explicit choices and match complete job words in desktop priority order', () => {

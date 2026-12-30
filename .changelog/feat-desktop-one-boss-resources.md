@@ -1,0 +1,1 @@
+- One adds the Boss Resources tab to inspect capacity, queued work and device use, and confirm stopping a workload to clear its lock.

@@ -30,6 +30,7 @@ export type PanelTab = {
   file?: { owner: string; target: GitFileTarget }
 } & (
   | { kind: 'bossGoals' }
+  | { kind: 'bossResources' }
   | { kind: 'bossCommits' }
   | { kind: 'submittedDiff'; row: Submission }
   | { kind: 'plan'; path: string; location?: PlanLocation }
@@ -141,8 +142,12 @@ export function syncPlanTab(
   }
 }
 
+export function pinnedBossTab(tab: PanelTab) {
+  return tab.kind === 'bossGoals' || tab.kind === 'bossResources' || tab.kind === 'bossCommits'
+}
+
 export function closePanelTab(state: PanelTabs, tab: PanelTab): PanelTabs {
-  if (tab.kind === 'plan' || tab.kind === 'bossCommits' || tab.kind === 'bossGoals') return state
+  if (tab.kind === 'plan' || pinnedBossTab(tab)) return state
   return removePanelTab(state, tab)
 }
 
@@ -358,10 +363,12 @@ export function ensureBossTabs(
   state: PanelTabs,
   scope: string,
   goals: string,
+  resources: string,
   commits: string,
 ): PanelTabs {
   const pinned: PanelTab[] = [
     { kind: 'bossGoals', id: 'bossGoals:' + scope, scope, label: goals },
+    { kind: 'bossResources', id: 'bossResources:' + scope, scope, label: resources },
     { kind: 'bossCommits', id: 'bossCommits:' + scope, scope, label: commits },
   ]
   const current = state.tabs.filter((tab) => tab.scope === scope)
@@ -372,7 +379,7 @@ export function ensureBossTabs(
   )
     return state
   const other = state.tabs.filter(
-    (tab) => tab.scope !== scope || (tab.kind !== 'bossGoals' && tab.kind !== 'bossCommits'),
+    (tab) => tab.scope !== scope || !pinnedBossTab(tab),
   )
   return { ...state, tabs: [...pinned, ...other] }
 }

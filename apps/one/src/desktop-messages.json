@@ -7284,6 +7284,11 @@
     "ja": "Boss チャットをクリアしました",
     "zh-CN": "Boss 聊天已清空"
   },
+  "boss.unreachable": {
+    "en": "The boss's daemon is unavailable.",
+    "ja": "ボスのデーモンに接続できません。",
+    "zh-CN": "无法连接到老板的守护进程。"
+  },
   "boss.unexpected_response": {
     "en": "The daemon returned an unexpected Boss response.",
     "ja": "デーモンから予期しないボスの応答が返されました。",
@@ -7718,5 +7723,90 @@
     "en": "“Based on my recent work, what should I tackle next?”",
     "ja": "“Based on my recent work, what should I tackle next?”",
     "zh-CN": "“Based on my recent work, what should I tackle next?”"
+  },
+  "right_panel.resources": {
+    "en": "Resources",
+    "ja": "Resources",
+    "zh-CN": "Resources"
+  },
+  "resources.native_builds": {
+    "en": "Native builds",
+    "ja": "Native builds",
+    "zh-CN": "Native builds"
+  },
+  "resources.resident_devices": {
+    "en": "Resident devices",
+    "ja": "Resident devices",
+    "zh-CN": "Resident devices"
+  },
+  "resources.desktop_input": {
+    "en": "Desktop input",
+    "ja": "Desktop input",
+    "zh-CN": "Desktop input"
+  },
+  "resources.pending": {
+    "en": "Pending reservations (%{count})",
+    "ja": "Pending reservations (%{count})",
+    "zh-CN": "Pending reservations (%{count})"
+  },
+  "resources.external": {
+    "en": "Running outside Goddard",
+    "ja": "Running outside Goddard",
+    "zh-CN": "Running outside Goddard"
+  },
+  "resources.held_for": {
+    "en": "Held for %{duration}",
+    "ja": "Held for %{duration}",
+    "zh-CN": "Held for %{duration}"
+  },
+  "resources.clear": {
+    "en": "Clear lock…",
+    "ja": "Clear lock…",
+    "zh-CN": "Clear lock…"
+  },
+  "resources.confirm": {
+    "en": "Clear the lock for %{purpose}?",
+    "ja": "Clear the lock for %{purpose}?",
+    "zh-CN": "Clear the lock for %{purpose}?"
+  },
+  "resources.confirm_detail": {
+    "en": "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running.",
+    "ja": "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running.",
+    "zh-CN": "This stops the attached workload and releases its reservation for %{resources}. Capacity stays held while the workload or its devices are still running."
+  },
+  "resources.confirm_action": {
+    "en": "Stop work and clear",
+    "ja": "Stop work and clear",
+    "zh-CN": "Stop work and clear"
+  },
+  "resources.loading": {
+    "en": "Loading resources…",
+    "ja": "Loading resources…",
+    "zh-CN": "Loading resources…"
+  },
+  "resources.unavailable": {
+    "en": "Resource status unavailable",
+    "ja": "Resource status unavailable",
+    "zh-CN": "Resource status unavailable"
+  },
+  "resources.stopping": {
+    "en": "Stopping the workload…",
+    "ja": "Stopping the workload…",
+    "zh-CN": "Stopping the workload…"
+  },
+  "resources.cleared": {
+    "en": "Lock cleared",
+    "ja": "Lock cleared",
+    "zh-CN": "Lock cleared"
+  },
+  "resources.handoff": {
+    "en": "Lock cleared. %{purpose} now has a reservation.",
+    "ja": "Lock cleared. %{purpose} now has a reservation.",
+    "zh-CN": "Lock cleared. %{purpose} now has a reservation."
+  },
+  "resources.still_held": {
+    "en": "The reservation still holds capacity. Check whether its workload or device is still running.",
+    "ja": "The reservation still holds capacity. Check whether its workload or device is still running.",
+    "zh-CN": "The reservation still holds capacity. Check whether its workload or device is still running."
   }
 }

@@ -73,11 +73,12 @@ import { promptText, submittedPrompt, suggestedPrompts } from './suggested-promp
 import { approvalSent } from './plan-approval'
 import { openPlanBoss } from './plan-handoff'
 import { PlanApprovalContext, usePlanApproval } from './plan-approval-ui'
+import { BossResourcesPanel } from './boss-resources-panel'
 import { BossGoalsPanel } from './boss-goals-panel'
 import { BossCommitsPanel, SubmittedDiffPanel } from './boss-commits-panel'
 import { BrowserPage } from './browser-panel.macos'
 import {
-  ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
+  pinnedBossTab, ensureBossTabs, openSubmittedDiff, backgroundTab, expandBackgroundTab, openPlanFile, openPanelTab, closePanelTab, removePanelTab, syncPlanTab, openPastedTab, dropStalePastes, openPanelDocument, labelPanelTab, rememberPanelFile, rememberPanelSource, syncTerminalTabs,
   type PanelTabs, type PanelTab, type TerminalTab, type SavedReviewSource,
 } from './panel-tabs'
 import { NSWorkspace } from 'one/macos/AppKit'
@@ -7054,7 +7055,7 @@ function DesktopWorkspace() {
       case 'hide': setMode(null); break
       case 'tab':
         if (!selectedTab || selectedTab.kind === 'plan') return
-        if (selectedTab.kind === 'bossGoals' || selectedTab.kind === 'bossCommits') { setMode(null); break }
+        if (pinnedBossTab(selectedTab)) { setMode(null); break }
         closeTab(selectedTab)
         if (pageTabs.length > 1 || selectedTab.kind === 'terminal' || selectedTab.kind === 'paste') return
         break
@@ -7551,7 +7552,7 @@ function DesktopWorkspace() {
     taskHistory.cancel(entry)
   }
 
-  const bossPanel = activeTab?.kind === 'bossGoals' || activeTab?.kind === 'bossCommits' || activeTab?.kind === 'submittedDiff'
+  const bossPanel = activeTab && (pinnedBossTab(activeTab) || activeTab.kind === 'submittedDiff')
   const rightVisible = bossPanel || browserVisible || planVisible || backgroundVisible || pullRequestVisible ||
     pasteVisible || showSideTerminal || rightPanelOpen(taskPanel)
   const overlayPanelWidth = rightVisible
@@ -7564,7 +7565,9 @@ function DesktopWorkspace() {
   const bossChat = member?.role === 'boss'
   useEffect(() => {
     if (bossChat) setPanelTabs(state => ensureBossTabs(state, pageScope,
-      desktopText(desktopPreferences.locale, 'right_panel.goals'), desktopText(desktopPreferences.locale, 'boss.commits')))
+      desktopText(desktopPreferences.locale, 'right_panel.goals'),
+      desktopText(desktopPreferences.locale, 'right_panel.resources'),
+      desktopText(desktopPreferences.locale, 'boss.commits')))
   }, [pageScope, bossChat, desktopPreferences.locale])
   const noticeSession = panelTask?.boss_managed || member?.rotation ? panelTask?.id : undefined
   const noticeGeneration = panelTask?.history_generation ?? 0
@@ -9572,6 +9575,10 @@ function DesktopWorkspace() {
           tasks={remoteSelected ? liveGoalCatalog?.sessions ?? [] : taskState?.sessions ?? []}
           projects={goalProjects} remote={!!remoteSelected || daemonConfig.kind !== 'unconfigured'}
           visit={openManagedTask} />
+      )}
+      {bossChat && panelClient && (
+        <BossResourcesPanel key={pageScope} visible={activeTab?.kind === 'bossResources'}
+          client={panelClient} current={managedVisit} />
       )}
       {bossChat && commitsTab && (
         <BossCommitsPanel key={commitsTab.id} visible={activeTab?.kind === 'bossCommits'}
