@@ -4,9 +4,10 @@ import { suggestions } from './suggestion-settings'
 import { subscribeWorkspaceInvalidation } from './workspace-invalidation'
 import { gitShortcuts, gitShortcutProfile } from './git-shortcuts'
 import { test, expect } from 'bun:test'
-import type { AgentSession, GitPanelSnapshot, WakuClient } from '@waku/client'
+import type { AgentSession, GitPanelSnapshot, ProviderModel, WakuClient } from '@waku/client'
 import { paletteGit, paletteTaskCheckout, sameGitTaskPrivacy } from './palette-git'
 import {
+  commitModels,
   generationLabel,
   preparePanelCommit,
   loadCommitRecovery,
@@ -42,6 +43,8 @@ function fixture() {
     unborn: false,
     afterInspect: () => {},
     afterProbe: () => {},
+    models: [] as ProviderModel[],
+    discovery: () => {},
     afterGeneration: () => {},
     afterHead: () => {},
   }
@@ -60,11 +63,19 @@ function fixture() {
       listener('connected')
       return () => { connection = undefined }
     },
-    async request({ type, operation }: any) {
+    async request({ type, operation, discoverModels }: any) {
       if (type === 'getSettings') return { type: 'settings', settings: {} }
       if (type === 'probeProvider') {
+        if (discoverModels) state.discovery()
         state.afterProbe()
-        return { type: 'providerProbe', probe: { installed: true, path: '/bin/agent' } }
+        return {
+          type: 'providerProbe',
+          probe: {
+            installed: true,
+            path: '/bin/agent',
+            models: discoverModels ? state.models : [],
+          },
+        }
       }
       calls.push(operation)
       const reply = (result: unknown) => ({ type: 'workspace', result })
@@ -295,12 +306,90 @@ test('push with no message publishes the reviewed branch without generating or c
   expect(f.calls.map((op) => op.type)).toEqual(['inspectGitPanel', 'push'])
 })
 
-test('generation footer shows pinned provider tiers instead of the selected task model', () => {
-  expect(generationLabel({ provider: 'codex', model: 'other' })).toBe('Codex CLI · GPT-5.6-Luna')
-  expect(generationLabel({ provider: 'claude', model: 'other' })).toBe(
+function model(id: string, name: string, is_default = false) {
+  return { id, name, is_default } as ProviderModel
+}
+
+test('generation footer uses the pinned tier and the owning catalog display name', () => {
+  const catalog = [
+    model('other', 'Task model', true),
+    model('gpt-5.6-luna', 'GPT-5.6-Luna'),
+    model('claude-haiku-4-5', 'Claude Haiku 4.5'),
+  ]
+  expect(generationLabel({ provider: 'codex', model: 'other' }, catalog, 'en')).toBe(
+    'Codex CLI · GPT-5.6-Luna',
+  )
+  expect(generationLabel({ provider: 'claude', model: 'other' }, catalog, 'en')).toBe(
     'Claude Code · Claude Haiku 4.5',
   )
-  expect(generationLabel({ provider: 'cursor', model: 'custom' })).toBe('Cursor CLI · custom')
+  expect(generationLabel({ provider: 'claude', model: null }, [], 'en')).toBe(
+    'Claude Code · claude-haiku-4-5',
+  )
+  expect(generationLabel({ provider: 'cursor', model: 'custom' }, catalog, 'en')).toBe(
+    'Cursor CLI · custom',
+  )
+})
+
+test('commit footer matches packed model aliases, localized names and the provider default', () => {
+  const auto = { ...model('default', 'Auto', true), name_i18n: { key: 'models.auto' } }
+  const catalog = [model('other', 'Other'), auto]
+  for (const id of [null, 'auto', 'cursor-default']) {
+    expect(generationLabel({ provider: 'cursor', model: id }, catalog, 'ja')).toBe(
+      'Cursor CLI · 自動',
+    )
+  }
+  expect(generationLabel({ provider: 'cursor', model: null }, [], 'ja')).toBe('Cursor CLI')
+})
+
+test('dialog and panel generate with the preferred model on their own daemon', async () => {
+  for (const source of ['dialog', 'panel']) {
+    const f = fixture()
+    f.context.task.provider = 'cursor'
+    f.state.models = [model('first', 'First'), model(source, 'Preferred', true)]
+    const review = await loadCommitReview(f.context)
+    if (source === 'dialog') {
+      const generationModels = await commitModels(f.context.client, 'cursor')
+      f.state.discovery = () => {
+        throw new Error('Catalog already loaded')
+      }
+      await runCommitAction(
+        { ...f.context, generationModels },
+        review,
+        'generate',
+        '',
+        false,
+        f.storage,
+      )
+    } else {
+      await preparePanelCommit(f.context, review, [], false, '', () => {})
+    }
+    expect(f.calls.find((op) => op.type === 'generateCommitMessage').invocation.model).toBe(source)
+  }
+})
+
+test('commit generation respects explicit models, first-model fallback and unavailable discovery', async () => {
+  for (const mode of ['explicit', 'first', 'unavailable', 'dismissed']) {
+    const f = fixture()
+    f.context.task.provider = 'cursor'
+    f.context.task.model = mode === 'explicit' ? 'chosen-high' : null
+    f.state.models = [model('first', 'First')]
+    let probes = 0
+    f.state.discovery = () => {
+      probes++
+      if (mode === 'unavailable') throw new Error('No catalog')
+      if (mode === 'dismissed') f.state.active = false
+    }
+    if (mode === 'dismissed') {
+      await expect(f.run('generate')).rejects.toThrow('checkout changed')
+      expect(f.calls.some((op) => op.type === 'generateCommitMessage')).toBe(false)
+      continue
+    }
+    await f.run('generate')
+    expect(probes).toBe(mode === 'explicit' ? 0 : 1)
+    expect(f.calls.find((op) => op.type === 'generateCommitMessage').invocation.model).toBe(
+      mode === 'explicit' ? 'chosen-high' : mode === 'first' ? 'first' : null,
+    )
+  }
 })
 
 test('commit dialog keeps multiline entry and IME composition separate from action shortcuts', () => {

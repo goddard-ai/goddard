@@ -6,6 +6,7 @@ import { useContext, useEffect, useRef, useState } from 'react'
 import type { PaletteGit } from './palette-git'
 import { beginGitOperation, commitStatus, gitPanelFor } from './git-operation'
 import {
+  commitModels,
   generationLabel,
   commitAction,
   loadCommitRecovery,
@@ -53,7 +54,25 @@ export function GitCommitDialog({
   const busy = useRef(false)
   const cancelGeneration = useRef<(() => void) | null>(null)
   const input = useRef<HTMLTextAreaElement>(null)
-  const { checkout, task } = context
+  const { checkout, task, client } = context
+  const provider = task?.provider
+  const [catalog, setCatalog] = useState<{
+    client: typeof client
+    provider: typeof provider
+    models: Awaited<ReturnType<typeof commitModels>>
+  }>()
+  const generationModels =
+    catalog?.client === client && catalog.provider === provider ? catalog.models : undefined
+  useEffect(() => {
+    if (!provider || receipt !== null) return
+    let active = true
+    void commitModels(client, provider, () => active).then((models) => {
+      if (active) setCatalog({ client, provider, models })
+    })
+    return () => {
+      active = false
+    }
+  }, [client, provider, receipt])
   const shortcuts = useGitShortcuts('CommitDialog', checkout)
   const key = 'goddard.one.pending-commit:' + checkout
   useEffect(() => {
@@ -133,7 +152,7 @@ export function GitCommitDialog({
     if (action === 'generate') cancelGeneration.current = release
     setPending(action)
     setError(null)
-    const active = { ...context, current: () => alive.current && context.current() }
+    const active = { ...context, generationModels, current: () => alive.current && context.current() }
     try {
       const result = await runCommitAction(
         active,
@@ -329,7 +348,9 @@ export function GitCommitDialog({
           </div>
           {task && (
             <div className={styles.provider}>
-              {desktopText(locale, 'commit.generates_with', { name: generationLabel(task) })}
+              {desktopText(locale, 'commit.generates_with', {
+                name: generationLabel(task, generationModels ?? [], locale),
+              })}
             </div>
           )}
         </AlertDialog.Popup>

@@ -1,0 +1,1 @@
+- In One, commit message generation uses the task daemon’s preferred model when none is selected and shows the model name from that daemon’s catalog.

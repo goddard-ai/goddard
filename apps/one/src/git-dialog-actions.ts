@@ -1,9 +1,10 @@
 import { recordOperation } from './action-journal'
 import { generationInvocation, generationProviders } from './generation-invocation'
 import { invalidateCheckout } from './workspace-invalidation'
-import { desktopText, type DesktopLocale } from './desktop-language'
+import { desktopText, requestText, type DesktopLocale } from './desktop-language'
 import { pendingGitOperation, requireClearGitJournal, watchGitCheckout } from './git-operation'
-import type { AgentSession, WakuClient } from '@waku/client'
+import { sidebarCatalogModel, sidebarProviderModels } from './sidebar-model-detail'
+import type { AgentSession, ProviderModel, WakuClient } from '@waku/client'
 import {
   acknowledgeCommit,
   clearCommitIntent,
@@ -27,6 +28,7 @@ import { matchesCommitScope } from './git-commit-scope'
 import { pushReviewedBranch, samePushTarget, verifyReviewedPush } from './git-push'
 
 export type CommitContext = {
+  generationModels?: readonly ProviderModel[]
   client: WakuClient
   cwd: string
   base: string | null
@@ -254,13 +256,20 @@ export async function preparePanelCommit(
 }
 
 async function generateSubject(
-  { client, cwd, task, current }: CommitContext,
+  { client, cwd, task, current, generationModels }: CommitContext,
   include: boolean,
   locale: DesktopLocale,
   beforeGenerate: () => Promise<unknown>,
 ) {
   const unavailable = desktopText(locale, 'commit.agent_unavailable')
   const invocation = await generationInvocation(client, task, unavailable, current)
+  // The daemon pins Codex and Claude itself. Other providers use the task
+  // selection or the owning daemon’s preferred model when the task has none.
+  if (invocation.model == null && !pinnedModel(invocation.provider)) {
+    const models = generationModels ?? (await commitModels(client, invocation.provider))
+    if (!current()) throw new Error('The selected checkout changed.')
+    invocation.model = preferredModel(models) ?? null
+  }
   await beforeGenerate()
   if (!current()) throw new Error('The selected checkout changed.')
   const reply = await client.request({
@@ -397,14 +406,33 @@ export async function runCommitAction(
   }
 }
 
-// Mirrors ProviderKind::display_name and commit_generation_model in waku-protocol.
-// The daemon chooses the actual generation model even when the task has a different one.
-export function generationLabel(task: Pick<AgentSession, 'provider' | 'model'>) {
-  const model =
-    task.provider === 'codex'
-      ? 'GPT-5.6-Luna'
-      : task.provider === 'claude'
-        ? 'Claude Haiku 4.5'
-        : task.model
-  return [generationProviders[task.provider], model].filter(Boolean).join(' · ')
+// Mirror waku_protocol::git::commit_generation_model for display only.
+function pinnedModel(provider: AgentSession['provider']) {
+  if (provider === 'codex') return 'gpt-5.6-luna'
+  if (provider === 'claude') return 'claude-haiku-4-5'
+}
+
+function preferredModel(models: readonly ProviderModel[]) {
+  return (models.find(model => model.is_default) ?? models[0])?.id
+}
+
+export async function commitModels(
+  client: WakuClient,
+  provider: AgentSession['provider'],
+  interested?: () => boolean,
+): Promise<ProviderModel[]> {
+  // Catalog discovery is optional. An unavailable catalog must not disable
+  // generation with the provider's own default or block a manual commit.
+  return (await sidebarProviderModels(client, provider, interested).catch(() => [])) ?? []
+}
+
+export function generationLabel(
+  task: Pick<AgentSession, 'provider' | 'model'>,
+  models: readonly ProviderModel[],
+  locale: DesktopLocale,
+) {
+  const id = pinnedModel(task.provider) ?? task.model ?? preferredModel(models)
+  const match = id && sidebarCatalogModel(models, id, task.provider)?.model
+  const label = match ? requestText(locale, match.name_i18n ?? undefined, match.name) : id
+  return [generationProviders[task.provider], label].filter(Boolean).join(' · ')
 }
