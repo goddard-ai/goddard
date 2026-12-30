@@ -23,6 +23,8 @@ pub use waku_protocol::workspace::{
     ReclaimFailure, ReclaimablePath, ReviewDiffData, ReviewDiffSource, WorkingTreeEntry,
     WorkspaceOperation, WorkspaceResult,
 };
+// Only an authenticated daemon handler may supply the Guided QA proof guard.
+pub use waku_vcs::qa_promotion;
 
 fn reference_workspace(context: &waku_protocol::model::ReferenceContext) -> PathBuf {
     context
@@ -101,9 +103,8 @@ pub fn execute(operation: WorkspaceOperation, qa_branch: &str) -> anyhow::Result
             waku_vcs::qa::unchanged(&cwd, &checkout)?;
             WorkspaceResult::Ack
         }
-        WorkspaceOperation::QaPromote { cwd, checkout } => {
-            waku_vcs::qa::promote(&cwd, &checkout)?;
-            WorkspaceResult::Ack
+        WorkspaceOperation::QaPromote { .. } => {
+            bail!("Promotion requires a verified Guided QA review from the human reviewer")
         }
         WorkspaceOperation::ResolveReferenceFile { context, path } => {
             WorkspaceResult::ReferenceWorkspace {

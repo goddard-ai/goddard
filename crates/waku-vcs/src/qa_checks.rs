@@ -36,10 +36,10 @@ pub struct Branches {
     pub sync: bool,
 }
 
-fn notes(branch: &str) -> String {
+pub(crate) fn notes(branch: &str) -> String {
     format!("refs/notes/goddard/checks/{branch}")
 }
-fn head(branch: &str) -> String {
+pub(crate) fn head(branch: &str) -> String {
     format!("refs/heads/{branch}")
 }
 pub fn configured(cwd: &Path) -> Result<Option<Branches>> {
@@ -67,6 +67,7 @@ impl Branches {
         Ok(())
     }
     pub fn configure(&self, cwd: &Path) -> Result<()> {
+        let _lock = super::qa_promotion::lock_repository(cwd)?;
         self.validate(cwd)?;
         let default = super::qa::remote_default(cwd)?;
         ensure!(
@@ -109,6 +110,11 @@ impl Branches {
         )
         .context("Pending must build on ready")?;
         replay(cwd,&self.pending,&head(&self.ready),&head(&self.pending)).context("This pending branch contains commits without valid QA notes. Choose a fresh pending branch or restore its notes.")?;
+        // Local-only delivery can enforce the configured default guard offline.
+        git_success(
+            cwd,
+            &["config", "--local", "goddard.qaDefaultBranch", &default],
+        )?;
         git_success(
             cwd,
             &[
@@ -248,11 +254,15 @@ pub fn replay(cwd: &Path, branch: &str, base: &str, snapshot: &str) -> Result<Ve
     for sha in history.lines() {
         let data = git(cwd, &["notes", &format!("--ref={r}"), "show", sha])
             .with_context(|| format!("Missing QA note for {sha}. Sync the notes before review"))?;
-        let note: Note = serde_json::from_str(&data)?;
-        ensure!(note.version == 1, "Unsupported QA note on {sha}");
-        apply(&mut checks, note.changes, sha, false)?;
+        apply_note(&mut checks, sha, &data)?;
     }
     Ok(checks)
+}
+
+pub(crate) fn apply_note(checks: &mut Vec<Check>, sha: &str, data: &str) -> Result<()> {
+    let note: Note = serde_json::from_str(data)?;
+    ensure!(note.version == 1, "Unsupported QA note on {sha}");
+    apply(checks, note.changes, sha, false)
 }
 pub fn attach(cwd: &Path, b: &Branches, parent: &str, sha: &str) -> Result<()> {
     let changes = load(cwd)?;
@@ -366,50 +376,6 @@ impl Branches {
                     .context("Cannot advance a checked-out or divergent branch")?;
             }
         }
-        Ok(())
-    }
-    pub fn advance(&self, cwd: &Path, base: &str, sha: &str) -> Result<()> {
-        ensure!(
-            super::qa::remote_default(cwd)? != self.ready,
-            "Cannot promote to the default branch"
-        );
-        git_success(cwd, &["merge-base", "--is-ancestor", base, sha])?;
-        let r = head(&self.ready);
-        git_success(
-            cwd,
-            &["merge-base", "--is-ancestor", sha, &head(&self.pending)],
-        )?;
-        ensure!(
-            !git(cwd, &["worktree", "list", "--porcelain"])?
-                .lines()
-                .any(|line| line == format!("branch {r}")),
-            "Ready branch is checked out"
-        );
-        let current = git(cwd, &["rev-parse", &r])?;
-        ensure!(
-            current.trim() == base || current.trim() == sha,
-            "Ready moved. Start a fresh session"
-        );
-        if self.sync {
-            let remote = git(cwd, &["ls-remote", "origin", &r])?;
-            let old = remote.split_whitespace().next().unwrap_or("");
-            ensure!(
-                old.is_empty() || old == base || old == sha,
-                "Remote ready branch moved"
-            );
-            if old != sha {
-                git_success(
-                    cwd,
-                    &[
-                        "push",
-                        &format!("--force-with-lease={r}:{old}"),
-                        "origin",
-                        &format!("{sha}:{r}"),
-                    ],
-                )?;
-            }
-        }
-        git_success(cwd, &["update-ref", &r, sha, current.trim()])?;
         Ok(())
     }
 }

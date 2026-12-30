@@ -103,6 +103,7 @@ pub fn defaults(cwd: &Path, preferred: &str) -> anyhow::Result<QaConfig> {
 
 pub fn start(cwd: &Path, branch: &str) -> anyhow::Result<QaCheckout> {
     ensure!(!branch.trim().is_empty(), "choose a QA branch");
+    let _lock = crate::qa_promotion::lock_repository(cwd)?;
     let branch = crate::review::qa_branch_checked(branch)?;
     let b = crate::qa_checks::configured(cwd)?
         .context("Configure QA branches before starting a session")?;
@@ -126,10 +127,19 @@ pub fn start(cwd: &Path, branch: &str) -> anyhow::Result<QaCheckout> {
     );
     crate::qa_checks::replay(cwd, &branch, &base_sha, sha)?;
     let commit = crate::git_panel::commit(cwd, sha)?;
-    let session_id = Some(uuid::Uuid::new_v4());
+    let session_id = uuid::Uuid::new_v4();
     let worktree = waku_git::worktree::create(cwd, None, Some(sha), false, &[])?;
+    if let Err(error) = crate::qa_promotion::mark_checkout(cwd, &worktree.path, session_id) {
+        waku_git::worktree::remove(&worktree.path, false).with_context(|| {
+            format!(
+                "Could not register QA checkout ({error}). Checkout kept at {}",
+                worktree.path.display()
+            )
+        })?;
+        return Err(error.context("Could not register QA checkout ownership"));
+    }
     Ok(QaCheckout {
-        session_id,
+        session_id: Some(session_id),
         original_head: None,
         original_branch: None,
         base_branch,
@@ -208,6 +218,7 @@ pub fn finish(cwd: &Path, checkout: &QaCheckout) -> anyhow::Result<()> {
         }
         std::fs::remove_file(journal)?;
     } else {
+        let _lock = crate::qa_promotion::lock_repository(cwd)?;
         unchanged(cwd, checkout)?;
         waku_git::worktree::remove(cwd, false)?;
     }
@@ -246,25 +257,12 @@ pub fn unchanged(cwd: &Path, checkout: &QaCheckout) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn promote(cwd: &Path, checkout: &QaCheckout) -> anyhow::Result<()> {
-    ensure!(
-        checkout.original_head.is_none(),
-        "Cannot promote a borrowed checkout"
-    );
-    unchanged(cwd, checkout)?;
-    let b = crate::qa_checks::configured(cwd)?.context("QA configuration missing")?;
-    ensure!(
-        b.ready == checkout.base_branch && b.pending == checkout.qa_branch,
-        "QA branches changed"
-    );
-    crate::qa_checks::replay(cwd, &b.pending, &checkout.base_sha, &checkout.commit.sha)?;
-    b.advance(cwd, &checkout.base_sha, &checkout.commit.sha)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::qa_promotion::{self, Approval, Candidate, Cleanup, RefObservation};
     use std::{fs, path::PathBuf};
+    use uuid::Uuid;
 
     struct Fixture {
         root: PathBuf,
@@ -330,6 +328,7 @@ mod tests {
         clear(repo).unwrap();
         b.publish(repo).unwrap();
         let approved = start(repo, "dev").unwrap();
+        let (candidate, _) = qa_promotion::review_candidate(repo, &approved).unwrap();
         let checkout = start(repo, "dev").unwrap();
         let checks = replay(repo, "dev", &initial, &first).unwrap();
         cli(repo, &["retest".into(), checks[0].id.clone()]).unwrap();
@@ -344,18 +343,34 @@ mod tests {
         assert!(second_checkout.original_head.is_none());
         let dirty = second_checkout.worktree.path.join("correction");
         fs::write(&dirty, "keep").unwrap();
-        assert!(promote(&second_checkout.worktree.path, &second_checkout).is_err());
+        assert!(qa_promotion::review_candidate(repo, &second_checkout).is_err());
         assert!(finish(&second_checkout.worktree.path, &second_checkout).is_err());
         assert_eq!(fs::read_to_string(&dirty).unwrap(), "keep");
         fs::remove_file(dirty).unwrap();
         let (refreshed, updated) = refresh(checkout.clone()).unwrap();
         assert_eq!(updated[0].version, 2);
         assert_eq!(refreshed.commit.sha, second);
-        assert!(promote(&checkout.worktree.path, &checkout).is_err());
+        assert!(qa_promotion::review_candidate(repo, &checkout).is_err());
         finish(&refreshed.worktree.path, &refreshed).unwrap();
         finish(&second_checkout.worktree.path, &second_checkout).unwrap();
-        promote(&approved.worktree.path, &approved).unwrap();
-        finish(&approved.worktree.path, &approved).unwrap();
+        assert_eq!(
+            qa_promotion::review_candidate(repo, &approved).unwrap().0,
+            candidate
+        );
+        let journal = f.root.join("promotion");
+        let id = Uuid::new_v4();
+        let receipt =
+            qa_promotion::deliver(repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(receipt.verified, "{receipt:?}");
+        assert_eq!(receipt.local_ready, RefObservation::At(first.clone()));
+        assert_eq!(receipt.origin_ready, Some(RefObservation::At(first)));
+        assert_eq!(receipt.cleanup, Cleanup::Pending);
+        assert_eq!(
+            qa_promotion::retry_cleanup(repo, &journal, id, |_| Ok(()))
+                .unwrap()
+                .cleanup,
+            Cleanup::Complete
+        );
         let clone = f.root.join("fresh");
         git(
             repo,
@@ -368,6 +383,197 @@ mod tests {
         assert_eq!(pending[0].commits, [second]);
         assert_eq!(git(&clone, &["rev-parse", "main"]).trim(), initial);
     }
+    fn approve_fixture(_: Uuid, _: &Candidate) -> anyhow::Result<Approval> {
+        Ok(Approval {
+            reviewer_id: "human-fixture".into(),
+            proof_id: "review-fixture".into(),
+        })
+    }
+
+    fn empty_batch(f: &Fixture, sync: bool) -> (QaCheckout, String) {
+        let branches = crate::qa_checks::Branches {
+            pending: "dev".into(),
+            ready: "next".into(),
+            sync,
+        };
+        branches.configure(&f.repo).unwrap();
+        let base = git(&f.repo, &["rev-parse", "HEAD"]);
+        let revision = commit(&f.repo, "feature");
+        crate::qa_checks::attach(&f.repo, &branches, &base, &revision).unwrap();
+        branches.publish(&f.repo).unwrap();
+        (start(&f.repo, "dev").unwrap(), revision)
+    }
+
+    #[test]
+    fn local_promotion_binds_human_approval_manifest_and_checkout() {
+        let f = fixture();
+        let (checkout, revision) = empty_batch(&f, false);
+        git(
+            &f.repo,
+            &[
+                "remote",
+                "set-url",
+                "origin",
+                f.root.join("offline.git").to_str().unwrap(),
+            ],
+        );
+        let (candidate, checks) = qa_promotion::review_candidate(&f.repo, &checkout).unwrap();
+        assert!(checks.is_empty());
+        let journal = f.root.join("journal");
+        let id = Uuid::new_v4();
+        let denied = qa_promotion::deliver(&f.repo, &journal, id, &candidate, |_, _| {
+            anyhow::bail!("human approval is missing")
+        });
+        assert!(denied.is_err());
+        assert!(
+            qa_promotion::receipt(&f.repo, &journal, id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), checkout.base_sha);
+
+        let notes = "--ref=refs/notes/goddard/checks/dev";
+        let note = git(&f.repo, &["notes", notes, "show", &revision]);
+        git(
+            &f.repo,
+            &["notes", notes, "add", "-f", "-m", "malformed", &revision],
+        );
+        assert!(qa_promotion::review_candidate(&f.repo, &checkout).is_err());
+        let stale =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(!stale.verified);
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), checkout.base_sha);
+        git(
+            &f.repo,
+            &["notes", notes, "add", "-f", "-m", &note, &revision],
+        );
+
+        git(&f.repo, &["checkout", "next"]);
+        let busy =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(busy.problem.unwrap().contains("checked out"));
+        git(&f.repo, &["checkout", "dev"]);
+        let delivered =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(delivered.verified, "{delivered:?}");
+        assert_eq!(delivered.origin_ready, None);
+        assert!(git(&f.remote, &["for-each-ref", "refs/heads/next"]).is_empty());
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), revision);
+
+        fs::write(f.repo.join(".git/info/exclude"), "user-edit\n").unwrap();
+        let file = checkout.worktree.path.join("user-edit");
+        fs::write(&file, "keep").unwrap();
+        let kept = qa_promotion::retry_cleanup(&f.repo, &journal, id, |_| Ok(())).unwrap();
+        assert!(kept.verified);
+        assert!(matches!(kept.cleanup, Cleanup::NeedsAttention(_)));
+        assert_eq!(fs::read_to_string(&file).unwrap(), "keep");
+        fs::remove_file(&file).unwrap();
+        let cleanup = qa_promotion::retry_cleanup(&f.repo, &journal, id, |_| Ok(())).unwrap();
+        assert_eq!(cleanup.cleanup, Cleanup::Complete);
+        // A duplicate retry after checkout removal returns the original receipt.
+        let duplicate = qa_promotion::deliver(&f.repo, &journal, id, &candidate, |_, _| {
+            panic!("verified delivery should not run the proof guard")
+        })
+        .unwrap();
+        assert_eq!(duplicate.cleanup, Cleanup::Complete);
+        let mut changed = candidate;
+        changed.ready_branch = "other".into();
+        assert!(qa_promotion::deliver(&f.repo, &journal, id, &changed, approve_fixture).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn synced_promotion_recovers_after_origin_advances_and_local_update_fails() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        fn install_hook(path: &Path, script: &str) {
+            fs::write(path, script).unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+
+        let f = fixture();
+        let (checkout, revision) = empty_batch(&f, true);
+        let (candidate, _) = qa_promotion::review_candidate(&f.repo, &checkout).unwrap();
+        let journal = f.root.join("journal");
+        let id = Uuid::new_v4();
+        let remote_hook = f.remote.join("hooks/pre-receive");
+        install_hook(&remote_hook, "#!/bin/sh\nexit 1\n");
+        let denied =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(!denied.verified);
+        assert!(denied.problem.unwrap().contains("hook rejected"));
+        assert_eq!(denied.origin_ready, Some(RefObservation::Missing));
+        fs::remove_file(&remote_hook).unwrap();
+
+        let local_hook = f.repo.join(".git/hooks/reference-transaction");
+        install_hook(&local_hook, "#!/bin/sh\ntest \"$1\" != prepared\n");
+        let interrupted =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(!interrupted.verified);
+        assert_eq!(
+            interrupted.origin_ready,
+            Some(RefObservation::At(revision.clone()))
+        );
+        assert_eq!(
+            interrupted.local_ready,
+            RefObservation::At(checkout.base_sha.clone())
+        );
+        assert!(
+            qa_promotion::receipt(&f.repo, &journal, id)
+                .unwrap()
+                .unwrap()
+                .problem
+                .is_some()
+        );
+        fs::remove_file(&local_hook).unwrap();
+
+        install_hook(&remote_hook, "#!/bin/sh\nexit 1\n");
+        let fresh_proof = qa_promotion::deliver(&f.repo, &journal, id, &candidate, |_, _| {
+            anyhow::bail!("proof invalidated")
+        });
+        assert!(fresh_proof.is_err());
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), checkout.base_sha);
+        let resumed =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(resumed.verified, "{resumed:?}");
+        assert_eq!(resumed.local_ready, RefObservation::At(revision.clone()));
+        assert_eq!(resumed.origin_ready, Some(RefObservation::At(revision)));
+    }
+
+    #[test]
+    fn changed_origin_ready_or_destination_requires_a_new_review() {
+        let f = fixture();
+        let (checkout, revision) = empty_batch(&f, true);
+        let (candidate, _) = qa_promotion::review_candidate(&f.repo, &checkout).unwrap();
+        git(&f.remote, &["update-ref", "refs/heads/next", &revision]);
+
+        let journal = f.root.join("journal");
+        let id = Uuid::new_v4();
+        let moved =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(!moved.verified);
+        assert!(moved.problem.unwrap().contains("Origin ready moved"));
+        assert_eq!(git(&f.repo, &["rev-parse", "next"]), checkout.base_sha);
+
+        let second = f.root.join("another.git");
+        git(&f.repo, &["clone", "--bare", ".", second.to_str().unwrap()]);
+        git(
+            &f.repo,
+            &[
+                "remote",
+                "set-url",
+                "--push",
+                "origin",
+                second.to_str().unwrap(),
+            ],
+        );
+        let changed =
+            qa_promotion::deliver(&f.repo, &journal, id, &candidate, approve_fixture).unwrap();
+        assert!(!changed.verified);
+        assert!(changed.problem.unwrap().contains("Origin changed"));
+        assert_eq!(git(&second, &["rev-parse", "next"]), checkout.base_sha);
+    }
+
     #[test]
     fn borrowed_checkout_restores_and_preserves_local_work() {
         let f = fixture();
@@ -444,6 +650,7 @@ pub fn refresh(
         "Refresh requires a dedicated QA checkout"
     );
     let cwd = &checkout.worktree.path;
+    let _lock = crate::qa_promotion::lock_repository(cwd)?;
     unchanged(cwd, &checkout)?;
     let target = git_stdout(
         cwd,
