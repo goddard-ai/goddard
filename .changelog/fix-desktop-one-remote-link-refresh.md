@@ -1,0 +1,1 @@
+- In One, task and message links open as soon as a connected host refreshes its task list, even while another SSH connection is starting.

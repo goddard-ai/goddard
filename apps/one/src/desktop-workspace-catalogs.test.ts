@@ -760,3 +760,55 @@ test('linked prompts append to the selected host’s saved draft and leave priva
     await remotes.stop()
   }
 })
+
+test('a live catalog refresh resolves a task link while an unrelated SSH host is starting', async () => {
+  let release!: () => void
+  const slow = new Promise<void>((resolve) => { release = resolve })
+  let sessions: { id: string }[] = []
+  const remotes = createRemoteDaemons(async (host) => {
+    if (host.id === 'slow') await slow
+    const replacement = host.transport.kind === 'ssh' && host.transport.destination === 'replacement'
+    return {
+      client: {} as WakuClient,
+      close() {},
+      load: async () => ({
+        type: 'taskState',
+        projects: [],
+        sessions: replacement ? [{ id: 'target' }] : host.id === 'live' ? sessions : [],
+      }) as unknown as Extract<ResponsePayload, { type: 'taskState' }>,
+      subscribe: () => () => {},
+    }
+  })
+  const hosts = (destination: string): RemoteHost[] =>
+    ['live', 'slow', 'edited'].map((id) => ({
+      id, name: id, transport: { kind: 'ssh', destination: id === 'edited' ? destination : id },
+    }))
+  remotes.setHosts(hosts('original'))
+  remotes.start()
+  const controller = new AbortController()
+  try {
+    await remotes.connect('live')
+    await remotes.connect('edited')
+    let landed = false
+    const lookup = waitForLinkedTask(remotes, 'target', controller.signal).then(() => { landed = true })
+    sessions = [{ id: 'unrelated' }]
+    await remotes.connect('live')
+    await Bun.sleep(0)
+    expect(landed).toBe(false)
+    remotes.setHosts(hosts('replacement'))
+    await remotes.connect('edited')
+    await Bun.sleep(0)
+    expect(remotes.state.hosts.edited?.catalog?.sessions[0]?.id).toBe('target')
+    expect(landed).toBe(false)
+    sessions = [{ id: 'target' }]
+    await remotes.connect('live')
+    await Bun.sleep(0)
+    expect(remotes.state.hosts.slow?.phase).toBe('connecting')
+    expect(landed).toBe(true)
+    await lookup
+  } finally {
+    controller.abort()
+    release()
+    await remotes.stop()
+  }
+})

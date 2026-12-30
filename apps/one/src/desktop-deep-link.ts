@@ -171,19 +171,23 @@ export function createDesktopLinkListener() {
 export const desktopLinks = createDesktopLinkListener()
 
 // A first SSH bootstrap can outlast the daemon's five-second handshake.
-// Watch only the hosts already connecting, without starting retries or login prompts.
+// Only in-flight connections can extend the wait. An existing host may also
+// publish the linked task during that window, without a new login or retry.
 export async function waitForLinkedTask(
   remotes: RemoteWorkspace['remotes'],
   taskId: string,
   signal?: AbortSignal,
 ) {
   const { hosts } = remotes.state
-  const pending = new Map(
-    Object.keys(hosts)
-      .filter((id) => hosts[id]?.phase === 'connecting')
-      .map((id) => [id, remotes.identityFor(id)]),
-  )
+  const ids = Object.keys(hosts)
+  const pending = new Set(ids.filter((id) => hosts[id]?.phase === 'connecting'))
   if (!pending.size || signal?.aborted) return
+  // The caller already checked these catalogs. Scan only replacements.
+  const watched = ids.map((id) => ({
+    id,
+    identity: remotes.identityFor(id),
+    catalog: hosts[id]?.phase === 'connected' ? hosts[id]?.catalog : null,
+  }))
   await new Promise<void>((resolve) => {
     function finish() {
       signal?.removeEventListener('abort', finish)
@@ -192,11 +196,17 @@ export async function waitForLinkedTask(
       resolve()
     }
     const unsubscribe = subscribe(remotes.state, () => {
-      for (const [id, identity] of pending) {
-        const host = hosts[id]
-        if (host?.phase === 'connecting' && remotes.identityFor(id) === identity) continue
-        pending.delete(id)
-        if (host?.phase === 'connected' && host.catalog?.sessions.some((task) => task.id === taskId)) {
+      for (const owner of watched) {
+        const host = hosts[owner.id]
+        if (!host || remotes.identityFor(owner.id) !== owner.identity) {
+          pending.delete(owner.id)
+          continue
+        }
+        if (host.phase === 'connecting') continue
+        pending.delete(owner.id)
+        if (host.phase !== 'connected' || host.catalog === owner.catalog) continue
+        owner.catalog = host.catalog
+        if (host.catalog?.sessions.some((task) => task.id === taskId)) {
           finish()
           return
         }
