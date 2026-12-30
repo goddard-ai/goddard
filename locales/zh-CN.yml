@@ -1381,6 +1381,8 @@ suggestions.open_pr: 推送并创建 PR
 suggestions.you_decide_prompt: 由你判断并继续
 suggestions.implement_plan_prompt: 看起来不错——按计划实施
 suggestions.diagnose_prompt: 诊断失败原因并重试
+boss.whats_next: 下一步？
+boss.whats_next_prompt: 我接下来应该重点做什么？为什么？
 suggestions.whats_next_prompt: 我们接下来该做什么？
 suggestions.address_review_prompt: 处理 PR 上的评审意见
 suggestions.fix_ci_prompt: 修复失败的检查

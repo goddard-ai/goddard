@@ -4068,6 +4068,10 @@ suggestions.implement_plan_prompt:
   en: Looks good — implement the plan.
 suggestions.diagnose_prompt:
   en: Diagnose why that failed and retry.
+boss.whats_next:
+  en: What's next?
+boss.whats_next_prompt:
+  en: What should I focus on next, and why?
 suggestions.whats_next_prompt:
   en: What should we do next?
 suggestions.address_review_prompt:

@@ -1409,6 +1409,8 @@ suggestions.open_pr: プッシュしてPRを作成
 suggestions.you_decide_prompt: あなたの判断で進めてください
 suggestions.implement_plan_prompt: いいですね — 計画を実装してください
 suggestions.diagnose_prompt: 失敗した原因を調べて再試行してください
+boss.whats_next: 次は？
+boss.whats_next_prompt: 次は何に集中すべきですか？その理由も教えてください。
 suggestions.whats_next_prompt: 次に何をすべきですか？
 suggestions.address_review_prompt: PRへのレビューコメントに対応してください
 suggestions.fix_ci_prompt: 失敗しているチェックを修正してください

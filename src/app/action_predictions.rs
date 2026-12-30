@@ -1715,6 +1715,7 @@ impl Waku {
             // prompt the chip sends.
             "implement-plan" => Some(("icons/chat.svg", tr!("suggestions.implement_plan"))),
             "approve-plan" => Some(("icons/chat.svg", tr!("boss.plan_finalize"))),
+            "boss-whats-next" => Some(("icons/chat.svg", tr!("boss.whats_next"))),
             "whats-next" => Some(("icons/chat.svg", tr!("suggestions.whats_next"))),
             "address-review" => Some(("icons/chat.svg", tr!("suggestions.address_review"))),
             "fix-ci" => Some(("icons/chat.svg", tr!("suggestions.fix_ci"))),
@@ -1779,6 +1780,23 @@ impl Waku {
     /// state. This path never starts a Git query.
     fn displayed_suggestion(&self) -> Option<DisplayedSuggestion> {
         let session = self.composer_session()?;
+        // Boss Chat can take a new request even while other work is running.
+        if let Some(key) = self.boss_chat_key_for(session) {
+            if !self.state.action_predictions_enabled
+                || self.state.disabled_suggested_actions.contains("whats-next")
+                || self.boss_ui.reply_drafts.contains_key(&key)
+            {
+                return None;
+            }
+            return Some(DisplayedSuggestion::Action(ActionSuggestion {
+                prediction_id: None,
+                session_id: session.id,
+                turn_id: None,
+                action: "boss-whats-next",
+                base: None,
+                preempts_status: false,
+            }));
+        }
         if let Some(follow_up) = self
             .git_panel_operation
             .as_ref()
@@ -1962,6 +1980,15 @@ impl Waku {
         // A refresh or selection change must never turn a queued click or
         // shortcut into a different action than the one the user saw.
         if &suggestion != expected {
+            return;
+        }
+        if suggestion.action == "boss-whats-next" {
+            self.submit_canned_prompt_to(
+                suggestion.session_id,
+                suggestion.action,
+                tr!("boss.whats_next_prompt"),
+                cx,
+            );
             return;
         }
         if let Some(prediction) = self
