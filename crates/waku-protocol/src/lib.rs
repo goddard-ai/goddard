@@ -52,6 +52,7 @@ pub mod friends;
 pub mod git;
 pub mod i18n;
 pub mod identity;
+pub mod guided_qa;
 pub mod inference;
 pub mod instruction_pins;
 pub mod integrations;
