@@ -5115,9 +5115,7 @@ impl Waku {
         }
     }
 
-    /// The experimental Git panel is available in employee sessions, whose
-    /// strip otherwise follows the managed-session surface rules. The boss's
-    /// own chat remains restricted to its managed panel surfaces.
+    /// Boss Chat and employee sessions can host the Git panel.
     pub(super) fn git_panel_owner_allowed(&self) -> bool {
         if matches!(
             self.active_right_panel_owner(),
@@ -5125,7 +5123,7 @@ impl Waku {
         ) {
             return false;
         }
-        if !self.managed_panel_owner() {
+        if self.boss_git_panel_key().is_some() || !self.managed_panel_owner() {
             return true;
         }
         let RightPanelOwner::Session(id) = self.active_right_panel_owner() else {
@@ -5200,14 +5198,17 @@ impl Waku {
                 return session_panel_surface(surface);
             }
         }
-        if self.managed_panel_owner() && !self.git_panel_owner_allowed() {
+        if self.boss_git_panel_key().is_some()
+            || (self.managed_panel_owner() && !self.git_panel_owner_allowed())
+        {
             return match surface {
                 RightPanelSurface::Goals
                 | RightPanelSurface::Resources
                 | RightPanelSurface::BossCommits => {
                     self.boss_ui.page.is_none() && self.boss_chat_key().is_some()
                 }
-                RightPanelSurface::Diff => commit_review,
+                RightPanelSurface::Git => self.boss_git_panel_key().is_some(),
+                RightPanelSurface::Diff => commit_review || self.boss_git_panel_key().is_some(),
                 _ => managed_panel_surface(surface),
             };
         }
@@ -5299,6 +5300,9 @@ impl Waku {
         // restore carries only the flag, so the panel rebuilds on the window
         // a tick out — without claiming focus like a user-opened one does.
         if self.git_panel_visible || self.right_panel_surfaces.contains(&RightPanelSurface::Git) {
+            if self.boss_git_panel_key().is_some() {
+                self.sync_boss_git_panel(cx);
+            }
             if self.git_panel.is_some() {
                 if let Some(panel) = self.git_panel.as_mut() {
                     panel.snapshot_loading = false;
@@ -5307,7 +5311,7 @@ impl Waku {
                 }
                 self.refresh_git_panel(cx);
                 self.refresh_git_panel_commits(cx);
-            } else {
+            } else if self.boss_git_panel_key().is_none() {
                 let waku = cx.entity();
                 let window_handle = self.window_handle;
                 cx.defer(move |cx| {
@@ -13984,6 +13988,26 @@ impl Waku {
         self.open_right_panel_surface(RightPanelSurface::Diff, cx);
     }
 
+    pub(super) fn sync_boss_git_review(&mut self, cx: &mut Context<Self>) {
+        if self.right_panel_diff_source != ReviewDiffSource::Commit
+            && self.right_panel_surfaces.contains(&RightPanelSurface::Diff)
+        {
+            self.right_panel_pending_diff_file = None;
+            self.right_panel_diff_snapshot = None;
+            self.right_panel_diff_selected_file = None;
+            self.refresh_right_panel_diff(cx);
+        }
+    }
+
+    fn right_panel_review_workspace(&self) -> Option<&Path> {
+        if self.boss_git_panel_key().is_some() {
+            return self
+                .boss_git_project()
+                .map(|project| project.path.as_path());
+        }
+        self.selected_workspace_path()
+    }
+
     /// Captures one stable Git range and turns it into render-ready rows. Git,
     /// patch parsing, and syntax tokenization all stay off the UI thread; the
     /// generation check prevents an old source or session from landing late.
@@ -14012,10 +14036,7 @@ impl Waku {
         let project_path = commit
             .as_ref()
             .map(|commit| commit.workspace.clone())
-            .or_else(|| {
-                self.selected_workspace_path()
-                    .map(std::path::Path::to_path_buf)
-            });
+            .or_else(|| self.right_panel_review_workspace().map(Path::to_path_buf));
         let Some(project_path) = project_path else {
             self.right_panel_diff_selection.clear();
             self.right_panel_diff_snapshot = None;
@@ -14113,7 +14134,7 @@ impl Waku {
                                 })
                         }
                         None => waku
-                            .selected_workspace_path()
+                            .right_panel_review_workspace()
                             .is_some_and(|path| path == project_path),
                     };
                 if !still_current {

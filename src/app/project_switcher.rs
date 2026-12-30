@@ -41,6 +41,7 @@ enum ProjectSwitcherTarget {
     BossProjectContext,
     Terminal,
     FileFinder,
+    BossGit,
 }
 
 impl ProjectSwitcherTarget {
@@ -632,6 +633,25 @@ impl Waku {
         false
     }
 
+    pub(super) fn open_boss_git_project_switcher(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = self.boss_git_project().map(|project| project.id);
+        if self.open_switcher(
+            current,
+            None,
+            ProjectSwitcherTarget::BossGit,
+            true,
+            false,
+            window,
+            cx,
+        ) {
+            self.begin_project_switcher_search(window, cx);
+        }
+    }
+
     /// ⌘T over the boss chat: the switcher asks which project the new
     /// floating terminal belongs to — the pick opens the terminal at the
     /// project's root. With no registered projects the open fails and the
@@ -721,6 +741,7 @@ impl Waku {
                 ProjectSwitcherTarget::BossProjectContext => {
                     tr!("boss.project_context_picker_placeholder")
                 }
+                ProjectSwitcherTarget::BossGit => tr!("git_panel.choose_project"),
                 ProjectSwitcherTarget::Terminal => tr!("project_switcher.terminal_placeholder"),
                 ProjectSwitcherTarget::FileFinder => tr!("file_finder.project_placeholder"),
                 _ => tr!("command_palette.new_task_in_placeholder"),
@@ -830,6 +851,15 @@ impl Waku {
         target: ProjectSwitcherTarget,
         exclude_projectless: bool,
     ) -> Vec<Project> {
+        if target == ProjectSwitcherTarget::BossGit {
+            return self
+                .state
+                .projects
+                .iter()
+                .filter(|project| self.boss_git_project_available(project))
+                .cloned()
+                .collect();
+        }
         if matches!(
             target,
             ProjectSwitcherTarget::BossProjectContext
@@ -1153,6 +1183,16 @@ impl Waku {
             }
             if let Some(previous_focus) = previous_focus {
                 window.focus(&previous_focus, cx);
+            }
+            cx.notify();
+            return;
+        }
+        if target == ProjectSwitcherTarget::BossGit {
+            if let Some(previous_focus) = previous_focus {
+                window.focus(&previous_focus, cx);
+            }
+            if let Some(project_id) = selected {
+                self.select_boss_git_project(project_id, cx);
             }
             cx.notify();
             return;

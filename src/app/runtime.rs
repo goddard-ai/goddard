@@ -3305,6 +3305,7 @@ impl Waku {
             self.remote_catalogs.insert(host, snapshot);
             self.save_remote_catalogs();
         }
+        self.sync_boss_git_panel(cx);
 
         let mut dots_changed = false;
         for session in &mut self.state.sessions {

@@ -3212,6 +3212,8 @@ impl Waku {
         self.refresh_file_finder_results(cx);
         Project::resolve_display_names(&mut self.state.projects);
         self.project_switcher.project_removed(project_id);
+        self.boss_ui.git_projects.retain(|_, id| *id != project_id);
+        self.sync_boss_git_panel(cx);
         for session_id in session_ids {
             self.remove_session_inner(session_id, None, false, cx);
         }

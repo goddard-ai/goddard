@@ -11565,6 +11565,100 @@ mod live_employee_approvals {
     }
 
     #[gpui::test]
+    fn boss_git_panel_follows_summons_and_project_picker(cx: &mut gpui::TestAppContext) {
+        use super::super::RightPanelSurface;
+        use crate::{ConfirmProjectSwitch, SelectLastProject};
+        use waku_client::{DaemonKey, WorkspaceOperation};
+        use waku_protocol::boss_chat::{Request, RequestStatus};
+
+        let (_env, daemon, view, vcx, _, ids) = two_employee_app(cx);
+        let first = ids.project.clone();
+        let second = Project::from_path(first.path.with_file_name("other-project"));
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.git_panel_enabled = true;
+            waku.state.boss_experiment_enabled = true;
+            waku.state.projects = vec![first.clone(), second.clone()];
+            waku.sync_right_panel_owner(cx);
+            waku.set_git_panel_visible(true, window, cx);
+            assert_eq!(
+                waku.active_right_panel_surface(),
+                Some(&RightPanelSurface::Git)
+            );
+            assert!(waku.git_panel.is_none());
+
+            let state = waku.boss_ui.states.get_mut(&DaemonKey::Local).unwrap();
+            for (sequence, (id, project)) in [(ids.first, &first), (ids.second, &second)]
+                .into_iter()
+                .enumerate()
+            {
+                let mut employee = employee_record(id, ids.boss, "Worker", "Work");
+                employee.ticket = Some(
+                    serde_json::from_value(serde_json::json!({
+                        "sequence": sequence,
+                        "generation": 1,
+                        "provider": "codex",
+                        "model": "test",
+                        "prompt": "Work",
+                        "project": project.path,
+                    }))
+                    .unwrap(),
+                );
+                state.employees.retain(|employee| employee.session_id != id);
+                state.employees.push(employee);
+                state.chat_requests.push(Request {
+                    id: Uuid::new_v4(),
+                    project_id: None,
+                    version: 1,
+                    status: RequestStatus::Active,
+                    boss_sessions: Vec::new(),
+                    coordinator_session: None,
+                    coordinator_turns: Default::default(),
+                    recovery_prompts: Default::default(),
+                    internal_reports: Default::default(),
+                    handoff_turns: Default::default(),
+                    resumed_prompts: Default::default(),
+                    delegated_prompts: Default::default(),
+                    planning_sessions: Vec::new(),
+                    unconfirmed_turns: Default::default(),
+                    current_employees_from: 0,
+                    employees: vec![id],
+                });
+            }
+            waku.sync_boss_git_panel(cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel.as_ref().is_some_and(|panel| panel.workspace == second.path)
+                && daemon.commands.lock().iter().any(|record| matches!(
+                    &record.command,
+                    Command::Workspace { operation: WorkspaceOperation::InspectGitPanel { cwd, .. } }
+                        if cwd == &second.path
+                ))
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.open_boss_git_project_switcher(window, cx);
+            assert!(waku.project_switcher.is_open());
+            waku.select_last_project_action(&SelectLastProject, window, cx);
+            waku.confirm_project_switch_action(&ConfirmProjectSwitch, window, cx);
+        });
+        wait_for(vcx, &view, |waku| {
+            waku.git_panel.as_ref().is_some_and(|panel| panel.workspace == first.path)
+                && daemon.commands.lock().iter().any(|record| matches!(
+                    &record.command,
+                    Command::Workspace { operation: WorkspaceOperation::InspectGitPanel { cwd, .. } }
+                        if cwd == &first.path
+                ))
+        });
+        update_app(vcx, &view, |waku, window, cx| {
+            waku.state.projects.clear();
+            waku.sync_boss_git_panel(cx);
+            assert!(waku.git_panel.is_none());
+            assert!(waku.resolve_git_panel_workspace(cx).is_none());
+            waku.open_boss_git_project_switcher(window, cx);
+            assert!(!waku.project_switcher.is_open());
+        });
+    }
+
+    #[gpui::test]
     fn git_panel_renders_during_queued_landing(cx: &mut gpui::TestAppContext) {
         let (_env, dir) = isolated_env();
         let project = Project::from_path(dir.join("project"));

@@ -551,6 +551,7 @@ pub(super) struct BossChatViewportDelivery {
 pub(super) struct BossUi {
     unread_modal: unread_modal::UnreadModal,
     pub states: HashMap<DaemonKey, BossState>,
+    pub(super) git_projects: HashMap<DaemonKey, Uuid>,
     pub(super) chat_reading: BossChatReading,
     pub(super) transcript_task_count: Cell<usize>,
     pub(super) chat_workers: HashMap<DaemonKey, HashSet<Uuid>>,
@@ -791,6 +792,7 @@ impl Default for BossUi {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            git_projects: HashMap::new(),
             unread_modal: Default::default(),
             chat_reading: BossChatReading::default(),
             transcript_task_count: Cell::new(0),
@@ -1577,6 +1579,7 @@ impl Waku {
                 streaming.extend(previous.chat_timeline.live);
             }
             if viewing_chat {
+                self.sync_boss_git_panel(cx);
                 // Remeasurement synchronizes the projected rows immediately.
                 // Index new appearances first so the live answer has a target.
                 self.index_boss_chat_rows();
