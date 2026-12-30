@@ -12,6 +12,7 @@ pub mod project_sync;
 pub mod pull_requests;
 pub mod qa;
 pub mod qa_checks;
+pub mod qa_promotion;
 pub mod repo;
 pub mod review;
 pub mod shell_command;
